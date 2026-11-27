@@ -175,11 +175,14 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 // PromoteTyped implements tunnel.Hooks: an ssh-manual device whose install
 // script bound its own key (the rekey) becomes a script device when its
 // watchdog logs in.
-func (s *Service) PromoteTyped(deviceID string) error {
-	var errNot = errors.New("it is not a typed device whose install script bound its key")
+func (s *Service) PromoteTyped(deviceID, keyFP string) error {
+	var errNot = errors.New("it is not a typed device whose install script bound this connection's key")
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
-		if !ok || d.Status != model.DeviceActive || d.Transport != model.TransportManual || d.InstallRekeyedAt == nil {
+		// keyFP: a connection opened with the retired typed key before the
+		// rekey may still be open; only the bound key promotes.
+		if !ok || d.Status != model.DeviceActive || d.Transport != model.TransportManual || d.InstallRekeyedAt == nil ||
+			keyFP == "" || keyFP != d.KeyFingerprint {
 			return errNot
 		}
 		d.Transport = model.TransportScript

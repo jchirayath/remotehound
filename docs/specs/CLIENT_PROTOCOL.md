@@ -260,7 +260,7 @@ HTTPS. No request goes to the web server. Why the rekey: the typed key lives in 
 by anything running as that user; after the install only the root-owned key (system install) works.
 
 **Promotion.** The watchdog logs in as the device with `agent v1`. For a typed device that is refused
-unless the rekey happened (and the command is a valid `agent v1`); then the device becomes a script
+unless the rekey happened, the command is a valid `agent v1` and this connection logged in with the key the rekey bound; then the device becomes a script
 device (`ssh-r`) and stays one
 (`device.install` audit, step `promote`). Its typed tunnel, if still open, is replaced, so a session that
 came in through it drops once. Afterwards the typed reconnect command is refused (wrong transport) and

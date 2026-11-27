@@ -40,11 +40,14 @@ type fakeHooks struct {
 	rekeyed        bool // set by fakeEnroller.RekeyInstall
 }
 
-func (f *fakeHooks) PromoteTyped(id string) error {
+func (f *fakeHooks) PromoteTyped(id, keyFP string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.dev == nil || f.dev.ID != id || f.dev.Transport != model.TransportManual || !f.rekeyed {
 		return errors.New("not installable")
+	}
+	if k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(f.dev.PublicKey)); err != nil || ssh.FingerprintSHA256(k) != keyFP {
+		return errors.New("not the bound key")
 	}
 	f.dev.Transport = model.TransportScript
 	return nil

@@ -315,6 +315,33 @@ func TestWatchdogTunnelSurvivesTheRekeyGrace(t *testing.T) {
 	}
 }
 
+// A connection that logged in with the typed key before the rekey, and kept
+// its one command for later, cannot promote the device afterwards: promotion
+// needs the key the rekey bound.
+func TestOldKeyConnectionCannotPromote(t *testing.T) {
+	srv, typedKey, h, _ := setupInstall(t)
+	early, err := dial(t, srv, "dev_test01", typedKey) // no command yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+	if _, err := runInstall(t, srv, "dev_test01+install", typedKey, "install v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runInstall(t, srv, "dev_test01+install", typedKey, rekeyCmd(newSigner(t))); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := early.NewSession()
+	if err := s.Start("agent v1 os=macos ver=1"); err == nil {
+		t.Fatal("a connection authenticated with the retired key promoted the device")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.dev.Transport != model.TransportManual {
+		t.Fatalf("transport = %s", h.dev.Transport)
+	}
+}
+
 // The enroller can be absent (code logins disabled): no install either.
 func TestInstallNeedsAnEnroller(t *testing.T) {
 	srv, signer, h := setup(t)

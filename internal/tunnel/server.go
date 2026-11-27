@@ -114,9 +114,10 @@ type Hooks interface {
 	// typed equivalent of the watchdog's services= fact (ADR-0005).
 	AddService(deviceID, kind string, remotePort int) error
 	// PromoteTyped makes an ssh-manual device a script device when its
-	// watchdog first logs in; an error (e.g. it never fetched the install
-	// script) refuses that `agent v1`.
-	PromoteTyped(deviceID string) error
+	// watchdog first logs in. keyFP is the SHA256 fingerprint of the key this
+	// connection authenticated with: it must be the key the install rekey
+	// bound. An error refuses that `agent v1`.
+	PromoteTyped(deviceID, keyFP string) error
 }
 
 // Enroller lets a person enrol by typing an ssh command whose username is an
@@ -438,7 +439,7 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		return fail("key mismatch")
 	}
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "success")
-	ext := map[string]string{"device_id": d.ID}
+	ext := map[string]string{"device_id": d.ID, "key_fp": ssh.FingerprintSHA256(key)}
 	if install {
 		ext["install"] = "1"
 	}
@@ -652,7 +653,7 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	ext := sconn.Permissions.Extensions
 	dc := &deviceConn{
-		srv: s, id: ext["device_id"], conn: sconn, remoteIP: ip,
+		srv: s, id: ext["device_id"], keyFP: ext["key_fp"], conn: sconn, remoteIP: ip,
 		since:     time.Now(),
 		forwards:  map[int]*forward{},
 		done:      make(chan struct{}),
@@ -1014,6 +1015,7 @@ func (s *Server) Infos() []Info {
 type deviceConn struct {
 	srv      *Server
 	id       string
+	keyFP    string // SHA256 of the key this login proved ("" for code logins)
 	conn     *ssh.ServerConn
 	remoteIP string
 	since    time.Time
@@ -1523,7 +1525,7 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 				_ = req.Reply(false, nil)
 				continue
 			}
-			if err := dc.srv.cfg.Hooks.PromoteTyped(dc.id); err != nil {
+			if err := dc.srv.cfg.Hooks.PromoteTyped(dc.id, dc.keyFP); err != nil {
 				_ = req.Reply(false, nil)
 				dc.log().WarnContext(ctx, "Refused exec", logx.Event("tunnel.exec"), slog.String("app.outcome", "denied"), slog.String("app.reason", "agent v1 from a typed device: "+err.Error()))
 				continue
