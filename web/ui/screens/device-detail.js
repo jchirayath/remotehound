@@ -15,7 +15,7 @@ import {
   page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
   banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock,
 } from '../lib/ui.js'
-import { osLabel, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
+import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
 import { openSession } from '../lib/connect.js'
 import { openCredentialForm } from './credential-form.js'
@@ -204,7 +204,8 @@ export default function render(ctx) {
         ['Device ID', h('span', { class: 'mono copyable' }, device.id, copyButton(device.id, { compact: true, variant: 'ghost', label: 'Copy device ID' }))],
         ['Status', badge(device.status, device.status === 'active' ? 'success' : device.status === 'pending' ? 'warning' : 'neutral')],
         ['Hostname', device.hostname ? h('span', { class: 'mono' }, device.hostname) : null],
-        ['Operating system', h('span', null, osIcon(device.os, { withText: true }), device.os_version ? ` ${device.os_version}` : '')],
+        ['Operating system', h('span', null, osIcon(device.os, { withText: true }), device.os_version ? ` ${device.os_version}` : '',
+          osSupport(device) ? [' ', badge(osSupport(device).label, 'warning', 'status.warning')] : null), osSupport(device) ? fieldHelp('device.os_support') : undefined],
         device.model ? ['Model', h('span', { class: 'mono' }, device.model)] : null,
         device.console_user ? ['Signed in at the screen (last connect)', h('span', { class: 'mono' }, device.console_user), fieldHelp('device.console_user')] : null,
         ['Transport', device.transport, fieldHelp('device.transport')],

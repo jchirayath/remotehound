@@ -8,7 +8,7 @@ import { icon } from '../lib/icons.js'
 import { api } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
 import { page, grid, filterSelect, linkButton, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
-import { osLabel, toDate } from '../lib/format.js'
+import { osLabel, osSupport, toDate } from '../lib/format.js'
 
 export default function render(ctx) {
   const q0 = ctx.query || {}
@@ -68,7 +68,10 @@ export default function render(ctx) {
         h('span', { class: 'cell-title' }, d.name, (d.identity_warnings || []).length ? h('span', { title: d.identity_warnings.map(w => w.message).join(' ') }, ' ', badge('Check identity', 'warning', 'status.warning')) : null),
         d.hostname && d.hostname !== d.name ? h('span', { class: 'cell-sub mono' }, d.hostname) : null) },
       { id: 'online', label: 'Presence', value: (d) => (d.status === 'disabled' ? 'disabled' : d.status === 'pending' ? 'pending' : d.online ? 'online' : 'offline'), render: (d) => presence(d) },
-      { id: 'os', label: 'OS', value: (d) => osLabel(d.os), render: (d) => osIcon(d.os, { withText: true }) },
+      { id: 'os', label: 'OS', value: (d) => osLabel(d.os), render: (d) => {
+        const sup = osSupport(d)
+        return h('span', { class: 'cell-stack' }, osIcon(d.os, { withText: true }), sup ? badge(sup.label, 'warning', 'status.warning') : null)
+      } },
       { id: 'group', label: 'Group', value: (d) => gmap.get(d.group_id)?.name || '', render: (d) => groupPill(gmap.get(d.group_id)) },
       { id: 'services', label: 'Services', sortable: false, value: (d) => (d.services || []).map(s => s.kind).join(' '), render: (d) => (d.services || []).length ? h('span', { class: 'chips' }, d.services.map(serviceChip)) : null },
       { id: 'last_seen_at', label: 'Last seen', value: (d) => (d.online ? Date.now() : toDate(d.last_seen_at)?.getTime() || 0), render: (d) => (d.online ? h('span', { class: 'live-text' }, 'Now') : relTime(d.last_seen_at)) },

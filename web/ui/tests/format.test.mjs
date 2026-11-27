@@ -1,7 +1,19 @@
 // Unit tests for lib/format.js (UX-6). Run: node --test web/ui/tests/
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SHARE_DURATIONS, shareDuration, shareModeLabel, timeOfDay, relativeTime, bytes, duration, durationMs, countdown, plural, toDate, between, csvCell, eventLabel, osLabel, serviceLabel, deviceLabels } from '../lib/format.js'
+import { SHARE_DURATIONS, shareDuration, shareModeLabel, timeOfDay, relativeTime, bytes, duration, durationMs, countdown, plural, toDate, between, csvCell, eventLabel, osLabel, serviceLabel, deviceLabels, osSupport } from '../lib/format.js'
+
+test('@feature:devices osSupport flags systems that no longer get security updates', () => {
+  for (const [os, ver] of [['macos', '10.9.5'], ['macos', '12.7.6'], ['macos', '14.7']]) {
+    const s = osSupport({ os, os_version: ver })
+    assert.ok(s, `${os} ${ver} not flagged`)
+    assert.match(s.label, /security updates/)
+  }
+  // Windows is never flagged: Windows 10 and Server 2016-2022 share "10.0.<build below 22000>".
+  for (const [os, ver] of [['macos', '15.1'], ['macos', '26.6.2'], ['windows', '10.0.19045'], ['windows', '10.0.17763'], ['linux', 'ubuntu 14.04'], ['macos', ''], ['macos', 'x'], ['windows', '']]) {
+    assert.equal(osSupport({ os, os_version: ver }), null, `${os} ${ver} flagged`)
+  }
+})
 
 const NOW = Date.parse('2026-11-20T12:00:00Z')
 
