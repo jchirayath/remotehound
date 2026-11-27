@@ -5,12 +5,15 @@ package tunnel
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -99,7 +102,7 @@ func setup(t *testing.T) (*Server, ssh.Signer, *fakeHooks) {
 
 func dial(t *testing.T, srv *Server, user string, signer ssh.Signer) (*ssh.Client, error) {
 	return ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
 }
 
 func TestUnknownDeviceAndWrongKeyAreRefused(t *testing.T) {
@@ -277,6 +280,78 @@ func TestKnownHostsLine(t *testing.T) {
 	}
 	if l := srv.KnownHostsLine("rh.example.com", 22); !strings.HasPrefix(l, "rh.example.com ssh-ed25519 ") {
 		t.Fatal(l)
+	}
+	if l := srv.LegacyKnownHostsLine("rh.example.com", 2222); !strings.HasPrefix(l, "[rh.example.com]:2222 ecdsa-sha2-nistp256 ") {
+		t.Fatal(l)
+	}
+}
+
+// Both host keys survive a restart: devices pin them.
+func TestHostKeysPersist(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{ListenAddr: "127.0.0.1:0", HostKeyPath: filepath.Join(dir, "ssh_host_ed25519_key"), Hooks: &fakeHooks{}}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.KnownHostsLine("h", 22) != b.KnownHostsLine("h", 22) || a.LegacyKnownHostsLine("h", 22) != b.LegacyKnownHostsLine("h", 22) {
+		t.Fatal("host keys changed across restarts")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ssh_host_ecdsa_key")); err != nil {
+		t.Fatalf("ecdsa host key not stored next to the ed25519 one: %v", err)
+	}
+}
+
+// A stored host key of the wrong type is refused, not served.
+func TestHostKeyOfWrongTypeIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	ed := filepath.Join(dir, "ssh_host_ed25519_key")
+	if _, err := New(Config{ListenAddr: "127.0.0.1:0", HostKeyPath: ed, ECDSAHostKeyPath: ed, Hooks: &fakeHooks{}}); err == nil {
+		t.Fatal("an ed25519 key was accepted as the ECDSA host key")
+	}
+}
+
+// Why every typed command names its pinned host key type: a client that
+// lists ECDSA first (OpenSSH < 8.5 with any HostKeyAlgorithms line in its
+// config) gets the ECDSA host key and fails an ed25519-only pin.
+func TestClientPreferringECDSAFailsAnEd25519Pin(t *testing.T) {
+	srv, signer, _ := setup(t)
+	c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: "dev_test01", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519},
+		HostKeyCallback:   ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+	if err == nil {
+		c.Close()
+		t.Fatal("expected a host key mismatch: the server should have offered ECDSA first")
+	}
+}
+
+// OS X 10.9 ships OpenSSH 6.2: no ed25519, no curve25519, no chacha20. Its
+// offer (ecdsa host key, ecdh-sha2-nistp256, aes-ctr/gcm, hmac-sha2-256)
+// must still negotiate with an ECDSA device key, without SHA-1 anywhere.
+func TestOpenSSH62ProfileNegotiates(t *testing.T) {
+	srv, _, h := setup(t)
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(k)
+	h.mu.Lock()
+	h.dev.PublicKey = string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
+	h.mu.Unlock()
+	for name, cfg := range map[string]ssh.Config{
+		"ecdh-p256+ctr+sha256":    {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}},
+		"ecdh-p256+gcm":           {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES128GCM}},
+		"ecdh-p256+ctr+sha256etm": {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES256CTR}, MACs: []string{ssh.HMACSHA256ETM}},
+	} {
+		c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{Config: cfg, User: "dev_test01",
+			Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256},
+			HostKeyCallback: ssh.FixedHostKey(srv.LegacyHostKey()), Timeout: 3 * time.Second})
+		if err != nil {
+			t.Errorf("%s refused: %v", name, err)
+			continue
+		}
+		c.Close()
 	}
 }
 
@@ -508,7 +583,7 @@ func TestClientLogStripsControlAndBidiCharacters(t *testing.T) {
 // dialWith dials with a restricted client algorithm set.
 func dialWith(srv *Server, signer ssh.Signer, cfg ssh.Config) error {
 	c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{Config: cfg, User: "dev_test01", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
 	if err == nil {
 		c.Close()
 	}

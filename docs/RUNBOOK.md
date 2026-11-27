@@ -23,7 +23,7 @@ Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now.
 
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
-Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `snapshots/`).
+Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_ecdsa_key`, `snapshots/`). Both host keys are pinned by devices (the ECDSA one by older Macs): a restore without them makes new ones, and those devices must re-enrol.
 **The host key matters:** devices pin it; losing it means every device must re-enrol.
 ```bash
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .
@@ -42,7 +42,7 @@ the device list and `audit-verify`.
 | `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrolment codes stop working. |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
-| SSH host key | Delete `/data/ssh_host_ed25519_key`, restart | **Every device must re-enrol** (pinned key). Only after a host compromise. |
+| SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_ecdsa_key`, restart | **Every device must re-enrol** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
 | A device key | Device page → Delete (or Disable) | Tunnel closed immediately; re-enrol the device. |
 
 ## Smoke test

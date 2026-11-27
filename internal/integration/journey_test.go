@@ -261,7 +261,7 @@ func TestFullJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	cl, err := ssh.Dial("tcp", net.JoinHostPort(res.Data.SSHHost, strconv.Itoa(res.Data.SSHPort)), &ssh.ClientConfig{
-		User: res.Data.DeviceID, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 3 * time.Second})
+		User: res.Data.DeviceID, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatalf("device ssh: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestFullJourney(t *testing.T) {
 		t.Fatalf("control stream: %q", all)
 	}
 	if _, err := ssh.Dial("tcp", net.JoinHostPort(res.Data.SSHHost, strconv.Itoa(res.Data.SSHPort)), &ssh.ClientConfig{
-		User: res.Data.DeviceID, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 3 * time.Second}); err == nil {
+		User: res.Data.DeviceID, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 3 * time.Second}); err == nil {
 		t.Fatal("disabled device reconnected")
 	}
 

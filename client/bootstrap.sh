@@ -68,6 +68,7 @@ RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
 RH_TMP=""; RH_NEWKEY=""; RH_ENABLE=""; RH_NOTES=""; RH_SERVICES=""
+RH_MAC_MAJOR=99; RH_SHARING="System Settings > General > Sharing"   # older Macs: set in stage 1
 
 # ---- output -----------------------------------------------------------------
 step() { printf '\n[%s/6] %s\n' "$1" "$2"; }
@@ -253,6 +254,9 @@ stage1() {
 
   if [ "$RH_OS" = macos ]; then
     rh_v=$(sw_vers -productVersion 2>/dev/null || :); rh_pretty="macOS $rh_v"
+    # Before macOS 13 the Sharing pane lives in System Preferences.
+    case ${rh_v%%.*} in ''|*[!0-9]*) ;; *) RH_MAC_MAJOR=${rh_v%%.*} ;; esac
+    if [ "$RH_MAC_MAJOR" -lt 13 ]; then RH_SHARING="System Preferences > Sharing"; fi
   else
     rh_v=$(awk -F= '$1 == "ID" { id = $2 } $1 == "VERSION_ID" { v = $2 }
       END { gsub(/"/, "", id); gsub(/"/, "", v); print id " " v }' /etc/os-release 2>/dev/null || :)
@@ -318,8 +322,8 @@ stage1() {
     elif [ "$RH_ROOT" = 1 ]; then
       RH_ENABLE="$RH_ENABLE mac-ssh"; rh_add_service ssh:22
     else
-      note "Remote Login (SSH) is off. Turning it on needs an admin: System Settings > General >"
-      note "  Sharing > Remote Login, or run the command again with '| sudo sh'."
+      note "Remote Login (SSH) is off. Turning it on needs an admin: $RH_SHARING >"
+      note "  Remote Login, or run the command again with '| sudo sh'."
     fi ;;
   esac
   if [ "$RH_OS" = linux ]; then
@@ -336,7 +340,7 @@ stage1() {
   else
     case " $RH_SERVICES " in *" vnc:5900 "*) ;; *)
       if [ -z "${SSH_CONNECTION:-}" ]; then RH_ENABLE="$RH_ENABLE mac-screen"; rh_add_service vnc:5900
-      else note "Screen Sharing is off. Turn it on at the Mac: System Settings > General > Sharing > Screen Sharing."; fi ;;
+      else note "Screen Sharing is off. Turn it on at the Mac: $RH_SHARING > Screen Sharing."; fi ;;
     esac
   fi
   if [ -z "$RH_SERVICES" ]; then
@@ -456,12 +460,13 @@ stage4() {
           case $rh_out in *"Full Disk Access"*)
             warn "macOS needs Full Disk Access for your terminal app to change Remote Login:"
             info "System Settings > Privacy & Security > Full Disk Access > turn on Terminal,"
-            info "or simply switch on System Settings > General > Sharing > Remote Login." ;;
-          *) warn "Could not turn on Remote Login; switch it on in System Settings > General > Sharing." ;;
+            info "or simply switch on $RH_SHARING > Remote Login." ;;
+          *) warn "Could not turn on Remote Login; switch it on in $RH_SHARING." ;;
           esac
         fi ;;
       mac-screen)
         rh_pane='x-apple.systempreferences:com.apple.Sharing-Settings.extension'
+        [ "$RH_MAC_MAJOR" -ge 13 ] || rh_pane=/System/Library/PreferencePanes/SharingPref.prefPane
         if [ -n "${SUDO_USER:-}" ]; then sudo -u "$SUDO_USER" open "$rh_pane" >/dev/null 2>&1 || :
         else open "$rh_pane" >/dev/null 2>&1 || :; fi
         warn "Screen Sharing cannot be switched on by a script. In the Sharing window that"
@@ -594,7 +599,8 @@ rh_stop_existing() {
   case $RH_SUP in
     systemd-system) systemctl stop "$RH_UNIT" >/dev/null 2>&1 || : ;;
     systemd-user)   systemctl --user stop "$RH_UNIT" >/dev/null 2>&1 || : ;;
-    launchd-daemon) launchctl bootout "system/$RH_LABEL" >/dev/null 2>&1 || : ;;
+    launchd-daemon) launchctl bootout "system/$RH_LABEL" >/dev/null 2>&1 \
+                      || launchctl unload "/Library/LaunchDaemons/$RH_LABEL.plist" >/dev/null 2>&1 || : ;;   # OS X < 10.10
     launchd-agent)  launchctl bootout "gui/$(id -u)/$RH_LABEL" >/dev/null 2>&1 \
                       || launchctl unload "$HOME/Library/LaunchAgents/$RH_LABEL.plist" >/dev/null 2>&1 || : ;;
   esac
@@ -708,6 +714,21 @@ host_fact() {
   printf '%s' "${h:-device}"
 }
 
+# Mac facts for the agent line (model=, user=, osver=): hardware model, the
+# account signed in at the screen ("root" at the login window) and the macOS
+# version. Each is charset-limited; an empty one is left out. Sets MAC_FACTS
+# (space-separated, no spaces inside a value).
+mac_facts() {
+  MAC_FACTS=""
+  v=$(sysctl -n hw.model 2>/dev/null | tr -cd 'A-Za-z0-9,.' | cut -c1-64)
+  [ -n "$v" ] && MAC_FACTS="model=$v"
+  v=$(stat -f%Su /dev/console 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-32)
+  [ -n "$v" ] && MAC_FACTS="$MAC_FACTS user=$v"
+  v=$(sw_vers -productVersion 2>/dev/null | tr -cd '0-9.' | cut -c1-16)
+  [ -n "$v" ] && MAC_FACTS="$MAC_FACTS osver=$v"
+  return 0
+}
+
 # Reads ssh's stdout (the server's control lines) as they arrive.
 reader() {
   while IFS= read -r line || [ -n "$line" ]; do
@@ -735,6 +756,7 @@ run_session() {
   for f in $FORWARDS; do set -- "$@" -R "$f"; done
   set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v1 "os=$OS" "ver=$CLIENT_VERSION" \
     "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')"
+  if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
   set +f
   ssh "$@" <"$TAILF" >"$FIFO" 2>"$ERRF" &
   SSH_PID=$!
@@ -765,6 +787,12 @@ main() {
   if ! load_conf; then
     log ERROR "device.conf, id_ed25519 or known_hosts is missing or invalid; run the enrol command again"
     nap 60; rm -f "$PIDF"; exit 1
+  fi
+  # On power, a Mac does not sleep while this watchdog runs, so it stays
+  # reachable; on battery it sleeps as usual (-s only: no -i). The display
+  # still sleeps and locks. caffeinate (OS X 10.8+) ends with the watchdog.
+  if [ "$OS" = macos ] && command -v caffeinate >/dev/null 2>&1; then
+    caffeinate -s -w "$$" </dev/null >/dev/null 2>&1 &
   fi
   backoff=2; loops=0
   while :; do
@@ -838,7 +866,8 @@ main() {
     Darwin)
       if [ "$DIR" = "/Library/Application Support/RemoteHound" ]; then
         need_root
-        run launchctl bootout "system/$LABEL"
+        run launchctl bootout "system/$LABEL" \
+          || run launchctl unload "/Library/LaunchDaemons/$LABEL.plist"   # OS X < 10.10
         run rm -f "/Library/LaunchDaemons/$LABEL.plist"
       else
         run launchctl bootout "gui/$(id -u)/$LABEL" \
@@ -875,6 +904,10 @@ stage6() {
     if [ "$RH_STATUS" = 200 ] && rh_json_flatten <"$RH_TMP/status.json" >"$RH_KV" 2>/dev/null \
        && [ "$(rh_jget data.online)" = true ]; then
       printf '\n  Connected as %s \342\234\223\n\n' "$RH_DEVICE_NAME"
+      if [ "$RH_OS" = macos ]; then
+        info "While plugged in, this Mac will not go to sleep, so it stays reachable"
+        info "(the screen still turns off and locks; on battery it sleeps as usual)."
+      fi
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
       return 0

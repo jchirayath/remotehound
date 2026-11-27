@@ -171,7 +171,8 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 		// The ssh commands are optional for a persistent code (the scripts still
 		// work) and required for an attended one (they are its only way in).
 		var ok bool
-		sshCmds, ok = BuildSSHCommands(st.SSHPublicHost, st.SSHPublicPort, s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), code, mode, expectedOS)
+		sshCmds, ok = BuildSSHCommands(st.SSHPublicHost, st.SSHPublicPort, s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort),
+			s.Tunnel.LegacyKnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), code, mode, expectedOS)
 		if !ok && mode == model.EnrollModeAttended {
 			return errSSHHost
 		}

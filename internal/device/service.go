@@ -143,6 +143,17 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		if f.Hostname != "" {
 			d.Hostname = f.Hostname
 		}
+		if f.OSVersion != "" {
+			d.OSVersion = f.OSVersion
+		}
+		if d.OS == "macos" { // Mac facts: anything else claiming them is ignored
+			if f.Model != "" {
+				d.Model = f.Model
+			}
+			if f.ConsoleUser != "" {
+				d.ConsoleUser = f.ConsoleUser
+			}
+		}
 		// Services the device reports but the registry lacks are added
 		// (e.g. Screen Sharing turned on after enrolment). Existing ones keep
 		// their settings. Nothing is removed automatically.
@@ -759,8 +770,15 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 
 // Create pre-registers a device with a public key (admin, advanced path).
 func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, notes, enrollmentID string) (*model.Device, error) {
+	return s.create(name, groupID, pubKey, osName, notes, enrollmentID, false)
+}
+
+// create makes a keyed device. legacyKey also admits ECDSA P-256
+// (tunnel.DeviceKeyAllowed): only typed enrolment, whose login already proved
+// the key, can bring one — the scripts always make ed25519 keys.
+func (s *Service) create(name, groupID, pubKey, osName, notes, enrollmentID string, legacyKey bool) (*model.Device, error) {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
-	if err != nil || key.Type() != ssh.KeyAlgoED25519 {
+	if err != nil || !(key.Type() == ssh.KeyAlgoED25519 || legacyKey && tunnel.DeviceKeyAllowed(key)) {
 		return nil, apierr.BadRequest(apierr.CodeEnrollKeyInvalid, "The public key must be an ssh-ed25519 key in authorized_keys format.")
 	}
 	now := time.Now().UTC()
@@ -777,10 +795,11 @@ func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, not
 }
 
 // CreateTyped makes a script-free device (ADR-0005): ssh-manual with an
-// ed25519 key, ssh-attended without one (no key: it never logs in again).
+// ed25519 or ECDSA P-256 key, ssh-attended without one (no key: it never logs
+// in again).
 func (s *Service) CreateTyped(ctx context.Context, name, groupID, pubKey, osName, enrollmentID string) (*model.Device, error) {
 	if pubKey != "" {
-		d, err := s.Create(ctx, name, groupID, pubKey, osName, "", enrollmentID)
+		d, err := s.create(name, groupID, pubKey, osName, "", enrollmentID, true)
 		if err == nil {
 			d.Transport = model.TransportManual
 		}

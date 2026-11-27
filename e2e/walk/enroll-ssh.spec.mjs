@@ -37,6 +37,10 @@ for (const scheme of ['light', 'dark']) {
     await expect(page.getByText(/ssh-keygen -q -t ed25519/).first()).toBeVisible()
     await expect(page.getByText(/macOS \/ Linux: paste into Terminal/)).toBeVisible()
     await expect(page.getByText(/Windows: paste into Command Prompt/)).toBeVisible()
+    // OS X 10.9/10.10 (no ed25519): the older-Mac command pins the ECDSA host key and makes an ECDSA key.
+    await expect(page.getByText(/Older Mac \(OS X 10\.9 Mavericks or 10\.10 Yosemite\)/)).toBeVisible()
+    await expect(page.getByText(/ssh-keygen -q -t ecdsa -b 256/).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Copy older-Mac command' })).toBeVisible()
     await a11y(page)
     await page.screenshot({ path: info.outputPath(`enroll-install-ssh-${scheme}.png`), fullPage: true })
   })

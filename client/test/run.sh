@@ -169,6 +169,12 @@ case ${STUB_MODE:-revoke} in
 esac
 STUB_EOF
 chmod 755 "$STUB/ssh"
+cat >"$STUB/caffeinate" <<'STUB_EOF'
+#!/bin/sh
+# Stub caffeinate: records its arguments, holds nothing.
+printf '%s\n' "$@" >"$STUB_OUT/caffeinate"
+STUB_EOF
+chmod 755 "$STUB/caffeinate"
 REAL_SSH=$(command -v ssh); export REAL_SSH
 
 for s in $SHELLS; do
@@ -284,6 +290,16 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v1' \"\$a\" &&
     grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=1' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\""
+  if [ "$(uname -s)" = Darwin ]; then
+    check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
+      a='$SO/args'
+      grep -Eqx 'model=[A-Za-z0-9,.]+' \"\$a\" && grep -Eqx 'user=[A-Za-z0-9._-]+' \"\$a\" && grep -Eqx 'osver=[0-9.]+' \"\$a\""
+    check "[$s] watchdog (macOS): keeps the Mac awake for its own lifetime" sh -c "
+      c='$SO/caffeinate'; grep -qx -- '-s' \"\$c\" && grep -qx -- '-w' \"\$c\" && grep -Eqx '[0-9]+' \"\$c\""
+  else
+    check "[$s] watchdog (Linux): no Mac facts, no caffeinate" sh -c "
+      ! grep -Eq '^(model|user|osver)=' '$SO/args' && test ! -e '$SO/caffeinate'"
+  fi
   check "[$s] watchdog: stdin carried the log tail" has "$SO/stdin" "INFO connecting to rh.test.invalid:2222 as $DEV2"
   check "[$s] watchdog: no private key in log or upload" no_secret "$W/id_ed25519" "$W/tunnel.log" "$SO/stdin"
   rm -f "$W/state"

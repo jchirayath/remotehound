@@ -18,8 +18,9 @@
 // Script-free enrolment (ADR-0005), enforced here too:
 //   - A username that is an enrolment code logs in through the Enroller (the
 //     same wrong-code limiter as HTTP): attended codes with "none" only,
-//     persistent codes with an ed25519 "publickey" only. "none" is refused for
-//     every other username.
+//     persistent codes with an ed25519 or ECDSA P-256 "publickey" only (P-256
+//     for OpenSSH < 6.5, e.g. OS X 10.9–10.10). "none" is refused for every
+//     other username.
 //   - A code login is no device until it sends `hello v1 …` (or a bare shell
 //     request) within helloTimeout; every global request is held
 //     (at most maxHeldForwards) and answered in order once the device exists.
@@ -35,7 +36,9 @@ import (
 	"bufio"
 	"container/list"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/pem"
@@ -69,6 +72,9 @@ type Facts struct {
 	ClientVersion string
 	Hostname      string
 	Services      []model.Service // kind + remote port only
+	// Macs only (older-Mac command, macOS watchdog): hw.model, the account
+	// signed in at the screen, and sw_vers -productVersion.
+	Model, ConsoleUser, OSVersion string
 }
 
 // Hooks is how the tunnel server reads and updates the device registry.
@@ -133,17 +139,21 @@ type Redeemed struct {
 type Config struct {
 	ListenAddr  string
 	BindHost    string // where tunnel listeners bind (internal network)
-	HostKeyPath string
-	Keepalive   time.Duration // default 30s
-	Hooks       Hooks
+	HostKeyPath string // ed25519
+	// ECDSAHostKeyPath is the ECDSA P-256 host key for clients without
+	// ed25519 (OpenSSH < 6.5). Default: ssh_host_ecdsa_key next to HostKeyPath.
+	ECDSAHostKeyPath string
+	Keepalive        time.Duration // default 30s
+	Hooks            Hooks
 }
 
 // Server is the tunnel endpoint.
 type Server struct {
-	cfg     Config
-	sshCfg  *ssh.ServerConfig
-	hostKey ssh.Signer
-	ln      atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
+	cfg      Config
+	sshCfg   *ssh.ServerConfig
+	hostKey  ssh.Signer                   // ed25519
+	ecdsaKey ssh.Signer                   // ECDSA P-256, for OpenSSH < 6.5
+	ln       atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
 
 	mu    sync.RWMutex
 	conns map[string]*deviceConn // deviceID -> live connection
@@ -186,18 +196,27 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Keepalive == 0 {
 		cfg.Keepalive = 30 * time.Second
 	}
-	signer, err := loadOrCreateHostKey(cfg.HostKeyPath)
+	if cfg.ECDSAHostKeyPath == "" {
+		cfg.ECDSAHostKeyPath = filepath.Join(filepath.Dir(cfg.HostKeyPath), "ssh_host_ecdsa_key")
+	}
+	signer, err := loadOrCreateHostKey(cfg.HostKeyPath, ssh.KeyAlgoED25519, newEd25519)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hostKey: signer, conns: map[string]*deviceConn{},
+	legacy, err := loadOrCreateHostKey(cfg.ECDSAHostKeyPath, ssh.KeyAlgoECDSA256, newECDSAP256)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, hostKey: signer, ecdsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
-		// AES-GCM / chacha20 / hmac-sha2-*-etm. Ciphers stay at the x/crypto
-		// defaults (no CBC/RC4); strict-kex is added by x/crypto regardless.
+		// AES-GCM / chacha20 / hmac-sha2-*-etm; OpenSSH 6.2 (OS X 10.9) gets
+		// ecdh-sha2-nistp256, aes-ctr/gcm and hmac-sha2-256(-etm). Ciphers stay
+		// at the x/crypto defaults (no CBC/RC4); strict-kex is added by x/crypto
+		// regardless.
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeCurve25519, ssh.KeyExchangeECDHP256,
 				ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521, ssh.KeyExchangeDH14SHA256},
@@ -212,28 +231,65 @@ func New(cfg Config) (*Server, error) {
 		NoClientAuthCallback: s.authNone,
 	}
 	s.sshCfg.AddHostKey(signer)
+	s.sshCfg.AddHostKey(legacy)
 	return s, nil
 }
 
-// HostKey returns the public host key (pinned by bootstrap scripts).
+// HostKey returns the ed25519 host key (pinned by bootstrap scripts).
 func (s *Server) HostKey() ssh.PublicKey { return s.hostKey.PublicKey() }
 
-// KnownHostsLine renders the line a client pins for host:port.
+// LegacyHostKey returns the ECDSA P-256 host key (pinned by the older-Mac command).
+func (s *Server) LegacyHostKey() ssh.PublicKey { return s.ecdsaKey.PublicKey() }
+
+// KnownHostsLine renders the ed25519 line a client pins for host:port.
 func (s *Server) KnownHostsLine(host string, port int) string {
+	return knownHostsLine(host, port, s.hostKey.PublicKey())
+}
+
+// LegacyKnownHostsLine renders the ECDSA P-256 line for clients without ed25519.
+func (s *Server) LegacyKnownHostsLine(host string, port int) string {
+	return knownHostsLine(host, port, s.ecdsaKey.PublicKey())
+}
+
+func knownHostsLine(host string, port int, key ssh.PublicKey) string {
 	h := host
 	if port != 22 {
 		h = "[" + host + "]:" + strconv.Itoa(port)
 	}
-	return h + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.hostKey.PublicKey())))
+	return h + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
-func loadOrCreateHostKey(path string) (ssh.Signer, error) {
+func newEd25519() (any, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	return priv, err
+}
+
+func newECDSAP256() (any, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }
+
+// DeviceKeyAllowed is the device key policy: ed25519, or ECDSA P-256 for
+// OpenSSH < 6.5 (OS X 10.9–10.10). No RSA, no other curves.
+func DeviceKeyAllowed(key ssh.PublicKey) bool {
+	t := key.Type()
+	return t == ssh.KeyAlgoED25519 || t == ssh.KeyAlgoECDSA256
+}
+
+// loadOrCreateHostKey reads the host key at path, or makes one with gen. A
+// stored key of another type is refused: an RSA key here would bring ssh-rsa
+// (SHA-1) host signatures with it.
+func loadOrCreateHostKey(path, wantType string, gen func() (any, error)) (ssh.Signer, error) {
 	if b, err := os.ReadFile(path); err == nil { // #nosec G304 -- fixed path under the data dir
-		return ssh.ParsePrivateKey(b)
+		k, err := ssh.ParsePrivateKey(b)
+		if err != nil {
+			return nil, err
+		}
+		if k.PublicKey().Type() != wantType {
+			return nil, fmt.Errorf("host key %s is %s, want %s", filepath.Base(path), k.PublicKey().Type(), wantType)
+		}
+		return k, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := gen()
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +348,8 @@ func (s *Server) authNone(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
 	return &ssh.Permissions{Extensions: map[string]string{"enrollment_id": ci.EnrollmentID}}, nil
 }
 
-// authCodeKey admits a persistent enrolment code with an ed25519 key. x/crypto
+// authCodeKey admits a persistent enrolment code with an ed25519 or ECDSA
+// P-256 key (DeviceKeyAllowed). x/crypto
 // verifies the signature before the login succeeds, so the key bound later is
 // one the client holds.
 func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -300,8 +357,8 @@ func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicK
 	if e == nil {
 		return authFail(meta, "code logins disabled")
 	}
-	if key.Type() != ssh.KeyAlgoED25519 {
-		return authFail(meta, "enrolment key is not ed25519")
+	if !DeviceKeyAllowed(key) {
+		return authFail(meta, "enrolment key is not ed25519 or ecdsa-sha2-nistp256")
 	}
 	if !s.allowCodeCheck(meta) {
 		return authFail(meta, "too many code checks on one connection")
@@ -1501,6 +1558,18 @@ func parseFacts(cmd, verb string) (Facts, error) {
 			f.ClientVersion = v
 		case "host":
 			f.Hostname = v
+		case "model":
+			if modelRe.MatchString(v) {
+				f.Model = v
+			}
+		case "user":
+			if userFactRe.MatchString(v) {
+				f.ConsoleUser = v
+			}
+		case "osver":
+			if osverRe.MatchString(v) {
+				f.OSVersion = v
+			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {
 				kind, portS, ok := strings.Cut(sp, ":")
@@ -1518,3 +1587,11 @@ func parseFacts(cmd, verb string) (Facts, error) {
 }
 
 var factRe = regexp.MustCompile(`^[A-Za-z0-9._:,-]{1,128}$`)
+
+// userFactRe: a short account name (macOS and POSIX shapes), osverRe: 10.9.5,
+// modelRe: hw.model (MacBookPro11,1), as the client trims it.
+var (
+	modelRe    = regexp.MustCompile(`^[A-Za-z0-9,.]{1,64}$`)
+	userFactRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+	osverRe    = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`)
+)

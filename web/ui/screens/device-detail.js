@@ -205,6 +205,8 @@ export default function render(ctx) {
         ['Status', badge(device.status, device.status === 'active' ? 'success' : device.status === 'pending' ? 'warning' : 'neutral')],
         ['Hostname', device.hostname ? h('span', { class: 'mono' }, device.hostname) : null],
         ['Operating system', h('span', null, osIcon(device.os, { withText: true }), device.os_version ? ` ${device.os_version}` : '')],
+        device.model ? ['Model', h('span', { class: 'mono' }, device.model)] : null,
+        device.console_user ? ['Signed in at the screen (last connect)', h('span', { class: 'mono' }, device.console_user), fieldHelp('device.console_user')] : null,
         ['Transport', device.transport, fieldHelp('device.transport')],
         ['Connection code', device.connection_code ? h('strong', { class: 'mono' }, device.connection_code) : null, fieldHelp('device.connection_code')],
         ['Key fingerprint', device.key_fingerprint ? h('span', { class: 'mono wrap' }, device.key_fingerprint) : null, fieldHelp('device.key_fingerprint')],

@@ -95,7 +95,11 @@ type Device struct {
 	// "user" (one user's login only). Empty for scripts older than this field.
 	InstallScope string `json:"install_scope,omitempty"`
 	// InstallUser is the account a "user" install runs as.
-	InstallUser  string    `json:"install_user,omitempty"`
+	InstallUser string `json:"install_user,omitempty"`
+	// Model and ConsoleUser are Mac facts from the tunnel (hw.model, the
+	// account signed in at the screen at the last connect). Empty elsewhere.
+	Model        string    `json:"model,omitempty"`
+	ConsoleUser  string    `json:"console_user,omitempty"`
 	LastSeenAt   time.Time `json:"last_seen_at"`
 	LastIP       string    `json:"last_ip"`
 	Notes        string    `json:"notes"`

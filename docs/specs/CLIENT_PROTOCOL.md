@@ -66,9 +66,17 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
   -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=<dir>/known_hosts \
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
   -p <RH_SSH_PORT> -R 22:localhost:22 -R 3389:localhost:3389 … \
-  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v1 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…>
+  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v1 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
+  [model=<hw.model> user=<console user> osver=<macOS version>]          ← macOS only
 ```
 - Username = device id. Auth = public key only.
+- Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
+  `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
+  `osver` = `sw_vers -productVersion` (`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`). Device-reported, shown as such.
+  Unknown keys are ignored, so older servers accept them.
+- On macOS the watchdog runs `caffeinate -s -w <its pid>` (OS X 10.8+): on AC power the Mac does not
+  sleep while it runs (on battery it sleeps as usual; the display still sleeps and locks). The
+  assertion ends with the watchdog.
 - **stdin** = the last 50 lines of `tunnel.log` (then EOF). The server stores them as the device's client
   log tail (max 200 lines, each truncated to 500 bytes; invalid UTF-8, control characters other than
   tab, Unicode format characters (bidi, zero-width, BOM, tags) and line/paragraph separators are stripped).
@@ -133,7 +141,8 @@ No script is downloaded or run: the person types one command that uses the syste
 (Windows 10 1809+ / 11 / Server 2019+, macOS, Linux). The enrolment code is the SSH username.
 
 **Code modes** (`POST /api/v1/enrollments` → `mode`):
-- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key → device transport `ssh-manual`.
+- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key (ECDSA P-256 for the
+  older-Mac command) → device transport `ssh-manual`.
 - `attended`: ssh with **no key** → device transport `ssh-attended`; one session, never logs in again.
   `GET /e/{code}` answers a script that explains and exits 1; `POST /api/v1/enroll` answers
   `ENROLL_WRONG_METHOD` (400). Neither consumes the code.
@@ -157,16 +166,35 @@ Persistent keys: `rm -f` then `ssh-keygen -q -t ed25519 -N '' -C remotehound -f 
 `-i` / `UserKnownHostsFile` itself, also on Windows.
 Forwards by machine type: Windows 3389 + 22, macOS 22 + 5900, Linux 22 + 3389, any 22 + 3389 + 5900.
 
+**Older Macs** (`EnrollmentCreated.ssh.mac_legacy`; for codes with machine type Any or macOS). OS X
+10.9 and 10.10 ship OpenSSH 6.2, without ed25519 (added in 6.5), and their curl
+cannot reach a modern TLS server, so neither the scripts nor the commands above work there. The
+server therefore also has an **ECDSA P-256 host key** (`ssh_host_ecdsa_key` next to the ed25519 one,
+made on first start) and offers both; OpenSSH prefers the type already pinned in `known_hosts`, so
+existing devices are unaffected. The older-Mac command is the unix command with: the ECDSA pin instead
+of the ed25519 one, `-o HostKeyAlgorithms=ecdsa-sha2-nistp256`, an ECDSA key (`-t ecdsa -b 256`, file
+`id_ecdsa`) for persistent codes, `caffeinate -is` in front of `ssh` (attended: only while the window is open), and
+`os=macos host="$(hostname)" model=$(sysctl -n hw.model) user=$(stat -f%Su /dev/console) osver=$(sw_vers -productVersion)`.
+It negotiates `ecdh-sha2-nistp256`, `aes128-ctr`/`aes128-gcm` and `hmac-sha2-256(-etm)`: no SHA-1. A
+device enrolled with an ECDSA key gets a reconnect command with `id_ecdsa` and the same host key option;
+every Mac reconnect command starts with `caffeinate -is`. Every typed command and reconnect command names
+the one host key type it pins (`-o HostKeyAlgorithms=ssh-ed25519` or `ecdsa-sha2-nistp256`): OpenSSH
+prefers the pinned type by itself only when no `HostKeyAlgorithms` is configured, and these commands read
+the user's ssh config. `ssh.mac_legacy_host_key_fingerprint` is the ECDSA key's SHA256 fingerprint
+(OpenSSH 6.2 itself prints MD5 fingerprints). Reconnect commands printed before this option existed do
+not have it; a machine whose ssh config sets `HostKeyAlgorithms` runs the full command again.
+
 **Authentication.** Username = code (case-insensitive, `^[a-hjkmnp-z2-9]{6}$`). Attended: SSH `none`.
-Persistent: `publickey`, ed25519 only, signature verified. Every code lookup counts against the same
-wrong-code limiter as `/e/{code}` (§1); a non-ed25519 key is refused before any lookup. At most 3 code
+Persistent: `publickey`, ed25519 or ECDSA P-256 only, signature verified. Every code lookup counts against
+the same wrong-code limiter as `/e/{code}` (§1); any other key type (RSA, other curves) is refused before
+any lookup. The script redeem (`POST /api/v1/enroll`) still takes ed25519 only. At most 3 code
 lookups per TCP connection, and at most 2 logins per code (64 in total) may wait for hello at once.
 `none` is refused for any other username.
 
 **Before hello.** The login is no device yet. **Every** global request (`tcpip-forward`, keepalives, …)
 is held in order (at most 8, else the connection closes) and answered after hello. The client must open
-one session channel and send `exec "hello v1 [os=<linux|macos|windows|Linux|Darwin>] [host=<name>]"`
-(values `^[A-Za-z0-9._:,-]{1,128}$`; others are dropped) or a bare `shell` request (= `hello v1`)
+one session channel and send `exec "hello v1 [os=<linux|macos|windows|Linux|Darwin>] [host=<name>] [model=… user=… osver=…]"`
+(values `^[A-Za-z0-9._:,-]{1,128}$`, the Mac facts as in §4; others are dropped) or a bare `shell` request (= `hello v1`)
 within **10 s**, or the connection is closed. If `os` is absent, `OpenSSH_for_Windows` in the client
 banner means `windows`.
 
