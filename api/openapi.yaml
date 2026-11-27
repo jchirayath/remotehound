@@ -436,6 +436,7 @@ components:
         install_user: { type: string, description: "The account a user-scope install runs as." }
         model: { type: string, description: "Macs only: hardware model (hw.model, e.g. MacBookPro11,1), as the device reported it" }
         console_user: { type: string, description: "Macs only: the account signed in at the screen at the last connect (root = login window), as the device reported it" }
+        install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }
         last_ip: { type: string }
         connected_since: { type: string, format: date-time }

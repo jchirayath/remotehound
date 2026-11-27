@@ -13,7 +13,7 @@ import { api } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
 import {
   page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
-  banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope,
+  banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock,
 } from '../lib/ui.js'
 import { osLabel, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
@@ -220,7 +220,17 @@ export default function render(ctx) {
         ['Enrolled', absoluteTime(device.created_at)],
         ['Updated', relTime(device.updated_at)],
       ]))
-    append(panel, h('div', { class: 'split' }, facts, editCard()), dangerZone())
+    append(panel, h('div', { class: 'split' }, facts, editCard()), installCard(), dangerZone())
+  }
+
+  // A typed (ssh-manual) Mac or Linux device can be made permanent over SSH: no HTTPS needed,
+  // so it also works on Macs too old for the install script (OS X 10.9 / 10.10).
+  function installCard() {
+    if (!device.install_command) return null
+    return h('section', { class: 'card', 'aria-labelledby': 'install-h' },
+      h('h2', { id: 'install-h', class: 'card__title' }, 'Keep it connected after a restart'),
+      h('p', { class: 'muted' }, fieldHelp('device.install_command')),
+      codeBlock(device.install_command, { label: 'Copy install command' }))
   }
 
   function editCard() {

@@ -30,6 +30,19 @@
 //   - A manual device's -R for a conventional port (22, 3389, 5900) it has not
 //     declared yet is declared, then bound (the typed equivalent of the
 //     watchdog's services= fact). Any other undeclared port is refused.
+//
+// Making a typed device permanent without HTTPS, enforced here too:
+//   - Username `<device ID>+install` logs in with that device's key (same
+//     checks as a device login). It is never registered as the device's
+//     tunnel, so it cannot replace a live one; one per device at a time. It
+//     may open ONE session and run ONE command: `install v1` (the install
+//     script from the Enroller, which refuses all but ssh-manual macOS/Linux
+//     devices) or `rekey v1 <ed25519|ecdsa-sha2-nistp256 key>` (the Enroller
+//     binds the script's fresh root-owned key in place of the typed one, only
+//     after the fetch). Every global request, other channel and other command
+//     is refused; the connection ends after the answer or installTimeout.
+//   - A manual device may send `agent v1` (the watchdog) only after that
+//     rekey; Hooks.PromoteTyped then makes it a script device.
 package tunnel
 
 import (
@@ -100,6 +113,10 @@ type Hooks interface {
 	// on a typed device that forwards it before the registry has it — the
 	// typed equivalent of the watchdog's services= fact (ADR-0005).
 	AddService(deviceID, kind string, remotePort int) error
+	// PromoteTyped makes an ssh-manual device a script device when its
+	// watchdog first logs in; an error (e.g. it never fetched the install
+	// script) refuses that `agent v1`.
+	PromoteTyped(deviceID string) error
 }
 
 // Enroller lets a person enrol by typing an ssh command whose username is an
@@ -112,6 +129,12 @@ type Enroller interface {
 	// RedeemSSH consumes the code and creates the device. The error's message
 	// is shown to the person in their terminal.
 	RedeemSSH(enrollmentID string, r SSHEnrolment) (Redeemed, error)
+	// InstallScript renders the install script for an ssh-manual device and
+	// records that it was fetched. The error's message is shown to the person.
+	InstallScript(deviceID string) (string, error)
+	// RekeyInstall binds key (allowed type, checked here) to a device that
+	// fetched its install script, retiring its typed key.
+	RekeyInstall(deviceID string, key ssh.PublicKey) error
 }
 
 // CodeInfo is an open enrolment code as a login sees it.
@@ -133,6 +156,8 @@ type Redeemed struct {
 	DeviceID, DeviceName string
 	// Reconnect is the command for the next login without a code ("" for attended).
 	Reconnect string
+	// Install makes the device permanent over SSH ("" when it cannot be).
+	Install string
 }
 
 // Config for the server.
@@ -167,6 +192,10 @@ type Server struct {
 	codeLogins map[string]int // enrollment ID -> code logins waiting for hello
 	codeTotal  int
 	codeChecks map[string]int // remote addr -> code lookups during its handshake
+
+	installTimeout time.Duration   // an install login's budget (tests shorten it)
+	rekeyGrace     time.Duration   // how long an old-key tunnel may outlive an install rekey
+	installing     map[string]bool // device ID -> an install login is open
 }
 
 type enrollerBox struct{ e Enroller }
@@ -187,6 +216,8 @@ func (s *Server) getEnroller() Enroller {
 }
 
 const (
+	installTimeout  = 30 * time.Second // an install login's whole budget
+	rekeyGrace      = 10 * time.Minute // see closeAfterRekey
 	helloTimeout    = 10 * time.Second
 	maxHeldForwards = 8
 )
@@ -209,7 +240,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, hostKey: signer, ecdsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
-		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}}
+		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{},
+		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
@@ -380,6 +412,13 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if code := codeUser(id); code != "" {
 		return s.authCodeKey(meta, code, key)
 	}
+	install := false
+	if dev, ok := strings.CutSuffix(id, installSuffix); ok {
+		if !idRe.MatchString(dev) {
+			return authFail(meta, "malformed install login")
+		}
+		id, install = dev, true
+	}
 	d := s.cfg.Hooks.Device(id)
 	fail := func(reason string) (*ssh.Permissions, error) { return authFail(meta, reason) }
 	if d == nil {
@@ -399,8 +438,15 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		return fail("key mismatch")
 	}
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "success")
-	return &ssh.Permissions{Extensions: map[string]string{"device_id": d.ID}}, nil
+	ext := map[string]string{"device_id": d.ID}
+	if install {
+		ext["install"] = "1"
+	}
+	return &ssh.Permissions{Extensions: ext}, nil
 }
+
+// installSuffix marks the login that fetches a typed device's install script.
+const installSuffix = "+install"
 
 var idRe = regexp.MustCompile(`^dev_[a-z0-9]{6,40}$`)
 
@@ -629,6 +675,16 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 			}
 		})
 		defer timer.Stop()
+	} else if ext["install"] == "1" {
+		if !s.acquireInstall(dc.id) {
+			logx.L().Warn("Install login refused: one is already open", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"),
+				slog.String("app.device.id", dc.id), slog.String("client.address", ip))
+			sconn.Close()
+			return
+		}
+		defer s.releaseInstall(dc.id)
+		s.serveInstall(ctx, sconn, chans, reqs, dc.id, ip) // never registered: a live tunnel stays
+		return
 	} else {
 		if d := s.cfg.Hooks.Device(dc.id); d != nil && manualTransport(d.Transport) {
 			dc.manual = true
@@ -636,6 +692,127 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 		s.replace(dc)
 	}
 	dc.run(ctx, chans, reqs)
+}
+
+// closeAfterRekey: a tunnel logged in with the device's old (typed) key is
+// not cut at the rekey — a person may be installing through it — but it may
+// not outlive rekeyGrace either. Normally the installed watchdog replaces it
+// long before; if not (or if something else held the typed key), it closes.
+func (s *Server) closeAfterRekey(deviceID string) {
+	s.mu.RLock()
+	old := s.conns[deviceID]
+	s.mu.RUnlock()
+	if old == nil {
+		return
+	}
+	time.AfterFunc(s.rekeyGrace, func() {
+		s.mu.RLock()
+		cur := s.conns[deviceID]
+		s.mu.RUnlock()
+		if cur == old {
+			old.log().Info("Closing a tunnel that logged in with the key retired by the install", logx.Event("tunnel.install"))
+			old.close("old key after install")
+		}
+	})
+}
+
+func (s *Server) acquireInstall(deviceID string) bool {
+	s.codeMu.Lock()
+	defer s.codeMu.Unlock()
+	if s.installing[deviceID] {
+		return false
+	}
+	s.installing[deviceID] = true
+	return true
+}
+
+func (s *Server) releaseInstall(deviceID string) {
+	s.codeMu.Lock()
+	delete(s.installing, deviceID)
+	s.codeMu.Unlock()
+}
+
+// serveInstall answers an install login: one session, one command, then
+// close. Nothing else is allowed (package comment).
+func (s *Server) serveInstall(ctx context.Context, sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, deviceID, ip string) {
+	defer sconn.Close()
+	t := time.AfterFunc(s.installTimeout, func() { sconn.Close() })
+	defer t.Stop()
+	go func() {
+		for r := range reqs { // tcpip-forward, keepalives, …: all refused
+			_ = r.Reply(false, nil)
+		}
+	}()
+	log := logx.L().With(slog.String("app.device.id", deviceID), slog.String("client.address", ip))
+	served := false
+	for nc := range chans {
+		if served || nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.Prohibited, "install login: one session, one command")
+			continue
+		}
+		served = true
+		ch, creqs, err := nc.Accept()
+		if err != nil {
+			return
+		}
+		// Served aside, so more channels are refused at once; the loop then
+		// waits for the client to hang up (or installTimeout), so ssh exits
+		// cleanly instead of "closed by remote host".
+		go s.installSession(ctx, ch, creqs, deviceID, log)
+	}
+}
+
+func (s *Server) installSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, deviceID string, log *slog.Logger) {
+	defer ch.Close()
+	for req := range reqs {
+		var m struct{ Command string }
+		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &m) != nil {
+			_ = req.Reply(false, nil) // pty-req, env, shell, …
+			continue
+		}
+		fields := strings.Fields(m.Command)
+		install := len(fields) == 2 && fields[0] == "install" && fields[1] == "v1"
+		var key ssh.PublicKey
+		if len(fields) == 4 && fields[0] == "rekey" && fields[1] == "v1" {
+			if k, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(fields[2] + " " + fields[3])); err == nil && len(rest) == 0 && k.Type() == fields[2] && DeviceKeyAllowed(k) {
+				key = k
+			}
+		}
+		if !install && key == nil {
+			_ = req.Reply(false, nil) // any other command, or a rekey to a refused key
+			log.WarnContext(ctx, "Refused exec on an install login", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"))
+			return // one command per install login, refused or not
+		}
+		_ = req.Reply(true, nil)
+		status := uint32(0)
+		e := s.getEnroller()
+		switch {
+		case e == nil:
+			status = 1
+			_, _ = io.WriteString(ch.Stderr(), "RemoteHound: this server does not take ssh enrolment, so it cannot install this way.\n")
+		case install:
+			if script, err := e.InstallScript(deviceID); err != nil {
+				status = 1
+				_, _ = io.WriteString(ch.Stderr(), "RemoteHound: "+cleanLogLine(err.Error())+"\n")
+				log.WarnContext(ctx, "Install script refused", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"), slog.String("app.reason", err.Error()))
+			} else {
+				_, _ = io.WriteString(ch, script)
+				log.InfoContext(ctx, "Install script served", logx.Event("tunnel.install"), slog.String("app.outcome", "success"))
+			}
+		default:
+			if err := e.RekeyInstall(deviceID, key); err != nil {
+				status = 1
+				_, _ = io.WriteString(ch.Stderr(), "RemoteHound: "+cleanLogLine(err.Error())+"\n")
+				log.WarnContext(ctx, "Install rekey refused", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"), slog.String("app.reason", err.Error()))
+			} else {
+				_, _ = io.WriteString(ch, "ok\n")
+				log.InfoContext(ctx, "Install key bound", logx.Event("tunnel.install"), slog.String("app.outcome", "success"))
+				s.closeAfterRekey(deviceID)
+			}
+		}
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+		return
+	}
 }
 
 // manualTransport: a tunnel typed by a person (ADR-0005), not the watchdog.
@@ -1339,6 +1516,23 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 			_ = req.Reply(false, nil)
 			continue
 		}
+		if typed && dc.enrol == nil && strings.HasPrefix(cmd, "agent ") {
+			// The installed watchdog's first login: a valid agent command,
+			// and only after the install rekey (package comment).
+			if _, err := ParseAgentCommand(cmd); err != nil {
+				_ = req.Reply(false, nil)
+				continue
+			}
+			if err := dc.srv.cfg.Hooks.PromoteTyped(dc.id); err != nil {
+				_ = req.Reply(false, nil)
+				dc.log().WarnContext(ctx, "Refused exec", logx.Event("tunnel.exec"), slog.String("app.outcome", "denied"), slog.String("app.reason", "agent v1 from a typed device: "+err.Error()))
+				continue
+			}
+			dc.mu.Lock()
+			dc.manual = false
+			dc.mu.Unlock()
+			typed = false
+		}
 		parse := ParseAgentCommand
 		if typed {
 			parse = ParseHello
@@ -1371,7 +1565,7 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 	if facts.OS == "" && strings.Contains(string(dc.conn.ClientVersion()), "OpenSSH_for_Windows") {
 		facts.OS = "windows"
 	}
-	reconnect := ""
+	reconnect, install := "", ""
 	if dc.enrol != nil {
 		enr := dc.srv.getEnroller()
 		dc.mu.Lock()
@@ -1401,7 +1595,7 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 		dc.enrol.done, dc.enrol.draining = true, true
 		dc.mu.Unlock()
 		dc.releaseCode()
-		reconnect = r.Reconnect
+		reconnect, install = r.Reconnect, r.Install
 		// Register, then re-check: a client that dropped right after hello was
 		// closed before it was registered (its close could not unregister it),
 		// so a closed conn found here is removed again instead of staying
@@ -1432,6 +1626,9 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 		"Connection code: " + code + " (read it to the person helping you).\n"
 	if reconnect != "" {
 		msg += "To reconnect later without a new code, run:\n  " + reconnect + "\n"
+	}
+	if install != "" {
+		msg += "To stay connected after a restart (asks for an administrator password), run this in another window:\n  " + install + "\n"
 	}
 	msg += "Keep this window open. Close it, or press Ctrl+C, to end the session.\n"
 	_, _ = io.WriteString(ch, msg)

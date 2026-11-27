@@ -62,7 +62,18 @@ LC_ALL=C; export LC_ALL        # predictable tr/sed/awk/grep behaviour
 # ---- filled in by the server when it hands out this script -----------------
 RH_BASE_URL='__RH_BASE_URL__'
 RH_CODE='__RH_CODE__'
+# ---- filled in only for the install script a typed device fetches over SSH --
+# (`ssh … <device>+install@<server> install v1 | sudo sh`, protocol section 10).
+# Adopt mode: no code and no HTTPS; it reuses the key and the server key pin
+# the typed ssh command made in ~/.remotehound/<server>-<port>/.
+RH_ADOPT_ID='__RH_ADOPT_ID__'
+RH_ADOPT_HOST='__RH_ADOPT_HOST__'
+RH_ADOPT_PORT='__RH_ADOPT_PORT__'
+RH_ADOPT_KH='__RH_ADOPT_KH__'
+RH_ADOPT_FWD='__RH_ADOPT_FWD__'
+RH_ADOPT_KEY='__RH_ADOPT_KEY__'
 # -----------------------------------------------------------------------------
+RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_ecdsa (older Macs)
 RH_CLIENT_VERSION=1
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
@@ -240,7 +251,8 @@ stage1() {
   for rh_tool in ssh ssh-keygen; do
     have "$rh_tool" || die "'$rh_tool' was not found. Install the OpenSSH client (e.g. 'sudo apt install openssh-client' or 'sudo dnf install openssh-clients') and run the command again."
   done
-  if have curl && [ "${RH_TEST_NO_CURL:-0}" != 1 ]; then RH_HTTP=curl     # (the override is for tests)
+  if [ "$RH_ADOPT" = 1 ]; then RH_HTTP=none                              # adopt mode makes no web request
+  elif have curl && [ "${RH_TEST_NO_CURL:-0}" != 1 ]; then RH_HTTP=curl     # (the override is for tests)
   elif have wget; then RH_HTTP=wget
   else die "Neither curl nor wget was found. Install curl and run the command again."; fi
   if [ "$(id -u)" -eq 0 ]; then RH_ROOT=1; else RH_ROOT=0; fi
@@ -354,6 +366,7 @@ stage1() {
 #  replaces the current key after the server accepted it (stage 5).
 # =============================================================================
 stage2() {
+  if [ "$RH_ADOPT" = 1 ]; then stage2_adopt; return; fi
   step 2 "Creating this device's key"
   mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR"
   RH_NEWKEY="$RH_DIR/id_ed25519.new"
@@ -367,11 +380,56 @@ stage2() {
   ok "New ed25519 key $RH_FPR (the private key stays on this computer)"
 }
 
+# rh_user_home USER: USER's home folder ("" if unknown). dscl prints a value
+# with spaces on the next line ("NFSHomeDirectory:\n /Users/a b").
+rh_user_home() {
+  rh_match '^[A-Za-z_][A-Za-z0-9_.-]{0,31}$' "$1" || return 0
+  case $RH_OS in
+    macos) dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk '
+             NR == 1 && sub(/^NFSHomeDirectory: /, "") { print; exit }
+             NR == 2 { sub(/^ +/, ""); print; exit }' ;;
+    *)     getent passwd "$1" 2>/dev/null | cut -d: -f6 ;;
+  esac
+}
+
+# Adopt mode: a FRESH key, made here (root-owned when run with sudo). The key
+# the typed ssh command made lives in the user's home, where anything running
+# as that user can read it; stage 3 uses it once, to bind this new key in its
+# place (`rekey v1`), and the server stops accepting it.
+stage2_adopt() {
+  step 2 "Creating this device's own key"
+  mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR"
+  rh_home=${HOME:-}
+  if [ "$RH_TEST" = 1 ]; then rh_home=${RH_TEST_ADOPT_HOME:-$rh_home}
+  elif [ "$RH_ROOT" = 1 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    rh_home=$(rh_user_home "$SUDO_USER")
+  fi
+  RH_TYPEDKEY="$rh_home/.remotehound/$RH_ADOPT_HOST-$RH_ADOPT_PORT/$RH_ADOPT_KEY"
+  [ -f "$RH_TYPEDKEY" ] \
+    || die "The key from the typed ssh command is not in $RH_TYPEDKEY. Run this as the user who ran that command (with sudo)."
+  # ed25519 where this ssh has it (OpenSSH 6.5+), else ECDSA P-256 (OS X 10.9/10.10).
+  for rh_t in ed25519 ecdsa; do
+    RH_KEYFILE=id_$rh_t; RH_NEWKEY="$RH_DIR/$RH_KEYFILE.new"
+    rm -f "$RH_NEWKEY" "$RH_NEWKEY.pub"
+    if [ "$rh_t" = ed25519 ]; then rh_kg="-t ed25519"; else rh_kg="-t ecdsa -b 256"; fi
+    # $rh_kg is deliberately unquoted: two or four words.
+    ssh-keygen -q $rh_kg -N '' -C remotehound -f "$RH_NEWKEY" </dev/null >/dev/null 2>&1 && break
+    RH_NEWKEY=""
+  done
+  [ -n "$RH_NEWKEY" ] || die "ssh-keygen could not create a key in $RH_DIR"
+  RH_PUBKEY=$(cat "$RH_NEWKEY.pub")
+  rh_match '^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+=*( [A-Za-z0-9@._-]*)?$' "$RH_PUBKEY" || die "ssh-keygen wrote an unexpected public key"
+  # OpenSSH before 6.8 prints MD5 fingerprints: shown, never compared.
+  RH_FPR=$(rh_clean "$(ssh-keygen -l -f "$RH_NEWKEY.pub" 2>/dev/null | awk '{ print $2 }')" 'A-Za-z0-9+/=:' 120)
+  ok "New ${rh_t} key${RH_FPR:+ $RH_FPR} (the private key stays on this computer)"
+}
+
 # =============================================================================
 #  Stage 3: redeem the code. The response is validated field by field before
 #  anything from it is written to a file or used in a command.
 # =============================================================================
 stage3() {
+  if [ "$RH_ADOPT" = 1 ]; then stage3_adopt; return; fi
   step 3 "Registering with $RH_BASE_URL"
   rh_sj=""
   for rh_s in $RH_SERVICES; do   # entries are validated kind:digits
@@ -434,6 +492,52 @@ stage3() {
   ok "Tunnel endpoint $RH_SSH_HOST:$RH_SSH_PORT, forwarding ${RH_FORWARDS:-nothing yet}"
 }
 
+# Adopt mode: the device is registered already (by the typed command). Its
+# values came with this script over the pinned SSH connection; they are
+# checked as strictly as a stage 3 answer.
+stage3_adopt() {
+  step 3 "Using this device's registration"
+  RH_DEVICE_ID=$RH_ADOPT_ID; RH_SSH_HOST=$RH_ADOPT_HOST; RH_SSH_PORT=$RH_ADOPT_PORT; RH_KNOWN_HOSTS=$RH_ADOPT_KH
+  rh_match '^dev_[a-z0-9]{6,40}$' "$RH_DEVICE_ID" || die "This script carries an invalid device id; stopping."
+  rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_SSH_HOST" || die "This script carries an invalid tunnel host; stopping."
+  rh_match '^[0-9]{1,5}$' "$RH_SSH_PORT" && [ "$RH_SSH_PORT" -ge 1 ] && [ "$RH_SSH_PORT" -le 65535 ] \
+    || die "This script carries an invalid tunnel port; stopping."
+  RH_FORWARDS=""
+  for rh_f in $RH_ADOPT_FWD; do
+    rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "This script carries an invalid port forward; stopping."
+    RH_FORWARDS="${RH_FORWARDS:+$RH_FORWARDS }$rh_f"
+  done
+  rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+=*$' "$RH_KNOWN_HOSTS" \
+    || die "This script carries an invalid host key line; stopping."
+  RH_DEVICE_NAME=$RH_DEVICE_ID
+  ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding $RH_FORWARDS"
+}
+
+# Adopt mode: bind the new key, logged in once more with the typed key
+# (protocol section 10). Run at the start of stage 5, after every prompt, and
+# the key is moved into place at once: from here on the typed key no longer
+# works, so the new key must not be lost to an interruption (rh_cleanup).
+rh_adopt_rekey() {
+  printf '%s\n' "$RH_KNOWN_HOSTS" >"$RH_TMP/known_hosts"
+  rh_hka=$(printf '%s' "$RH_KNOWN_HOSTS" | awk '{ print $2 }')
+  rh_pk=$(printf '%s' "$RH_PUBKEY" | awk '{ print $1 " " $2 }')
+  rh_out=$(ssh -T -F /dev/null -i "$RH_TYPEDKEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o "UserKnownHostsFile=\"$RH_TMP/known_hosts\"" -o GlobalKnownHostsFile=/dev/null -o "HostKeyAlgorithms=$rh_hka" \
+    -o CheckHostIP=no -o ConnectTimeout=15 -o LogLevel=ERROR -p "$RH_SSH_PORT" \
+    "$RH_DEVICE_ID+install@$RH_SSH_HOST" rekey v1 $rh_pk </dev/null 2>"$RH_TMP/rekey.err") || :
+  if [ "$rh_out" != ok ]; then
+    rh_e=$(head -n 1 "$RH_TMP/rekey.err" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-300)
+    die "The server did not take this device's new key${rh_e:+: $rh_e}. Nothing was installed."
+  fi
+  rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_ecdsa" "$RH_DIR/id_ecdsa.pub"
+  mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE" && mv -f "$RH_NEWKEY.pub" "$RH_DIR/$RH_KEYFILE.pub"
+  RH_NEWKEY=""
+  # A session that came in through the typed tunnel may drop now: finish anyway,
+  # writing nowhere (with set -e a write to the dead terminal would stop us).
+  trap 'exec >/dev/null 2>&1' HUP
+  ok "The server now knows only this new key (the typed command's key no longer works)"
+}
+
 # =============================================================================
 #  Stage 4: built-in services (planned in stage 1). Never installs packages
 #  and never touches the firewall.
@@ -483,12 +587,17 @@ stage4() {
 # =============================================================================
 stage5() {
   step 5 "Installing the tunnel"
+  RH_LOGSTART=$(wc -l <"$RH_DIR/tunnel.log" 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
+  if [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
   rh_stop_existing
   rh_retire_user_install
-  mv -f "$RH_NEWKEY" "$RH_DIR/id_ed25519"
-  mv -f "$RH_NEWKEY.pub" "$RH_DIR/id_ed25519.pub"
-  RH_NEWKEY=""
-  chmod 600 "$RH_DIR/id_ed25519"; chmod 644 "$RH_DIR/id_ed25519.pub"
+  if [ -n "$RH_NEWKEY" ]; then
+    rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_ecdsa" "$RH_DIR/id_ecdsa.pub"   # one key per install
+    mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE"
+    mv -f "$RH_NEWKEY.pub" "$RH_DIR/$RH_KEYFILE.pub"
+    RH_NEWKEY=""
+  fi
+  chmod 600 "$RH_DIR/$RH_KEYFILE"; chmod 644 "$RH_DIR/$RH_KEYFILE.pub"
   printf '%s\n' "$RH_KNOWN_HOSTS" >"$RH_DIR/known_hosts"
   # Every value was validated in stage 1/3; the watchdog validates them again.
   {
@@ -500,6 +609,7 @@ stage5() {
     printf 'RH_CLIENT_VERSION=%s\n' "$RH_CLIENT_VERSION"
     printf 'RH_OS=%s\n' "$RH_OS"
     printf 'RH_SERVICES=%s\n' "$RH_SERVICES"
+    printf 'RH_KEYFILE=%s\n' "$RH_KEYFILE"
   } >"$RH_DIR/device.conf.tmp"
   mv -f "$RH_DIR/device.conf.tmp" "$RH_DIR/device.conf"
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp"; chmod 700 "$RH_DIR/tunnel.sh.tmp"; mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
@@ -576,11 +686,10 @@ rh_retire_user_install() {
   rh_u=${SUDO_USER:-}
   case $rh_u in ''|root) return 0 ;; esac
   rh_match '^[A-Za-z_][A-Za-z0-9_.-]{0,31}$' "$rh_u" || return 0
+  rh_h=$(rh_user_home "$rh_u")
   case $RH_OS in
-    macos) rh_h=$(dscl . -read "/Users/$rh_u" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')
-           rh_ud="$rh_h/Library/Application Support/RemoteHound" ;;
-    *)     rh_h=$(getent passwd "$rh_u" 2>/dev/null | cut -d: -f6)
-           rh_ud="$rh_h/.config/remotehound" ;;
+    macos) rh_ud="$rh_h/Library/Application Support/RemoteHound" ;;
+    *)     rh_ud="$rh_h/.config/remotehound" ;;
   esac
   case $rh_h in /*) ;; *) return 0 ;; esac
   [ -f "$rh_ud/uninstall.sh" ] || return 0
@@ -687,7 +796,7 @@ nap() {
 }
 
 load_conf() {
-  DEVICE_ID=""; SSH_HOST=""; SSH_PORT=""; FORWARDS=""; CLIENT_VERSION=1; OS=""; SERVICES=""
+  DEVICE_ID=""; SSH_HOST=""; SSH_PORT=""; FORWARDS=""; CLIENT_VERSION=1; OS=""; SERVICES=""; KEYFILE=id_ed25519
   [ -r "$CONF" ] || return 1
   while IFS='=' read -r k v || [ -n "$k" ]; do      # parsed, never sourced
     case $k in
@@ -695,6 +804,7 @@ load_conf() {
       RH_SSH_PORT) SSH_PORT=$v ;;        RH_FORWARDS) FORWARDS=$v ;;
       RH_CLIENT_VERSION) CLIENT_VERSION=$v ;;
       RH_OS) OS=$v ;;                    RH_SERVICES) SERVICES=$v ;;
+      RH_KEYFILE) KEYFILE=$v ;;
     esac
   done <"$CONF"
   valid '^dev_[a-z0-9]{6,40}$' "$DEVICE_ID" || return 1
@@ -704,7 +814,12 @@ load_conf() {
   for s in $SERVICES; do valid '^(ssh|rdp|vnc):[0-9]{1,5}$' "$s" || return 1; done
   valid '^[A-Za-z0-9._-]{1,32}$' "$CLIENT_VERSION" || CLIENT_VERSION=1
   case $OS in linux|macos) ;; *) case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac ;; esac
-  [ -r "$DIR/id_ed25519" ] && [ -r "$DIR/known_hosts" ]
+  case $KEYFILE in id_ed25519|id_ecdsa) ;; *) return 1 ;; esac
+  # Name the pinned host key's type: the server has two (ed25519, and ECDSA
+  # for OpenSSH 6.2), and an old ssh may not prefer the pinned one by itself.
+  HOSTKEYALG=$(awk 'NR == 1 { print $2 }' "$DIR/known_hosts" 2>/dev/null)
+  case $HOSTKEYALG in ssh-ed25519|ecdsa-sha2-nistp256) ;; *) return 1 ;; esac
+  [ -r "$DIR/$KEYFILE" ] && [ -r "$DIR/known_hosts" ]
 }
 
 host_fact() {
@@ -748,8 +863,8 @@ run_session() {
   reader <"$FIFO" &
   READER_PID=$!
   set -f                                   # forwards are expanded unquoted below
-  set -- -T -F /dev/null -i "$DIR/id_ed25519" \
-    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  set -- -T -F /dev/null -i "$DIR/$KEYFILE" \
+    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlgorithms=$HOSTKEYALG" \
     -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -o ConnectTimeout=15 -o LogLevel=ERROR -p "$SSH_PORT"
@@ -785,7 +900,7 @@ main() {
   trap 'on_signal TERM' TERM; trap 'on_signal INT' INT; trap 'on_signal HUP' HUP
   echo "$$" >"$PIDF"
   if ! load_conf; then
-    log ERROR "device.conf, id_ed25519 or known_hosts is missing or invalid; run the enrol command again"
+    log ERROR "device.conf, the key or known_hosts is missing or invalid; run the enrol command again"
     nap 60; rm -f "$PIDF"; exit 1
   fi
   # On power, a Mac does not sleep while this watchdog runs, so it stays
@@ -894,6 +1009,7 @@ RH_UNINSTALL_EOF
 #  Stage 6: wait for the server to see the tunnel (every 2 s, up to 60 s).
 # =============================================================================
 stage6() {
+  if [ "$RH_ADOPT" = 1 ]; then stage6_adopt; return; fi
   step 6 "Waiting for the tunnel to come up"
   rh_fq=$(printf '%s' "$RH_FPR" | sed 's/%/%25/g; s/+/%2B/g; s/\//%2F/g; s/=/%3D/g; s/:/%3A/g')
   RH_KV="$RH_TMP/status.kv"
@@ -921,14 +1037,46 @@ stage6() {
   exit 2
 }
 
+# Adopt mode: no HTTPS to ask, so wait for the watchdog's own "ok" in its log
+# (every 2 s, up to 60 s). A typed tunnel of this device is replaced by it:
+# a session that came in through that tunnel drops here and can reconnect.
+stage6_adopt() {
+  step 6 "Waiting for the tunnel to come up"
+  if [ "$RH_SUP" = launchd-daemon ] || [ "$RH_SUP" = systemd-system ]; then rh_sudo="sudo "; else rh_sudo=""; fi
+  if [ "$RH_TEST" = 1 ]; then info "(test mode) would wait for 'server: ok $RH_DEVICE_ID' in tunnel.log"; return 0; fi
+  rh_i=0
+  while [ "$rh_i" -lt 30 ]; do
+    if tail -n "+$((${RH_LOGSTART:-0} + 1))" "$RH_DIR/tunnel.log" 2>/dev/null | grep -q " server: ok $RH_DEVICE_ID\$"; then
+      printf '\n  Connected as %s \342\234\223 (it now reconnects by itself, also after a restart)\n\n' "$RH_DEVICE_ID"
+      info "Log file:   $RH_DIR/tunnel.log"
+      info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+      return 0
+    fi
+    sleep 2; rh_i=$((rh_i + 1))
+  done
+  warn "The tunnel has not connected yet. It keeps retrying in the background."
+  tail -n 10 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $rh_l"; done
+  info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+  exit 2
+}
+
 main() {
   printf 'RemoteHound: connecting this computer for remote support\n'
-  case $RH_BASE_URL$RH_CODE in *__RH_*)
-    die "This script has to be downloaded from your RemoteHound server (its settings are not filled in)." ;;
-  esac
+  # Adopt mode when the server filled the RH_ADOPT_ values at the top (install over SSH).
+  case $RH_ADOPT_ID$RH_ADOPT_HOST$RH_ADOPT_PORT$RH_ADOPT_KH$RH_ADOPT_FWD$RH_ADOPT_KEY in *__RH_*) ;; *) RH_ADOPT=1 ;; esac
+  if [ "$RH_ADOPT" = 1 ]; then
+    case $RH_BASE_URL in *__RH_*) die "This script has to come from your RemoteHound server (its settings are not filled in)." ;; esac
+    case $RH_ADOPT_KEY in id_ed25519|id_ecdsa) ;; *) die "The key name in this script looks wrong." ;; esac
+    rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_ADOPT_HOST" && rh_match '^[0-9]{1,5}$' "$RH_ADOPT_PORT" \
+      || die "The tunnel address in this script looks wrong."
+  else
+    case $RH_BASE_URL$RH_CODE in *__RH_*)
+      die "This script has to be downloaded from your RemoteHound server (its settings are not filled in)." ;;
+    esac
+  fi
   RH_BASE_URL=${RH_BASE_URL%/}
   rh_match '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "$RH_BASE_URL" || die "The server address in this script looks wrong."
-  rh_match '^[a-hjkmnp-z2-9]{6}$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
+  [ "$RH_ADOPT" = 1 ] || rh_match '^[a-hjkmnp-z2-9]{6}$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
   RH_TMP=$(mktemp -d 2>/dev/null || mktemp -d -t remotehound) || die "Could not create a temporary folder"
   trap rh_cleanup EXIT
   trap 'exit 130' INT TERM HUP

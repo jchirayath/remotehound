@@ -68,6 +68,27 @@ func (e *fakeEnroller) RedeemSSH(enrolID string, r SSHEnrolment) (Redeemed, erro
 	return out, nil
 }
 
+func (e *fakeEnroller) InstallScript(deviceID string) (string, error) {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.dev == nil || e.h.dev.ID != deviceID || e.h.dev.Transport != model.TransportManual {
+		return "", errors.New("This device cannot be installed this way.")
+	}
+	e.h.installFetched = true
+	return "#!/bin/sh\necho install " + deviceID + "\n", nil
+}
+
+func (e *fakeEnroller) RekeyInstall(deviceID string, key ssh.PublicKey) error {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.dev == nil || e.h.dev.ID != deviceID || e.h.dev.Transport != model.TransportManual || !e.h.installFetched {
+		return errors.New("Fetch the install script first.")
+	}
+	e.h.dev.PublicKey = string(ssh.MarshalAuthorizedKey(key))
+	e.h.rekeyed = true
+	return nil
+}
+
 func setupEnrol(t *testing.T) (*Server, *fakeHooks, *fakeEnroller) {
 	t.Helper()
 	srv, _, h := setup(t)

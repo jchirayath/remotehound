@@ -219,4 +219,52 @@ not a log): typed devices have no client log.
 **Later logins (`ssh-manual`).** Username = device ID, the bound key; `hello v1` (or shell) instead of
 `agent v1` — each command only on its own transport. A `-R` for 22/3389/5900 not yet declared is
 declared then bound (clients need not send their `-R` requests before hello); any other port is
-refused. `ssh-attended` devices are refused at authentication. Nothing restarts a typed tunnel.
+refused. `ssh-attended` devices are refused at authentication. Nothing restarts a typed tunnel
+(unless it is made permanent: §10).
+
+## 10. Making a typed device permanent over SSH
+
+For an `ssh-manual` device on macOS or Linux, the hello text after enrolment and the device page
+(`install_command`) show:
+```sh
+ssh -i ~/.remotehound/<host>-<port>/<id_ecdsa|id_ed25519> -o IdentitiesOnly=yes -o HostKeyAlgorithms=<pinned type> \
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/<host>-<port>/known_hosts … \
+  -p <port> <device_id>+install@<host> install v1 | sudo sh
+```
+**The install login.** Username `<device_id>+install`, the device's bound key (same checks as a device
+login). It is never registered as the device's tunnel, so a live typed tunnel stays up; one per device
+at a time. Allowed: one session channel running ONE command:
+- `install v1` → stdout: the install script, exit status 0. Recorded on the device (`install_fetched_at`).
+- `rekey v1 <ssh-ed25519|ecdsa-sha2-nistp256> <base64>` → stdout `ok`, exit 0: the key replaces the
+  device's key (only within an hour after `install v1`; not a key already in use, this device's
+  included). Recorded (`install_rekeyed_at`). The typed key stops working at once; a tunnel it opened
+  earlier is closed after 10 minutes unless the watchdog has replaced it. `install_command` is no
+  longer shown.
+
+Refused: every global request (`tcpip-forward`, …), any other channel, shell, pty, any other command
+(the session ends). A refusal of `install`/`rekey` by the server is one line on stderr and exit status
+1. The connection is closed after 30 s regardless.
+
+**The script** is `bootstrap.sh` in *adopt mode*: the server fills `RH_BASE_URL` and the `RH_ADOPT_*`
+values (device ID, SSH host and port, the known_hosts line for the device's key type, the forwards, the
+typed key's file name); `RH_CODE` stays a placeholder. Stages: 1 as usual; 2 makes a **fresh** key in
+the install folder (ed25519, or ECDSA P-256 where ssh-keygen has no ed25519) and finds the typed key in
+`~/.remotehound/<host>-<port>/` of the user who ran the typed command (under sudo, `$SUDO_USER`'s home);
+3 takes the registration from the script (validated like a stage 3 answer; no HTTP); 4 as usual; 5 first
+logs in once more as `<device_id>+install` **with the typed key** and runs `rekey v1 <new public key>` —
+anything but `ok` stops the install with nothing installed — then moves the new key into place at once
+and from then on ignores a hang-up (a session through the typed tunnel may drop), then writes the files
+(`device.conf` gains `RH_KEYFILE`) and starts the service; 6 waits
+up to 60 s for `server: ok <device_id>` in the lines `tunnel.log` gained since stage 5, instead of polling
+HTTPS. No request goes to the web server. Why the rekey: the typed key lives in the user's home, readable
+by anything running as that user; after the install only the root-owned key (system install) works.
+
+**Promotion.** The watchdog logs in as the device with `agent v1`. For a typed device that is refused
+unless the rekey happened (and the command is a valid `agent v1`); then the device becomes a script
+device (`ssh-r`) and stays one
+(`device.install` audit, step `promote`). Its typed tunnel, if still open, is replaced, so a session that
+came in through it drops once. Afterwards the typed reconnect command is refused (wrong transport) and
+`+install` serves nothing more.
+
+**Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_ecdsa`) picks the key,
+and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host key type.

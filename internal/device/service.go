@@ -172,6 +172,29 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion})
 }
 
+// PromoteTyped implements tunnel.Hooks: an ssh-manual device whose install
+// script bound its own key (the rekey) becomes a script device when its
+// watchdog logs in.
+func (s *Service) PromoteTyped(deviceID string) error {
+	var errNot = errors.New("it is not a typed device whose install script bound its key")
+	err := s.Store.Update(func(st *model.State) error {
+		d, ok := st.Devices[deviceID]
+		if !ok || d.Status != model.DeviceActive || d.Transport != model.TransportManual || d.InstallRekeyedAt == nil {
+			return errNot
+		}
+		d.Transport = model.TransportScript
+		d.Touch(time.Now().UTC())
+		return nil
+	})
+	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if err != nil {
+		s.Audit.Record(ctx, "device.install", audit.Denied, "device:"+deviceID, map[string]any{"step": "promote", "reason": err.Error()})
+		return err
+	}
+	s.Audit.Record(ctx, "device.install", audit.Success, "device:"+deviceID, map[string]any{"step": "promote", "from": model.TransportManual, "to": model.TransportScript})
+	return nil
+}
+
 // Disconnected implements tunnel.Hooks.
 func (s *Service) Disconnected(deviceID string) {
 	_ = s.Store.Update(func(st *model.State) error {
@@ -345,8 +368,14 @@ type View struct {
 	ClientVersion  string        `json:"client_version"`
 	// InstallScope: "system" (permanent, starts at boot), "user" (runs while
 	// InstallUser is logged in) or "" (not reported by an older script).
-	InstallScope   string     `json:"install_scope"`
-	InstallUser    string     `json:"install_user"`
+	InstallScope string `json:"install_scope"`
+	InstallUser  string `json:"install_user"`
+	// Model, ConsoleUser: Mac facts as the device reported them ("" elsewhere).
+	Model       string `json:"model,omitempty"`
+	ConsoleUser string `json:"console_user,omitempty"`
+	// InstallCommand makes a typed macOS/Linux device permanent over SSH. Set
+	// by the single-device GET only (it needs the server's SSH address).
+	InstallCommand string     `json:"install_command,omitempty"`
 	LastSeenAt     *time.Time `json:"last_seen_at"`
 	LastIP         string     `json:"last_ip"`
 	ConnectedSince *time.Time `json:"connected_since"`
@@ -417,7 +446,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 	}
 	v := View{ID: d.ID, Name: d.Name, GroupID: d.GroupID, OS: d.OS, OSVersion: d.OSVersion, Hostname: d.Hostname,
 		Status: d.Status, Online: online, Transport: d.Transport, KeyFingerprint: d.KeyFingerprint,
-		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
+		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag()}
 	if v.Tags == nil {
 		v.Tags = []string{}

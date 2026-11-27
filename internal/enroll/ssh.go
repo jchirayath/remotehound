@@ -86,8 +86,10 @@ func serverDir(host string, port int) string { return host + "-" + strconv.Itoa(
 // OpenSSH prefers the pinned type on its own only when no HostKeyAlgorithms is
 // configured (a "+ssh-rsa" line in the user's ssh config is enough to lose
 // that), so the command names it (ed25519: OpenSSH 6.5+, ECDSA: 5.7+).
+// CheckHostIP=no: OpenSSH before 8.5 would otherwise add the server's IP
+// address to the pin file ("Permanently added … for IP address").
 func sshOpts(dir, hostKeyAlg string) string {
-	return "-o HostKeyAlgorithms=" + hostKeyAlg + " -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/" + dir + "/known_hosts -o ServerAliveInterval=15"
+	return "-o HostKeyAlgorithms=" + hostKeyAlg + " -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/" + dir + "/known_hosts -o CheckHostIP=no -o ServerAliveInterval=15"
 }
 
 // keyFile is the typed device's key file for its key type: id_ecdsa for an
@@ -300,6 +302,9 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 		out = tunnel.Redeemed{DeviceID: d.ID, DeviceName: d.Name}
 		if d.Transport == model.TransportManual {
 			out.Reconnect = reconnectCommand(x.Settings.SSHPublicHost, x.Settings.SSHPublicPort, d.ID, d.OS, keyType(d.PublicKey), d.Services)
+			if installable(d) {
+				out.Install = installCommand(x.Settings.SSHPublicHost, x.Settings.SSHPublicPort, d.ID, keyType(d.PublicKey))
+			}
 		}
 		return nil
 	})

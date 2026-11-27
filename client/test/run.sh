@@ -166,6 +166,9 @@ case ${STUB_MODE:-revoke} in
   hang)   echo "ok ${STUB_DEV:-dev_stub}"; echo "$$" >"$STUB_OUT/pid"; exec sleep 30 ;;
   # real OpenSSH resolves the options without connecting (-G): proves they parse
   config) "$REAL_SSH" -G "$@" >"$STUB_OUT/config" 2>&1; echo revoked; exit 0 ;;
+  # adopt mode's `rekey v1` login (install over SSH)
+  rekey)     echo ok; exit 0 ;;
+  rekeyfail) echo "RemoteHound: fetch the install script first (run the install command again)." >&2; exit 1 ;;
 esac
 STUB_EOF
 chmod 755 "$STUB/ssh"
@@ -350,6 +353,76 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   wd revoke; wait_pid "$WPID" 100; RC=$?
   check "[$s] watchdog bad config: exit 1, no ssh, error logged" sh -c "
     test $RC = 1 && test ! -e '$SO/args' && grep -q 'ERROR device.conf' '$W/tunnel.log'"
+
+  # ---------------------------------------------------------------------------
+  # (e) adopt mode: the install script a typed device fetches over SSH
+  #     (protocol section 10). No code, no HTTP; a fresh key, bound over ssh
+  #     with the typed key (`rekey v1`), and the typed pin.
+  # ---------------------------------------------------------------------------
+  AH="$WORK/$s adopthome"; AK="$AH/.remotehound/rh.test.invalid-2222"; mkdir -p "$AK"
+  ssh-keygen -q -t ecdsa -b 256 -N '' -C remotehound -f "$AK/id_ecdsa" </dev/null >/dev/null 2>&1
+  AKH="[rh.test.invalid]:2222 ecdsa-sha2-nistp256 $(awk '{ print $2 }' "$AK/id_ecdsa.pub")"
+  mkadopt() {  # mkadopt OUT DEVICE_ID [FORWARDS] [KNOWN_HOSTS] [KEY]
+    sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_ADOPT_ID__#$2#" -e "s#__RH_ADOPT_HOST__#rh.test.invalid#" \
+      -e "s#__RH_ADOPT_PORT__#2222#" -e "s#__RH_ADOPT_KH__#${4:-$AKH}#" -e "s#__RH_ADOPT_FWD__#${3:-22:localhost:22 5900:localhost:5900}#" \
+      -e "s#__RH_ADOPT_KEY__#${5:-id_ecdsa}#" "$BS" >"$1"
+  }
+  # runadopt SCRIPT DIR OUT STUBMODE [HOME]: sets RC; the stub ssh records the rekey login in DIR.stub
+  runadopt() {
+    mkdir -p "$2.stub"
+    env PATH="$STUB:$PATH" STUB_OUT="$2.stub" STUB_MODE="$4" RH_TEST_MODE=1 RH_TEST_DIR="$2" RH_TEST_SERVICES="ssh:22 vnc:5900" \
+      RH_TEST_ADOPT_HOME="${5:-$AH}" $(shcmd "$s") "$1" >"$3" 2>&1; RC=$?
+  }
+  AD="$WORK/$s adopt/remotehound"; AO="$WORK/$s.adopt.out"
+  mkadopt "$WORK/adopt-$s.sh" dev_adopt01
+  REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
+  runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt" "$AO" rekey
+  check "[$s] adopt: exit 0" test "$RC" = 0
+  check "[$s] adopt: no HTTP request at all" test "$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')" = "$REQS"
+  NK=$(ls "$AD" 2>/dev/null | grep -E '^id_(ed25519|ecdsa)$' | head -1)
+  check "[$s] adopt: a fresh key of its own (600), not the typed key" sh -c "
+    test -n '$NK' && ! cmp -s '$AK/id_ecdsa' '$AD/$NK' && test \"\$(ls -l '$AD/$NK' | cut -c1-10)\" = -rw-------"
+  check "[$s] adopt: rekey login with the typed key binds the new public key" sh -c "
+    a='$WORK/$s adopt.stub/args'
+    grep -qxF '$AK/id_ecdsa' \"\$a\" && grep -qx 'dev_adopt01+install@rh.test.invalid' \"\$a\" &&
+    grep -qx 'HostKeyAlgorithms=ecdsa-sha2-nistp256' \"\$a\" && grep -qx 'rekey' \"\$a\" && grep -qx 'v1' \"\$a\" &&
+    grep -qxF \"\$(awk '{ print \$2 }' '$AD/$NK.pub')\" \"\$a\" && ! grep -q 'PRIVATE' \"\$a\""
+  check "[$s] adopt: the rekey comes after stage 4's prompts (nothing can interrupt it before the key is in place)" sh -c "
+    awk '/^\[4\/6\]/ { s4 = NR } /The server now knows only this new key/ { rk = NR } /^\[5\/6\]/ { s5 = NR }
+         END { exit !(s4 && rk && s5 && s4 < s5 && s5 < rk) }' '$AO'"
+  check "[$s] adopt: device.conf names the new key; the ECDSA pin is kept" sh -c "
+    grep -qx 'RH_DEVICE_ID=dev_adopt01' '$AD/device.conf' && grep -qx 'RH_KEYFILE=$NK' '$AD/device.conf' &&
+    grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$AD/device.conf' &&
+    test \"\$(cat '$AD/known_hosts')\" = '$AKH'"
+  SA="$WORK/$s adopt wd"; mkdir -p "$SA"
+  env PATH="$STUB:$PATH" RH_TEST_MODE=1 RH_TEST_FAST=1 STUB_OUT="$SA" STUB_MODE=revoke STUB_DEV=dev_adopt01 \
+    $(shcmd "$s") "$AD/tunnel.sh" 2>/dev/null & WPID=$!; wait_pid "$WPID" 100
+  check "[$s] adopt watchdog: uses the new key and names the pinned (ECDSA) host key type" sh -c "
+    grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ecdsa-sha2-nistp256' '$SA/args' &&
+    grep -qx 'dev_adopt01@rh.test.invalid' '$SA/args' && grep -qx 'agent' '$SA/args'"
+  # denied: the server refuses the rekey -> nothing installed
+  runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt1" "$AO.1" rekeyfail
+  check "[$s] adopt: rekey refused -> exit 1, server's reason shown, nothing installed" sh -c "
+    test $RC = 1 && grep -q 'did not take this device.s new key: RemoteHound: fetch the install script first' '$AO.1' &&
+    test ! -e '$WORK/$s adopt1/remotehound/device.conf' && ! ls '$WORK/$s adopt1/remotehound/' 2>/dev/null | grep -q '^id_'"
+  # denied: no typed key where it should be
+  runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt2" "$AO.2" rekey "$WORK/nowhere"
+  check "[$s] adopt: no typed key -> exit 1, says where it looked" sh -c "test $RC = 1 && grep -q 'is not in $WORK/nowhere/.remotehound/rh.test.invalid-2222/id_ecdsa' '$AO.2'"
+  # denied: hostile or malformed values in the script; nothing is run or installed
+  PWN="$WORK/rhpwn-$s"
+  for bad in "id|dev_X;touch $PWN" "fwd|22:localhost:22;touch $PWN" "kh|[rh.test.invalid]:2222 ssh-rsa AAAA" "key|../id_rsa"; do
+    what=${bad%%|*}; val=${bad#*|}
+    case $what in
+      id)  mkadopt "$WORK/adopt-bad-$s.sh" "$val" ;;
+      fwd) mkadopt "$WORK/adopt-bad-$s.sh" dev_adopt01 "$val" ;;
+      kh)  mkadopt "$WORK/adopt-bad-$s.sh" dev_adopt01 "" "$val" ;;
+      key) mkadopt "$WORK/adopt-bad-$s.sh" dev_adopt01 "" "" "$val" ;;
+    esac
+    rm -rf "$WORK/$s adopt3"
+    runadopt "$WORK/adopt-bad-$s.sh" "$WORK/$s adopt3" "$AO.3" rekey
+    check "[$s] adopt: bad $what in the script -> exit 1, no rekey, nothing installed" sh -c "
+      test $RC = 1 && test ! -e '$WORK/$s adopt3/remotehound/device.conf' && test ! -e '$WORK/$s adopt3.stub/args' && test ! -e '$PWN'"
+  done
 done
 
 echo

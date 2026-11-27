@@ -35,6 +35,19 @@ type fakeHooks struct {
 	closed   int
 	logs     []string
 	facts    Facts
+
+	installFetched bool // set by fakeEnroller.InstallScript
+	rekeyed        bool // set by fakeEnroller.RekeyInstall
+}
+
+func (f *fakeHooks) PromoteTyped(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dev == nil || f.dev.ID != id || f.dev.Transport != model.TransportManual || !f.rekeyed {
+		return errors.New("not installable")
+	}
+	f.dev.Transport = model.TransportScript
+	return nil
 }
 
 func (f *fakeHooks) Device(id string) *model.Device {

@@ -303,6 +303,18 @@ func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
 	if d.KeyFingerprint != ssh.FingerprintSHA256(signer.PublicKey()) || d.Model != "MacBookPro11,1" || d.ConsoleUser != "ada" || d.OSVersion != "10.9.5" {
 		t.Fatalf("device: %+v", d)
 	}
+	// What the device page reads: the API view, not the stored device.
+	var view struct {
+		Data struct {
+			Model       string `json:"model"`
+			ConsoleUser string `json:"console_user"`
+			OSVersion   string `json:"os_version"`
+		}
+	}
+	h.do("GET", "/api/v1/devices/"+devID, nil, 200, &view)
+	if view.Data.Model != "MacBookPro11,1" || view.Data.ConsoleUser != "ada" || view.Data.OSVersion != "10.9.5" {
+		t.Fatalf("API view: %+v", view.Data)
+	}
 	if !strings.Contains(text, "caffeinate -is ssh -i ~/.remotehound/127.0.0.1-") || !strings.Contains(text, "/id_ecdsa ") ||
 		!strings.Contains(text, "HostKeyAlgorithms=ecdsa-sha2-nistp256") {
 		t.Fatalf("reconnect command: %q", text)

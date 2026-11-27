@@ -98,14 +98,20 @@ type Device struct {
 	InstallUser string `json:"install_user,omitempty"`
 	// Model and ConsoleUser are Mac facts from the tunnel (hw.model, the
 	// account signed in at the screen at the last connect). Empty elsewhere.
-	Model        string    `json:"model,omitempty"`
-	ConsoleUser  string    `json:"console_user,omitempty"`
-	LastSeenAt   time.Time `json:"last_seen_at"`
-	LastIP       string    `json:"last_ip"`
-	Notes        string    `json:"notes"`
-	Tags         []string  `json:"tags"`
-	Debug        bool      `json:"debug"`
-	EnrollmentID string    `json:"enrollment_id"`
+	Model       string `json:"model,omitempty"`
+	ConsoleUser string `json:"console_user,omitempty"`
+	// InstallFetchedAt: a typed (ssh-manual) device fetched its install script
+	// over SSH (`<id>+install`); only then may it rekey.
+	InstallFetchedAt *time.Time `json:"install_fetched_at,omitempty"`
+	// InstallRekeyedAt: the install script bound its fresh root-owned key in
+	// place of the typed one; only then may its watchdog log in.
+	InstallRekeyedAt *time.Time `json:"install_rekeyed_at,omitempty"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	LastIP           string     `json:"last_ip"`
+	Notes            string     `json:"notes"`
+	Tags             []string   `json:"tags"`
+	Debug            bool       `json:"debug"`
+	EnrollmentID     string     `json:"enrollment_id"`
 }
 
 // Service returns a pointer to the device's service of the given kind, or nil.

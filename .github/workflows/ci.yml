@@ -42,6 +42,17 @@ jobs:
         with: { persist-credentials: false }
       - run: sudo apt-get update && sudo apt-get install -y dash zsh
       - run: sh client/test/run.sh
+  oldssh:
+    # The older-Mac command and the install-over-SSH flow with a real pre-6.5 OpenSSH client
+    # (Debian wheezy's 6.0p1: no ed25519, like OS X 10.9/10.10's 6.2), in a container.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e    # v7.0.0
+        with: { go-version-file: go.mod }
+      - run: docker build -t rh-oldssh:6.0 client/test/oldssh
+      - run: go test -tags oldssh -run OpenSSH60 -count=1 ./internal/integration/
   e2e:
     # Browser journeys + walkthroughs (e2e/) against the real bundle built from this commit,
     # with the TEST-ONLY sign-in overlay. Everything listens on the runner's loopback only.
