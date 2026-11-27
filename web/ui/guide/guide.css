@@ -24,6 +24,9 @@ p { margin: 0 0 8px; }
 html[data-state="filled"] [data-when="filled"], html[data-state="waiting"] [data-when="waiting"] { display: revert; }
 html[data-state="filled"] [data-when="blank"], html[data-state="waiting"] [data-when="blank"] { display: none; }
 html[data-os="macos"] [data-os="windows"], html[data-os="windows"] [data-os="macos"], html[data-os] [data-when="both"] { display: none; }
+/* The older-Mac page: only when the Enroll screen sent that command (guide.js sets data-legacy). */
+html:not([data-legacy]) [data-when="legacy"] { display: none; }
+.cmd--long { word-break: break-all; }
 
 /* screen-only toolbar */
 .toolbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap;

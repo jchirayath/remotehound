@@ -3,7 +3,7 @@
  *
  * Where the values come from, most trusted first:
  *  - The Enroll screen that opened this tab sends {type: 'remotehound-guide', code, base, os, name,
- *    expires_at} by postMessage, after this page says it is ready. Only a message from this page's
+ *    expires_at, legacy, legacy_fpr} by postMessage (legacy: the older-Mac command), after this page says it is ready. Only a message from this page's
  *    own origin AND from the window that opened it is read. The code therefore never appears in a
  *    URL, the browser history or a server log.
  *  - Otherwise this server's own origin, and the code stays blank to be written in by hand.
@@ -33,6 +33,11 @@ function fill(v) {
   if (v.expires) setAll('[data-fill="expires"]', absoluteTime(v.expires))
   setAll('[data-fill="what"]', v.os === 'macos' ? 'this Mac' : v.os === 'windows' ? 'this Windows PC' : 'this computer')
   if (v.os) root.dataset.os = v.os
+  if (v.legacy) {
+    setAll('[data-fill="legacy"]', v.legacy)
+    if (v.legacyFpr) setAll('[data-fill="legacy-fpr"]', v.legacyFpr)
+    root.dataset.legacy = '1'
+  }
   root.dataset.state = 'filled'
   document.title = `Connect ${v.name || 'a computer'} to RemoteHound`
 }
