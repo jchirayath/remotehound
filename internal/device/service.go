@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -826,14 +827,26 @@ type ConnectResult struct {
 	ConnectionName string    `json:"connection_name"`
 }
 
+// macSharingPath is where a Mac keeps its Sharing settings: System
+// Preferences before macOS 13 (e.g. OS X 10.9), System Settings after. An
+// unknown version gets the current name.
+func macSharingPath(osVersion string) string {
+	major, _, _ := strings.Cut(osVersion, ".")
+	if n, err := strconv.Atoi(major); err == nil && n < 13 {
+		return "System Preferences → Sharing"
+	}
+	return "System Settings → General → Sharing"
+}
+
 // missingLogin explains why a session cannot start without a saved login, or
 // returns "". guacd would ask the browser for these ("required"), but
 // Guacamole's page never shows that form, so the tab would wait forever.
-func missingLogin(kind, deviceOS string, p map[string]string) string {
+func missingLogin(kind, deviceOS, osVersion string, p map[string]string) string {
 	hasUserPass := p["username"] != "" && p["password"] != ""
 	switch {
 	case kind == model.ServiceVNC && deviceOS == "macos" && !hasUserPass:
-		return "Screen Sharing on a Mac asks for a macOS username and password. Save them with \"Use my own login\", then connect. The account must be allowed under System Settings → General → Sharing → Screen Sharing."
+		return "Screen Sharing on a Mac asks for a macOS username and password. Save them with \"Use my own login\", then connect. The account must be allowed under " +
+			macSharingPath(osVersion) + " → Screen Sharing."
 	case kind == model.ServiceRDP && !hasUserPass:
 		switch p["security"] {
 		case "", "any", "nla", "nla-ext":
@@ -931,7 +944,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 			params[k] = v
 		}
 	}
-	if msg := missingLogin(kind, d.OS, params); msg != "" {
+	if msg := missingLogin(kind, d.OS, d.OSVersion, params); msg != "" {
 		s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeCredsRequired})
 		return ConnectResult{}, apierr.Conflict(apierr.CodeCredsRequired, msg)
 	}
