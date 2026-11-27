@@ -3,6 +3,7 @@ package enroll
 // @feature:enroll
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -93,6 +94,10 @@ func TestOlderMacCommand(t *testing.T) {
 	}
 	if !strings.HasPrefix(per.MacLegacyHostKeyFingerprint, "SHA256:") || per.MacLegacyHostKeyFingerprint == per.HostKeyFingerprint {
 		t.Errorf("older-Mac fingerprint %q", per.MacLegacyHostKeyFingerprint)
+	}
+	// OpenSSH 6.2 prints MD5 fingerprints (aa:bb:…): the page shows that form too.
+	if !regexp.MustCompile(`^([0-9a-f]{2}:){15}[0-9a-f]{2}$`).MatchString(per.MacLegacyHostKeyFingerprintMD5) {
+		t.Errorf("older-Mac MD5 fingerprint %q", per.MacLegacyHostKeyFingerprintMD5)
 	}
 	if strings.Contains(m, "ed25519") {
 		t.Errorf("older-Mac command mentions ed25519: %s", m)

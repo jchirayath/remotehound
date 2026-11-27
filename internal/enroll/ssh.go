@@ -34,8 +34,10 @@ type SSHCommands struct {
 	// the Mac awake while connected and reports its model. "" when the code
 	// is for another OS or there is no valid ECDSA pin.
 	MacLegacy string `json:"mac_legacy,omitempty"`
-	// MacLegacyHostKeyFingerprint is the ECDSA host key MacLegacy pins.
-	MacLegacyHostKeyFingerprint string `json:"mac_legacy_host_key_fingerprint,omitempty"`
+	// MacLegacyHostKeyFingerprint is the ECDSA host key MacLegacy pins; the
+	// MD5 form is what OpenSSH before 6.8 (OS X 10.9/10.10) prints.
+	MacLegacyHostKeyFingerprint    string `json:"mac_legacy_host_key_fingerprint,omitempty"`
+	MacLegacyHostKeyFingerprintMD5 string `json:"mac_legacy_host_key_fingerprint_md5,omitempty"`
 	// HostKeyFingerprint lets the operator read the pinned key out loud.
 	HostKeyFingerprint string `json:"host_key_fingerprint"`
 }
@@ -115,14 +117,14 @@ func pinnedHostKeyAlg(keyType string) string {
 }
 
 // macLegacyCommand is the older-Mac command (see SSHCommands.MacLegacy) and
-// the fingerprint of the host key it pins, or "", "".
-func macLegacyCommand(dir, legacyKnownHosts, target, dest string, keyed bool) (string, string) {
+// the host key it pins, or "", nil.
+func macLegacyCommand(dir, legacyKnownHosts, target, dest string, keyed bool) (string, ssh.PublicKey) {
 	if !legacyKnownHostsRe.MatchString(legacyKnownHosts) {
-		return "", ""
+		return "", nil
 	}
 	hk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(legacyKnownHosts[strings.IndexByte(legacyKnownHosts, ' ')+1:]))
 	if err != nil || hk.Type() != ssh.KeyAlgoECDSA256 {
-		return "", ""
+		return "", nil
 	}
 	ud := "~/.remotehound/" + dir
 	c := "mkdir -p " + ud + " && echo '" + legacyKnownHosts + "' > " + ud + "/known_hosts && "
@@ -133,7 +135,7 @@ func macLegacyCommand(dir, legacyKnownHosts, target, dest string, keyed bool) (s
 	}
 	// caffeinate (OS X 10.8+): no idle or system sleep while the window is open.
 	return c + "caffeinate -is ssh " + ko + sshOpts(dir, ssh.KeyAlgoECDSA256) + target + rFlags(forwardsFor("macos")) + dest +
-		` os=macos host="$(hostname)"` + macFacts, ssh.FingerprintSHA256(hk)
+		` os=macos host="$(hostname)"` + macFacts, hk
 }
 
 // BuildSSHCommands returns the commands for code, or ok=false when any value
@@ -176,7 +178,10 @@ func BuildSSHCommands(host string, port int, knownHosts, legacyKnownHosts, code,
 	win += "ssh " + ko + sshOpts(dir, ssh.KeyAlgoED25519) + target + rFlags(forwardsFor("windows")) + dest + " os=windows host=%COMPUTERNAME%"
 	out := SSHCommands{Unix: unix, Windows: win, HostKeyFingerprint: ssh.FingerprintSHA256(key)}
 	if expectedOS == "" || expectedOS == "macos" {
-		out.MacLegacy, out.MacLegacyHostKeyFingerprint = macLegacyCommand(dir, legacyKnownHosts, target, dest, keyed)
+		var hk ssh.PublicKey
+		if out.MacLegacy, hk = macLegacyCommand(dir, legacyKnownHosts, target, dest, keyed); hk != nil {
+			out.MacLegacyHostKeyFingerprint, out.MacLegacyHostKeyFingerprintMD5 = ssh.FingerprintSHA256(hk), ssh.FingerprintLegacyMD5(hk)
+		}
 	}
 	return out, true
 }

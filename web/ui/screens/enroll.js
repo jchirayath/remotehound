@@ -152,7 +152,8 @@ export default function render(ctx) {
           h('h3', { class: 'cmd-choice' }, 'Older Mac (OS X 10.9 Mavericks or 10.10 Yosemite): paste into Terminal'),
           h('p', { class: 'muted' }, fieldHelp('enroll.ssh_mac_legacy')),
           codeBlock(ssh.mac_legacy, { label: 'Copy older-Mac command' }),
-          ssh.mac_legacy_host_key_fingerprint ? h('p', { class: 'muted' }, 'Server key fingerprint for this command: ', h('span', { class: 'mono' }, ssh.mac_legacy_host_key_fingerprint)) : null,
+          ssh.mac_legacy_host_key_fingerprint ? h('p', { class: 'muted' }, 'Server key fingerprint for this command: ', h('span', { class: 'mono' }, ssh.mac_legacy_host_key_fingerprint),
+            ssh.mac_legacy_host_key_fingerprint_md5 ? [' (an older Mac shows it as ', h('span', { class: 'mono' }, ssh.mac_legacy_host_key_fingerprint_md5), ')'] : null) : null,
         ] : [],
       ].flat()
     }
