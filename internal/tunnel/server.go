@@ -18,8 +18,9 @@
 // Script-free enrolment (ADR-0005), enforced here too:
 //   - A username that is an enrolment code logs in through the Enroller (the
 //     same wrong-code limiter as HTTP): attended codes with "none" only,
-//     persistent codes with an ed25519 "publickey" only. "none" is refused for
-//     every other username.
+//     persistent codes with an ed25519 or RSA (≥ 2048-bit) "publickey" only
+//     (RSA for OS X 10.9–10.10, whose OpenSSH 6.2 is built without ECC). "none"
+//     is refused for every other username.
 //   - A code login is no device until it sends `hello v1 …` (or a bare shell
 //     request) within helloTimeout; every global request is held
 //     (at most maxHeldForwards) and answered in order once the device exists.
@@ -29,6 +30,19 @@
 //   - A manual device's -R for a conventional port (22, 3389, 5900) it has not
 //     declared yet is declared, then bound (the typed equivalent of the
 //     watchdog's services= fact). Any other undeclared port is refused.
+//
+// Making a typed device permanent without HTTPS, enforced here too:
+//   - Username `<device ID>+install` logs in with that device's key (same
+//     checks as a device login). It is never registered as the device's
+//     tunnel, so it cannot replace a live one; one per device at a time. It
+//     may open ONE session and run ONE command: `install v1` (the install
+//     script from the Enroller, which refuses all but ssh-manual macOS/Linux
+//     devices) or `rekey v1 <ssh-ed25519|ssh-rsa key>` (the Enroller
+//     binds the script's fresh root-owned key in place of the typed one, only
+//     after the fetch). Every global request, other channel and other command
+//     is refused; the connection ends after the answer or installTimeout.
+//   - A manual device may send `agent v1` (the watchdog) only after that
+//     rekey; Hooks.PromoteTyped then makes it a script device.
 package tunnel
 
 import (
@@ -37,6 +51,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/pem"
 	"errors"
@@ -69,6 +84,9 @@ type Facts struct {
 	ClientVersion string
 	Hostname      string
 	Services      []model.Service // kind + remote port only
+	// Macs only (older-Mac command, macOS watchdog): hw.model, the account
+	// signed in at the screen, and sw_vers -productVersion.
+	Model, ConsoleUser, OSVersion string
 }
 
 // Hooks is how the tunnel server reads and updates the device registry.
@@ -94,6 +112,11 @@ type Hooks interface {
 	// on a typed device that forwards it before the registry has it — the
 	// typed equivalent of the watchdog's services= fact (ADR-0005).
 	AddService(deviceID, kind string, remotePort int) error
+	// PromoteTyped makes an ssh-manual device a script device when its
+	// watchdog first logs in. keyFP is the SHA256 fingerprint of the key this
+	// connection authenticated with: it must be the key the install rekey
+	// bound. An error refuses that `agent v1`.
+	PromoteTyped(deviceID, keyFP string) error
 }
 
 // Enroller lets a person enrol by typing an ssh command whose username is an
@@ -106,6 +129,12 @@ type Enroller interface {
 	// RedeemSSH consumes the code and creates the device. The error's message
 	// is shown to the person in their terminal.
 	RedeemSSH(enrollmentID string, r SSHEnrolment) (Redeemed, error)
+	// InstallScript renders the install script for an ssh-manual device and
+	// records that it was fetched. The error's message is shown to the person.
+	InstallScript(deviceID string) (string, error)
+	// RekeyInstall binds key (allowed type, checked here) to a device that
+	// fetched its install script, retiring its typed key.
+	RekeyInstall(deviceID string, key ssh.PublicKey) error
 }
 
 // CodeInfo is an open enrolment code as a login sees it.
@@ -127,22 +156,28 @@ type Redeemed struct {
 	DeviceID, DeviceName string
 	// Reconnect is the command for the next login without a code ("" for attended).
 	Reconnect string
+	// Install makes the device permanent over SSH ("" when it cannot be).
+	Install string
 }
 
 // Config for the server.
 type Config struct {
 	ListenAddr  string
 	BindHost    string // where tunnel listeners bind (internal network)
-	HostKeyPath string
-	Keepalive   time.Duration // default 30s
-	Hooks       Hooks
+	HostKeyPath string // ed25519
+	// RSAHostKeyPath is the RSA host key for clients without ed25519 or ECC
+	// (OS X 10.9–10.10's OpenSSH 6.2). Default: ssh_host_rsa_key next to HostKeyPath.
+	RSAHostKeyPath string
+	Keepalive      time.Duration // default 30s
+	Hooks          Hooks
 }
 
 // Server is the tunnel endpoint.
 type Server struct {
 	cfg     Config
 	sshCfg  *ssh.ServerConfig
-	hostKey ssh.Signer
+	hostKey ssh.Signer                   // ed25519
+	rsaKey  ssh.Signer                   // RSA, for OpenSSH without ed25519/ECC (OS X 10.9–10.10)
 	ln      atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
 
 	mu    sync.RWMutex
@@ -157,6 +192,10 @@ type Server struct {
 	codeLogins map[string]int // enrollment ID -> code logins waiting for hello
 	codeTotal  int
 	codeChecks map[string]int // remote addr -> code lookups during its handshake
+
+	installTimeout time.Duration   // an install login's budget (tests shorten it)
+	rekeyGrace     time.Duration   // how long an old-key tunnel may outlive an install rekey
+	installing     map[string]bool // device ID -> an install login is open
 }
 
 type enrollerBox struct{ e Enroller }
@@ -177,6 +216,8 @@ func (s *Server) getEnroller() Enroller {
 }
 
 const (
+	installTimeout  = 30 * time.Second // an install login's whole budget
+	rekeyGrace      = 10 * time.Minute // see closeAfterRekey
 	helloTimeout    = 10 * time.Second
 	maxHeldForwards = 8
 )
@@ -186,54 +227,132 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Keepalive == 0 {
 		cfg.Keepalive = 30 * time.Second
 	}
-	signer, err := loadOrCreateHostKey(cfg.HostKeyPath)
+	if cfg.RSAHostKeyPath == "" {
+		cfg.RSAHostKeyPath = filepath.Join(filepath.Dir(cfg.HostKeyPath), "ssh_host_rsa_key")
+	}
+	signer, err := loadOrCreateHostKey(cfg.HostKeyPath, ssh.KeyAlgoED25519, newEd25519)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hostKey: signer, conns: map[string]*deviceConn{},
+	legacy, err := loadOrCreateHostKey(cfg.RSAHostKeyPath, ssh.KeyAlgoRSA, newRSA)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
-		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}}
+		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{},
+		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
-		// AES-GCM / chacha20 / hmac-sha2-*-etm. Ciphers stay at the x/crypto
-		// defaults (no CBC/RC4); strict-kex is added by x/crypto regardless.
+		// AES-GCM / chacha20 / hmac-sha2-*-etm. Apple's OpenSSH 6.2 (OS X
+		// 10.9–10.10) has no ECC, so it gets diffie-hellman-group-exchange-sha256,
+		// aes128-ctr (its first choice) and hmac-sha2-256(-etm), with the RSA host
+		// key signed as ssh-rsa (SHA-1, the only RSA signature it knows; see
+		// THREAT_MODEL S4b). Ciphers stay at the x/crypto defaults (no CBC/RC4);
+		// strict-kex is added by x/crypto regardless.
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeCurve25519, ssh.KeyExchangeECDHP256,
-				ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521, ssh.KeyExchangeDH14SHA256},
+				ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521, ssh.KeyExchangeDH14SHA256, ssh.KeyExchangeDHGEXSHA256},
 			MACs: []string{ssh.HMACSHA256ETM, ssh.HMACSHA512ETM, ssh.HMACSHA256, ssh.HMACSHA512},
 		},
-		ServerVersion:     "SSH-2.0-RemoteHound",
-		MaxAuthTries:      2,
-		PublicKeyCallback: s.authenticate,
+		// Only what DeviceKeyAllowed can admit, so server-sig-algs advertises
+		// nothing the policy refuses. ssh-rsa (SHA-1) is for Apple's OpenSSH 6.2,
+		// which has no rsa-sha2-*; x/crypto only takes it for RSA keys.
+		PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
+		ServerVersion:           "SSH-2.0-RemoteHound",
+		MaxAuthTries:            2,
+		PublicKeyCallback:       s.authenticate,
 		// "none" only for attended enrolment codes (authNone refuses the rest).
 		// No password or keyboard-interactive: unset callbacks are refused.
 		NoClientAuth:         true,
 		NoClientAuthCallback: s.authNone,
 	}
 	s.sshCfg.AddHostKey(signer)
+	s.sshCfg.AddHostKey(legacy)
 	return s, nil
 }
 
-// HostKey returns the public host key (pinned by bootstrap scripts).
+// HostKey returns the ed25519 host key (pinned by bootstrap scripts).
 func (s *Server) HostKey() ssh.PublicKey { return s.hostKey.PublicKey() }
 
-// KnownHostsLine renders the line a client pins for host:port.
+// LegacyHostKey returns the RSA host key (pinned by the older-Mac command).
+func (s *Server) LegacyHostKey() ssh.PublicKey { return s.rsaKey.PublicKey() }
+
+// KnownHostsLine renders the ed25519 line a client pins for host:port.
 func (s *Server) KnownHostsLine(host string, port int) string {
+	return knownHostsLine(host, port, s.hostKey.PublicKey())
+}
+
+// LegacyKnownHostsLine renders the RSA line for clients without ed25519 or ECC.
+func (s *Server) LegacyKnownHostsLine(host string, port int) string {
+	return knownHostsLine(host, port, s.rsaKey.PublicKey())
+}
+
+func knownHostsLine(host string, port int, key ssh.PublicKey) string {
 	h := host
 	if port != 22 {
 		h = "[" + host + "]:" + strconv.Itoa(port)
 	}
-	return h + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.hostKey.PublicKey())))
+	return h + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 }
 
-func loadOrCreateHostKey(path string) (ssh.Signer, error) {
+func newEd25519() (any, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	return priv, err
+}
+
+func newRSA() (any, error) { return rsa.GenerateKey(rand.Reader, 3072) }
+
+// minDeviceRSABits / maxDeviceRSABits bound RSA device keys (the older-Mac
+// command makes 3072-bit keys); minHostRSABits is the smallest RSA host key
+// served (one made here is 3072-bit; a restored or hand-placed one is checked).
+const (
+	minDeviceRSABits = 2048
+	maxDeviceRSABits = 8192
+	minHostRSABits   = 3072
+)
+
+// DeviceKeyAllowed is the device key policy: ed25519, or RSA of at least
+// minDeviceRSABits for OS X 10.9–10.10, whose OpenSSH 6.2 has neither ed25519
+// nor ECDSA (Apple builds it without ECC). Nothing else: no ECDSA, no DSA.
+func DeviceKeyAllowed(key ssh.PublicKey) bool {
+	switch key.Type() {
+	case ssh.KeyAlgoED25519:
+		return true
+	case ssh.KeyAlgoRSA:
+		ck, ok := key.(ssh.CryptoPublicKey)
+		if !ok {
+			return false
+		}
+		pk, ok := ck.CryptoPublicKey().(*rsa.PublicKey)
+		return ok && pk.N.BitLen() >= minDeviceRSABits && pk.N.BitLen() <= maxDeviceRSABits
+	}
+	return false
+}
+
+// loadOrCreateHostKey reads the host key at path, or makes one with gen. A
+// stored key of another type is refused (an ed25519 path holding an RSA key
+// would be a configuration mistake, not a choice).
+func loadOrCreateHostKey(path, wantType string, gen func() (any, error)) (ssh.Signer, error) {
 	if b, err := os.ReadFile(path); err == nil { // #nosec G304 -- fixed path under the data dir
-		return ssh.ParsePrivateKey(b)
+		k, err := ssh.ParsePrivateKey(b)
+		if err != nil {
+			return nil, err
+		}
+		if k.PublicKey().Type() != wantType {
+			return nil, fmt.Errorf("host key %s is %s, want %s", filepath.Base(path), k.PublicKey().Type(), wantType)
+		}
+		if ck, ok := k.PublicKey().(ssh.CryptoPublicKey); ok {
+			if pk, ok := ck.CryptoPublicKey().(*rsa.PublicKey); ok && pk.N.BitLen() < minHostRSABits {
+				return nil, fmt.Errorf("host key %s is %d-bit RSA, want at least %d", filepath.Base(path), pk.N.BitLen(), minHostRSABits)
+			}
+		}
+		return k, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := gen()
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +411,8 @@ func (s *Server) authNone(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
 	return &ssh.Permissions{Extensions: map[string]string{"enrollment_id": ci.EnrollmentID}}, nil
 }
 
-// authCodeKey admits a persistent enrolment code with an ed25519 key. x/crypto
+// authCodeKey admits a persistent enrolment code with an ed25519 or RSA key
+// (DeviceKeyAllowed). x/crypto
 // verifies the signature before the login succeeds, so the key bound later is
 // one the client holds.
 func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -300,8 +420,8 @@ func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicK
 	if e == nil {
 		return authFail(meta, "code logins disabled")
 	}
-	if key.Type() != ssh.KeyAlgoED25519 {
-		return authFail(meta, "enrolment key is not ed25519")
+	if !DeviceKeyAllowed(key) {
+		return authFail(meta, "enrolment key is not ed25519 or RSA (2048+ bits)")
 	}
 	if !s.allowCodeCheck(meta) {
 		return authFail(meta, "too many code checks on one connection")
@@ -323,6 +443,13 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if code := codeUser(id); code != "" {
 		return s.authCodeKey(meta, code, key)
 	}
+	install := false
+	if dev, ok := strings.CutSuffix(id, installSuffix); ok {
+		if !idRe.MatchString(dev) {
+			return authFail(meta, "malformed install login")
+		}
+		id, install = dev, true
+	}
 	d := s.cfg.Hooks.Device(id)
 	fail := func(reason string) (*ssh.Permissions, error) { return authFail(meta, reason) }
 	if d == nil {
@@ -342,8 +469,15 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		return fail("key mismatch")
 	}
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "success")
-	return &ssh.Permissions{Extensions: map[string]string{"device_id": d.ID}}, nil
+	ext := map[string]string{"device_id": d.ID, "key_fp": ssh.FingerprintSHA256(key)}
+	if install {
+		ext["install"] = "1"
+	}
+	return &ssh.Permissions{Extensions: ext}, nil
 }
+
+// installSuffix marks the login that fetches a typed device's install script.
+const installSuffix = "+install"
 
 var idRe = regexp.MustCompile(`^dev_[a-z0-9]{6,40}$`)
 
@@ -417,6 +551,22 @@ const (
 	preauthTimeout          = 5 * time.Second
 )
 
+// Handshake start rate (token buckets), per client and per IPv6 /48 like the
+// concurrency caps. Those bound how many handshakes run at once, not how many
+// start per second, and one costs the server real CPU before any
+// authentication: up to ~30 ms for a 4096-bit diffie-hellman-group-exchange
+// (which a client may demand) plus an RSA-3072 host signature. A device starts
+// one per reconnect; a NAT with many devices spends its burst after an outage
+// and then reconnects at the refill rate.
+const (
+	handshakeBurst        = 20
+	handshakeRefillPer    = 500 * time.Millisecond // 2 per second per client
+	netHandshakeBurst     = 64
+	netHandshakeRefillPer = 125 * time.Millisecond // 8 per second per /48
+	maxRateBuckets        = 16384                  // per table, a hard cap
+	rateEvictScan         = 32                     // buckets looked at per eviction
+)
+
 // pending tracks unauthenticated handshakes per client, oldest first.
 type pending struct {
 	mu        sync.Mutex
@@ -428,6 +578,85 @@ type pending struct {
 	byClient  map[string]int // pending per client key (mirrors len(lists[key]))
 	byNet     map[string]int // pending per IPv6 /48
 	lists     map[string]*list.List
+	rate      *rateTable       // handshake starts per client key
+	netRate   *rateTable       // handshake starts per IPv6 /48
+	now       func() time.Time // tests move the clock
+}
+
+type rateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// rateTable is a set of token buckets with a hard size cap.
+type rateTable struct {
+	burst  float64
+	refill time.Duration
+	max    int
+	m      map[string]*rateBucket
+}
+
+func newRateTable(burst int, refill time.Duration, max int) *rateTable {
+	return &rateTable{burst: float64(burst), refill: refill, max: max, m: map[string]*rateBucket{}}
+}
+
+func (r *rateTable) level(b *rateBucket, now time.Time) float64 {
+	return min(r.burst, b.tokens+float64(now.Sub(b.last))/float64(r.refill))
+}
+
+// peek reports whether key has a token now (without spending it).
+func (r *rateTable) peek(key string, now time.Time) bool {
+	b := r.m[key]
+	return b == nil || r.level(b, now) >= 1
+}
+
+// take spends one token for key; peek must have said yes. At the cap it
+// looks at up to rateEvictScan buckets (map order is random), drops those
+// that have refilled completely (idle clients), and if none had, drops the
+// first one seen: the work per insert is bounded, and an evicted busy client
+// only gets a fresh burst back, which the /48 table and the concurrency caps
+// still bound.
+func (r *rateTable) take(key string, now time.Time) {
+	b := r.m[key]
+	if b == nil {
+		if len(r.m) >= r.max {
+			var first string
+			freed, seen := false, 0
+			for k, o := range r.m {
+				if seen == 0 {
+					first = k
+				}
+				if r.level(o, now) >= r.burst {
+					delete(r.m, k)
+					freed = true
+				}
+				if seen++; seen >= rateEvictScan {
+					break
+				}
+			}
+			if !freed {
+				delete(r.m, first)
+			}
+		}
+		b = &rateBucket{tokens: r.burst, last: now}
+		r.m[key] = b
+	}
+	b.tokens = r.level(b, now) - 1
+	b.last = now
+}
+
+// takeLocked spends one handshake start for the client key and its /48 (nk,
+// "" for IPv4), or reports that either is over its rate (nothing is spent).
+func (p *pending) takeLocked(key, nk string) bool {
+	now := p.now()
+	if !p.rate.peek(key, now) || (nk != "" && !p.netRate.peek(nk, now)) {
+		return false
+	}
+	p.rate.take(key, now)
+	if nk != "" {
+		p.netRate.take(nk, now)
+	}
+	return true
 }
 
 type pendingConn struct {
@@ -439,11 +668,13 @@ type pendingConn struct {
 
 func newPending(perClient, perNet, total int) *pending {
 	return &pending{perClient: perClient, perNet: perNet, total: total,
-		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{}}
+		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{},
+		rate:    newRateTable(handshakeBurst, handshakeRefillPer, maxRateBuckets),
+		netRate: newRateTable(netHandshakeBurst, netHandshakeRefillPer, maxRateBuckets), now: time.Now}
 }
 
 // admit registers a handshake from ip. It refuses when that client (or its
-// IPv6 /48) is at its cap; when the table is full it closes the oldest pending
+// IPv6 /48) is at its cap or over its start rate; when the table is full it closes the oldest pending
 // handshake of the client holding the most (ties: the oldest overall) instead
 // of refusing the new one.
 func (p *pending) admit(ip string, c net.Conn) (*pendingConn, bool) {
@@ -452,6 +683,11 @@ func (p *pending) admit(ip string, c net.Conn) (*pendingConn, bool) {
 	if p.byClient[key] >= p.perClient || (nk != "" && p.byNet[nk] >= p.perNet) {
 		p.mu.Unlock()
 		metrics.Default.Inc("remotehound_tunnel_preauth_refused_total", "Unauthenticated SSH handshakes refused at the per-client or per-/48 cap.")
+		return nil, false
+	}
+	if !p.takeLocked(key, nk) {
+		p.mu.Unlock()
+		metrics.Default.Inc("remotehound_tunnel_preauth_rate_limited_total", "Unauthenticated SSH handshakes refused because the client started too many per second.")
 		return nil, false
 	}
 	var evicted net.Conn
@@ -549,7 +785,7 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	ext := sconn.Permissions.Extensions
 	dc := &deviceConn{
-		srv: s, id: ext["device_id"], conn: sconn, remoteIP: ip,
+		srv: s, id: ext["device_id"], keyFP: ext["key_fp"], conn: sconn, remoteIP: ip,
 		since:     time.Now(),
 		forwards:  map[int]*forward{},
 		done:      make(chan struct{}),
@@ -572,6 +808,16 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 			}
 		})
 		defer timer.Stop()
+	} else if ext["install"] == "1" {
+		if !s.acquireInstall(dc.id) {
+			logx.L().Warn("Install login refused: one is already open", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"),
+				slog.String("app.device.id", dc.id), slog.String("client.address", ip))
+			sconn.Close()
+			return
+		}
+		defer s.releaseInstall(dc.id)
+		s.serveInstall(ctx, sconn, chans, reqs, dc.id, ip) // never registered: a live tunnel stays
+		return
 	} else {
 		if d := s.cfg.Hooks.Device(dc.id); d != nil && manualTransport(d.Transport) {
 			dc.manual = true
@@ -579,6 +825,127 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 		s.replace(dc)
 	}
 	dc.run(ctx, chans, reqs)
+}
+
+// closeAfterRekey: a tunnel logged in with the device's old (typed) key is
+// not cut at the rekey — a person may be installing through it — but it may
+// not outlive rekeyGrace either. Normally the installed watchdog replaces it
+// long before; if not (or if something else held the typed key), it closes.
+func (s *Server) closeAfterRekey(deviceID string) {
+	s.mu.RLock()
+	old := s.conns[deviceID]
+	s.mu.RUnlock()
+	if old == nil {
+		return
+	}
+	time.AfterFunc(s.rekeyGrace, func() {
+		s.mu.RLock()
+		cur := s.conns[deviceID]
+		s.mu.RUnlock()
+		if cur == old {
+			old.log().Info("Closing a tunnel that logged in with the key retired by the install", logx.Event("tunnel.install"))
+			old.close("old key after install")
+		}
+	})
+}
+
+func (s *Server) acquireInstall(deviceID string) bool {
+	s.codeMu.Lock()
+	defer s.codeMu.Unlock()
+	if s.installing[deviceID] {
+		return false
+	}
+	s.installing[deviceID] = true
+	return true
+}
+
+func (s *Server) releaseInstall(deviceID string) {
+	s.codeMu.Lock()
+	delete(s.installing, deviceID)
+	s.codeMu.Unlock()
+}
+
+// serveInstall answers an install login: one session, one command, then
+// close. Nothing else is allowed (package comment).
+func (s *Server) serveInstall(ctx context.Context, sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, deviceID, ip string) {
+	defer sconn.Close()
+	t := time.AfterFunc(s.installTimeout, func() { sconn.Close() })
+	defer t.Stop()
+	go func() {
+		for r := range reqs { // tcpip-forward, keepalives, …: all refused
+			_ = r.Reply(false, nil)
+		}
+	}()
+	log := logx.L().With(slog.String("app.device.id", deviceID), slog.String("client.address", ip))
+	served := false
+	for nc := range chans {
+		if served || nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.Prohibited, "install login: one session, one command")
+			continue
+		}
+		served = true
+		ch, creqs, err := nc.Accept()
+		if err != nil {
+			return
+		}
+		// Served aside, so more channels are refused at once; the loop then
+		// waits for the client to hang up (or installTimeout), so ssh exits
+		// cleanly instead of "closed by remote host".
+		go s.installSession(ctx, ch, creqs, deviceID, log)
+	}
+}
+
+func (s *Server) installSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, deviceID string, log *slog.Logger) {
+	defer ch.Close()
+	for req := range reqs {
+		var m struct{ Command string }
+		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &m) != nil {
+			_ = req.Reply(false, nil) // pty-req, env, shell, …
+			continue
+		}
+		fields := strings.Fields(m.Command)
+		install := len(fields) == 2 && fields[0] == "install" && fields[1] == "v1"
+		var key ssh.PublicKey
+		if len(fields) == 4 && fields[0] == "rekey" && fields[1] == "v1" {
+			if k, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(fields[2] + " " + fields[3])); err == nil && len(rest) == 0 && k.Type() == fields[2] && DeviceKeyAllowed(k) {
+				key = k
+			}
+		}
+		if !install && key == nil {
+			_ = req.Reply(false, nil) // any other command, or a rekey to a refused key
+			log.WarnContext(ctx, "Refused exec on an install login", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"))
+			return // one command per install login, refused or not
+		}
+		_ = req.Reply(true, nil)
+		status := uint32(0)
+		e := s.getEnroller()
+		switch {
+		case e == nil:
+			status = 1
+			_, _ = io.WriteString(ch.Stderr(), "RemoteHound: this server does not take ssh enrolment, so it cannot install this way.\n")
+		case install:
+			if script, err := e.InstallScript(deviceID); err != nil {
+				status = 1
+				_, _ = io.WriteString(ch.Stderr(), "RemoteHound: "+cleanLogLine(err.Error())+"\n")
+				log.WarnContext(ctx, "Install script refused", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"), slog.String("app.reason", err.Error()))
+			} else {
+				_, _ = io.WriteString(ch, script)
+				log.InfoContext(ctx, "Install script served", logx.Event("tunnel.install"), slog.String("app.outcome", "success"))
+			}
+		default:
+			if err := e.RekeyInstall(deviceID, key); err != nil {
+				status = 1
+				_, _ = io.WriteString(ch.Stderr(), "RemoteHound: "+cleanLogLine(err.Error())+"\n")
+				log.WarnContext(ctx, "Install rekey refused", logx.Event("tunnel.install"), slog.String("app.outcome", "denied"), slog.String("app.reason", err.Error()))
+			} else {
+				_, _ = io.WriteString(ch, "ok\n")
+				log.InfoContext(ctx, "Install key bound", logx.Event("tunnel.install"), slog.String("app.outcome", "success"))
+				s.closeAfterRekey(deviceID)
+			}
+		}
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+		return
+	}
 }
 
 // manualTransport: a tunnel typed by a person (ADR-0005), not the watchdog.
@@ -780,6 +1147,7 @@ func (s *Server) Infos() []Info {
 type deviceConn struct {
 	srv      *Server
 	id       string
+	keyFP    string // SHA256 of the key this login proved ("" for code logins)
 	conn     *ssh.ServerConn
 	remoteIP string
 	since    time.Time
@@ -1282,6 +1650,23 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 			_ = req.Reply(false, nil)
 			continue
 		}
+		if typed && dc.enrol == nil && strings.HasPrefix(cmd, "agent ") {
+			// The installed watchdog's first login: a valid agent command,
+			// and only after the install rekey (package comment).
+			if _, err := ParseAgentCommand(cmd); err != nil {
+				_ = req.Reply(false, nil)
+				continue
+			}
+			if err := dc.srv.cfg.Hooks.PromoteTyped(dc.id, dc.keyFP); err != nil {
+				_ = req.Reply(false, nil)
+				dc.log().WarnContext(ctx, "Refused exec", logx.Event("tunnel.exec"), slog.String("app.outcome", "denied"), slog.String("app.reason", "agent v1 from a typed device: "+err.Error()))
+				continue
+			}
+			dc.mu.Lock()
+			dc.manual = false
+			dc.mu.Unlock()
+			typed = false
+		}
 		parse := ParseAgentCommand
 		if typed {
 			parse = ParseHello
@@ -1314,7 +1699,7 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 	if facts.OS == "" && strings.Contains(string(dc.conn.ClientVersion()), "OpenSSH_for_Windows") {
 		facts.OS = "windows"
 	}
-	reconnect := ""
+	reconnect, install := "", ""
 	if dc.enrol != nil {
 		enr := dc.srv.getEnroller()
 		dc.mu.Lock()
@@ -1344,7 +1729,7 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 		dc.enrol.done, dc.enrol.draining = true, true
 		dc.mu.Unlock()
 		dc.releaseCode()
-		reconnect = r.Reconnect
+		reconnect, install = r.Reconnect, r.Install
 		// Register, then re-check: a client that dropped right after hello was
 		// closed before it was registered (its close could not unregister it),
 		// so a closed conn found here is removed again instead of staying
@@ -1375,6 +1760,9 @@ func (dc *deviceConn) hello(ctx context.Context, ch ssh.Channel, facts Facts) {
 		"Connection code: " + code + " (read it to the person helping you).\n"
 	if reconnect != "" {
 		msg += "To reconnect later without a new code, run:\n  " + reconnect + "\n"
+	}
+	if install != "" {
+		msg += "To stay connected after a restart (asks for an administrator password), run this in another window:\n  " + install + "\n"
 	}
 	msg += "Keep this window open. Close it, or press Ctrl+C, to end the session.\n"
 	_, _ = io.WriteString(ch, msg)
@@ -1501,6 +1889,18 @@ func parseFacts(cmd, verb string) (Facts, error) {
 			f.ClientVersion = v
 		case "host":
 			f.Hostname = v
+		case "model":
+			if modelRe.MatchString(v) {
+				f.Model = v
+			}
+		case "user":
+			if userFactRe.MatchString(v) {
+				f.ConsoleUser = v
+			}
+		case "osver":
+			if osverRe.MatchString(v) {
+				f.OSVersion = v
+			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {
 				kind, portS, ok := strings.Cut(sp, ":")
@@ -1518,3 +1918,11 @@ func parseFacts(cmd, verb string) (Facts, error) {
 }
 
 var factRe = regexp.MustCompile(`^[A-Za-z0-9._:,-]{1,128}$`)
+
+// userFactRe: a short account name (macOS and POSIX shapes), osverRe: 10.9.5,
+// modelRe: hw.model (MacBookPro11,1), as the client trims it.
+var (
+	modelRe    = regexp.MustCompile(`^[A-Za-z0-9,.]{1,64}$`)
+	userFactRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+	osverRe    = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`)
+)

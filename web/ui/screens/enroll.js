@@ -36,7 +36,8 @@ function guideAvailable(enr) {
 function openGuide(enr) {
   const w = window.open(GUIDE_PATH, '_blank')
   if (!w) { toast('Allow pop-ups for this site to open the guide', { tone: 'warning' }); return }
-  const data = { type: MSG_DATA, code: enr.code, base: baseFromCommand(enr.command_windows), os: enr.expected_os || '', name: enr.name || '', expires_at: enr.expires_at }
+  const data = { type: MSG_DATA, code: enr.code, base: baseFromCommand(enr.command_windows), os: enr.expected_os || '', name: enr.name || '', expires_at: enr.expires_at,
+    legacy: enr.ssh?.mac_legacy || '', legacy_fpr: enr.ssh?.mac_legacy_host_key_fingerprint_md5 || '' }
   const onMsg = (ev) => {
     if (ev.source !== w || ev.origin !== location.origin || ev.data?.type !== MSG_READY) return
     stop()
@@ -147,7 +148,15 @@ export default function render(ctx) {
         h('h3', { class: 'cmd-choice' }, unix ? 'macOS / Linux: paste into Terminal' : 'Windows: paste into Command Prompt'),
         h('p', { class: 'muted' }, fieldHelp(unix ? 'enroll.ssh_unix' : 'enroll.ssh_windows')),
         codeBlock((unix ? ssh.unix : ssh.windows) || '', { label: 'Copy command' }),
-      ]
+        // OS X 10.9–10.10 has no ed25519 or ECDSA: the server sends a Mac-only command that pins its RSA key.
+        unix && ssh.mac_legacy ? [
+          h('h3', { class: 'cmd-choice' }, 'Older Mac (OS X 10.9 Mavericks or 10.10 Yosemite): paste into Terminal'),
+          h('p', { class: 'muted' }, fieldHelp('enroll.ssh_mac_legacy')),
+          codeBlock(ssh.mac_legacy, { label: 'Copy older-Mac command' }),
+          ssh.mac_legacy_host_key_fingerprint ? h('p', { class: 'muted' }, 'Server key fingerprint for this command: ', h('span', { class: 'mono' }, ssh.mac_legacy_host_key_fingerprint),
+            ssh.mac_legacy_host_key_fingerprint_md5 ? [' (an older Mac shows it as ', h('span', { class: 'mono' }, ssh.mac_legacy_host_key_fingerprint_md5), ')'] : null) : null,
+        ] : [],
+      ].flat()
     }
     function sshPanel(panel, oses) {
       if (!ssh.unix) {

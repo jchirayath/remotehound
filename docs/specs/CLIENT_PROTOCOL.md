@@ -66,9 +66,17 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
   -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=<dir>/known_hosts \
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
   -p <RH_SSH_PORT> -R 22:localhost:22 -R 3389:localhost:3389 … \
-  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v1 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…>
+  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v1 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
+  [model=<hw.model> user=<console user> osver=<macOS version>]          ← macOS only
 ```
 - Username = device id. Auth = public key only.
+- Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
+  `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
+  `osver` = `sw_vers -productVersion` (`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`). Device-reported, shown as such.
+  Unknown keys are ignored, so older servers accept them.
+- On macOS the watchdog runs `caffeinate -s -w <its pid>` (OS X 10.8+): on AC power the Mac does not
+  sleep while it runs (on battery it sleeps as usual; the display still sleeps and locks). The
+  assertion ends with the watchdog.
 - **stdin** = the last 50 lines of `tunnel.log` (then EOF). The server stores them as the device's client
   log tail (max 200 lines, each truncated to 500 bytes; invalid UTF-8, control characters other than
   tab, Unicode format characters (bidi, zero-width, BOM, tags) and line/paragraph separators are stripped).
@@ -133,7 +141,8 @@ No script is downloaded or run: the person types one command that uses the syste
 (Windows 10 1809+ / 11 / Server 2019+, macOS, Linux). The enrolment code is the SSH username.
 
 **Code modes** (`POST /api/v1/enrollments` → `mode`):
-- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key → device transport `ssh-manual`.
+- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key (RSA for the
+  older-Mac command) → device transport `ssh-manual`.
 - `attended`: ssh with **no key** → device transport `ssh-attended`; one session, never logs in again.
   `GET /e/{code}` answers a script that explains and exits 1; `POST /api/v1/enroll` answers
   `ENROLL_WRONG_METHOD` (400). Neither consumes the code.
@@ -157,16 +166,40 @@ Persistent keys: `rm -f` then `ssh-keygen -q -t ed25519 -N '' -C remotehound -f 
 `-i` / `UserKnownHostsFile` itself, also on Windows.
 Forwards by machine type: Windows 3389 + 22, macOS 22 + 5900, Linux 22 + 3389, any 22 + 3389 + 5900.
 
+**Older Macs** (`EnrollmentCreated.ssh.mac_legacy`; for codes with machine type Any or macOS). OS X
+10.9 and 10.10 ship OpenSSH 6.2, which Apple builds **without ECC**: no ed25519 (added in 6.5 anyway),
+no ECDSA, no ECDH or curve25519 key exchange, and (being older than 7.2) no `rsa-sha2-*` signatures.
+Any command naming an ECC type fails before connecting ("Bad protocol 2 host key algorithms"). Their
+curl cannot negotiate the console's TLS either, so neither the scripts nor the commands above work
+there. The server therefore also has an **RSA host key** (3072-bit `ssh_host_rsa_key` next to the
+ed25519 one, made on first start) and offers both; OpenSSH prefers the type already pinned in
+`known_hosts`, so existing devices are unaffected. The older-Mac command is the unix command with: the
+RSA pin instead of the ed25519 one, `-o HostKeyAlgorithms=ssh-rsa`, an RSA key
+(`-t rsa -b 3072 -m PEM`, file `id_rsa`; PEM because 6.2 cannot read the newer key format) for
+persistent codes, `caffeinate -is` in front of `ssh` (attended: only while the window is open), and
+`os=macos host="$(hostname)" model=$(sysctl -n hw.model) user=$(stat -f%Su /dev/console) osver=$(sw_vers -productVersion)`.
+It negotiates `diffie-hellman-group-exchange-sha256`, `aes128-ctr` and `hmac-sha2-256(-etm)`, with
+the RSA host key and the device's key both signing as `ssh-rsa` (SHA-1: the only RSA signature 6.2
+has; see THREAT_MODEL S4b). No SHA-1 key exchange or MAC. A device enrolled with an RSA key gets a
+reconnect command with `id_rsa` and the same host key option;
+every Mac reconnect command starts with `caffeinate -is`. Every typed command and reconnect command names
+the one host key type it pins (`-o HostKeyAlgorithms=ssh-ed25519` or `ssh-rsa`): OpenSSH
+prefers the pinned type by itself only when no `HostKeyAlgorithms` is configured, and these commands read
+the user's ssh config. `ssh.mac_legacy_host_key_fingerprint` is the RSA key's SHA256 fingerprint
+(OpenSSH 6.2 itself prints MD5 fingerprints). Reconnect commands printed before this option existed do
+not have it; a machine whose ssh config sets `HostKeyAlgorithms` runs the full command again.
+
 **Authentication.** Username = code (case-insensitive, `^[a-hjkmnp-z2-9]{6}$`). Attended: SSH `none`.
-Persistent: `publickey`, ed25519 only, signature verified. Every code lookup counts against the same
-wrong-code limiter as `/e/{code}` (§1); a non-ed25519 key is refused before any lookup. At most 3 code
+Persistent: `publickey`, ed25519 or RSA of at least 2048 bits only, signature verified. Every code
+lookup counts against the same wrong-code limiter as `/e/{code}` (§1); any other key type (ECDSA, DSA,
+shorter RSA) is refused before any lookup. The script redeem (`POST /api/v1/enroll`) still takes ed25519 only. At most 3 code
 lookups per TCP connection, and at most 2 logins per code (64 in total) may wait for hello at once.
 `none` is refused for any other username.
 
 **Before hello.** The login is no device yet. **Every** global request (`tcpip-forward`, keepalives, …)
 is held in order (at most 8, else the connection closes) and answered after hello. The client must open
-one session channel and send `exec "hello v1 [os=<linux|macos|windows|Linux|Darwin>] [host=<name>]"`
-(values `^[A-Za-z0-9._:,-]{1,128}$`; others are dropped) or a bare `shell` request (= `hello v1`)
+one session channel and send `exec "hello v1 [os=<linux|macos|windows|Linux|Darwin>] [host=<name>] [model=… user=… osver=…]"`
+(values `^[A-Za-z0-9._:,-]{1,128}$`, the Mac facts as in §4; others are dropped) or a bare `shell` request (= `hello v1`)
 within **10 s**, or the connection is closed. If `os` is absent, `OpenSSH_for_Windows` in the client
 banner means `windows`.
 
@@ -191,4 +224,52 @@ not a log): typed devices have no client log.
 **Later logins (`ssh-manual`).** Username = device ID, the bound key; `hello v1` (or shell) instead of
 `agent v1` — each command only on its own transport. A `-R` for 22/3389/5900 not yet declared is
 declared then bound (clients need not send their `-R` requests before hello); any other port is
-refused. `ssh-attended` devices are refused at authentication. Nothing restarts a typed tunnel.
+refused. `ssh-attended` devices are refused at authentication. Nothing restarts a typed tunnel
+(unless it is made permanent: §10).
+
+## 10. Making a typed device permanent over SSH
+
+For an `ssh-manual` device on macOS or Linux, the hello text after enrolment and the device page
+(`install_command`) show:
+```sh
+ssh -i ~/.remotehound/<host>-<port>/<id_rsa|id_ed25519> -o IdentitiesOnly=yes -o HostKeyAlgorithms=<pinned type> \
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/<host>-<port>/known_hosts … \
+  -p <port> <device_id>+install@<host> install v1 | sudo sh
+```
+**The install login.** Username `<device_id>+install`, the device's bound key (same checks as a device
+login). It is never registered as the device's tunnel, so a live typed tunnel stays up; one per device
+at a time. Allowed: one session channel running ONE command:
+- `install v1` → stdout: the install script, exit status 0. Recorded on the device (`install_fetched_at`).
+- `rekey v1 <ssh-ed25519|ssh-rsa> <base64>` → stdout `ok`, exit 0: the key replaces the
+  device's key (only within an hour after `install v1`; not a key already in use, this device's
+  included). Recorded (`install_rekeyed_at`). The typed key stops working at once; a tunnel it opened
+  earlier is closed after 10 minutes unless the watchdog has replaced it. `install_command` is no
+  longer shown.
+
+Refused: every global request (`tcpip-forward`, …), any other channel, shell, pty, any other command
+(the session ends). A refusal of `install`/`rekey` by the server is one line on stderr and exit status
+1. The connection is closed after 30 s regardless.
+
+**The script** is `bootstrap.sh` in *adopt mode*: the server fills `RH_BASE_URL` and the `RH_ADOPT_*`
+values (device ID, SSH host and port, the known_hosts line for the device's key type, the forwards, the
+typed key's file name); `RH_CODE` stays a placeholder. Stages: 1 as usual; 2 makes a **fresh** key in
+the install folder (ed25519, or 3072-bit RSA in PEM where ssh-keygen has no ed25519) and finds the typed key in
+`~/.remotehound/<host>-<port>/` of the user who ran the typed command (under sudo, `$SUDO_USER`'s home);
+3 takes the registration from the script (validated like a stage 3 answer; no HTTP); 4 as usual; 5 first
+logs in once more as `<device_id>+install` **with the typed key** and runs `rekey v1 <new public key>` —
+anything but `ok` stops the install with nothing installed — then moves the new key into place at once
+and from then on ignores a hang-up (a session through the typed tunnel may drop), then writes the files
+(`device.conf` gains `RH_KEYFILE`) and starts the service; 6 waits
+up to 60 s for `server: ok <device_id>` in the lines `tunnel.log` gained since stage 5, instead of polling
+HTTPS. No request goes to the web server. Why the rekey: the typed key lives in the user's home, readable
+by anything running as that user; after the install only the root-owned key (system install) works.
+
+**Promotion.** The watchdog logs in as the device with `agent v1`. For a typed device that is refused
+unless the rekey happened, the command is a valid `agent v1` and this connection logged in with the key the rekey bound; then the device becomes a script
+device (`ssh-r`) and stays one
+(`device.install` audit, step `promote`). Its typed tunnel, if still open, is replaced, so a session that
+came in through it drops once. Afterwards the typed reconnect command is refused (wrong transport) and
+`+install` serves nothing more.
+
+**Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_rsa`) picks the key,
+and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host key type.

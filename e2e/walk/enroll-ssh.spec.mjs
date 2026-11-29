@@ -19,7 +19,7 @@ for (const scheme of ['light', 'dark']) {
     await expect(page.getByText('One-time session')).toBeVisible()
     await expect(page.getByRole('tab', { name: /powershell/i })).toHaveCount(0) // no script for a one-time code
     await expect(page.getByText(/StrictHostKeyChecking=yes/).first()).toBeVisible()
-    await expect(page.getByText(/Server key fingerprint/)).toContainText('SHA256:')
+    await expect(page.getByText(/Server key fingerprint \(the command pins it\)/)).toContainText('SHA256:')
     await a11y(page)
     await page.screenshot({ path: info.outputPath(`enroll-onetime-unix-${scheme}.png`), fullPage: true })
     await page.getByRole('tab', { name: 'Windows' }).click()
@@ -37,6 +37,10 @@ for (const scheme of ['light', 'dark']) {
     await expect(page.getByText(/ssh-keygen -q -t ed25519/).first()).toBeVisible()
     await expect(page.getByText(/macOS \/ Linux: paste into Terminal/)).toBeVisible()
     await expect(page.getByText(/Windows: paste into Command Prompt/)).toBeVisible()
+    // OS X 10.9/10.10 (no ed25519 or ECDSA): the older-Mac command pins the RSA host key and makes an RSA key.
+    await expect(page.getByText(/Older Mac \(OS X 10\.9 Mavericks or 10\.10 Yosemite\)/)).toBeVisible()
+    await expect(page.getByText(/ssh-keygen -q -t rsa -b 3072 -m PEM/).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Copy older-Mac command' })).toBeVisible()
     await a11y(page)
     await page.screenshot({ path: info.outputPath(`enroll-install-ssh-${scheme}.png`), fullPage: true })
   })

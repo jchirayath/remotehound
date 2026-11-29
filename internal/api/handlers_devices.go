@@ -57,6 +57,9 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := s.Devices.ToView(d)
+	if s.Enroll != nil {
+		v.InstallCommand = s.Enroll.InstallCommand(d)
+	}
 	w.Header().Set("ETag", v.ETag)
 	writeJSON(w, http.StatusOK, v, nil)
 }

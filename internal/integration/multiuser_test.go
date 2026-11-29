@@ -58,7 +58,7 @@ func enrolOnlineAs(t *testing.T, h *harness, groupID, name, osName, kind string,
 	h.do("POST", "/api/v1/enroll", map[string]any{"code": enr.Data.Code, "public_key": string(ssh.MarshalAuthorizedKey(sp)), "hostname": name, "os": osName,
 		"services": []map[string]any{{"kind": kind, "remote_port": port}}}, 201, &res)
 	cl, err := ssh.Dial("tcp", "127.0.0.1:"+strconv.Itoa(res.Data.SSHPort), &ssh.ClientConfig{User: res.Data.DeviceID,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second})
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

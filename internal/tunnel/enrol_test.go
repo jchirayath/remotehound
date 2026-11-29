@@ -11,6 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"net"
 	"strings"
@@ -67,6 +68,27 @@ func (e *fakeEnroller) RedeemSSH(enrolID string, r SSHEnrolment) (Redeemed, erro
 	return out, nil
 }
 
+func (e *fakeEnroller) InstallScript(deviceID string) (string, error) {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.dev == nil || e.h.dev.ID != deviceID || e.h.dev.Transport != model.TransportManual {
+		return "", errors.New("This device cannot be installed this way.")
+	}
+	e.h.installFetched = true
+	return "#!/bin/sh\necho install " + deviceID + "\n", nil
+}
+
+func (e *fakeEnroller) RekeyInstall(deviceID string, key ssh.PublicKey) error {
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.dev == nil || e.h.dev.ID != deviceID || e.h.dev.Transport != model.TransportManual || !e.h.installFetched {
+		return errors.New("Fetch the install script first.")
+	}
+	e.h.dev.PublicKey = string(ssh.MarshalAuthorizedKey(key))
+	e.h.rekeyed = true
+	return nil
+}
+
 func setupEnrol(t *testing.T) (*Server, *fakeHooks, *fakeEnroller) {
 	t.Helper()
 	srv, _, h := setup(t)
@@ -81,7 +103,7 @@ func setupEnrol(t *testing.T) (*Server, *fakeHooks, *fakeEnroller) {
 // dialNone logs in with no key: x/crypto tries the "none" method.
 func dialNone(srv *Server, user string) (*ssh.Client, error) {
 	return ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: user,
-		HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -233,13 +255,35 @@ func TestPersistentCodeBindsTheProvenKey(t *testing.T) {
 	}
 }
 
-func TestPersistentCodeRefusesNonEd25519Keys(t *testing.T) {
+// Apple's OpenSSH 6.2 (OS X 10.9–10.10) has neither ed25519 nor ECDSA, so a
+// persistent code also takes RSA of 2048+ bits, signed as ssh-rsa — and
+// nothing weaker or rarer.
+func TestPersistentCodeAcceptsRSA(t *testing.T) {
+	srv, _, e := setupEnrol(t)
+	c, err := dial(t, srv, "p3rsst", oldMacSigner(t, 3072))
+	if err != nil {
+		t.Fatalf("persistent code with an ssh-rsa key refused: %v", err)
+	}
+	defer c.Close()
+	hello(t, c, "hello v1 os=Darwin host=old-mbp")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.redeems) != 1 || !strings.HasPrefix(e.redeems[0].PublicKey, "ssh-rsa ") {
+		t.Fatalf("redeem = %+v", e.redeems)
+	}
+}
+
+func TestPersistentCodeRefusesOtherKeyTypes(t *testing.T) {
 	srv, _, _ := setupEnrol(t)
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	s, _ := ssh.NewSignerFromKey(k)
-	if c, err := dial(t, srv, "p3rsst", s); err == nil {
-		c.Close()
-		t.Fatal("ecdsa key accepted for a persistent code")
+	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	rk, _ := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- the weak key under test
+	for name, k := range map[string]any{"ecdsa-p256": p256, "ecdsa-p384": p384, "rsa-1024": rk} {
+		s, _ := ssh.NewSignerFromKey(k)
+		if c, err := dial(t, srv, "p3rsst", s); err == nil {
+			c.Close()
+			t.Errorf("%s key accepted for a persistent code", name)
+		}
 	}
 }
 
@@ -570,6 +614,19 @@ func TestParseHello(t *testing.T) {
 	}
 	if f, _ := ParseHello("hello v1 host=%COMPUTERNAME%"); f.Hostname != "" {
 		t.Fatal("unexpanded variable accepted as hostname")
+	}
+	// Mac facts from the older-Mac command and the macOS watchdog.
+	f, _ := ParseHello("hello v1 os=Darwin model=MacBookPro11,1 user=ada osver=10.9.5")
+	if f.Model != "MacBookPro11,1" || f.ConsoleUser != "ada" || f.OSVersion != "10.9.5" {
+		t.Fatalf("mac facts: %+v", f)
+	}
+	f, _ = ParseHello("hello v1 model=Mac:1 user=a;b osver=10.9.5;reboot")
+	if f.Model != "" || f.ConsoleUser != "" || f.OSVersion != "" {
+		t.Fatalf("unsafe mac facts accepted: %+v", f)
+	}
+	// An empty $(…) expansion leaves "user=": nothing is recorded.
+	if f, _ := ParseHello("hello v1 user= model="); f.ConsoleUser != "" || f.Model != "" {
+		t.Fatalf("empty facts: %+v", f)
 	}
 }
 

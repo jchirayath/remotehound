@@ -141,6 +141,21 @@ export function osLabel(os) {
 }
 
 /**
+ * The oldest macOS that still gets security updates. Apple publishes no policy; in practice the
+ * three newest releases do. Checked 2026-11: macOS 27, 26 and 15 → 15. Raise it each autumn.
+ * Windows is not judged: Windows 10 and Windows Server 2016–2022 report the same "10.0.<build>".
+ */
+export const MACOS_OLDEST_SUPPORTED = 15
+
+/** { label, help } when a device's OS no longer gets security updates, else null. */
+export function osSupport(device) {
+  if (device?.os !== 'macos') return null
+  const major = Number.parseInt(String(device.os_version || '').split('.')[0], 10)
+  if (!Number.isFinite(major) || major >= MACOS_OLDEST_SUPPORTED) return null
+  return { label: 'No security updates', help: 'device.os_support' }
+}
+
+/**
  * Labels that tell devices apart in pickers and lists. A unique name is shown as it is. When
  * several devices share a name (one machine enrolled twice, or two machines named alike), the
  * label adds the hostname, then a short device ID if that still collides, then online/offline

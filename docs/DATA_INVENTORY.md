@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | Operator email, display name, IdP subject | Personal | state.json `users` | Until the user is deleted | Users → Delete |
 | Operator IP + user agent | Personal | audit.jsonl, logs | Audit 365 d (setting), logs per collector (30 d) | Ages out; audit records identify actors by user ID |
-| Device hostname, OS, last IP | Personal (device of a person) | state.json `devices` | Until the device is deleted | Device → Delete |
+| Device hostname, OS, last IP; on Macs the model and the account signed in at the screen (`console_user`) | Personal (device of a person) | state.json `devices` | Until the device is deleted | Device → Delete |
 | Device client logs | May contain personal data | memory only (200 lines/device) | Until restart or device delete | Device → Delete |
 | Service usernames/passwords | Secret | state.json, AES-256-GCM sealed | Until changed/cleared | Services → clear password |
 | Session records | Personal | state.json `sessions` | 90 d after end (setting) | Retention job |

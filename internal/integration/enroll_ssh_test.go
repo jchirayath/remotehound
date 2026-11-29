@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"net"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func getCode(t *testing.T, h *harness, id string) sshEnrol {
 }
 
 func sshDial(h *harness, user string, signer ssh.Signer) (*ssh.Client, error) {
-	cfg := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second}
+	cfg := &ssh.ClientConfig{User: user, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second}
 	if signer != nil {
 		cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
 	}
@@ -260,6 +261,139 @@ func TestPersistentCodeOverSSHBindsKeyAndReconnects(t *testing.T) {
 	defer c3.Close()
 	if text := sayHello(t, c3, "hello v1", "22"); !strings.Contains(text, "Keep this window open") {
 		t.Fatalf("reconnect status: %q", text)
+	}
+}
+
+// oldMacSigner is an RSA key that signs only with ssh-rsa (SHA-1), as Apple's
+// OpenSSH 6.2 does (it predates rsa-sha2-*).
+func oldMacSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := ssh.NewSignerFromKey(k)
+	ms, err := ssh.NewSignerWithAlgorithms(s.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+// oldMacConfig is what Apple's OpenSSH 6.2 (built without ECC) can negotiate.
+var oldMacConfig = ssh.Config{KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}}
+
+// OS X 10.9–10.10 (Apple's OpenSSH 6.2, no ECC) has no ed25519 and no ECDSA:
+// the older-Mac command pins the RSA host key and makes an RSA key. The device
+// keeps it, reports its Mac facts and reconnects with it.
+func TestOlderMacEnrolsWithRSAOverSSH(t *testing.T) {
+	h := start(t)
+	sshReady(t, h)
+	var r struct {
+		Data struct {
+			ID   string `json:"id"`
+			Code string `json:"code"`
+			SSH  struct {
+				MacLegacy string `json:"mac_legacy"`
+			} `json:"ssh"`
+		}
+	}
+	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "ada-old-mbp", "expected_os": "macos"}, 201, &r)
+	legacyLine := h.app.Tunnel.LegacyKnownHostsLine("127.0.0.1", h.app.Tunnel.Addr().(*net.TCPAddr).Port)
+	if m := r.Data.SSH.MacLegacy; !strings.Contains(m, "echo '"+legacyLine+"'") || !strings.Contains(m, "-t rsa -b 3072 -m PEM") || !strings.Contains(m, "caffeinate -is ssh") {
+		t.Fatalf("older-Mac command: %q", m)
+	}
+	signer := oldMacSigner(t)
+	dialLegacy := func(user string) (*ssh.Client, error) {
+		return ssh.Dial("tcp", h.app.Tunnel.Addr().String(), &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+			Config:            oldMacConfig,
+			HostKeyAlgorithms: []string{ssh.KeyAlgoRSA}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.LegacyHostKey()), Timeout: 3 * time.Second})
+	}
+	c, err := dialLegacy(r.Data.Code)
+	if err != nil {
+		t.Fatalf("OpenSSH 6.2-style login refused: %v", err)
+	}
+	text := sayHello(t, c, "hello v1 os=macos host=ada-old-mbp model=MacBookPro11,1 user=ada osver=10.9.5", "22", "5900")
+	c.Close()
+	devID := getCode(t, h, r.Data.ID).Device
+	d := deviceOf(t, h, devID)
+	if d.KeyFingerprint != ssh.FingerprintSHA256(signer.PublicKey()) || d.Model != "MacBookPro11,1" || d.ConsoleUser != "ada" || d.OSVersion != "10.9.5" {
+		t.Fatalf("device: %+v", d)
+	}
+	// What the device page reads: the API view, not the stored device.
+	var view struct {
+		Data struct {
+			Model       string `json:"model"`
+			ConsoleUser string `json:"console_user"`
+			OSVersion   string `json:"os_version"`
+		}
+	}
+	h.do("GET", "/api/v1/devices/"+devID, nil, 200, &view)
+	if view.Data.Model != "MacBookPro11,1" || view.Data.ConsoleUser != "ada" || view.Data.OSVersion != "10.9.5" {
+		t.Fatalf("API view: %+v", view.Data)
+	}
+	if !strings.Contains(text, "caffeinate -is ssh -i ~/.remotehound/127.0.0.1-") || !strings.Contains(text, "/id_rsa ") ||
+		!strings.Contains(text, "HostKeyAlgorithms=ssh-rsa ") {
+		t.Fatalf("reconnect command: %q", text)
+	}
+	for i := 0; i < 100 && h.app.Tunnel.Online(devID); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	c2, err := dialLegacy(devID)
+	if err != nil {
+		t.Fatalf("RSA device reconnect refused: %v", err)
+	}
+	defer c2.Close()
+	if text := sayHello(t, c2, "hello v1 user=root", "22"); !strings.Contains(text, "Keep this window open") {
+		t.Fatalf("reconnect status: %q", text)
+	}
+	for i := 0; i < 100 && deviceOf(t, h, devID).ConsoleUser != "root"; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d := deviceOf(t, h, devID); d.ConsoleUser != "root" || d.Model != "MacBookPro11,1" {
+		t.Fatalf("facts after reconnect: %+v", d)
+	}
+}
+
+// Denied: the scripts always make ed25519 keys, so the HTTP redeem keeps
+// refusing RSA — only a typed login (which proves the key) may bring one.
+func TestScriptEnrolStillRefusesRSA(t *testing.T) {
+	h := start(t)
+	var r struct{ Data sshEnrol }
+	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "x"}, 201, &r)
+	pub := oldMacSigner(t).PublicKey()
+	var prob struct {
+		Code string `json:"code"`
+	}
+	h.do("POST", "/api/v1/enroll", map[string]any{"code": r.Data.Code, "public_key": string(ssh.MarshalAuthorizedKey(pub)), "hostname": "x", "os": "macos",
+		"services": []map[string]any{{"kind": "ssh", "remote_port": 22}}}, 400, &prob)
+	if prob.Code != "ENROLL_KEY_INVALID" {
+		t.Fatalf("problem code %q", prob.Code)
+	}
+	// Nor does an admin adding a device by hand.
+	prob.Code = ""
+	h.do("POST", "/api/v1/devices", map[string]any{"name": "y", "public_key": string(ssh.MarshalAuthorizedKey(pub)), "os": "macos"}, 400, &prob)
+	if prob.Code != "ENROLL_KEY_INVALID" {
+		t.Fatalf("admin create: problem code %q", prob.Code)
+	}
+}
+
+// Denied: Mac facts (model, console user) are kept only for a Mac.
+func TestMacFactsOnlyFromAMac(t *testing.T) {
+	h := start(t)
+	sshReady(t, h)
+	enr := createCode(t, h, map[string]any{"name": "lin", "expected_os": "linux"})
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	c, err := sshDial(h, enr.Code, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sayHello(t, c, "hello v1 os=Linux host=lin model=MacBookPro11,1 user=admin osver=24.04", "22")
+	c.Close()
+	d := deviceOf(t, h, getCode(t, h, enr.ID).Device)
+	if d.Model != "" || d.ConsoleUser != "" || d.OSVersion != "24.04" {
+		t.Fatalf("linux device took Mac facts: %+v", d)
 	}
 }
 

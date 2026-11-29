@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -143,6 +144,17 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		if f.Hostname != "" {
 			d.Hostname = f.Hostname
 		}
+		if f.OSVersion != "" {
+			d.OSVersion = f.OSVersion
+		}
+		if d.OS == "macos" { // Mac facts: anything else claiming them is ignored
+			if f.Model != "" {
+				d.Model = f.Model
+			}
+			if f.ConsoleUser != "" {
+				d.ConsoleUser = f.ConsoleUser
+			}
+		}
 		// Services the device reports but the registry lacks are added
 		// (e.g. Screen Sharing turned on after enrolment). Existing ones keep
 		// their settings. Nothing is removed automatically.
@@ -158,6 +170,32 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	}
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
 	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion})
+}
+
+// PromoteTyped implements tunnel.Hooks: an ssh-manual device whose install
+// script bound its own key (the rekey) becomes a script device when its
+// watchdog logs in.
+func (s *Service) PromoteTyped(deviceID, keyFP string) error {
+	var errNot = errors.New("it is not a typed device whose install script bound this connection's key")
+	err := s.Store.Update(func(st *model.State) error {
+		d, ok := st.Devices[deviceID]
+		// keyFP: a connection opened with the retired typed key before the
+		// rekey may still be open; only the bound key promotes.
+		if !ok || d.Status != model.DeviceActive || d.Transport != model.TransportManual || d.InstallRekeyedAt == nil ||
+			keyFP == "" || keyFP != d.KeyFingerprint {
+			return errNot
+		}
+		d.Transport = model.TransportScript
+		d.Touch(time.Now().UTC())
+		return nil
+	})
+	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if err != nil {
+		s.Audit.Record(ctx, "device.install", audit.Denied, "device:"+deviceID, map[string]any{"step": "promote", "reason": err.Error()})
+		return err
+	}
+	s.Audit.Record(ctx, "device.install", audit.Success, "device:"+deviceID, map[string]any{"step": "promote", "from": model.TransportManual, "to": model.TransportScript})
+	return nil
 }
 
 // Disconnected implements tunnel.Hooks.
@@ -333,8 +371,14 @@ type View struct {
 	ClientVersion  string        `json:"client_version"`
 	// InstallScope: "system" (permanent, starts at boot), "user" (runs while
 	// InstallUser is logged in) or "" (not reported by an older script).
-	InstallScope   string     `json:"install_scope"`
-	InstallUser    string     `json:"install_user"`
+	InstallScope string `json:"install_scope"`
+	InstallUser  string `json:"install_user"`
+	// Model, ConsoleUser: Mac facts as the device reported them ("" elsewhere).
+	Model       string `json:"model,omitempty"`
+	ConsoleUser string `json:"console_user,omitempty"`
+	// InstallCommand makes a typed macOS/Linux device permanent over SSH. Set
+	// by the single-device GET only (it needs the server's SSH address).
+	InstallCommand string     `json:"install_command,omitempty"`
 	LastSeenAt     *time.Time `json:"last_seen_at"`
 	LastIP         string     `json:"last_ip"`
 	ConnectedSince *time.Time `json:"connected_since"`
@@ -405,7 +449,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 	}
 	v := View{ID: d.ID, Name: d.Name, GroupID: d.GroupID, OS: d.OS, OSVersion: d.OSVersion, Hostname: d.Hostname,
 		Status: d.Status, Online: online, Transport: d.Transport, KeyFingerprint: d.KeyFingerprint,
-		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
+		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag()}
 	if v.Tags == nil {
 		v.Tags = []string{}
@@ -759,9 +803,20 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 
 // Create pre-registers a device with a public key (admin, advanced path).
 func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, notes, enrollmentID string) (*model.Device, error) {
+	return s.create(name, groupID, pubKey, osName, notes, enrollmentID, false)
+}
+
+// create makes a keyed device. legacyKey also admits RSA of 2048+ bits
+// (tunnel.DeviceKeyAllowed, for OS X 10.9–10.10): only typed enrolment, whose login already proved
+// the key, can bring one — the scripts always make ed25519 keys.
+func (s *Service) create(name, groupID, pubKey, osName, notes, enrollmentID string, legacyKey bool) (*model.Device, error) {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
-	if err != nil || key.Type() != ssh.KeyAlgoED25519 {
-		return nil, apierr.BadRequest(apierr.CodeEnrollKeyInvalid, "The public key must be an ssh-ed25519 key in authorized_keys format.")
+	if err != nil || !(key.Type() == ssh.KeyAlgoED25519 || legacyKey && tunnel.DeviceKeyAllowed(key)) {
+		msg := "The public key must be an ssh-ed25519 key in authorized_keys format."
+		if legacyKey {
+			msg = "The public key must be an ssh-ed25519 key, or an RSA key of 2048 to 8192 bits, in authorized_keys format."
+		}
+		return nil, apierr.BadRequest(apierr.CodeEnrollKeyInvalid, msg)
 	}
 	now := time.Now().UTC()
 	d := &model.Device{
@@ -777,10 +832,11 @@ func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, not
 }
 
 // CreateTyped makes a script-free device (ADR-0005): ssh-manual with an
-// ed25519 key, ssh-attended without one (no key: it never logs in again).
+// ed25519 or RSA key, ssh-attended without one (no key: it never logs
+// in again).
 func (s *Service) CreateTyped(ctx context.Context, name, groupID, pubKey, osName, enrollmentID string) (*model.Device, error) {
 	if pubKey != "" {
-		d, err := s.Create(ctx, name, groupID, pubKey, osName, "", enrollmentID)
+		d, err := s.create(name, groupID, pubKey, osName, "", enrollmentID, true)
 		if err == nil {
 			d.Transport = model.TransportManual
 		}
@@ -807,14 +863,26 @@ type ConnectResult struct {
 	ConnectionName string    `json:"connection_name"`
 }
 
+// macSharingPath is where a Mac keeps its Sharing settings: System
+// Preferences before macOS 13 (e.g. OS X 10.9), System Settings after. An
+// unknown version gets the current name.
+func macSharingPath(osVersion string) string {
+	major, _, _ := strings.Cut(osVersion, ".")
+	if n, err := strconv.Atoi(major); err == nil && n < 13 {
+		return "System Preferences → Sharing"
+	}
+	return "System Settings → General → Sharing"
+}
+
 // missingLogin explains why a session cannot start without a saved login, or
 // returns "". guacd would ask the browser for these ("required"), but
 // Guacamole's page never shows that form, so the tab would wait forever.
-func missingLogin(kind, deviceOS string, p map[string]string) string {
+func missingLogin(kind, deviceOS, osVersion string, p map[string]string) string {
 	hasUserPass := p["username"] != "" && p["password"] != ""
 	switch {
 	case kind == model.ServiceVNC && deviceOS == "macos" && !hasUserPass:
-		return "Screen Sharing on a Mac asks for a macOS username and password. Save them with \"Use my own login\", then connect. The account must be allowed under System Settings → General → Sharing → Screen Sharing."
+		return "Screen Sharing on a Mac asks for a macOS username and password. Save them with \"Use my own login\", then connect. The account must be allowed under " +
+			macSharingPath(osVersion) + " → Screen Sharing."
 	case kind == model.ServiceRDP && !hasUserPass:
 		switch p["security"] {
 		case "", "any", "nla", "nla-ext":
@@ -912,7 +980,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 			params[k] = v
 		}
 	}
-	if msg := missingLogin(kind, d.OS, params); msg != "" {
+	if msg := missingLogin(kind, d.OS, d.OSVersion, params); msg != "" {
 		s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeCredsRequired})
 		return ConnectResult{}, apierr.Conflict(apierr.CodeCredsRequired, msg)
 	}

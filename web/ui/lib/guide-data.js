@@ -28,8 +28,15 @@ export function cleanGuideData(d) {
   const os = OSES.has(d.os) ? d.os : ''
   const name = String(d.name || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
   const expires = typeof d.expires_at === 'string' ? d.expires_at : ''
-  return { code, base, os, name, expires }
+  // The older-Mac command (EnrollmentCreated.ssh.mac_legacy): its shape and characters only; it is
+  // shown as text, never run by this page. Not for a Windows guide.
+  const legacy = os !== 'windows' && LEGACY_RE.test(String(d.legacy || '')) ? String(d.legacy) : ''
+  const legacyFpr = legacy && MD5_RE.test(String(d.legacy_fpr || '')) ? String(d.legacy_fpr) : ''
+  return { code, base, os, name, expires, legacy, legacyFpr }
 }
+
+const LEGACY_RE = /^mkdir -p ~\/\.remotehound\/[A-Za-z0-9 ~/._:'=[\]+$()"%&@>-]{1,1200} hello v1 os=macos [A-Za-z0-9 ~/._:'=[\]+$()"%&@-]{0,300}$/
+const MD5_RE = /^([0-9a-f]{2}:){15}[0-9a-f]{2}$/
 
 /**
  * The base for a page with no message: the origin serving it, never anything from the URL, so

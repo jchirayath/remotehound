@@ -174,6 +174,36 @@ RemoteHound: connecting this computer for remote support
 </section>
 
 <!-- ============================== Windows ============================== -->
+<section class="page" data-os="macos" data-when="legacy">
+  <h2>On an older Mac (OS X 10.9 Mavericks or 10.10 Yosemite)</h2>
+  <p class="muted">Use this page instead of <strong>On a Mac</strong> if the Mac runs OS X 10.9 or 10.10 (Apple menu &gt; <strong>About This Mac</strong>). Those Macs cannot download the setup script, so this command does the same job through <strong>ssh</strong>, which is built in.</p>
+  <ol class="steps">
+    <li>
+      <h3>Turn on Remote Login and Screen Sharing</h3>
+      <p>Open the Apple menu &gt; <strong>System Preferences</strong> &gt; <strong>Sharing</strong>, and tick <strong>Screen Sharing</strong> and <strong>Remote Login</strong>. This command cannot turn them on for you.</p>
+    </li>
+    <li>
+      <h3>Keep the Mac plugged in, with the lid open</h3>
+      <p>While the window from the next step is open, the Mac does not go to sleep by itself.</p>
+    </li>
+    <li>
+      <h3>Open Terminal</h3>
+      <p>Press <strong>⌘ Command + Space</strong>, type <strong>Terminal</strong> and press <strong>Return</strong>. (It is also in Applications &gt; Utilities.)</p>
+    </li>
+    <li>
+      <h3>Type the command, then press Return</h3>
+      <p>It is long: if you can, have it sent to you in a message or an email and paste it instead (⌘ Command + V). Type it exactly, as one line.</p>
+      <div class="cmd cmd--long" data-fill="legacy">(the command)</div>
+      <p class="small">The command checks the server's key itself. If you are asked to compare it, the Mac shows it as <span class="k" data-fill="legacy-fpr">(fingerprint)</span>.</p>
+    </li>
+    <li>
+      <h3>Read out the connection code, and keep the window open</h3>
+      <p>The window says <strong>RemoteHound: connected</strong> and shows a four-character <strong>connection code</strong>: read it to the person helping you. Leave the window open; closing it ends the connection.</p>
+      <p class="tip">The window also shows a second command, under <strong>To stay connected after a restart</strong>. The person helping you can run it for you from their side; or paste it into a new Terminal window yourself (⌘ Command + N) and type your Mac password when asked. After that, the Mac reconnects by itself, also after a restart.</p>
+    </li>
+  </ol>
+</section>
+
 <section class="page" data-os="windows">
   <h2>On a Windows PC</h2>
   <p class="muted">Shown on Windows 11; Windows 10 looks much the same. Remote Desktop needs <strong>Windows Pro, Enterprise or Education</strong>: to check, open Settings &gt; System &gt; About and look at <strong>Edition</strong>. On Windows Home the steps still work, but only a terminal connection is possible, not the desktop.</p>
@@ -268,7 +298,8 @@ RemoteHound: connecting this computer for remote support
       <tr><th scope="row">"This code is for a … machine, but this one reports …"</th><td>The code was made for a different kind of computer (for example a Windows code on a Mac). Ask for a code for this computer; the old one was not used up.</td></tr>
       <tr data-os="macos"><th scope="row">Mac: "macOS needs Full Disk Access for your terminal app to change Remote Login"</th><td>Either switch on <strong>Remote Login</strong> yourself in System Settings &gt; General &gt; Sharing, or allow Terminal in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access. Then run the command again.</td></tr>
       <tr data-os="macos"><th scope="row">Mac: "Sorry, try again."</th><td>The password was wrong. Type your Mac login password again; nothing shows while you type.</td></tr>
-      <tr data-os="macos"><th scope="row">Mac: "Could not read the key fingerprint (OpenSSH 6.8 or newer is needed)", or curl reports a certificate problem</th><td>This Mac's macOS is too old. It needs updating (at the Mac itself) before it can be connected.</td></tr>
+      <tr data-os="macos"><th scope="row">Mac: "Could not read the key fingerprint (OpenSSH 6.8 or newer is needed)", or curl reports a certificate problem</th><td>This Mac's macOS is too old for the script. Ask the person helping you for the <strong>older Mac</strong> command and follow the <strong>On an older Mac</strong> page.</td></tr>
+    <tr data-os="macos" data-when="legacy"><th scope="row">Older Mac: "Host key verification failed"</th><td>Paste the whole command again, exactly as sent; its first part saves the server's key. If it still fails, tell the person helping you.</td></tr>
       <tr data-os="windows"><th scope="row">Windows: "Not running as Administrator"</th><td>PowerShell was not opened with Run as administrator. Close it, open it again as administrator (step 1 of the Windows page) and run the command again.</td></tr>
       <tr data-os="windows"><th scope="row">Windows: "irm is not recognized", or red text about "&amp;"</th><td>The command was typed in Command Prompt. Open <strong>PowerShell</strong> instead.</td></tr>
       <tr data-os="windows"><th scope="row">Windows: "This is Windows Home, which has no Remote Desktop server"</th><td>Fine to continue; only a terminal connection will be possible. Upgrading to Windows Pro adds the desktop.</td></tr>
