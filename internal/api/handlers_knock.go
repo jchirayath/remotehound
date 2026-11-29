@@ -15,6 +15,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 // Knock credentials (ADR-0006). A device-owned credential is visible to
@@ -179,6 +180,9 @@ func (s *Server) createKnock(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, apierr.Validation(fe))
 		return
 	}
+	if !s.stepUp(w, r, stepup.ActKnockCreate) {
+		return
+	}
 	now := time.Now().UTC()
 	id := ids.New("kn")
 	secret := ids.Hex(32)
@@ -222,6 +226,10 @@ func (s *Server) deleteKnock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !s.existsOr404(w, r, func(st *model.State) bool { _, ok := st.KnockCreds[id]; return ok },
+		apierr.NotFound(apierr.CodeFirewallEntry, "No knock credential with that ID.")) || !s.stepUp(w, r, stepup.ActKnockDelete) {
+		return
+	}
 	closed := 0
 	err := s.Store.Update(func(st *model.State) error {
 		if _, ok := st.KnockCreds[id]; !ok {
@@ -275,6 +283,10 @@ func (s *Server) closeOpening(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !s.existsOr404(w, r, func(st *model.State) bool { _, ok := st.KnockOpenings[id]; return ok },
+		apierr.NotFound(apierr.CodeFirewallEntry, "No open knock with that ID.")) || !s.stepUp(w, r, stepup.ActOpeningClose) {
+		return
+	}
 	var addr string
 	err := s.Store.Update(func(st *model.State) error {
 		o, ok := st.KnockOpenings[id]

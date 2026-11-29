@@ -340,6 +340,25 @@ type Settings struct {
 	ClientLogsEnabled      bool              `json:"client_logs_enabled"`
 	AuditRetentionDays     int               `json:"audit_retention_days"`
 	SessionRetentionDays   int               `json:"session_retention_days"`
+	// StepUpPolicy (ADR-0009): when dangerous actions need a fresh passkey
+	// assertion. "" (installs from before the feature) reads as "off".
+	StepUpPolicy string `json:"step_up_policy"`
+}
+
+// Step-up policies (ADR-0009).
+const (
+	StepUpOff      = "off"      // never asked
+	StepUpAdmins   = "admins"   // admins with a passkey are asked; admins without one are reminded
+	StepUpRequired = "required" // everyone doing a dangerous action needs a passkey and is asked
+)
+
+// StepUp returns the effective policy ("" reads as off).
+func (s Settings) StepUp() string {
+	switch s.StepUpPolicy {
+	case StepUpAdmins, StepUpRequired:
+		return s.StepUpPolicy
+	}
+	return StepUpOff
 }
 
 // DefaultSettings are applied on first boot; every value is editable in the UI.
@@ -362,7 +381,26 @@ func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
 		ClientLogsEnabled:      true,
 		AuditRetentionDays:     365,
 		SessionRetentionDays:   90,
+		StepUpPolicy:           StepUpAdmins, // new installs; existing ones stay off until an admin opts in
 	}
+}
+
+// Passkey is one WebAuthn credential a user registered (ADR-0009). Only the
+// public key is stored; attestation is never verified, so AAGUID is the
+// authenticator's own claim and for display only.
+type Passkey struct {
+	Meta
+	UserID       string     `json:"user_id"`
+	CredentialID string     `json:"credential_id"` // base64url, no padding
+	PublicKey    string     `json:"public_key"`    // base64url COSE_Key
+	Alg          int64      `json:"alg"`
+	SignCount    uint32     `json:"sign_count"`
+	Transports   []string   `json:"transports,omitempty"`
+	Name         string     `json:"name"`
+	AAGUID       string     `json:"aaguid"` // 8-4-4-4-12 hex
+	RPID         string     `json:"rp_id"`  // the RP ID it was registered for
+	BackedUp     bool       `json:"backed_up,omitempty"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
 }
 
 // State is the whole persisted document (see core/store).
@@ -380,7 +418,13 @@ type State struct {
 	FirewallEntries map[string]*FirewallEntry   `json:"firewall_entries"`
 	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
 	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
-	Settings        Settings                    `json:"settings"`
+	// Passkeys (ADR-0009), keyed by Passkey.ID. Added without a schema bump,
+	// like FirewallEntries (an older binary's next write drops them).
+	Passkeys map[string]*Passkey `json:"passkeys"`
+	// StepUpRecoveries: SHA-256 (hex) of each RH_STEPUP_RECOVERY value already
+	// used, so one value turns step-up off for one start only.
+	StepUpRecoveries []string `json:"step_up_recoveries,omitempty"`
+	Settings         Settings `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -399,5 +443,6 @@ func NewState() *State {
 		FirewallEntries: map[string]*FirewallEntry{},
 		KnockCreds:      map[string]*KnockCredential{},
 		KnockOpenings:   map[string]*KnockOpening{},
+		Passkeys:        map[string]*Passkey{},
 	}
 }

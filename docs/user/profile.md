@@ -15,6 +15,16 @@ This lists every provider linked to your account, with the email it reported and
 
 If your organisation signs you in through its own proxy, there is nothing to link here.
 
+## Passkeys
+
+A passkey (Touch ID, Windows Hello, your phone or a security key) confirms **dangerous actions** — deleting a device or a user, changing someone's role, firewall deletions, downloading recordings, sign-in settings — so a stolen session cannot do them. You still sign in as before.
+
+- Type a name if you like, then select **Add a passkey** and confirm on your device. Add a second one in case you lose the first; adding it asks you to confirm with the first.
+- **Rename** or **Delete** a passkey from the list. Deleting asks you to confirm with a passkey.
+- *Other address* means the passkey was made for a previous public URL and cannot be used here.
+
+Whether you are asked depends on **Settings → Step-up confirmation**. If it is *Admins with a passkey* and you are an admin without one, a reminder appears at the top of the screen. If it is *Required*, dangerous actions are blocked for you until you add one. Full details, including what to do if you lose your passkey: [Passkeys](/docs/passkeys).
+
 ## My saved logins
 
 A saved login is your own username and password for one service (SSH, RDP or VNC) on one device.

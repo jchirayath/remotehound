@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 // ---- enrolments ---------------------------------------------------------------
@@ -324,6 +326,21 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// The group's firewall entries go with it: as dangerous as deleting them (ADR-0009).
+	entries, found := false, false
+	s.Store.View(func(st *model.State) {
+		_, found = st.Groups[id]
+		for _, e := range st.FirewallEntries {
+			entries = entries || e.GroupID == id
+		}
+	})
+	if !found {
+		s.fail(w, r, apierr.NotFound(apierr.CodeGroupNotFound, "No group with that ID."))
+		return
+	}
+	if entries && !s.stepUp(w, r, stepup.ActFirewallEntryDelete) {
+		return
+	}
 	err := s.Store.Update(func(st *model.State) error {
 		if _, ok := st.Groups[id]; !ok {
 			return apierr.NotFound(apierr.CodeGroupNotFound, "No group with that ID.")
@@ -485,6 +502,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if *in.Role == model.RoleAdmin && !s.stepUp(w, r, stepup.ActUserRole) {
+		return
+	}
 	now := time.Now().UTC()
 	u := &model.User{Meta: model.Meta{ID: ids.New("usr"), CreatedAt: now, UpdatedAt: now, Version: 1},
 		Email: strings.ToLower(*in.Email), DisplayName: deref(in.DisplayName), Role: *in.Role, GroupIDs: []string{}, Theme: "system"}
@@ -533,6 +553,19 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 	}
 	me := authz.ActorFrom(r.Context())
 	id := r.PathValue("id")
+	gated, exists := false, false
+	s.Store.View(func(st *model.State) {
+		if u, ok := st.Users[id]; ok {
+			exists, gated = true, userChangeNeedsStepUp(u, in)
+		}
+	})
+	if !exists {
+		s.fail(w, r, apierr.NotFound(apierr.CodeUserNotFound, "No user with that ID."))
+		return
+	}
+	if gated && !s.stepUp(w, r, stepup.ActUserRole) {
+		return
+	}
 	var out userView
 	privChange := false
 	err = s.Store.Update(func(st *model.State) error {
@@ -541,7 +574,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return apierr.NotFound(apierr.CodeUserNotFound, "No user with that ID.")
 		}
-		if u.ETag() != etag {
+		if u.ETag() != etag || (!gated && userChangeNeedsStepUp(u, in)) {
 			return apierr.Precondition()
 		}
 		losesAdmin := u.Role == model.RoleAdmin && ((in.Role != nil && *in.Role != model.RoleAdmin) || (in.Disabled != nil && *in.Disabled))
@@ -597,6 +630,23 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// userChangeNeedsStepUp: a change that can hand out admin rights (ADR-0009) —
+// a role change; or, on an admin, re-enabling them or re-pointing the email of
+// an admin nobody has signed in as yet (the next sign-in with that verified
+// email becomes that admin).
+func userChangeNeedsStepUp(u *model.User, in userInput) bool {
+	if in.Role != nil && *in.Role != u.Role {
+		return true
+	}
+	if u.Role != model.RoleAdmin {
+		return false
+	}
+	if in.Disabled != nil && !*in.Disabled && u.Disabled {
+		return true
+	}
+	return in.Email != nil && !strings.EqualFold(*in.Email, u.Email) && len(u.Identities) == 0
+}
+
 func adminCount(st *model.State) int {
 	n := 0
 	for _, u := range st.Users {
@@ -613,6 +663,11 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	me := authz.ActorFrom(r.Context())
 	id := r.PathValue("id")
+	if !s.existsOr404(w, r, func(st *model.State) bool { _, ok := st.Users[id]; return ok },
+		apierr.NotFound(apierr.CodeUserNotFound, "No user with that ID.")) || !s.stepUp(w, r, stepup.ActUserDelete) {
+		return
+	}
+	removedKeys := 0
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[id]
 		if !ok {
@@ -630,6 +685,13 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 				delete(st.Credentials, k)
 			}
 		}
+		removedKeys = 0
+		for k, p := range st.Passkeys {
+			if p.UserID == id {
+				delete(st.Passkeys, k)
+				removedKeys++
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -637,6 +699,10 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Audit.Record(r.Context(), "user.delete", audit.Success, "user:"+id, nil)
+	if removedKeys > 0 {
+		s.Audit.Record(r.Context(), "passkey.delete", audit.Success, "user:"+id, map[string]any{"all": true, "count": removedKeys, "reason": "user_deleted"})
+	}
+	s.StepUp.RevokeUser(id)
 	s.EndUserAccess(r.Context(), id, "user_deleted")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -645,7 +711,8 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 
 type settingsView struct {
 	model.Settings
-	ETag string `json:"etag"`
+	ETag   string         `json:"etag"`
+	StepUp stepUpSettings `json:"step_up"`
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -655,7 +722,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	var st model.Settings
 	s.Store.View(func(x *model.State) { st = x.Settings })
 	w.Header().Set("ETag", st.ETag())
-	writeJSON(w, http.StatusOK, settingsView{Settings: st, ETag: st.ETag()}, nil)
+	st.StepUpPolicy = st.StepUp()
+	writeJSON(w, http.StatusOK, settingsView{Settings: st, ETag: st.ETag(), StepUp: s.stepUpSettings()}, nil)
 }
 
 type settingsPatch struct {
@@ -676,12 +744,14 @@ type settingsPatch struct {
 	ClientLogsEnabled      *bool               `json:"client_logs_enabled"`
 	AuditRetentionDays     *int                `json:"audit_retention_days"`
 	SessionRetentionDays   *int                `json:"session_retention_days"`
+	StepUpPolicy           *string             `json:"step_up_policy"`
 	// Read-only fields the UI may echo back; accepted and ignored.
-	ID        *string `json:"id"`
-	ETag      *string `json:"etag"`
-	Version   *int    `json:"version"`
-	CreatedAt *string `json:"created_at"`
-	UpdatedAt *string `json:"updated_at"`
+	StepUp    *json.RawMessage `json:"step_up"`
+	ID        *string          `json:"id"`
+	ETag      *string          `json:"etag"`
+	Version   *int             `json:"version"`
+	CreatedAt *string          `json:"created_at"`
+	UpdatedAt *string          `json:"updated_at"`
 }
 
 func (p settingsPatch) validate(allowHTTP bool) error {
@@ -729,6 +799,10 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	if p.DefaultGroupID != nil {
 		v.ID("/default_group_id", *p.DefaultGroupID, "grp")
 	}
+	if p.StepUpPolicy != nil {
+		v.Required("/step_up_policy", *p.StepUpPolicy)
+		v.OneOf("/step_up_policy", *p.StepUpPolicy, model.StepUpOff, model.StepUpAdmins, model.StepUpRequired)
+	}
 	return v.Err()
 }
 
@@ -748,6 +822,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := p.validate(s.AllowHTTPPublicURL); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !s.settingsStepUp(w, r, p) {
 		return
 	}
 	var out model.Settings
@@ -825,6 +902,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.SessionRetentionDays != nil {
 			set("session_retention_days", func() { x.SessionRetentionDays = *p.SessionRetentionDays })
 		}
+		if p.StepUpPolicy != nil {
+			set("step_up_policy", func() { x.StepUpPolicy = *p.StepUpPolicy })
+		}
 		x.Touch(time.Now().UTC())
 		out = *x
 		return nil
@@ -838,7 +918,67 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", map[string]any{"fields": strings.Join(changed, ",")})
 	w.Header().Set("ETag", out.ETag())
-	writeJSON(w, http.StatusOK, settingsView{Settings: out, ETag: out.ETag()}, nil)
+	out.StepUpPolicy = out.StepUp()
+	writeJSON(w, http.StatusOK, settingsView{Settings: out, ETag: out.ETag(), StepUp: s.stepUpSettings()}, nil)
+}
+
+// settingsStepUp applies ADR-0009 to a settings change:
+//   - changes to the public URL, sign-in roles, session lifetimes, recording,
+//     recording/audit retention or the step-up policy are a dangerous action
+//     (settings.security);
+//   - switching the policy to "required" always needs your own passkey and a
+//     fresh confirmation, whatever the current policy;
+//   - the public URL's host cannot change while step-up is on and passkeys
+//     exist: it is their RP ID, so every passkey would stop working.
+func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settingsPatch) bool {
+	var cur model.Settings
+	passkeys := 0
+	s.Store.View(func(st *model.State) { cur, passkeys = st.Settings, len(st.Passkeys) })
+	auth := false
+	if p.PublicURL != nil && strings.TrimRight(*p.PublicURL, "/") != cur.PublicURL {
+		auth = true
+		oldRP, _ := stepup.RPFor(cur.PublicURL)
+		newRP, _ := stepup.RPFor(strings.TrimRight(*p.PublicURL, "/"))
+		policy := cur.StepUp()
+		if p.StepUpPolicy != nil {
+			policy = *p.StepUpPolicy
+		}
+		if oldRP.ID != newRP.ID && passkeys > 0 && (cur.StepUp() != model.StepUpOff || policy != model.StepUpOff) {
+			s.fail(w, r, apierr.Conflict(apierr.CodeStepUpRPLocked,
+				"Changing the public URL's host would make every passkey stop working. Set Step-up confirmation to Off first, change the address, then have people register passkeys again."))
+			return false
+		}
+	}
+	if p.RolesClaim != nil && *p.RolesClaim != cur.RolesClaim {
+		auth = true
+	}
+	if p.RolesMap != nil {
+		for k, role := range *p.RolesMap {
+			old, ok := cur.RolesMap[k]
+			if (role == nil && ok) || (role != nil && (!ok || old != *role)) {
+				auth = true
+			}
+		}
+	}
+	if (p.SessionIdleMinutes != nil && *p.SessionIdleMinutes != cur.SessionIdleMinutes) ||
+		(p.SessionAbsoluteHours != nil && *p.SessionAbsoluteHours != cur.SessionAbsoluteHours) {
+		auth = true
+	}
+	// Evidence: turning recording off or shortening what is kept destroys it.
+	if (p.RecordingEnabled != nil && *p.RecordingEnabled != cur.RecordingEnabled) ||
+		(p.RecordingRetentionDays != nil && *p.RecordingRetentionDays != cur.RecordingRetentionDays) ||
+		(p.AuditRetentionDays != nil && *p.AuditRetentionDays != cur.AuditRetentionDays) {
+		auth = true
+	}
+	toRequired := false
+	if p.StepUpPolicy != nil && *p.StepUpPolicy != cur.StepUp() {
+		auth = true
+		toRequired = *p.StepUpPolicy == model.StepUpRequired
+	}
+	if toRequired {
+		return s.stepUpGate(w, r, stepup.ActPolicyRequired, true)
+	}
+	return !auth || s.stepUp(w, r, stepup.ActSettingsSecurity)
 }
 
 // nonNil turns a nil slice into an empty one so JSON says [] not null.

@@ -41,6 +41,14 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `CONTROL_UNAVAILABLE` | Container control is not set up, or the rh-control helper is not answering. | Status still works. An admin sets `RH_CONTROL_URL` and runs rh-control, or checks that the helper container is running. |
 | `FIREWALL_UNAVAILABLE` | The host firewall is not set up (`RH_FIREWALL_URL` is empty), the rh-firewall helper is not answering, or it has not yet reported its port profiles. | Status still shows what is known. An admin enables the helper or checks that its container is running; saved entries are applied when it answers. |
 | `NOTIFICATIONS_UNAVAILABLE` | E-mail is not set up on the server (`RH_SMTP_HOST` is empty), or the mail server refused the test message. | An admin checks the SMTP settings; Settings → E-mail notifications shows the last error. |
+| `STEPUP_REQUIRED` | This is a dangerous action and needs confirmation with your passkey (ADR-0009). | Select **Use passkey** in the dialog and confirm on your device. One confirmation covers dangerous actions for 5 minutes. See [Passkeys](/docs/passkeys). |
+| `STEPUP_NO_PASSKEY` | The server requires a passkey for this action, and you have none for this address. | Add one on your Profile (**Passkeys**), then try again. |
+| `STEPUP_FAILED` | Your passkey's answer did not verify: another account's passkey, a passkey made for another address, the prompt answered on another site, or no fingerprint/face/PIN check. | Try again with a passkey you added to RemoteHound, at the server's public address. |
+| `STEPUP_CHALLENGE_INVALID` | The confirmation request expired (2 minutes), was already used, or belongs to another sign-in. | Do the action again to get a fresh request. |
+| `STEPUP_PUBLIC_URL_LOCKED` | Changing the public URL's host would make every passkey stop working. | Set **Step-up confirmation** to Off, change the address, then have everyone add passkeys again. |
+| `PASSKEY_NOT_FOUND` | No passkey with that ID on your account. | Reload your Profile. |
+| `PASSKEY_LIMIT` | You already have 10 passkeys. | Delete one you no longer use. |
+| `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
 | `CONTROL_ACTION_NOT_ALLOWED` | That action is not allowed for this service — by its container label, or because RemoteHound can only restart itself (stopping it would leave no console to start it again). | Use an allowed action, or change the container's `io.remotehound.control.actions` label. |
 | `CONTROL_TARGET_NOT_FOUND` | No container is labelled for that service. | Add `io.remotehound.control.service=<name>` to the container in compose and recreate it. |

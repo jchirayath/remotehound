@@ -37,6 +37,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
+	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 	"github.com/jchirayath/remotehound/internal/web"
 	uiweb "github.com/jchirayath/remotehound/web"
@@ -186,6 +187,10 @@ func New(cfg *config.Config) (*App, error) {
 	srv.Control = ctl
 	srv.Firewall = fw
 	srv.Notifier = nt
+	srv.StepUp = &stepup.Service{Store: st, Audit: aud}
+	if err := srv.StepUp.StartRecovery(context.Background(), cfg.StepUpRecovery); err != nil {
+		return nil, fmt.Errorf("RH_STEPUP_RECOVERY: %w", err)
+	}
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,

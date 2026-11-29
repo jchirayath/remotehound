@@ -3,6 +3,8 @@
  * Data: GET/POST /api/v1/users, PATCH (If-Match) / DELETE /api/v1/users/{id}.
  * The UI blocks obvious self-lockout (changing your own role, disabling or deleting yourself);
  * the server enforces it (LAST_ADMIN, AUTH_FORBIDDEN).
+ * Remove passkeys: DELETE /api/v1/users/{id}/passkeys, for someone who lost theirs (ADR-0009). Changing
+ * a role, adding an admin, deleting a user or removing passkeys may ask for step-up (lib/api.js).
  */
 import { h, replace, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -42,9 +44,20 @@ export default function render(ctx) {
     f.role.input.addEventListener('change', syncRole)
     syncRole()
     const msg = h('div', { class: 'form__msg' })
+    const resetKeys = !isNew && !self ? h('div', { class: 'field' },
+      h('p', { class: 'field__label' }, 'Passkeys'),
+      h('p', { class: 'field__help' }, 'If they lost the device that holds their passkey, remove their passkeys so they can add a new one.'),
+      button({ label: 'Remove passkeys', icon: 'action.delete', variant: 'ghost', size: 'sm', onClick: async () => {
+        if (!(await confirmDialog({ title: `Remove ${user.display_name || user.email}'s passkeys?`, body: 'They will need to add a new passkey on their Profile before confirming dangerous actions.', confirmLabel: 'Remove passkeys', tone: 'danger' }))) return
+        try {
+          const r = await api.del(`/api/v1/users/${encodeURIComponent(user.id)}/passkeys`)
+          const n = r.data?.removed ?? 0
+          toast(n ? `${n} passkey${n === 1 ? '' : 's'} removed` : 'They had no passkeys', { tone: 'success' })
+        } catch (err) { toastError(err) }
+      } })) : null
     const form = h('form', { class: 'form', novalidate: true, id: 'user-form' },
       self ? banner('info', 'This is you', 'You cannot change your own role or block yourself — ask another admin.') : null,
-      msg, f.email.el, f.display_name.el, f.role.el, roleNote, f.group_ids.el, f.disabled.el)
+      msg, f.email.el, f.display_name.el, f.role.el, roleNote, f.group_ids.el, f.disabled.el, resetKeys)
     const save = button({ label: isNew ? 'Add user' : 'Save user', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'user-form')
     const d = drawer({ title: isNew ? 'Add a user' : `Edit ${user.display_name || user.email}`, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })

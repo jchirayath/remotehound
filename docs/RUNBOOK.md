@@ -144,6 +144,34 @@ network namespace after `compose down`. Remove it with
 (`firewall.apply` errors mean nft refused a change; `firewall.table_created` at runtime means someone
 flushed or replaced the table and the helper rebuilt it).
 
+## Passkey step-up recovery
+
+Step-up (ADR-0009) can lock an admin out of dangerous actions when they lose their only passkey. In
+order of preference:
+
+1. **Another admin** opens Users → edits them → **Remove passkeys**; they add a new one on Profile.
+2. **No other admin can confirm** (e.g. the only admin lost their key under policy *Required*):
+   ```bash
+   # on the host, in deploy/.env: a NEW random value every time (a used value is refused)
+   echo "RH_STEPUP_RECOVERY=$(openssl rand -hex 16)" >> .env
+   docker compose up -d remotehound          # restart with it
+   ```
+   For that start step-up is **off for at most 1 hour** (`stepup.recovery` audit + WARN log; every
+   dangerous action it lets through is audited as `stepup.ok` with `recovery: true`; Settings and
+   Profile show a banner). Add a passkey or change the policy, then **remove the line and restart**.
+   A crash-restart with the same value re-enables step-up (the value's hash is kept in state).
+3. **Restore/rollback** is never needed for this; do not hand-edit `state.json`.
+
+Risk: anyone who can set the container's environment can turn step-up off for an hour — the same
+people who can already read the data volume and master key. The security digest e-mail
+(ADR-0008) reports each use.
+
+Changing the public URL's **host** while step-up is on is refused (the host is every passkey's RP
+ID): set the policy to Off first, change it, and have people register passkeys again.
+
+**Rollback:** an older binary drops `passkeys` and `step_up_recoveries` from `state.json` on its next
+write (and the `step_up_policy` setting); after rolling forward again, people re-register passkeys.
+
 ## Emergency patch (VULN-5)
 
 Build from the fix commit (`docker compose build remotehound`), run `go test ./...` (never skipped), deploy

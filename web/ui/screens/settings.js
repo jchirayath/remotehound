@@ -5,13 +5,18 @@
  *
  * Data: GET /api/v1/settings; PATCH (JSON Merge Patch, If-Match: etag) with only the changed fields.
  * Removed roles_map rows are sent as null (merge-patch delete). 412 → conflict banner + reload.
+ * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
+ * member lists admins without a passkey (shown before switching to required) and any recovery.
+ * Saving auth-related fields may ask for a passkey; lib/api.js runs that prompt and retries.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
-import { can, groups } from '../lib/session.js'
+import { can, groups, session } from '../lib/session.js'
+import { POLICIES } from '../lib/stepup-data.js'
 import { fieldHelp } from '../lib/help.js'
 import { page, field, button, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { relativeTime } from '../lib/format.js'
+import { icon } from '../lib/icons.js'
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
 export const SECTIONS = [
@@ -140,6 +145,7 @@ export default function render(ctx) {
     sections.push(h('section', { class: 'card settings__section', 'aria-labelledby': 's-roles' },
       h('div', { class: 'settings__intro' }, h('h2', { id: 's-roles', class: 'card__title' }, 'Sign-in roles'), h('p', { class: 'muted' }, 'Give people a role automatically from a claim your identity provider sends.')),
       h('div', { class: 'settings__fields' }, rf.el, roles.el)))
+    sections.push(stepUpSection())
     sections.push(notifySection())
 
     replace(bar,
@@ -171,6 +177,48 @@ export default function render(ctx) {
       !writable ? banner('info', 'Read only', 'Your role can view settings but not change them.') : null,
       current.updated_at ? h('p', { class: 'muted settings__updated' }, `Last changed ${relativeTime(current.updated_at)}`) : null,
       msg, sections, bar)
+  }
+
+  /** Step-up confirmation (ADR-0009): the policy as radio cards, and who would be blocked. */
+  function stepUpSection() {
+    const su = current.step_up || {}
+    const name = 'step_up_policy'
+    const helpId = uid('stepup-help')
+    const warn = h('div', { 'aria-live': 'polite' })
+    const radios = POLICIES.map(o => {
+      const id = uid('stepup')
+      const input = h('input', { type: 'radio', id, name, value: o.value, checked: (current.step_up_policy || 'off') === o.value, disabled: !writable,
+        onChange: () => { paintWarn(); sync() } })
+      return { input, el: h('label', { class: 'stepup-policy__opt', for: id }, input,
+        h('span', { class: 'stepup-policy__text' }, h('span', { class: 'stepup-policy__label' }, o.label), h('span', { class: 'stepup-policy__detail' }, o.detail))) }
+    })
+    const get = () => radios.find(r => r.input.checked)?.input.value || 'off'
+    const err = h('p', { class: 'field__error', 'aria-live': 'polite' })
+    fields.step_up_policy = { get, input: radios[0].input, setError: (m) => { err.textContent = m || '' }, el: null }
+    function paintWarn() {
+      const missing = su.admins_without_passkey || []
+      const mine = (session.me?.stepup?.passkeys || 0) > 0
+      replace(warn,
+        su.recovery_until ? banner('warning', 'Step-up is switched off by RH_STEPUP_RECOVERY', `Until ${new Date(su.recovery_until).toLocaleString()}. Remove the variable from the server's environment once you are back in.`) : null,
+        get() === 'required' && !mine ? banner('warning', 'Add your own passkey first', fieldHelp('settings.step_up_need_own')) : null,
+        get() === 'required' && missing.length ? h('div', { class: 'banner banner--warning', role: 'status' }, icon('status.warning'),
+          h('div', { class: 'banner__text' }, h('strong', null, `${missing.length} admin${missing.length === 1 ? ' has' : 's have'} no passkey`),
+            h('p', null, fieldHelp('settings.step_up_missing')),
+            h('ul', { class: 'stepup-admins' }, missing.map(a => h('li', null, a.display_name ? `${a.display_name} (${a.email})` : a.email))))) : null)
+    }
+    paintWarn()
+    const actions = session.me?.stepup?.actions || []
+    return h('section', { class: 'card settings__section', 'aria-labelledby': 's-stepup' },
+      h('div', { class: 'settings__intro' }, h('h2', { id: 's-stepup', class: 'card__title' }, 'Step-up confirmation'),
+        h('p', { class: 'muted' }, 'Ask for a passkey before dangerous actions, so a stolen session or a forged request cannot do them.')),
+      h('div', { class: 'settings__fields' },
+        h('fieldset', { class: 'stepup-policy', 'aria-describedby': helpId },
+          h('legend', { class: 'field__label' }, 'Ask for a passkey'),
+          h('p', { class: 'field__help', id: helpId }, fieldHelp('settings.step_up_policy')),
+          radios.map(r => r.el), err),
+        warn,
+        actions.length ? h('details', { class: 'disclosure' }, h('summary', null, 'Which actions ask for a passkey?'),
+          h('ul', null, actions.map(a => h('li', null, a.label)))) : null))
   }
 
   /** E-mail notifications (ADR-0008): status from the server, and a test send. */

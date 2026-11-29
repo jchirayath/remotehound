@@ -250,6 +250,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		revoked = s.GuacSessions.Revoke(r.Context(), a.UserID)
 	}
 	s.Audit.Record(r.Context(), "auth.logout", audit.Success, "", map[string]any{"guacamole_sessions": revoked})
+	if sess := sessionFrom(r.Context()); sess != nil {
+		s.StepUp.RevokeSession(sess.SID)
+	}
+	http.SetCookie(w, &http.Cookie{Name: s.stepUpCookieName(), Value: "", Path: "/", HttpOnly: true, Secure: s.Auth.Sessions.Secure, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	s.Auth.Sessions.Clear(w)
 	// Behind a sign-in proxy our session is the proxy's: ending only ours
 	// would sign the user straight back in on the next request. Tell the
@@ -305,6 +309,8 @@ type meView struct {
 		Off        []string `json:"off"`
 		Categories []string `json:"categories"`
 	} `json:"notifications"`
+	// StepUp (ADR-0009): the policy, what it asks of you, your passkey count.
+	StepUp stepUpSummary `json:"stepup"`
 }
 
 type identityView struct {
@@ -342,6 +348,7 @@ func (s *Server) meFor(r *http.Request) meView {
 	}
 	v.Notifications.Configured = s.Notifier.Configured()
 	v.Notifications.Categories = notify.Categories
+	v.StepUp = s.stepUpFor(r, a)
 	v.Providers = s.Auth.Providers.List()
 	if v.Providers == nil {
 		v.Providers = []auth.ProviderInfo{}
