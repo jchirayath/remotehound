@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,6 +71,20 @@ func startWithKnocks(t *testing.T) (*harness, *firewalltest.NFT, int) {
 	return h, nft, base
 }
 
+// psVarClash returns "$a/$A" when a PowerShell command spells one variable
+// two ways (PowerShell treats them as the same variable), else "".
+func psVarClash(cmd string) string {
+	seen := map[string]string{}
+	for _, m := range regexp.MustCompile(`\$([A-Za-z][A-Za-z0-9]*)`).FindAllStringSubmatch(cmd, -1) {
+		low := strings.ToLower(m[1])
+		if prev, ok := seen[low]; ok && prev != m[1] {
+			return "$" + prev + "/$" + m[1]
+		}
+		seen[low] = m[1]
+	}
+	return ""
+}
+
 type knockCreated struct {
 	Data struct {
 		ID       string
@@ -103,6 +118,12 @@ func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
 	secretLine := strings.Split(heredoc, "\n")[1]
 	if len(secretLine) != 64 || strings.Contains(bashArgs, secretLine) {
 		t.Fatalf("the secret is in the command line, not only in the here-document")
+	}
+	// PowerShell variable names are case-insensitive: $h and $H are one variable.
+	// The hash once overwrote the host, so the knock went to a "host" made of
+	// the hash bytes (found by e2e/azure on Windows 11).
+	if clash := psVarClash(kc.Data.Commands.Windows); clash != "" {
+		t.Fatalf("PowerShell command reuses a variable under another case: %s", clash)
 	}
 	// The secret is never returned again.
 	var list struct {
@@ -162,7 +183,7 @@ func TestKnockWithAWrongSecretOpensNothing(t *testing.T) {
 	parts := strings.Split(kc.Data.Commands.Unix, "\n")
 	parts[1] = strings.Repeat("ab", 32)
 	forged := strings.Join(parts, "\n")
-	exec.Command("sh", "-c", forged).Run()                           //nolint:errcheck // nosemgrep: std.go.shell-exec -- forged copy of the one-liner under test
+	exec.Command("sh", "-c", forged).Run() //nolint:errcheck // nosemgrep: std.go.shell-exec -- forged copy of the one-liner under test
 	time.Sleep(200 * time.Millisecond)
 	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
 		t.Fatal(err)
