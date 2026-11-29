@@ -59,6 +59,50 @@ test('@feature:firewall the Firewall screen shows Banned now and follows the Set
   }
 })
 
+test('@feature:notifications an admin adds a Slack channel, tests it and removes it; the URL is never shown again', async ({ page, request }) => {
+  const url = 'https://hooks.slack.example/services/T0ADA/B0ADA/e2eSecretPart'
+  await open(page, '/settings')
+  const card = page.getByRole('region', { name: 'Push and chat notifications' })
+  await expect(card.getByText('No push or chat channels')).toBeVisible()
+  await card.getByRole('button', { name: 'Add channel' }).click()
+  const d = page.getByRole('dialog', { name: 'Add a notification channel' })
+  await d.getByLabel('Channel').selectOption('slack')
+  await d.getByLabel('Name').fill('e2e Ada Slack')
+  await d.getByLabel('URL').fill(url)
+  await d.getByRole('button', { name: 'Add channel' }).click()
+  await expect(card.getByText('e2e Ada Slack')).toBeVisible()
+  await expect(card.getByText('hooks.slack.example')).toBeVisible()
+  await expect(page.getByText('e2eSecretPart')).toHaveCount(0)
+
+  const list = (await api(request, ADMIN, 'GET', '/api/v1/notifications/channels')).body
+  const ch = list.data.find(c => c.label === 'e2e Ada Slack')
+  expect(JSON.stringify(list)).not.toContain('e2eSecretPart')
+  expect((await auditFor(request, 'notify.channel_create', `notify_channel:${ch.id}`)).length).toBe(1)
+
+  // .example never resolves, so the test fails — with the host, never the URL.
+  await card.getByRole('button', { name: 'Test' }).click()
+  await expect(card.getByText('Test failed')).toBeVisible()
+  await expect(page.getByText('e2eSecretPart')).toHaveCount(0)
+  expect((await auditFor(request, 'notify.channel_test', `notify_channel:${ch.id}`)).length).toBe(1)
+
+  await card.getByRole('button', { name: 'Remove e2e Ada Slack' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(card.getByText('e2e Ada Slack')).toHaveCount(0)
+  expect((await auditFor(request, 'notify.channel_delete', `notify_channel:${ch.id}`)).length).toBe(1)
+})
+
+test('@feature:notifications a private webhook address is refused next to the field', async ({ page }) => {
+  await open(page, '/settings')
+  const card = page.getByRole('region', { name: 'Push and chat notifications' })
+  await card.getByRole('button', { name: 'Add channel' }).click()
+  const d = page.getByRole('dialog', { name: 'Add a notification channel' })
+  await d.getByLabel('Channel').selectOption('discord')
+  await d.getByLabel('Name').fill('internal')
+  await d.getByLabel('URL').fill('https://169.254.169.254/latest/meta-data')
+  await d.getByRole('button', { name: 'Add channel' }).click()
+  await expect(d.getByText(/private, loopback and link-local addresses are not allowed/i)).toBeVisible()
+})
+
 test('@feature:devices the device page shows where the device was seen from', async ({ page }) => {
   await open(page, '/devices')
   await page.getByRole('searchbox', { name: 'Search devices' }).fill(SEED_DEVICE)

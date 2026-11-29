@@ -5,6 +5,7 @@
  *
  * Data: GET /api/v1/settings; PATCH (JSON Merge Patch, If-Match: etag) with only the changed fields.
  * Removed roles_map rows are sent as null (merge-patch delete). 412 → conflict banner + reload.
+ * Notification channels (ntfy, webhooks): channel-form.js.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -12,6 +13,7 @@ import { can, groups } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import { page, field, button, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { relativeTime } from '../lib/format.js'
+import { channelsCard } from './channel-form.js'
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
 export const SECTIONS = [
@@ -155,6 +157,7 @@ export default function render(ctx) {
       h('div', { class: 'settings__intro' }, h('h2', { id: 's-roles', class: 'card__title' }, 'Sign-in roles'), h('p', { class: 'muted' }, 'Give people a role automatically from a claim your identity provider sends.')),
       h('div', { class: 'settings__fields' }, rf.el, roles.el)))
     sections.push(notifySection())
+    sections.push(channelsCard({ writable, signal: ctx.signal }))
 
     replace(bar,
       h('span', { class: 'savebar__count' }),

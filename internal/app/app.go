@@ -169,7 +169,7 @@ func New(cfg *config.Config) (*App, error) {
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
 	enr.OnEnrolled = fw.AllowEnrolment // optional: allowlist the enrolment address (Settings)
-	nt, err := newNotifier(cfg, st, fw)
+	nt, err := newNotifier(cfg, st, fw, sec)
 	if err != nil {
 		return nil, err
 	}

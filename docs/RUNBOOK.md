@@ -84,6 +84,12 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `firewall.ban` in Audit / bans in the digest | Firewall → **Banned now**: the reason and counts. A device or person of yours: **Unban**, allowlist the address, fix the failing key or code. Otherwise nothing to do; it lifts by itself. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
+**Push/chat channels** (Settings → Push and chat notifications): a channel whose test fails shows the
+host and HTTP status (401/403/404: the webhook was revoked or the token is wrong — remove and add it
+again with a new URL; "resolves to a private address": the URL points inside your network, which is
+refused by design). A webhook URL that leaked: delete the channel, revoke the webhook at the service,
+add a new one. Channel URLs are sealed with `RH_SECRET_KEY`; rotating that key means re-adding them.
+
 ## Host firewall (ADR-0006)
 
 Optional `firewall` profile: **rh-firewall** owns the nftables table `inet remotehound` on the host and

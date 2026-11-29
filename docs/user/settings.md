@@ -65,4 +65,14 @@ Only Admins can change settings.
 
 This card shows whether e-mail is set up, how many admins receive notifications, and how many e-mails were sent or failed, with the last error. **Send me a test e-mail** sends one to your own address.
 
+## Push and chat notifications
+
+Send the same notifications to **ntfy** (push to your phone) or to a **Slack**, **Microsoft Teams** or **Discord** channel, as well as — or instead of — e-mail. They get the same events under the same limits: at most 20 single messages an hour (the rest are counted in the digest) and the security digest at most every 15 minutes.
+
+1. Select **Add channel** and choose the kind.
+2. Paste the **URL** from the service: the ntfy topic URL (`https://ntfy.sh/your-topic`), or the *incoming webhook* URL from Slack, Teams or Discord. For a protected ntfy topic, add its **access token**.
+3. Choose which notifications it gets, and select **Add channel**. Then select **Test**.
+
+The URL and token are secrets (anyone with a webhook URL can post to your channel). They are stored encrypted and never shown again — the list shows only the host. To change one, remove the channel and add it again. Only public `https://` services can be reached: private, loopback and cloud metadata addresses are refused, also when a host name resolves to one. Adding, removing and testing a channel is recorded in the audit log.
+
 E-mail is set up on the server, not here: `RH_SMTP_HOST`, `RH_SMTP_PORT` (587 with STARTTLS, or 465), `RH_SMTP_USER`, the password (`RH_SMTP_PASSWORD_FILE`) and `RH_SMTP_FROM`. RemoteHound always requires TLS to the mail server. Each admin chooses which notifications they get on their Profile.

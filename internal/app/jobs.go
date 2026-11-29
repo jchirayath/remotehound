@@ -24,9 +24,11 @@ import (
 // registerJobs declares every background job (CORE-10). Each one is
 // idempotent and safe to "Run now" from the Debug screen.
 func (a *App) registerJobs() {
-	if a.Notifier.Configured() {
+	// Always registered: push/chat channels can be added at runtime (the
+	// jobs do nothing while neither e-mail nor a channel is set up).
+	{
 		a.Jobs.Register(jobs.Job{
-			Name: notify.SendJob, Description: "Sends queued notification e-mails to admins (new devices, firewall changes).",
+			Name: notify.SendJob, Description: "Sends queued notifications to admins' e-mail and to push/chat channels (new devices, new device addresses, firewall changes).",
 			Interval: 10 * time.Second, Timeout: 2 * time.Minute, Quiet: true, Run: a.Notifier.SendQueued,
 		})
 		a.Jobs.Register(jobs.Job{

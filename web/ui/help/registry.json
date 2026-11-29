@@ -378,7 +378,8 @@
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
         "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
         "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
-        "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen."
+        "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
+        "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -703,7 +704,12 @@
     "settings.firewall_ban_minutes": "How long a first ban lasts (5–1440 minutes, default 60).",
     "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
     "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
-    "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count."
+    "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count.",
+    "settings.channel_kind": "ntfy push (a topic on ntfy.sh or your own public ntfy server), or an incoming webhook for Slack, Microsoft Teams or Discord.",
+    "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
+    "settings.channel_url": "The https URL the service gives you: the ntfy topic URL (https://ntfy.sh/your-topic) or the incoming webhook URL. It is a secret: stored encrypted and never shown again. Only public addresses can be reached.",
+    "settings.channel_token": "ntfy only, optional: an access token for a protected topic (sent as a bearer token). Stored encrypted and never shown again.",
+    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the e-mails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes)."
   },
   "empty": {
     "filtered": {
@@ -946,6 +952,10 @@
       "title": "Nobody is banned",
       "body": "Sources that keep failing are listed here while their ban lasts (when automatic bans are on in Settings).",
       "icon": "object.lock"
+    },
+    "settings.channels": {
+      "title": "No push or chat channels",
+      "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
     }
   },
   "errors": {

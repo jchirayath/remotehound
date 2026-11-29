@@ -361,6 +361,33 @@ type FirewallBan struct {
 // Active reports whether the ban applies at now.
 func (b *FirewallBan) Active(now time.Time) bool { return now.Before(b.ExpiresAt) }
 
+// Notification channel kinds and webhook formats (ADR-0008).
+const (
+	ChannelNtfy    = "ntfy"
+	ChannelWebhook = "webhook"
+	FormatSlack    = "slack"   // {"text": ...}
+	FormatTeams    = "teams"   // MessageCard {"@type","summary","title","text"}
+	FormatDiscord  = "discord" // {"content": ...}
+)
+
+// NotifyChannel is a push or chat channel admins added in Settings: ntfy (a
+// topic URL and optional access token) or an incoming webhook (Slack, Teams,
+// Discord). The URL and token are credentials: sealed (AAD
+// "notify/<id>/url", "notify/<id>/token") and never returned by the API.
+type NotifyChannel struct {
+	Meta
+	Kind        string     `json:"kind"`
+	Format      string     `json:"format,omitempty"` // webhook only
+	Label       string     `json:"label"`
+	URLHost     string     `json:"url_host"` // for display: the host only
+	URLSealed   string     `json:"url_sealed"`
+	TokenSealed string     `json:"token_sealed,omitempty"`
+	Categories  []string   `json:"categories,omitempty"` // empty = all
+	CreatedBy   string     `json:"created_by"`
+	LastTestAt  *time.Time `json:"last_test_at,omitempty"`
+	LastTestOK  bool       `json:"last_test_ok,omitempty"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -464,6 +491,7 @@ type State struct {
 	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
 	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
 	FirewallBans    map[string]*FirewallBan     `json:"firewall_bans"`
+	NotifyChannels  map[string]*NotifyChannel   `json:"notify_channels"`
 	Settings        Settings                    `json:"settings"`
 }
 
@@ -484,5 +512,6 @@ func NewState() *State {
 		KnockCreds:      map[string]*KnockCredential{},
 		KnockOpenings:   map[string]*KnockOpening{},
 		FirewallBans:    map[string]*FirewallBan{},
+		NotifyChannels:  map[string]*NotifyChannel{},
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,11 +36,14 @@ import (
 
 // Options configures a Client.
 type Options struct {
-	Timeout      time.Duration  // total per attempt (default 10 s)
-	Retries      int            // extra attempts for retryable failures (default 2)
-	AllowPrivate []string       // hostnames allowed to resolve to private addresses
-	RetryPOST    bool           // POST is retried only when the caller knows it is idempotent
-	RootCAs      *x509.CertPool // tests only: trust a local test CA (nil = system roots)
+	Timeout      time.Duration // total per attempt (default 10 s)
+	Retries      int           // extra attempts for retryable failures (default 2)
+	AllowPrivate []string      // hostnames allowed to resolve to private addresses
+	RetryPOST    bool          // POST is retried only when the caller knows it is idempotent
+	// SecretURLs: the URL path and query are credentials (incoming webhooks,
+	// ntfy topics). They are never logged, and transport errors carry no URL.
+	SecretURLs bool
+	RootCAs    *x509.CertPool // tests only: trust a local test CA (nil = system roots)
 }
 
 // Client is a hardened HTTP client.
@@ -188,13 +192,21 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 		start := time.Now()
 		resp, err = c.hc.Do(req)
+		path := req.URL.Path
+		if c.opts.SecretURLs {
+			path = "[secret]"
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = fmt.Errorf("%s %s: %w", req.Method, req.URL.Host, ue.Err)
+			}
+		}
 		status := 0
 		if resp != nil {
 			status = resp.StatusCode
 		}
 		logx.L().DebugContext(req.Context(), "Outbound HTTP", logx.Event("http.client.request"),
 			slog.String("http.request.method", req.Method), slog.String("server.address", host),
-			slog.String("url.path", req.URL.Path), slog.Int("http.response.status_code", status),
+			slog.String("url.path", path), slog.Int("http.response.status_code", status),
 			slog.Int64("app.duration_ms", time.Since(start).Milliseconds()), slog.Int("app.attempt", i+1))
 		if err == nil && !retryStatus(status) {
 			br.record(status < 500)
