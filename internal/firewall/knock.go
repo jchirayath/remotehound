@@ -87,11 +87,23 @@ type KnockResult struct {
 }
 
 type knockProgress struct {
-	credID string
 	next   int
 	window int64 // fixed by datagram 0
 	last   time.Time
 }
+
+// progKey: progress is tracked per (source, credential), so datagrams naming
+// another credential — e.g. forged with a victim's source address — cannot
+// reset a genuine sequence.
+type progKey struct {
+	src  netip.Addr
+	cred string
+}
+
+// knockMaxAge: datagrams older than this (or from the future) are ignored, so
+// a backlog re-read after a RemoteHound restart (which forgets which
+// windows were used) can never replay an old sequence.
+const knockMaxAge = 2 * KnockWindow
 
 type badCount struct {
 	n     int
@@ -103,14 +115,14 @@ type Verifier struct {
 	Base, Range int
 
 	mu       sync.Mutex
-	progress map[netip.Addr]*knockProgress
+	progress map[progKey]*knockProgress
 	bad      map[netip.Addr]*badCount
 	used     map[string]time.Time // credID|window → when it can be forgotten
 }
 
 func (v *Verifier) init() {
 	if v.progress == nil {
-		v.progress = map[netip.Addr]*knockProgress{}
+		v.progress = map[progKey]*knockProgress{}
 		v.bad = map[netip.Addr]*badCount{}
 		v.used = map[string]time.Time{}
 	}
@@ -142,8 +154,8 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 			continue
 		}
 		src = src.Unmap()
-		if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
-			continue // ignored while throttled (no result: nothing to audit per packet)
+		if age := now.Sub(d.At); age > knockMaxAge || age < -5*time.Second {
+			continue // stale backlog or a clock oddity: never part of a sequence
 		}
 		id, i, ok := parsePayload(d.Payload)
 		if !ok {
@@ -152,63 +164,66 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		}
 		cred, known := lookup(id)
 		if !known {
+			// Counted, not reported: unknown credentials cost an attacker
+			// nothing, so they must not produce audit records.
 			v.strike(src, now)
-			if i == knockSteps-1 {
-				out = append(out, KnockResult{CredID: id, Src: src, Reason: "unknown_credential"})
-			}
 			continue
 		}
-		pr := v.progress[src]
+		key := progKey{src, id}
+		pr := v.progress[key]
+		// The expected port for this datagram. Matching it proves the sender
+		// holds the secret, so it gets past the throttle: forged junk with a
+		// victim's address can throttle the junk, never the real knock.
+		window := KnockWindowOf(d.At)
+		if pr != nil && i > 0 {
+			window = pr.window
+		}
+		matches := false
 		if i == 0 {
-			// Start (or restart) a sequence: pick the window whose port matches.
-			w := KnockWindowOf(d.At)
-			matched := int64(-1)
-			for _, cw := range []int64{w, w - 1} {
+			for _, cw := range []int64{window, window - 1} {
 				if KnockPorts(cred.Secret, id, cw, v.Base, v.Range)[0] == d.Port {
-					matched = cw
+					window, matches = cw, true
 					break
 				}
 			}
-			if matched < 0 {
-				delete(v.progress, src)
-				v.strike(src, now)
-				continue
+		} else {
+			matches = pr != nil && pr.next == i && KnockPorts(cred.Secret, id, window, v.Base, v.Range)[i] == d.Port
+		}
+		if !matches {
+			if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
+				continue // throttled: ignore quietly
 			}
+			v.strike(src, now)
+			if pr != nil && pr.next == i && i == knockSteps-1 {
+				// A known credential got two ports right and the third wrong.
+				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
+			}
+			delete(v.progress, key)
+			continue
+		}
+		if i == 0 {
 			if len(v.progress) >= maxSources {
 				v.evictOldest()
 			}
-			v.progress[src] = &knockProgress{credID: id, next: 1, window: matched, last: d.At}
-			continue
-		}
-		if pr == nil || pr.credID != id || pr.next != i {
-			delete(v.progress, src)
-			v.strike(src, now)
+			v.progress[key] = &knockProgress{next: 1, window: window, last: d.At}
 			continue
 		}
 		if d.At.Sub(pr.last) > knockMaxGap {
-			delete(v.progress, src)
+			delete(v.progress, key)
 			out = append(out, KnockResult{CredID: id, Src: src, Reason: "slow", Window: pr.window})
-			continue
-		}
-		if KnockPorts(cred.Secret, id, pr.window, v.Base, v.Range)[i] != d.Port {
-			delete(v.progress, src)
-			v.strike(src, now)
-			if i == knockSteps-1 {
-				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
-			}
 			continue
 		}
 		pr.next, pr.last = i+1, d.At
 		if pr.next < knockSteps {
 			continue
 		}
-		delete(v.progress, src)
-		key := id + "|" + strconv.FormatInt(pr.window, 10)
-		if _, seen := v.used[key]; seen {
+		delete(v.progress, key)
+		usedKey := id + "|" + strconv.FormatInt(pr.window, 10)
+		if _, seen := v.used[usedKey]; seen {
 			out = append(out, KnockResult{CredID: id, Src: src, Reason: "replay", Window: pr.window})
 			continue
 		}
-		v.used[key] = now.Add(3 * KnockWindow)
+		v.used[usedKey] = now.Add(3 * KnockWindow)
 		out = append(out, KnockResult{CredID: id, Src: src, OK: true, Window: pr.window})
 	}
 	return out
@@ -230,7 +245,7 @@ func (v *Verifier) strike(src netip.Addr, now time.Time) {
 }
 
 func (v *Verifier) evictOldest() {
-	var oldest netip.Addr
+	var oldest progKey
 	var t time.Time
 	for k, p := range v.progress {
 		if t.IsZero() || p.last.Before(t) {

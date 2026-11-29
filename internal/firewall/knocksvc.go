@@ -36,7 +36,9 @@ type knockState struct {
 	mu       sync.Mutex
 	verifier *Verifier
 	after    int64
+	seeded   bool                    // the cursor was set from the helper (backlog skipped)
 	secrets  map[string]cachedSecret // credID → opened secret, keyed by version
+	refused  map[string]time.Time    // credID → last refusal audit (at most one a minute)
 }
 
 type cachedSecret struct {
@@ -70,13 +72,24 @@ func (s *Service) PollKnocks(ctx context.Context) error {
 	if s.knock.verifier == nil || s.knock.verifier.Base != base || s.knock.verifier.Range != rng {
 		s.knock.verifier = &Verifier{Base: base, Range: rng}
 		s.knock.secrets = map[string]cachedSecret{}
+		s.knock.refused = map[string]time.Time{}
+		s.knock.seeded = false
 	}
-	v, after := s.knock.verifier, s.knock.after
+	v, after, seeded := s.knock.verifier, s.knock.after, s.knock.seeded
 	s.knock.mu.Unlock()
 
 	page, err := s.Client.Knocks(ctx, after)
 	if err != nil {
 		return err
+	}
+	if !seeded {
+		// A fresh verifier remembers no used windows: never process the
+		// helper's backlog (it could hold a recent, already-used knock).
+		// Start from what the helper has now; a device simply knocks again.
+		s.knock.mu.Lock()
+		s.knock.after, s.knock.seeded = page.Next, true
+		s.knock.mu.Unlock()
+		return nil
 	}
 	if page.Next < after { // the helper restarted: its sequence numbers began again
 		after = 0
@@ -95,9 +108,21 @@ func (s *Service) PollKnocks(ctx context.Context) error {
 	opened := false
 	for _, r := range results {
 		if !r.OK {
-			if s.Audit != nil && (r.Reason == "replay" || r.Reason == "bad_port" || r.Reason == "unknown_credential") {
-				s.Audit.Record(ctx, "firewall.knock_refused", audit.Denied, "knock:"+r.CredID,
-					map[string]any{"addr": r.Src.String(), "reason": r.Reason})
+			// Only known credentials reach here (a replayed sequence, or two
+			// right ports and a wrong third). At most one audit record per
+			// credential per minute, so forged traffic cannot flood the log.
+			if s.Audit != nil && (r.Reason == "replay" || r.Reason == "bad_port") {
+				s.knock.mu.Lock()
+				last, ok := s.knock.refused[r.CredID]
+				if !ok || now.Sub(last) >= time.Minute {
+					s.knock.refused[r.CredID] = now
+					ok = false
+				}
+				s.knock.mu.Unlock()
+				if !ok {
+					s.Audit.Record(ctx, "firewall.knock_refused", audit.Denied, "knock:"+r.CredID,
+						map[string]any{"addr": r.Src.String(), "reason": r.Reason, "note": "at most one record per credential per minute"})
+				}
 			}
 			continue
 		}

@@ -106,6 +106,11 @@ func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
 		t.Fatalf("list leaks commands: %+v", list.Data)
 	}
 
+	// The job's first poll only takes the helper's cursor (it never processes
+	// a backlog it cannot check for replays); in production it ran long ago.
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	// Run the command exactly as a person pastes it.
 	out, err := exec.Command("sh", "-c", kc.Data.Commands.Unix).CombinedOutput() // nosemgrep: std.go.shell-exec -- the generated one-liner is what is under test
 	if err != nil || !strings.Contains(string(out), "knocked 127.0.0.1") {
@@ -140,6 +145,9 @@ func TestKnockWithAWrongSecretOpensNothing(t *testing.T) {
 	h, nft, _ := startWithKnocks(t)
 	var kc knockCreated
 	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}}, 201, &kc)
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil { // seed the cursor
+		t.Fatal(err)
+	}
 	forged := strings.Replace(kc.Data.Commands.Unix, "S=", "S=0", 1) // a different (wrong) key
 	exec.Command("sh", "-c", forged).Run()                           //nolint:errcheck // nosemgrep: std.go.shell-exec -- forged copy of the one-liner under test
 	time.Sleep(200 * time.Millisecond)

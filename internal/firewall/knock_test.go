@@ -15,9 +15,9 @@ import (
 var tSecret = strings.Repeat("0123456789abcdef", 4)
 
 const (
-	tID     = "kn_ada0laptop"
-	tBase   = 40000
-	tRange  = 1024
+	tID    = "kn_ada0laptop"
+	tBase  = 40000
+	tRange = 1024
 )
 
 func lookupT(id string) (KnockCred, bool) {
@@ -129,8 +129,8 @@ func TestKnockWrongOrderOrPortOrSlowFails(t *testing.T) {
 	for i := range other {
 		other[i].Payload = strings.Replace(other[i].Payload, tID, "kn_nobody000", 1)
 	}
-	if res := v.Feed(other, lookupT, now); len(res) != 1 || res[0].Reason != "unknown_credential" {
-		t.Fatalf("unknown credential: %+v", res)
+	if res := v.Feed(other, lookupT, now); len(res) != 0 {
+		t.Fatalf("unknown credential produced a result (would be audited): %+v", res)
 	}
 }
 
@@ -146,12 +146,34 @@ func TestKnockSprayIsThrottled(t *testing.T) {
 	if !v.Throttled(src, now) {
 		t.Fatal("a port spray was not throttled")
 	}
-	// Even the right sequence is ignored while throttled.
-	if res := v.Feed(knockAt("192.0.2.50", now, KnockWindowOf(now)), lookupT, now); len(res) != 0 {
-		t.Fatalf("throttled source opened: %+v", res)
+	// Forged junk with this address throttles the junk, not the real device:
+	// datagrams on the right ports prove the secret and still get through.
+	if res := v.Feed(knockAt("192.0.2.50", now, KnockWindowOf(now)), lookupT, now); len(res) != 1 || !res[0].OK {
+		t.Fatalf("genuine knock blocked by a spoofed spray: %+v", res)
 	}
 	if v.Throttled(src, now.Add(11*time.Minute)) {
 		t.Fatal("throttle never ends")
+	}
+}
+
+// Datagrams naming another credential (e.g. forged with the victim's
+// address) cannot reset a genuine sequence in progress.
+func TestForgedDatagramsCannotResetAGenuineSequence(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_015, 0)
+	good := knockAt("198.51.100.7", now, KnockWindowOf(now))
+	forged := Datagram{Src: "198.51.100.7", Port: tBase, Payload: "rh1 kn_nobody000 1", At: good[0].At.Add(100 * time.Millisecond)}
+	if res := v.Feed([]Datagram{good[0], forged, good[1], good[2]}, lookupT, now); len(res) != 1 || !res[0].OK {
+		t.Fatalf("forged datagram reset the sequence: %+v", res)
+	}
+}
+
+// A backlog re-read after a restart (old datagrams) never opens anything.
+func TestStaleDatagramsAreIgnored(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	then := time.Unix(1_800_000_015, 0)
+	if res := v.Feed(knockAt("198.51.100.7", then, KnockWindowOf(then)), lookupT, then.Add(5*time.Minute)); len(res) != 0 {
+		t.Fatalf("stale knock opened: %+v", res)
 	}
 }
 

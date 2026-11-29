@@ -78,13 +78,19 @@ Constraints:
 - **Split of duties.** The helper listens on the whole UDP range (host network), **never replies**,
   and records datagrams (source, port, payload ≤ 64 printable bytes) in a bounded ring (4096; at most
   200 per source per 10 s). RemoteHound fetches them every 2 s (`GET /v1/knocks?after=<seq>`, job
-  `firewall-knocks`) and verifies: the three ports in order within 10 s, any wrong datagram resets
-  the source; window `w` or `w−1` (clock skew); each (credential, window) opens at most once (a
-  sniffed knock cannot be replayed); 20 bad datagrams in 10 min ignore the source for 10 min.
+  `firewall-knocks`) and verifies: the three ports in order within 10 s, tracked per (source,
+  credential) so datagrams naming another credential cannot reset a sequence; window `w` or `w−1`
+  (clock skew); datagrams older than 60 s are ignored, and a fresh RemoteHound skips the helper's
+  backlog (it remembers no used windows yet); each (credential, window) opens at most once (a sniffed
+  knock cannot be replayed); 20 bad datagrams in 10 min throttle the source's *bad* datagrams, but a
+  datagram on the right port for its credential still counts (it proves the secret), so spoofed junk
+  with a victim's address cannot lock the victim out.
   Success stores an opening (address, profiles, expiry — a repeat knock extends it) and pushes it as
   a temporary entry: the kernel set `kn_<p>_v4/v6` drops it at expiry. Audited:
   `firewall.knock_create/delete`, `firewall.knock_open` (credential, address, profiles, expiry),
-  `firewall.knock_refused` (replay, wrong final port, unknown credential), `firewall.knock_close`.
+  `firewall.knock_refused` (a known credential's replay or wrong final port; at most one record per
+  credential per minute — unknown credentials and junk are never audited, as they cost an attacker
+  nothing), `firewall.knock_close`.
 - **Client:** `bash` + `openssl dgst -sha256 -hmac` + bash's `/dev/udp` (macOS 10.9+, Linux; no
   netcat needed), and PowerShell 5+ `HMACSHA256` + `UdpClient` (Windows). The device page shows
   "Create knock command"; the commands are built server-side from allow-listed values only (hex

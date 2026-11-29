@@ -101,8 +101,9 @@ filters only the ports in `RH_FIREWALL_PROFILES`.
    screen's Knocking section then shows the range. Test: create a knock command for a device, run it
    from another network, and see the address under **Open by knock now** within a few seconds
    (`firewall.knock_open` in Audit). A knock that does nothing: check the device's clock, the UDP
-   range at both firewalls, and `firewall.knock_refused` in Audit (reason replay / bad_port /
-   unknown_credential).
+   range at both firewalls, and `firewall.knock_refused` in Audit (reason replay / bad_port, at most
+   one per credential per minute). A credential that was deleted is silently ignored. Right after a
+   RemoteHound restart the first knock may be skipped (backlog guard); knock again.
 
 **Enforce:** after several days in monitor with every expected address allowed (nothing unexpected under
 *Would be blocked*), set `RH_FIREWALL_MODE=enforce` and `docker compose --profile firewall up -d rh-firewall`.
