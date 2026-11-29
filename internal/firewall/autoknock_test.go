@@ -58,10 +58,16 @@ func TestPlanAutoKnockOnlyWhenKnockingIsOnAndAProfileHoldsTheTunnelPort(t *testi
 		strings.Join(p.Profiles, ",") != "tunnel" || !strings.HasPrefix(p.Sealed, "sealed:knock/"+p.Knock.ID+":") {
 		t.Fatalf("plan: %+v %v", p, ok)
 	}
-	// Whatever profile holds the tunnel port, not only one named "tunnel".
-	s = knockService(t, "devices=tcp/2222,tcp/2223;admin-ssh=tcp/22", on)
+	// Whatever profile is exactly the tunnel port, not only one named "tunnel".
+	s = knockService(t, "devices=tcp/2222;admin-ssh=tcp/22", on)
 	if p, ok := s.PlanAutoKnock(ctx, "rh.example.com", 2222); !ok || strings.Join(p.Profiles, ",") != "devices" {
 		t.Fatalf("profile holding the port: %+v %v", p, ok)
+	}
+	// A profile that ALSO covers other ports is never granted automatically
+	// (an auto credential must open the tunnel port only): auto-knock is off.
+	s = knockService(t, "tunnel=tcp/2222,tcp/22", on)
+	if p, ok := s.PlanAutoKnock(ctx, "rh.example.com", 2222); ok {
+		t.Fatalf("a mixed profile was granted automatically: %+v", p)
 	}
 	// None holds it: a profile named tunnel is the fallback, else nothing.
 	s = knockService(t, "tunnel=tcp/2200;admin-ssh=tcp/22", on)

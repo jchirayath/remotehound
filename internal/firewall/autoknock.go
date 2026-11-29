@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -61,19 +62,27 @@ func (k DeviceKnock) Valid() bool {
 		k.Range >= minKnockRange && k.Range <= maxKnockRange && k.Base >= 1 && k.Base+k.Range-1 <= 65535
 }
 
-// TunnelProfiles returns the helper profiles that hold tcp/<sshPort>, or, if
-// none does, a profile named "tunnel". Empty when neither exists.
+// TunnelProfiles returns the helper profiles whose port list is EXACTLY
+// tcp/<sshPort> — an automatically created credential must never open
+// anything but the tunnel port. A profile that also covers other ports (say
+// tcp/2222,tcp/22) is never granted automatically; with no exact profile,
+// auto-knock is off (empty) and the device page says why.
 func TunnelProfiles(st Status, sshPort int) []string {
 	want := "tcp/" + strconv.Itoa(sshPort)
 	var out []string
-	hasTunnel := false
+	var tunnelSingle bool
 	for _, p := range st.Profiles {
-		if slices.Contains(p.Ports, want) {
+		if len(p.Ports) == 1 && p.Ports[0] == want {
 			out = append(out, p.Name)
 		}
-		hasTunnel = hasTunnel || p.Name == "tunnel"
+		// Fallback: a profile literally named "tunnel" with one TCP port (the
+		// host may publish the tunnel port under another number). Still a
+		// single port, never a mixed profile.
+		if p.Name == "tunnel" && len(p.Ports) == 1 && strings.HasPrefix(p.Ports[0], "tcp/") {
+			tunnelSingle = true
+		}
 	}
-	if len(out) == 0 && hasTunnel {
+	if len(out) == 0 && tunnelSingle {
 		out = []string{"tunnel"}
 	}
 	slices.Sort(out)
