@@ -230,6 +230,43 @@ func TestFewForgedMissesDoNotBreakAGenuineSequence(t *testing.T) {
 	}
 }
 
+// A full miss table fails closed: a flood of spoofed sources cannot wipe it
+// and give a sprayer a fresh budget.
+func TestFullMissTableFailsClosed(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	v.init()
+	now := time.Unix(1_800_000_015, 0)
+	w := KnockWindowOf(now)
+	for n := 0; n < maxMissKeys; n++ {
+		v.misses[missKey{netip.AddrFrom4([4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)}), "kn_flood000", w}] = 1
+	}
+	k := missKey{netip.MustParseAddr("192.0.2.70"), tID, w}
+	if !v.miss(k) {
+		t.Fatal("an untracked miss on a full table must count as burned")
+	}
+	if len(v.misses) != maxMissKeys {
+		t.Fatalf("table grew or was wiped: %d", len(v.misses))
+	}
+}
+
+// Step-0 misses count against both candidate windows, so a sequence in the
+// previous window cannot get a separate, fresh budget.
+func TestStepZeroMissesCountInBothWindows(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_031, 0) // early in window w; w-1 still accepted
+	w := KnockWindowOf(now)
+	var junk []Datagram
+	for n := 0; n <= missBudget; n++ {
+		junk = append(junk, Datagram{Src: "192.0.2.80", Port: tBase + 1000 + n, Payload: "rh1 " + tID + " 0", At: now})
+	}
+	v.Feed(junk, lookupT, now)
+	for _, cw := range []int64{w, w - 1} {
+		if !v.burnt(missKey{netip.MustParseAddr("192.0.2.80"), tID, cw}) {
+			t.Fatalf("window %d not burned by step-0 misses", cw)
+		}
+	}
+}
+
 // A backlog re-read after a restart (old datagrams) never opens anything.
 func TestStaleDatagramsAreIgnored(t *testing.T) {
 	v := &Verifier{Base: tBase, Range: tRange}

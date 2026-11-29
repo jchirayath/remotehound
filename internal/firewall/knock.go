@@ -129,9 +129,29 @@ type Verifier struct {
 	progress map[progKey]*knockProgress
 	bad      map[netip.Addr]*badCount
 	used     map[string]time.Time // credID|window → when it can be forgotten
-	misses   map[missKey]int
-	burned   map[missKey]bool
+	misses   map[missKey]int      // > missBudget = that window is burned
 }
+
+// maxMissKeys bounds the miss table. When it is full, a new key is treated
+// as already burned (fail closed) — the table is never wiped, so a flood of
+// spoofed sources cannot reset anyone's budget.
+const maxMissKeys = 4 * maxSources
+
+// miss counts one miss and reports whether the window is (now) burned.
+func (v *Verifier) miss(k missKey) bool {
+	n, ok := v.misses[k]
+	if !ok && len(v.misses) >= maxMissKeys {
+		return true
+	}
+	n++
+	v.misses[k] = n
+	return n > missBudget
+}
+
+// burnt reports whether k's window is burned. A key the full table could not
+// track has had no recorded miss, so a matching datagram (proof of the
+// secret) still counts; untracked misses themselves were refused in miss().
+func (v *Verifier) burnt(k missKey) bool { return v.misses[k] > missBudget }
 
 func (v *Verifier) init() {
 	if v.progress == nil {
@@ -139,7 +159,6 @@ func (v *Verifier) init() {
 		v.bad = map[netip.Addr]*badCount{}
 		v.used = map[string]time.Time{}
 		v.misses = map[missKey]int{}
-		v.burned = map[missKey]bool{}
 	}
 }
 
@@ -190,12 +209,16 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		// holds the secret, so it gets past the throttle: forged junk with a
 		// victim's address can throttle the junk, never the real knock.
 		window := KnockWindowOf(d.At)
+		// The windows this datagram could belong to: for step 0 the current
+		// one or the one before (clock skew); later steps, the sequence's.
+		cands := []int64{window, window - 1}
 		if pr != nil && i > 0 {
 			window = pr.window
+			cands = []int64{window}
 		}
 		matches := false
 		if i == 0 {
-			for _, cw := range []int64{window, window - 1} {
+			for _, cw := range cands {
 				if KnockPorts(cred.Secret, id, cw, v.Base, v.Range)[0] == d.Port {
 					window, matches = cw, true
 					break
@@ -204,33 +227,29 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		} else {
 			matches = pr != nil && pr.next == i && KnockPorts(cred.Secret, id, window, v.Base, v.Range)[i] == d.Port
 		}
-		mk := missKey{src, id, window}
-		if v.burned[mk] {
-			// Too many misses in this window: wait for the next one. Junk
-			// still counts towards the source's throttle.
-			if !matches {
-				if b := v.bad[src]; b == nil || b.n < badKnockLimit || now.Sub(b.since) >= badKnockWin {
-					v.strike(src, now)
-				}
-			}
-			continue
+		if matches && v.burnt(missKey{src, id, window}) {
+			continue // too many misses in this window: wait for the next one
 		}
 		if !matches {
 			// A miss budget per (source, credential, window), throttled or not:
 			// a few wrong datagrams are tolerated (forged ones cannot reset a
 			// genuine sequence), but a spray burns the window after
 			// missBudget misses, so finding the ports costs ~range³, not
-			// ~3×range.
-			v.misses[mk]++
-			if v.misses[mk] > missBudget {
-				v.burned[mk] = true
+			// ~3×range. A step-0 miss counts against both candidate windows.
+			burnedNow := false
+			for _, cw := range cands {
+				if v.miss(missKey{src, id, cw}) {
+					burnedNow = true
+				}
+			}
+			if burnedNow {
 				delete(v.progress, key)
 			}
 			if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
 				continue // throttled: no strike, no result
 			}
 			v.strike(src, now)
-			if v.burned[mk] && pr != nil && pr.next == knockSteps-1 {
+			if burnedNow && pr != nil && pr.next == knockSteps-1 {
 				// A known credential got two ports right, then too many wrong.
 				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
 			}
@@ -296,19 +315,6 @@ func (v *Verifier) gc(now time.Time) {
 		if k.window < cur-2 {
 			delete(v.misses, k)
 		}
-	}
-	for k := range v.burned {
-		if k.window < cur-2 {
-			delete(v.burned, k)
-		}
-	}
-	// Bound memory under a spoofed-source flood: budgets are cheap to lose
-	// (a lost count only gives a sprayer a fresh 3 misses for one key).
-	if len(v.misses) > 4*maxSources {
-		v.misses = map[missKey]int{}
-	}
-	if len(v.burned) > 4*maxSources {
-		v.burned = map[missKey]bool{}
 	}
 	for k, until := range v.used {
 		if now.After(until) {
