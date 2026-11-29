@@ -125,10 +125,18 @@ func knockCommandsFor(secret, id, host string, base, rng int) *knockCommands {
 		return nil
 	}
 	b, rg := strconv.Itoa(base), strconv.Itoa(rng)
-	unix := `bash -c 'S=` + secret + `;I=` + id + `;H=` + host + `;B=` + b + `;R=` + rg + `;` +
-		`w=$(( $(date +%s) / 30 ));h=$(printf "rh-knock-v1|%s|%s" "$I" "$w" | openssl dgst -sha256 -hmac "$S" | sed "s/.*= *//");` +
-		`for i in 0 1 2;do x=$(printf %s "$h" | cut -c$((i*4+1))-$((i*4+4)));p=$(( B + 0x$x % R ));` +
-		`printf "rh1 %s %s" "$I" "$i" > /dev/udp/$H/$p;sleep 0.3;done;echo "knocked $H"'`
+	// The secret never appears in any process's arguments (`ps` shows argv to
+	// every local user): bash reads it from a here-document on stdin, and the
+	// HMAC is built from two plain SHA-256 runs (the 64-byte key is one block:
+	// H((K^opad) || H((K^ipad) || msg))) instead of `openssl dgst -hmac <key>`.
+	// Works with bash 3.2 (OS X 10.9) and any openssl. Same method as the
+	// installed watchdog's knock.sh.
+	unix := `bash -c 'read -r S;I=` + id + `;H=` + host + `;B=` + b + `;R=` + rg + `;` +
+		`ip="";op="";for ((i=0;i<64;i++));do printf -v c %d "'"'"'${S:i:1}";printf -v ip "%s\\x%02x" "$ip" $((c^0x36));printf -v op "%s\\x%02x" "$op" $((c^0x5c));done;` +
+		`w=$(( $(date +%s) / 30 ));` +
+		`h=$({ printf "$op";{ printf "$ip";printf "rh-knock-v1|%s|%s" "$I" "$w"; }|openssl dgst -sha256 -binary; }|openssl dgst -sha256|sed "s/.*= *//");` +
+		`for i in 0 1 2;do p=$(( B + 16#${h:i*4:4} % R ));printf "rh1 %s %s" "$I" "$i" > /dev/udp/$H/$p;sleep 0.3;done;echo "knocked $H"' <<'RH_KNOCK_KEY'` + "\n" +
+		secret + "\nRH_KNOCK_KEY"
 	win := `$S='` + secret + `';$I='` + id + `';$H='` + host + `';$B=` + b + `;$R=` + rg + `;` +
 		`$w=[math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()/30);` +
 		`$m=[System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($S));` +

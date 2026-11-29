@@ -93,7 +93,7 @@ Constraints:
   `firewall.knock_refused` (a known credential's replay or wrong final port; at most one record per
   credential per minute — unknown credentials and junk are never audited, as they cost an attacker
   nothing), `firewall.knock_close`.
-- **Client:** `bash` + `openssl dgst -sha256 -hmac` + bash's `/dev/udp` (macOS 10.9+, Linux; no
+- **Client:** `bash` + two `openssl dgst -sha256` runs (HMAC built by hand: the 64-byte key is one block) + bash's `/dev/udp`; the secret is read from a here-document on stdin, so it is never in any process's arguments (`ps`) (macOS 10.9+, Linux; no
   netcat needed), and PowerShell 5+ `HMACSHA256` + `UdpClient` (Windows). The device page shows
   "Create knock command"; the commands are built server-side from allow-listed values only (hex
   secret, ID by regex, the SSH public host by regex, integers). *Next:* the enrolment scripts' watchdog

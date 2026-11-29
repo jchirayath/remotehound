@@ -91,8 +91,18 @@ func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
 	}
 	var kc knockCreated
 	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}, "open_seconds": 3600}, 201, &kc)
-	if kc.Data.Commands == nil || !strings.Contains(kc.Data.Commands.Unix, "openssl dgst -sha256 -hmac") || !strings.Contains(kc.Data.Commands.Windows, "HMACSHA256") {
+	if kc.Data.Commands == nil || !strings.Contains(kc.Data.Commands.Unix, "openssl dgst -sha256 -binary") || !strings.Contains(kc.Data.Commands.Windows, "HMACSHA256") {
 		t.Fatalf("commands: %+v", kc.Data.Commands)
+	}
+	// The secret is only in the here-document (stdin), never in bash's
+	// arguments, where `ps` would show it to every local user.
+	bashArgs, heredoc, ok := strings.Cut(kc.Data.Commands.Unix, "<<'RH_KNOCK_KEY'")
+	if !ok || strings.Contains(bashArgs, "-hmac") || !strings.Contains(heredoc, "\n") {
+		t.Fatalf("unix command shape: %s", kc.Data.Commands.Unix)
+	}
+	secretLine := strings.Split(heredoc, "\n")[1]
+	if len(secretLine) != 64 || strings.Contains(bashArgs, secretLine) {
+		t.Fatalf("the secret is in the command line, not only in the here-document")
 	}
 	// The secret is never returned again.
 	var list struct {
@@ -148,7 +158,10 @@ func TestKnockWithAWrongSecretOpensNothing(t *testing.T) {
 	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil { // seed the cursor
 		t.Fatal(err)
 	}
-	forged := strings.Replace(kc.Data.Commands.Unix, "S=", "S=0", 1) // a different (wrong) key
+	// A different (wrong) key in the here-document.
+	parts := strings.Split(kc.Data.Commands.Unix, "\n")
+	parts[1] = strings.Repeat("ab", 32)
+	forged := strings.Join(parts, "\n")
 	exec.Command("sh", "-c", forged).Run()                           //nolint:errcheck // nosemgrep: std.go.shell-exec -- forged copy of the one-liner under test
 	time.Sleep(200 * time.Millisecond)
 	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
