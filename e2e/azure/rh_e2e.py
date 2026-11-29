@@ -29,6 +29,8 @@ The first argument is always the tunnel's local URL (https://localhost:<port>).
   rh_e2e.py fw-del <entry_id>
   rh_e2e.py knock <device_id|-> <label> <out.json>   create a knock command (profile tunnel)
   rh_e2e.py knock-opened <cred_id> <ip> <timeout_s>  an opening for ip appears
+  rh_e2e.py knock-del-auto <device_id>               delete the device's auto-knock credential (closes its openings)
+  rh_e2e.py auto-knock-opened <device_id> <ip> <timeout_s>   the device's own credential opened ip
   rh_e2e.py diag <output_file> <ip> <label>          the Diagnostics block, with the server's view of ip
   rh_e2e.py failline <output_file> <label> [step]    one "Step N of 6 (...) failed: ... Fix: ..." line + block
   rh_e2e.py device-delete <device_id>
@@ -285,6 +287,28 @@ def main(a):
         with open(a[3], "w") as f:  # holds the secret: the run's private work folder only
             json.dump(r["data"], f)
         ok(f"knock command created for {a[2]}")
+    elif cmd == "knock-del-auto":
+        # The device's own (auto-knock) credential: deleting it closes its
+        # openings and the watchdog's knocks then open nothing.
+        autos = [k for k in data(f"/api/v1/firewall/knocks?device_id={urllib.parse.quote(a[1])}") if k.get("auto")]
+        if not autos:
+            fail(f"device {a[1]} has no auto knock credential (auto-knock not issued at enrolment)")
+        for k in autos:
+            s, r = mutate("DELETE", f"/api/v1/firewall/knocks/{k['id']}", None)
+            if s not in (200, 204):
+                fail(f"delete auto knock {k['id']} -> {s} {r}")
+        ok(f"device {a[1]}: auto knock credential deleted ({len(autos)}); its openings closed")
+    elif cmd == "auto-knock-opened":
+        # The device's own credential opened ip (the watchdog knocked by itself).
+        t0, deadline = time.time(), time.time() + float(a[3])
+        while time.time() < deadline:
+            autos = {k["id"] for k in data(f"/api/v1/firewall/knocks?device_id={urllib.parse.quote(a[1])}") if k.get("auto")}
+            for o in data("/api/v1/firewall/openings"):
+                if o["cred_id"] in autos and o["addr"].split("/")[0] == a[2]:
+                    ok(f"device {a[1]} knocked by itself: {a[2]} opened by its auto credential")
+                    return
+            time.sleep(2)
+        fail(f"device {a[1]}: no opening for {a[2]} from its auto credential within {a[3]} s")
     elif cmd == "knock-opened":
         t0, deadline = time.time(), time.time() + float(a[3])
         while time.time() < deadline:

@@ -1327,9 +1327,19 @@ main() {
   # A watchdog started without a service manager (or still shutting down).
   pid=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
   case $pid in ''|*[!0-9]*) ;; *)
-    if ps -p "$pid" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then run kill "$pid"; fi ;;
+    if ps -p "$pid" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then
+      run pkill -P "$pid"   # its ssh, knock and sleep children first: they write in $DIR
+      run kill "$pid"
+    fi ;;
   esac
+  # A child still finishing (a knock writing .knock_window, ssh closing its
+  # log) can create a file while rm runs and leave the folder behind: retry.
   run rm -rf "$DIR"
+  i=0
+  while [ "${RH_TEST_MODE:-0}" != 1 ] && [ -d "$DIR" ] && [ $i -lt 5 ]; do
+    i=$((i + 1)); sleep 1
+    run rm -rf "$DIR"
+  done
   echo "RemoteHound has been removed from this computer."
   echo "SSH / Remote Login / Screen Sharing were left as they are; turn them off in"
   echo "your system settings if you no longer need them."

@@ -21,11 +21,15 @@ services:
   remotehound:
     environment:
       RH_PUBLIC_URL: ${RH_E2E_URL:?}
-      # Read only by builds that send e-mail (RH_SMTP_*); others ignore them.
+      # E-mail to the admins (ADR-0008) through mailpit over STARTTLS: the
+      # certificate is the run's own test CA, which only this throwaway
+      # bundle trusts (SSL_CERT_FILE replaces the system roots here).
       RH_SMTP_HOST: mailpit
       RH_SMTP_PORT: "1025"
       RH_SMTP_FROM: remotehound@example.com
-      RH_SMTP_TO: admin@example.com
+      SSL_CERT_FILE: /run/e2e-ca/ca.pem
+    volumes:
+      - ./test/mail-tls/ca.pem:/run/e2e-ca/ca.pem:ro
   rh-firewall:
     environment:
       RH_FIREWALL_MODE: ${RH_FIREWALL_MODE:-monitor}
@@ -45,7 +49,12 @@ services:
     restart: unless-stopped
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "1"
-      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+      MP_SMTP_TLS_CERT: /tls/cert.pem
+      MP_SMTP_TLS_KEY: /tls/key.pem
+      MP_SMTP_REQUIRE_STARTTLS: "1"
+    volumes:
+      - ./test/mail-tls/cert.pem:/tls/cert.pem:ro
+      - ./test/mail-tls/key.pem:/tls/key.pem:ro
     networks:
       edge:
         ipv4_address: 172.29.0.25

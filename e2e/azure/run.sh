@@ -174,6 +174,12 @@ printf 'subjectAltName=IP:%s,IP:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage
   "$SERVER_IP" "$SRV_PUB" > "$WORK/enrol.ext"
 openssl x509 -req -in "$WORK/enrol.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 \
   -extfile "$WORK/enrol.ext" -out "$WORK/enrol-cert.pem" 2>/dev/null
+# mailpit's STARTTLS certificate (name "mailpit"): RemoteHound sends only over
+# verified TLS, so the notifications stage needs a sink it can verify.
+openssl req -newkey rsa:2048 -nodes -subj "/CN=mailpit" -keyout "$WORK/mail-key.pem" -out "$WORK/mail.csr" 2>/dev/null
+printf 'subjectAltName=DNS:mailpit\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n' > "$WORK/mail.ext"
+openssl x509 -req -in "$WORK/mail.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 \
+  -extfile "$WORK/mail.ext" -out "$WORK/mail-cert.pem" 2>/dev/null
 
 # ---- the bundle on the server ------------------------------------------------------
 stage "Server / bundle" "Deploying the bundle from $(git -C "$REPO" rev-parse --short HEAD) with rh-firewall (monitor)"
@@ -187,7 +193,7 @@ exec sudo env $(cat ~/rh-e2e.vars) RH_FIREWALL_MODE="${RH_E2E_MODE:-monitor}" do
   -f compose.yml -f test/compose.e2e.yml -f test/compose.azure.yml --env-file test/e2e.env "$@"
 EOF
 scp -q -F "$WORK/ssh_config" "$WORK/src.tgz" "$WORK/winpass" "$HERE/winrm_hold.py" "$WORK/dc.sh" \
-  "$WORK/enrol-cert.pem" "$WORK/enrol-key.pem" rhs:/home/rhadmin/
+  "$WORK/enrol-cert.pem" "$WORK/enrol-key.pem" "$WORK/mail-cert.pem" "$WORK/mail-key.pem" "$WORK/ca.pem" rhs:/home/rhadmin/
 srv "set -e; chmod 600 ~/winpass; mkdir -p ~/rh && tar -xzf ~/src.tgz -C ~/rh
   sudo apt-get -qq update >/dev/null
   sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y docker.io docker-compose-v2 python3-venv >/dev/null
@@ -199,7 +205,8 @@ srv "set -e; chmod 600 ~/winpass; mkdir -p ~/rh && tar -xzf ~/src.tgz -C ~/rh
   printf 'RH_DOMAIN=localhost\nRH_PUBLIC_URL=$URL\nRH_AUTH_MODE=proxy\nRH_SECRET_KEY=%s\nRH_GUAC_JSON_SECRET=%s\n' \"\$(openssl rand -hex 32)\" \"\$(openssl rand -hex 16)\" > test/e2e.env
   cp ~/rh/e2e/azure/compose.azure.yml ~/rh/e2e/azure/Caddyfile.azure test/
   mkdir -p test/enrol-tls && mv ~/enrol-cert.pem test/enrol-tls/cert.pem && mv ~/enrol-key.pem test/enrol-tls/key.pem
-  chmod 755 test test/enrol-tls; chmod 644 test/Caddyfile.azure test/compose.azure.yml test/enrol-tls/cert.pem test/enrol-tls/key.pem
+  mkdir -p test/mail-tls && mv ~/mail-cert.pem test/mail-tls/cert.pem && mv ~/mail-key.pem test/mail-tls/key.pem && mv ~/ca.pem test/mail-tls/ca.pem
+  chmod 755 test test/enrol-tls test/mail-tls; chmod 644 test/Caddyfile.azure test/compose.azure.yml test/enrol-tls/cert.pem test/enrol-tls/key.pem test/mail-tls/*.pem
   printf 'DOCKER_GID=%s\nRH_E2E_URL=%s\nRH_E2E_ALWAYS_ALLOW=%s/32\n' \"\$(stat -c %g /var/run/docker.sock)\" '$URL' '$CALLER_IP' > ~/rh-e2e.vars
   sh ~/dc.sh up -d --build >/tmp/compose.log 2>&1 || { tail -40 /tmp/compose.log; exit 1; }
   until sudo docker logs remotehound-guacamole-1 2>&1 | grep -q 'Server startup in'; do sleep 3; done"
@@ -513,6 +520,23 @@ fi
 
 # ---- host firewall on a real Linux host (rh-firewall, Docker DNAT) ------------------
 stage "Firewall / monitor" "Monitor mode: clients that are not allowlisted are listed as would-be-blocked"
+# Script installs carry their own knock credential (auto-knock, CLIENT_PROTOCOL
+# §11) and knock themselves open. These two devices test the allowlist and the
+# manual knock commands, so their auto credentials go first (deleting one closes
+# its openings; the watchdog's knocks then open nothing), and both reconnect from
+# an address that is not open. Auto-knock itself: Ubuntu 18.04 below.
+U22_SVC="systemctl restart remotehound-tunnel"
+cat > "$WORK/w11-restart.ps1" <<'EOF'
+Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue
+Get-Process ssh -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 2
+Start-ScheduledTask -TaskName 'RemoteHound Tunnel'
+'restarted'
+EOF
+t rh knock-del-auto "$U22S"
+t rh knock-del-auto "$W11S"
+lin_root rh-u2204 "$U22_SVC"
+win_ps "$WORK/w11-restart.ps1"
 t rh fw-blocked tunnel "$U22_IP" yes 60
 t rh fw-blocked tunnel "$W11_IP" yes 60
 t rh fw-allow "$WIN_IP" tunnel "Ada's Windows Server" - "$WORK/entry-win2019"
@@ -523,7 +547,6 @@ t rh fw-mode enforce 120
 srv true && tpass "the suite's own SSH still works (caller on the break-glass list; port 22 is protected)" || tfail "suite SSH lost"
 
 stage "Firewall / Linux client" "Ubuntu 22.04 (script install): dropped, allowlisted, removed, knocked open (bash)"
-U22_SVC="systemctl restart remotehound-tunnel"
 BEFORE=$(rh fw-packets tunnel)
 lin_root rh-u2204 "$U22_SVC"                         # the next connection: dropped
 t rh wait-online "$U22S" false 30
@@ -545,13 +568,6 @@ lin_root rh-u2204 "$U22_SVC"
 t rh wait-online "$U22S" true 90
 
 stage "Firewall / Windows client" "Windows 11 (script install): dropped, knocked open (PowerShell)"
-cat > "$WORK/w11-restart.ps1" <<'EOF'
-Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue
-Get-Process ssh -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
-Start-ScheduledTask -TaskName 'RemoteHound Tunnel'
-'restarted'
-EOF
 win_ps "$WORK/w11-restart.ps1"
 t rh wait-online "$W11S" false 30
 t rh stays-offline "$W11S" 45
@@ -569,6 +585,11 @@ srv "sudo docker run --rm --network remotehound_edge --entrypoint nc $GUACD_IMAG
   || tfail "container egress to a protected port was blocked: see $OUT/egress.out"
 lin_root rh-u1804 "timeout 8 bash -c '</dev/tcp/$SERVER_IP/22' && echo REACHED || echo DROPPED" "$OUT/u1804-direct.out"
 grep -q DROPPED "$OUT/u1804-direct.out" && tpass "Ubuntu 18.04 (not allowlisted) cannot reach the server's SSH (22)" || tfail "Ubuntu 18.04 reached a protected port"
+# A machine that cannot knock (its knock packets are dropped on the way out,
+# as some networks drop UDP): the install registers, the tunnel never comes up,
+# and the script says so in one line.
+lin_root rh-u1804 "iptables -I OUTPUT -p udp --dport $KNOCK_FIRST:$KNOCK_LAST -j DROP && echo knock-blocked" "$OUT/u1804-udpdrop.out"
+grep -q knock-blocked "$OUT/u1804-udpdrop.out" && tpass "Ubuntu 18.04: outgoing knock packets dropped (iptables)" || tfail "Ubuntu 18.04: could not drop knock packets: see $OUT/u1804-udpdrop.out"
 t rh code persistent "Ubuntu 18.04 blocked" linux "$OUT/u1804-blocked.json"
 jget "$OUT/u1804-blocked.json" command_unix_system > "$WORK/cmd"
 lin_exec rh-u1804 "$WORK/cmd" "$OUT/u1804-blocked.out"
@@ -576,6 +597,17 @@ grep -q 'exit status: 2' "$OUT/u1804-blocked.out" && tpass "blocked client's scr
 t rh failline "$OUT/u1804-blocked.out" "Ubuntu 18.04 behind the firewall" 6
 grep -q 'timed out or blocked' "$OUT/u1804-blocked.out" && tpass "the failure line says the SSH port was timed out or blocked" || tfail "blocked install: no 'timed out or blocked'"
 t rh diag "$OUT/u1804-blocked.out" "$U18_IP" "Ubuntu 18.04 blocked install"
+lin_root rh-u1804 "iptables -D OUTPUT -p udp --dport $KNOCK_FIRST:$KNOCK_LAST -j DROP; systemctl stop remotehound-tunnel; echo done" "$OUT/u1804-udpallow.out"
+# Auto-knock (ADR-0006, CLIENT_PROTOCOL §11): the same machine, not allowlisted,
+# installs again while the firewall enforces; its watchdog knocks with the
+# device's own credential and the tunnel comes up with nobody running a command.
+t rh code persistent "Ubuntu 18.04 auto-knock" linux "$OUT/u1804-autoknock.json"
+jget "$OUT/u1804-autoknock.json" command_unix_system > "$WORK/cmd"
+lin_exec rh-u1804 "$WORK/cmd" "$OUT/u1804-autoknock.out"
+U18A=$(rh wait-used "$(enr_id "$OUT/u1804-autoknock.json")" 30) || tfail "Ubuntu 18.04 auto-knock: device not enrolled"
+grep -Eq 'exit status: (0|3)' "$OUT/u1804-autoknock.out" && tpass "Ubuntu 18.04 behind the enforcing firewall: script install connected (auto-knock)" || tfail "auto-knock install: see $OUT/u1804-autoknock.out"
+t rh auto-knock-opened "$U18A" "$U18_IP" 60
+t rh wait-online "$U18A" true 90
 t rh audit-has firewall.knock_open success
 
 # ---- notifications (only when this build sends e-mail) ------------------------------
