@@ -13,6 +13,9 @@ Implementation notes (where it differs from or sharpens the text below):
 - Stop-on-failure-rate is judged once two runs of the occurrence finished (or the only one did);
   cancelled, missed and not-eligible runs do not count.
 - Schedules use a fixed IANA time zone (default UTC); the device's own time zone is not used yet.
+- Authorization is re-checked at every occurrence, dispatch and fetch (the creator's role, state and
+  current groups, and the operators setting), not only when a schedule is made; operators never run
+  `user.add`, and only admins lift a console limit.
 - Failures notify admins in a new e-mail category `tasks` (ADR-0008): the first failure of a task in an
   hour is an e-mail, the rest are counted in the digest.
 

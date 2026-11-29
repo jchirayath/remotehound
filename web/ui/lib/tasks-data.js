@@ -77,6 +77,7 @@ export function taskCapability(d) {
   if (d.transport === 'ssh-attended') return { ok: false, reason: 'A one-time session has no task runner: nothing was installed on the machine.', raisable: false }
   if (d.transport === 'ssh-manual') return { ok: false, reason: 'A typed connection has no task runner. Make it permanent with the install command (as an administrator) first.', raisable: false }
   if (d.install_scope === 'user') return { ok: false, reason: 'This is a per-user install. Tasks need a system-wide install (the enrol command run with sudo), because the task runner runs as root.', raisable: false }
+  if (d.install_scope !== 'system') return { ok: false, reason: 'The device did not report a system-wide install. Run the enrol command again with sudo to run tasks.', raisable: false }
   if (!d.agent_protocol || d.agent_protocol < 2) {
     return { ok: false, reason: 'The client on this device is too old for tasks (or has not connected yet). Update the client: run the enrol command again with sudo.', raisable: false }
   }
@@ -85,12 +86,18 @@ export function taskCapability(d) {
   return { ok: true, reason: '', raisable: d.task_level !== 'custom' }
 }
 
-/** Device views: the console caps that lower (or lift) the level, for the device page buttons. */
-export function capChoices(d) {
+/**
+ * Device views: the console caps that lower (or lift) the level, for the device page buttons.
+ * Anyone with device.update may make the limit stricter; only an admin (tasks.run) may lift or
+ * loosen it — the server enforces the same rule.
+ */
+export function capChoices(d, isAdmin = true) {
+  const rank = c => (c === 'off' ? 0 : c === 'catalog' ? 1 : 2)
+  const cur = rank(d.task_cap || '')
   const out = []
   if (d.task_cap !== 'off') out.push({ cap: 'off', label: 'Pause tasks on this device' })
-  if (d.task_level === 'custom' && d.task_cap !== 'catalog') out.push({ cap: 'catalog', label: 'Allow catalog tasks only' })
-  if (d.task_cap) out.push({ cap: '', label: 'Lift the console limit' })
+  if (d.task_level === 'custom' && d.task_cap !== 'catalog' && (isAdmin || rank('catalog') < cur)) out.push({ cap: 'catalog', label: 'Allow catalog tasks only' })
+  if (d.task_cap && isAdmin) out.push({ cap: '', label: 'Lift the console limit' })
   return out
 }
 

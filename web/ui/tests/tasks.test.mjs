@@ -135,6 +135,12 @@ test('@feature:tasks the console can only lower the level', () => {
   assert.deepEqual(caps({ task_level: 'catalog', task_cap: '' }), ['off'])
   assert.deepEqual(caps({ task_level: 'catalog', task_cap: 'off' }), [''])
   assert.ok(!capChoices({ task_level: 'off', task_cap: '' }).some(c => c.cap === 'custom' || c.cap === 'catalog'), 'never offers a raise')
+  // An operator may only make the limit stricter: never lift or loosen it.
+  const opCaps = (d) => capChoices(d, false).map(c => c.cap)
+  assert.deepEqual(opCaps({ task_level: 'catalog', task_cap: 'off' }), [])
+  assert.deepEqual(opCaps({ task_level: 'custom', task_cap: 'off' }), [])
+  assert.deepEqual(opCaps({ task_level: 'custom', task_cap: '' }), ['off', 'catalog'])
+  assert.match(taskCapability({ os: 'linux', transport: 'ssh-r', install_scope: '', agent_protocol: 2, task_level: 'catalog', task_effective: 'off' }).reason, /system-wide/)
   assert.ok(levelAllows('custom', 'catalog') && levelAllows('catalog', 'catalog'))
   assert.ok(!levelAllows('catalog', 'custom') && !levelAllows('off', 'catalog') && !levelAllows(undefined, 'catalog'))
 })

@@ -514,8 +514,8 @@ export default function render(ctx) {
         h('p', { class: 'muted' }, fieldHelp('device.task_raise')),
         level === 'off' ? raise('catalog') : null,
         level !== 'custom' ? raise('custom') : null) : null,
-      can('device.update') && capChoices(device).length && (level !== 'off' || device.task_cap)
-        ? h('div', { class: 'btn-row' }, capChoices(device).map(c => button({ label: c.label, size: 'sm', variant: c.cap === 'off' ? 'secondary' : 'ghost',
+      can('device.update') && capChoices(device, can('tasks.manage_scripts')).length && (level !== 'off' || device.task_cap)
+        ? h('div', { class: 'btn-row' }, capChoices(device, can('tasks.manage_scripts')).map(c => button({ label: c.label, size: 'sm', variant: c.cap === 'off' ? 'secondary' : 'ghost',
           icon: c.cap === 'off' ? 'domain.action.pause' : c.cap === '' ? 'domain.action.start' : 'action.settings', onClick: () => setCap(c.cap) })))
         : null)
     const runs = grid({

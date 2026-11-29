@@ -419,7 +419,7 @@ type TaskSchedule struct {
 // level the device reported and the console's cap, and off for devices that
 // have no runner (typed, attended, user-scope, Windows) — ADR-0007.
 func (d *Device) TaskEffective() string {
-	if d.Status != DeviceActive || d.Transport != TransportScript || d.InstallScope == "user" || d.OS == "windows" || d.AgentProtocol < 2 {
+	if d.Status != DeviceActive || d.Transport != TransportScript || d.InstallScope != "system" || d.OS == "windows" || d.AgentProtocol < 2 {
 		return TaskLevelOff
 	}
 	lvl := d.TaskLevel

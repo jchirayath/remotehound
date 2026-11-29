@@ -209,6 +209,7 @@ type Server struct {
 	tasks       atomic.Pointer[tasksBox] // device tasks (ADR-0007); nil: task logins refused
 	taskTimeout time.Duration            // a task login's budget (tests shorten it)
 	taskLogins  map[string]bool          // device ID -> a task login is open
+	taskStarts  map[string][]time.Time   // device ID -> task logins in the last minute
 }
 
 type enrollerBox struct{ e Enroller }
@@ -255,7 +256,7 @@ func New(cfg Config) (*Server, error) {
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
-		taskTimeout: taskTimeout, taskLogins: map[string]bool{}}
+		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and

@@ -33,7 +33,7 @@ Listeners, secrets and the identity provider are configured with environment var
 
 ## Device tasks
 
-- **Operators may run catalog tasks on their groups** lets operators run built-in tasks (patches, updates, power settings, restarts…) on devices in their own groups. Off by default: only admins run tasks. Custom scripts always stay admin-only.
+- **Operators may run catalog tasks on their groups** lets operators run built-in tasks (patches, updates, power settings, restarts…) on devices in their own groups. Off by default: only admins run tasks. Adding users, custom scripts and client updates always stay admin-only. Turning it off pauses every task an operator scheduled (their schedules are re-checked at each run: a demoted, disabled or deleted operator's tasks pause too, and they reach only the groups the operator is still in).
 - **Keep task runs and output for** sets how long task runs and their output are kept (7 to 3650 days, default 90).
 
 Whether a device runs tasks at all is set on the device itself, never here. See [Tasks](tasks.md).

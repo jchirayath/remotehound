@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -71,6 +72,8 @@ type Service struct {
 	Now  func() time.Time
 
 	tickMu sync.Mutex
+	denyMu sync.Mutex
+	denied map[string]time.Time // device -> last audited refused fetch
 }
 
 func (s *Service) now() time.Time {
@@ -106,9 +109,15 @@ func Eligible(d *model.Device, def *Def) (bool, string) {
 		return false, "Windows devices cannot run tasks yet"
 	case d.InstallScope == "user":
 		return false, "installed for one user only: tasks need a system-wide (sudo) install"
+	case d.InstallScope != "system":
+		return false, "the install type is not reported as system-wide (re-run the enrol command with sudo to run tasks)"
+	case d.OS == "":
+		return false, "the device has not reported its operating system"
 	case d.AgentProtocol < 2:
 		return false, "the client is too old or has not connected since it was updated (agent v2 needed)"
-	case d.OS != "" && !slices.Contains(def.OS, d.OS):
+	case def == nil:
+		return false, "this task is no longer in the catalog"
+	case !slices.Contains(def.OS, d.OS):
 		return false, "this task does not run on " + d.OS
 	}
 	eff := d.TaskEffective()
@@ -314,7 +323,7 @@ func CanRun(a *authz.Actor, def *Def, operatorsRun bool) bool {
 	if authz.Can(a, authz.TasksRun, authz.Any) {
 		return true
 	}
-	return operatorsRun && def != nil && def.Level == model.TaskLevelCatalog && def.Name != "script" &&
+	return operatorsRun && def != nil && def.Level == model.TaskLevelCatalog && def.Name != "script" && !def.HasSecret() &&
 		authz.Can(a, authz.TasksRead, authz.Any) && authz.Can(a, authz.DeviceConnect, authz.Any)
 }
 
@@ -706,7 +715,10 @@ func (s *Service) Retry(ctx context.Context, a *authz.Actor, id string, operator
 			return apierr.Conflict(apierr.CodeTaskRunState, "Only finished runs that did not succeed can be retried (this one is "+r.Status+").")
 		}
 		def := Lookup(r.Task)
-		if def != nil && def.HasSecret() {
+		if def == nil {
+			return apierr.Conflict(apierr.CodeTaskRunState, "This task is no longer in the catalog.")
+		}
+		if def.HasSecret() {
 			return apierr.Conflict(apierr.CodeTaskRunState, "Its password was delivered once and is gone: run the task again with a new password.")
 		}
 		d := st.Devices[r.DeviceID]
@@ -761,10 +773,13 @@ func (s *Service) Tick(ctx context.Context) error {
 	var created []string
 	var sealErr error
 	err := s.Store.Update(func(st *model.State) error {
+		changed := s.revalidateLocked(st, now)
 		for _, sch := range st.TaskSchedules {
 			if sch.Finished || sch.Paused || sch.NextRunAt == nil || sch.NextRunAt.After(now) {
 				continue
 			}
+			scope, _, _ := creatorScope(st, sch) // revalidateLocked paused it if not allowed
+			changed = true
 			occ := *sch.NextRunAt
 			deadline := occ.Add(time.Duration(sch.When.WindowMinutes) * time.Minute)
 			if sch.When.Kind == "once" {
@@ -779,7 +794,7 @@ func (s *Service) Tick(ctx context.Context) error {
 				continue // the whole window passed (server down, or paused): nothing to run
 			}
 			def := Lookup(sch.Task)
-			devs, missing := resolve(st, sch.Target, sch.ScopeGroups, nil)
+			devs, missing := resolve(st, sch.Target, scope, nil)
 			secret := ""
 			if sch.SealedSecret != "" {
 				var err error
@@ -806,7 +821,7 @@ func (s *Service) Tick(ctx context.Context) error {
 						r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "the password could not be read", &now
 						continue
 					}
-					sealed, err := s.Secrets.Seal(secret, r.ID)
+					sealed, err := s.Secrets.Seal(secret, runAAD(r.ID))
 					if err != nil {
 						sealErr = err
 						r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "the password could not be sealed", &now
@@ -827,12 +842,18 @@ func (s *Service) Tick(ctx context.Context) error {
 				r.Status, r.FinishedAt, r.SealedSecret = model.RunMissed, &now, ""
 				r.Reason = "the device did not take it within the window"
 				r.Touch(now)
+				changed = true
 			}
 		}
-		s.stopOnFailureLocked(st, now)
+		if s.stopOnFailureLocked(st, now) {
+			changed = true
+		}
+		if !changed {
+			return errNoChange // nothing to write: the state file is not rewritten every 30 s
+		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoChange) {
 		return err
 	}
 	if sealErr != nil {
@@ -847,7 +868,7 @@ func (s *Service) Tick(ctx context.Context) error {
 
 // stopOnFailureLocked pauses a schedule whose latest occurrence fails more
 // than its threshold, judged once two runs finished (or the only one did).
-func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) {
+func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) (changed bool) {
 	type agg struct{ total, finished, failed int }
 	latest := map[string]time.Time{}
 	for _, r := range st.TaskRuns {
@@ -888,8 +909,129 @@ func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) {
 			sch.PausedReason = fmt.Sprintf("stopped automatically: %d of %d finished runs failed (over %d%%)", a.failed, a.finished, sch.StopFailurePct)
 			sch.Touch(now)
 			s.Audit.Record(context.Background(), "task.pause", audit.Success, "task:"+id, map[string]any{"reason": "failure_rate", "failed": a.failed, "finished": a.finished})
+			changed = true
 		}
 	}
+	return changed
+}
+
+var errNoChange = errors.New("no change")
+
+// runAAD is the seal label of a run's password (AAD), apart from every other
+// subsystem's labels.
+func runAAD(runID string) string { return "task-run/" + runID }
+
+// lostAfter: a fetched run with no result this long after its time limit is
+// reported interrupted (the device was wiped, deleted, or never reported).
+const lostAfter = 6 * time.Hour
+
+// creatorScope re-checks, at every occurrence, dispatch and fetch, that the
+// user who made the schedule may still run it, and returns the groups it may
+// reach now (nil = all, an admin's). An operator's schedule reaches only the
+// groups they are still in, and only while Settings let operators run tasks.
+func creatorScope(st *model.State, sch *model.TaskSchedule) ([]string, bool, string) {
+	u, found := st.Users[sch.CreatedBy]
+	switch {
+	case !found:
+		return nil, false, "the user who created it was deleted"
+	case u.Disabled:
+		return nil, false, "the user who created it is disabled"
+	}
+	a := &authz.Actor{UserID: u.ID, Email: u.Email, Role: u.Role, GroupIDs: u.GroupIDs}
+	admin := authz.Can(a, authz.TasksRun, authz.Any)
+	if sch.ScopeGroups == nil {
+		if !admin {
+			return nil, false, "the admin who created it is no longer an admin"
+		}
+		return nil, true, ""
+	}
+	if !CanRun(a, Lookup(sch.Task), st.Settings.TasksOperatorsRun) {
+		if !st.Settings.TasksOperatorsRun {
+			return nil, false, "operators may no longer run tasks (Settings)"
+		}
+		return nil, false, "the user who created it may no longer run this task"
+	}
+	if admin {
+		return sch.ScopeGroups, true, ""
+	}
+	var scope []string
+	for _, g := range sch.ScopeGroups {
+		if slices.Contains(u.GroupIDs, g) {
+			scope = append(scope, g)
+		}
+	}
+	if len(scope) == 0 {
+		return nil, false, "the user who created it is no longer in any of its groups"
+	}
+	return scope, true, ""
+}
+
+// runAllowed: the run's schedule may still reach the run's device now.
+func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
+	sch, ok := st.TaskSchedules[r.ScheduleID]
+	if !ok {
+		return false, "its task was deleted"
+	}
+	scope, ok, why := creatorScope(st, sch)
+	if !ok {
+		return false, why
+	}
+	if scope == nil {
+		return true, ""
+	}
+	if d, ok := st.Devices[r.DeviceID]; !ok || !slices.Contains(scope, d.GroupID) {
+		return false, "the device is no longer in a group of the user who created the task"
+	}
+	return true, ""
+}
+
+// revalidateLocked pauses schedules whose creator may no longer run them,
+// ends waiting runs whose device left the creator's groups or was deleted,
+// and gives up on fetched runs that never reported. Audited.
+func (s *Service) revalidateLocked(st *model.State, now time.Time) (changed bool) {
+	ctx := context.Background()
+	for _, sch := range st.TaskSchedules {
+		if sch.Paused || Done(st, sch) {
+			continue
+		}
+		if _, ok, why := creatorScope(st, sch); !ok {
+			sch.Paused, sch.PausedReason = true, "paused automatically: "+why
+			sch.Touch(now)
+			s.Audit.Record(ctx, "task.schedule_paused", audit.Success, "task:"+sch.ID, map[string]any{"reason": why})
+			changed = true
+		}
+	}
+	for _, r := range st.TaskRuns {
+		end := func(status, why string) {
+			r.Status, r.Reason, r.FinishedAt, r.SealedSecret = status, why, &now, ""
+			r.Touch(now)
+			s.Audit.Record(ctx, "task.run_ended", audit.Success, "task_run:"+r.ID, map[string]any{"device_id": r.DeviceID, "status": status, "reason": why})
+			changed = true
+		}
+		switch r.Status {
+		case model.RunPending, model.RunSent:
+			if _, ok := st.Devices[r.DeviceID]; !ok {
+				end(model.RunCancelled, "the device was deleted")
+				continue
+			}
+			sch := st.TaskSchedules[r.ScheduleID]
+			if sch != nil && sch.Paused {
+				continue // a paused schedule sends nothing; resume re-checks
+			}
+			if ok, why := runAllowed(st, r); !ok {
+				end(model.RunNotEligible, why)
+			}
+		case model.RunRunning:
+			timeout := 1800
+			if def := Lookup(r.Task); def != nil {
+				timeout = def.TimeoutSeconds
+			}
+			if r.FetchedAt != nil && now.After(r.FetchedAt.Add(time.Duration(timeout)*time.Second+lostAfter)) {
+				end(model.RunInterrupted, "no result from the device within the task's time limit plus 6 hours")
+			}
+		}
+	}
+	return changed
 }
 
 // dispatch sends `task` lines: pending runs of unpaused schedules (within
@@ -909,7 +1051,9 @@ func (s *Service) dispatch(ctx context.Context, now time.Time) {
 			case model.RunSent, model.RunRunning:
 				active[r.ScheduleID]++
 				if r.Status == model.RunSent && r.SentAt != nil && now.Sub(*r.SentAt) >= resendAfter {
-					send = append(send, cand{r.ID, r.DeviceID})
+					if ok, _ := runAllowed(st, r); ok {
+						send = append(send, cand{r.ID, r.DeviceID})
+					}
 				}
 			case model.RunPending:
 				pend = append(pend, r)
@@ -932,6 +1076,9 @@ func (s *Service) dispatch(ctx context.Context, now time.Time) {
 			d := st.Devices[r.DeviceID]
 			if ok, _ := Eligible(d, Lookup(r.Task)); !ok || !s.Tunnel.Online(r.DeviceID) {
 				continue
+			}
+			if ok, _ := runAllowed(st, r); !ok {
+				continue // the next tick ends it (revalidateLocked)
 			}
 			active[r.ScheduleID]++
 			send = append(send, cand{r.ID, r.DeviceID})
@@ -1024,14 +1171,22 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 	var p payload
 	var task string
 	var internal error
-	// The update script reads settings: render it before the transaction
-	// (the store's lock is not re-entrant).
+	// A cheap read first: a device (or a stolen key) asking for runs it may
+	// not have costs no transaction, and its refusals are audited at most
+	// once a minute. The update script reads settings: render it before the
+	// transaction (the store's lock is not re-entrant).
 	var update []byte
-	isUpdate := false
+	isUpdate, candidate := false, false
 	s.Store.View(func(st *model.State) {
 		r, ok := st.TaskRuns[runID]
-		isUpdate = ok && r.DeviceID == deviceID && r.Task == "client.update"
+		candidate = ok && r.DeviceID == deviceID && (r.Status == model.RunPending || r.Status == model.RunSent) && !now.After(r.Deadline)
+		isUpdate = candidate && r.Task == "client.update"
 	})
+	if !candidate {
+		s.deniedFetch(deviceID, runID)
+		return nil, tunnel.ErrTaskNotFound
+	}
+	scopeDenied := false
 	if isUpdate && s.UpdateScript != nil {
 		var err error
 		if update, err = s.UpdateScript(); err != nil {
@@ -1053,6 +1208,12 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 		if sch, ok := st.TaskSchedules[r.ScheduleID]; ok && sch.Paused {
 			return tunnel.ErrTaskNotFound
 		}
+		if ok, why := runAllowed(st, r); !ok {
+			r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunNotEligible, why, &now, ""
+			r.Touch(now)
+			scopeDenied = true
+			return nil // commit the refusal; the device gets not-found
+		}
 		p = payload{RunID: r.ID, Task: r.Task, Params: r.Params, DeadlineUnix: r.Deadline.Unix(), Deadline: r.Deadline.Format(time.RFC3339),
 			TimeoutSeconds: def.TimeoutSeconds}
 		if p.Params == nil {
@@ -1063,7 +1224,7 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 			if r.SealedSecret == "" {
 				return tunnel.ErrTaskNotFound
 			}
-			secret, err := s.Secrets.Open(r.SealedSecret, r.ID)
+			secret, err := s.Secrets.Open(r.SealedSecret, runAAD(r.ID))
 			if err != nil {
 				internal = err
 				return err
@@ -1090,15 +1251,37 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 		return nil
 	})
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if scopeDenied {
+		s.Audit.Record(ctx, "task.run_ended", audit.Success, "task_run:"+runID, map[string]any{"device_id": deviceID, "status": model.RunNotEligible, "reason": "out of the creator's scope at fetch"})
+		return nil, tunnel.ErrTaskNotFound
+	}
 	if err != nil {
 		if internal != nil {
 			logx.L().ErrorContext(ctx, "Task payload could not be built", logx.Event("task.fetch"), logx.Err(internal))
 		}
-		s.Audit.Record(ctx, "task.run_fetch", audit.Denied, "task_run:"+safeRunID(runID), map[string]any{"device_id": deviceID})
+		s.deniedFetch(deviceID, runID)
 		return nil, tunnel.ErrTaskNotFound
 	}
 	s.Audit.Record(ctx, "task.run_fetch", audit.Success, "task_run:"+runID, map[string]any{"device_id": deviceID, "task": task})
 	return json.Marshal(p)
+}
+
+// deniedFetch audits a refused fetch at most once per device per minute.
+func (s *Service) deniedFetch(deviceID, runID string) {
+	now := s.now()
+	s.denyMu.Lock()
+	if s.denied == nil || len(s.denied) > 4096 {
+		s.denied = map[string]time.Time{}
+	}
+	last, seen := s.denied[deviceID]
+	if seen && now.Sub(last) < time.Minute {
+		s.denyMu.Unlock()
+		return
+	}
+	s.denied[deviceID] = now
+	s.denyMu.Unlock()
+	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	s.Audit.Record(ctx, "task.run_fetch", audit.Denied, "task_run:"+safeRunID(runID), map[string]any{"device_id": deviceID})
 }
 
 var runIDRe = regexp.MustCompile(`^run_[a-z0-9]{6,40}$`)
@@ -1203,6 +1386,11 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 			return apierr.Forbidden("Your role cannot do that on this device.")
 		}
 		from = d.TaskCap
+		// Lifting or loosening the console's limit is an admin's call: an
+		// operator may only make it stricter ("" > catalog > off).
+		if !authz.Can(a, authz.TasksRun, authz.Any) && capRank(cap) >= capRank(from) && cap != from {
+			return apierr.Forbidden("Only an admin can lift or loosen this device's task limit; you can make it stricter.")
+		}
 		d.TaskCap = cap
 		d.Touch(s.now())
 		// Lowering it cancels what the device may no longer take.
@@ -1223,6 +1411,16 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 	}
 	s.Audit.Record(ctx, "device.task_cap", audit.Success, "device:"+deviceID, map[string]any{"from": from, "to": cap})
 	return nil
+}
+
+func capRank(c string) int {
+	switch c {
+	case model.TaskLevelOff:
+		return 0
+	case model.TaskLevelCatalog:
+		return 1
+	}
+	return 2
 }
 
 // ---- scripts and sets --------------------------------------------------------------------

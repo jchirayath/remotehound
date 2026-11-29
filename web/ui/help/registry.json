@@ -778,7 +778,7 @@
     "device.task_effective": "What RemoteHound will send this device: the lower of its own level and the console limit.",
     "device.agent_protocol": "The version of the line the device's client logs in with. Tasks need agent v2 (a client from this release or later).",
     "device.task_raise": "Only someone at the device can allow tasks, because they run as root there. They run one of these commands in a terminal (it asks for an administrator password). The device then reconnects and reports its new level.",
-    "settings.tasks_operators_run": "Let operators run catalog tasks on devices in their own groups. Custom scripts always stay admin-only.",
+    "settings.tasks_operators_run": "Let operators run catalog tasks on devices in their own groups. Adding users, custom scripts and client updates stay admin-only. Turning this off pauses operators' scheduled tasks.",
     "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days)."
   },
   "empty": {

@@ -347,3 +347,20 @@ func TestTaskLoginTimeout(t *testing.T) {
 		t.Fatal("idle task login not closed")
 	}
 }
+
+// A device key looping task logins is held to maxTaskLoginsPerMinute.
+func TestTaskLoginsAreRateLimitedPerDevice(t *testing.T) {
+	srv, _, _, _ := taskSetup(t)
+	for i := 0; i < maxTaskLoginsPerMinute; i++ {
+		if !srv.acquireTaskLogin("dev_test01") {
+			t.Fatalf("login %d refused", i+1)
+		}
+		srv.releaseTaskLogin("dev_test01")
+	}
+	if srv.acquireTaskLogin("dev_test01") {
+		t.Fatal("login over the per-minute budget admitted")
+	}
+	if !srv.acquireTaskLogin("dev_other1") {
+		t.Fatal("another device was limited too")
+	}
+}

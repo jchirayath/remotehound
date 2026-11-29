@@ -77,6 +77,8 @@ func (s *Server) getTasks() Tasks {
 const (
 	taskTimeout   = 60 * time.Second // a task login's whole budget
 	maxTaskOutput = 256 << 10        // bytes of output kept from task-result
+
+	maxTaskLoginsPerMinute = 30
 )
 
 var (
@@ -127,12 +129,31 @@ func (s *Server) NotifyTask(deviceID, runID string) bool {
 	return true
 }
 
+// acquireTaskLogin admits one task login per device at a time, and at most
+// maxTaskLoginsPerMinute a minute: a runner needs a few per run, and a stolen
+// key looping fetches must not keep the store busy.
 func (s *Server) acquireTaskLogin(deviceID string) bool {
 	s.codeMu.Lock()
 	defer s.codeMu.Unlock()
 	if s.taskLogins[deviceID] {
 		return false
 	}
+	now := time.Now()
+	recent := s.taskStarts[deviceID][:0]
+	for _, t := range s.taskStarts[deviceID] {
+		if now.Sub(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= maxTaskLoginsPerMinute {
+		s.taskStarts[deviceID] = recent
+		metrics.Default.Inc("remotehound_tunnel_task_requests_total", "Task logins' commands by outcome (ADR-0007).", "outcome", "rate_limited")
+		return false
+	}
+	if len(s.taskStarts) > 16384 {
+		s.taskStarts = map[string][]time.Time{} // bounded: forget everyone rather than grow
+	}
+	s.taskStarts[deviceID] = append(recent, now)
 	s.taskLogins[deviceID] = true
 	return true
 }
