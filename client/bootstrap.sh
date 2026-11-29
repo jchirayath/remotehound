@@ -2341,7 +2341,7 @@ stage6_adopt() {
 
 # Update mode (client.update, protocol section 12.6): run by the task runner
 # as root, from the server over the pinned SSH connection, hash-checked.
-# Rewrites tunnel.sh, remotehound-tasks and uninstall.sh in the existing
+# Rewrites tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh in the existing
 # system install, keeps the key, known_hosts, device.conf and tasks.conf, and
 # restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
 update_main() {
@@ -2366,9 +2366,11 @@ update_main() {
     && [ -r "$RH_DIR/$rh_ukey" ] && [ -r "$RH_DIR/known_hosts" ] \
     || { echo "RemoteHound update: device.conf, the key or known_hosts in $RH_DIR is invalid; nothing changed" >&2; exit 1; }
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp" && chmod 700 "$RH_DIR/tunnel.sh.tmp" \
+    && rh_write_knock >"$RH_DIR/knock.sh.tmp" && chmod 700 "$RH_DIR/knock.sh.tmp" \
     && rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp" && chmod 700 "$RH_DIR/remotehound-tasks.tmp" \
     && rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp" && chmod 700 "$RH_DIR/uninstall.sh.tmp" \
     || { rm -f "$RH_DIR"/*.tmp; echo "RemoteHound update: could not write to $RH_DIR; nothing changed" >&2; exit 1; }
+  mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
   mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"

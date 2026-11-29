@@ -574,7 +574,7 @@ stdin path. The password is never put in any argument on any OS.
 `__RH_UPDATE__` = `1` (every other placeholder stays as it is) and sends it as `script_b64` with its
 SHA-256. Run as root, it finds the system install (`/etc/remotehound` or
 `/Library/Application Support/RemoteHound`), validates `device.conf` as the watchdog does, rewrites
-`tunnel.sh`, `remotehound-tasks` and `uninstall.sh` (temp file + rename), raises `RH_CLIENT_VERSION` only
+`tunnel.sh`, `knock.sh` (§11), `remotehound-tasks` and `uninstall.sh` (temp file + rename), raises `RH_CLIENT_VERSION` only
 if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `tasks.conf`, restarts the
 tunnel (systemd, launchd, or the nohup watchdog), prints one line
 (`RemoteHound client updated in <dir> (script v<n>); the tunnel restarted.`) and exits 0. No HTTP, no

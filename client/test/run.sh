@@ -685,17 +685,18 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
 
   # -- update mode (client.update, protocol section 12.6): scripts rewritten, nothing else
   UD="$WORK/$s update"; U="$UD/remotehound"; rm -rf "$UD"; mkdir -p "$UD"; cp -R "$D" "$U"
-  printf 'tampered\n' >"$U/tunnel.sh"; printf 'old\n' >"$U/remotehound-tasks"
+  printf 'tampered\n' >"$U/tunnel.sh"; printf 'old\n' >"$U/remotehound-tasks"; rm -f "$U/knock.sh"
   printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=1\n' >"$U/tasks.conf"
   mkdir -p "$UD.before"; for f in id_ed25519 known_hosts device.conf tasks.conf; do cp "$U/$f" "$UD.before/$f"; done
   sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-$s.sh"
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v1); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v2); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
-  tcheck "[$s] update mode: tunnel.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
+  tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
+    cmp -s '$U/knock.sh' '$WORK/knock.sh' && test \"\$(ls -l '$U/knock.sh' | cut -c1-10)\" = -rwx------ &&
     test \"\$(ls -l '$U/remotehound-tasks' | cut -c1-10)\" = -rwx------"
   tcheck "[$s] update mode: key, known_hosts, device.conf and tasks.conf untouched" sh -c "
     for f in id_ed25519 known_hosts device.conf tasks.conf; do cmp -s '$U/'\$f '$UD.before/'\$f || exit 1; done"
