@@ -10,6 +10,9 @@ what the bootstrap sent. Special codes trigger error paths:
   badzzz  -> 201 with a hostile device_id      (client must refuse)
   badfwd  -> 201 with a hostile forward        (client must refuse)
   badhst  -> 201 with a hostile ssh_host       (client must refuse)
+  badxpz  -> 201 with a hostile client_ip      (client must ignore it, and still enrol)
+  dwnzzz  -> 201, but the tunnel never shows as online (stage 6 failure paths)
+Every 201 carries client_ip = the peer address (127.0.0.1).
 """
 import argparse
 import base64
@@ -123,15 +126,19 @@ class Handler(BaseHTTPRequestHandler):
         res = {"device_id": dev, "device_name": "Test é \"" + body["hostname"] + "\"",
                "ssh_host": "rh.test.invalid", "ssh_port": 2222,
                "known_hosts_line": "[rh.test.invalid]:2222 ssh-ed25519 " + SERVER_KEY,
-               "forwards": fwd, "fingerprint": fingerprint(body["public_key"])}
-        if code == "badzzz":
+               "forwards": fwd, "fingerprint": fingerprint(body["public_key"]),
+               "client_ip": self.client_address[0]}
+        if code == "badxpz":
+            res["client_ip"] = "1.2.3.4';touch /tmp/rh-pwned;'\u001b[31m"
+        elif code == "badzzz":
             res["device_id"] = "dev_x;touch /tmp/rh-pwned"
         elif code == "badfwd":
             res["forwards"] = fwd + ["-oProxyCommand=touch /tmp/rh-pwned"]
         elif code == "badhst":
             res["ssh_host"] = "-oProxyCommand=touch"
         with LOCK:
-            DEVICES[dev] = {"fingerprint": res["fingerprint"], "polls": 0, "forwards": fwd}
+            DEVICES[dev] = {"fingerprint": res["fingerprint"], "polls": 0, "forwards": fwd,
+                            "never_online": code == "dwnzzz"}
         self.send_json(201, {"data": res})
 
     def do_GET(self):
@@ -148,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             if not d or d["fingerprint"] != fpr:
                 return self.problem(404, "NOT_FOUND", "unknown device or fingerprint")
             d["polls"] += 1
-            online = d["polls"] >= 2
+            online = d["polls"] >= 2 and not d["never_online"]
             fwd = d["forwards"]
         self.send_json(200, {"data": {"online": online, "forwards": fwd if online else []}})
 

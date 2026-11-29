@@ -7,19 +7,54 @@ v1 working (API-2).
 ## 1. Script delivery
 
 - `GET /e/{code}` → the server reads `client/bootstrap.sh` or `client/bootstrap.ps1` (embedded), and
-  replaces exactly two placeholders:
+  replaces exactly four placeholders, each inside a single-quoted sh / PowerShell literal:
   - `__RH_BASE_URL__` → the public base URL from settings, e.g. `https://rh.example.com` (no trailing slash),
     re-checked at render against `^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$` (https
     outside development). If the stored value fails, the server sends a tiny script that says the
     server's public address is not set up correctly and exits 1 — it never substitutes it.
   - `__RH_CODE__` → the code (already validated against `^[a-hjkmnp-z2-9]{6}$`)
+  - `__RH_SEEN_IP__` → the address that requested the script, as the server sees it (the same client
+    address the rest of the API uses: `X-Forwarded-For` is honoured only from `RH_TRUSTED_PROXIES`,
+    rightmost untrusted hop). It must parse as an IP address (`net/netip`) and is written in canonical
+    form, IPv4-mapped addresses unmapped and any IPv6 zone dropped, so only `[0-9a-f.:]` can appear;
+    anything else becomes `''`. Diagnostics only (§1a): the script checks it again
+    (`^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]{2,45})$`) and never uses it in a command.
+  - `__RH_SSH_ADDR__` → `<ssh_public_host>:<ssh_public_port>` from settings if the host passes the
+    hostname allow-list and the port is 1–65535, else `''`. Diagnostics only (the tunnel uses the
+    redeem answer's `ssh_host` / `ssh_port`).
+  A script older than these placeholders simply has none; the install script of §10 leaves the two
+  diagnostics placeholders unfilled, and the script treats an unfilled or invalid value as "not known".
 - PowerShell is chosen when the User-Agent contains `PowerShell` (Windows PowerShell 5.1 and pwsh both
   send it), or the path ends `.ps1`. Otherwise sh.
-- Unknown or expired code → a tiny script that prints `RemoteHound: this code is not valid or has
-  expired. Ask for a new one.` and exits 1. The code is **not** consumed by this GET.
+- A code that cannot be used → a tiny script that prints one line saying why and what to do, then the
+  diagnostics block (§1a; computer name and OS read locally, public IP, server, SSH tunnel), and exits 1
+  (PowerShell: sets `$LASTEXITCODE` 1, never `exit`). The code is **not** consumed by this GET. The line:
+  unknown or revoked → `RemoteHound: checking the code failed: this code is not valid or has expired
+  (…). Fix: …`; used → `… this code was already used. Fix: …`; expired → `… this code has expired.
+  Fix: …` (`POST /api/v1/enroll` tells these apart already: 404 / 410 / 410).
 - Too many wrong codes from this client (IPv4 address / IPv6 /64: 10 a minute) or from everyone (300 a
   minute) → a tiny script that prints `RemoteHound is busy: … try again in a minute.` and exits 1; the
   code was not checked. `POST /api/v1/enroll` answers `RATE_LIMITED` (429) with the same `detail`.
+
+## 1a. What the person sees: diagnostics and failure lines
+
+Both scripts print a **diagnostics block** right after stage 1, and again after any failure, so a
+person helping remotely can read it off the screen (7 lines; no code, no key):
+```
+  Diagnostics (read these out to the person helping you):
+    Computer:    ada-laptop, macOS 14.5            (hostname and OS/version, charset-limited)
+    Public IP:   203.0.113.7 (as the server sees it)   (__RH_SEEN_IP__, then the redeem's client_ip)
+    Server:      https://rh.example.com
+    SSH tunnel:  rh.example.com:2222               (__RH_SSH_ADDR__, then ssh_host:ssh_port)
+    Client:      RemoteHound script v1, OpenSSH_9.6p1   (protocol version, first word of `ssh -V`)
+    Install:     system-wide (running as root)     (or: this user only (not root; …))
+```
+A value not known yet reads `not known` / `not checked yet`. Every failure is **one line**:
+`✗ Step <n> of 6 (<stage>) failed: <why>. Fix: <what to do>` (before stage 1: `✗ Could not start:
+…`), followed by the block. Exit status (sh; PowerShell sets `$LASTEXITCODE`): `0` connected, `1`
+error (nothing changed on a failed enrolment), `2` registered but the tunnel is not up (the watchdog
+keeps retrying; §7), `3` (macOS only) connected, but Screen Sharing and Remote Login are both off, so
+nothing can be reached (§7).
 
 ## 2. Redeem
 
@@ -36,10 +71,16 @@ Response `201 {"data": EnrollResult}`:
 ```json
 {"device_id":"dev_8f3k…","device_name":"laptop1","ssh_host":"rh.example.com","ssh_port":2222,
  "known_hosts_line":"[rh.example.com]:2222 ssh-ed25519 AAAA…",
- "forwards":["22:localhost:22","5900:localhost:5900"],"fingerprint":"SHA256:…"}
+ "forwards":["22:localhost:22","5900:localhost:5900"],"fingerprint":"SHA256:…","client_ip":"203.0.113.7"}
 ```
+`client_ip` is the address this request came from, by the same rule and in the same form as
+`__RH_SEEN_IP__` (§1), or `""`. Scripts show it in the diagnostics block (and say so if it differs from
+the address that fetched the script); a value that is not an IP literal is ignored. Older servers omit it.
 Errors are problem+json with `code`: `ENROLL_CODE_INVALID` (404), `ENROLL_CODE_USED` (410),
-`ENROLL_CODE_EXPIRED` (410), `ENROLL_WRONG_OS` (400: the code is for another OS; not consumed), `ENROLL_KEY_INVALID` (400), `RATE_LIMITED` (429). Scripts print `detail`.
+`ENROLL_CODE_EXPIRED` (410), `ENROLL_WRONG_OS` (400: the code is for another OS; not consumed), `ENROLL_KEY_INVALID` (400), `RATE_LIMITED` (429). Scripts print `detail`
+in their failure line with a fix per `code` (a new code; wait a minute; the right machine; the ssh
+command), or "the server has a problem" for a 5xx. No answer at all → "Could not reach the server at
+<base> (no answer: network, proxy, firewall or TLS problem). Fix: …".
 
 Service detection the scripts do before redeeming (localhost TCP connect, 1 s timeout):
 `ssh` 22 · `rdp` 3389 · `vnc` 5900. Services that were just enabled by stage 4 are included even if not
@@ -127,8 +168,31 @@ The supervisor restarts the watchdog if it dies (systemd `Restart=always Restart
 ## 7. Status poll (stage 6)
 
 `GET {base}/api/v1/enroll/status?device_id=…&fingerprint=…` every 2 s for up to 60 s →
-`{"data":{"online":true,"forwards":["22:localhost:22"]}}`. Print `Connected as <name> ✓` or, on timeout, the
-last 10 lines of `tunnel.log` and where to find it.
+`{"data":{"online":true,"forwards":["22:localhost:22"]}}`. Print `Connected as <name> ✓`.
+
+Otherwise the script reads the lines `tunnel.log` gained since stage 5 (Windows: the whole log, written
+fresh in stage 5). Once ssh has exited at least twice and one of its own errors (`WARN ssh: …`) is
+recognised, it stops waiting; after 60 s it stops anyway. It prints the last 6 log lines, that the
+device is registered and keeps retrying, and one failure line (§1a), exit status 2:
+
+| ssh's error contains | Failure line says | Fix |
+|---|---|---|
+| `Host key verification failed`, `IDENTIFICATION HAS CHANGED`, `host key is known` | host key mismatch | do not work around it; tell the helper |
+| `remote port forwarding failed for listen port N` | the server refused to forward port N | the helper adds/removes that service |
+| `Connection refused` | the SSH port host:port refused the connection | server's SSH service down or wrong port in Settings |
+| `timed out`, `No route to host`, `Network is unreachable`, `Operation not permitted` | could not reach host:port (timed out or blocked) | a firewall blocks outgoing TCP port N; try another network |
+| `Could not resolve hostname`, `not known`, `nodename nor servname` | could not look up the SSH host (DNS) | check the connection / DNS |
+| `Permission denied` | the server refused this device's key | device deleted or disabled; new code |
+| `Unable to negotiate`, `no matching` | no encryption method in common | update OpenSSH (OS X 10.9/10.10: the Older Mac command) |
+| none of these | the server has not seen the tunnel within 60 s | read the log lines to the helper |
+
+**macOS, after `Connected`:** the script checks localhost 5900 and 22 (§2's probe). If it opened the
+Sharing pane in stage 4 it first waits up to 60 s for Screen Sharing. Screen Sharing off but Remote
+Login on → a warning (terminal only), exit 0. Both off → failure line "connected, but Screen Sharing and
+Remote Login are both off …", exit 3. If the probe cannot tell (no `nc`, no `bash`), it says nothing.
+
+Test hooks (only with `RH_TEST_MODE=1`, used by `client/test/run.sh`): `RH_TEST_SSH_ERR` makes stage 5
+log that ssh error twice, as the watchdog would; `RH_TEST_SHARING=off|ssh` simulates the macOS check.
 
 ## 8. Uninstall
 

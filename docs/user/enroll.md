@@ -26,6 +26,56 @@ The script tells the server which one it ran, and **Devices** shows it in the **
 
 To make a temporary install permanent, open the device and choose **Make it permanent** (or create a new code), then run the permanent command. On macOS and Linux the script removes the per-user install; the old entry shows **Check identity** (enrolled twice) so you can delete it.
 
+## What the person sees, and how to read it
+
+The script prints six numbered steps. After step 1 it prints a short **Diagnostics** block, and if anything goes wrong it prints it again, under a single line that says which step failed, why, and what to do. Ask the person to read the block out, or to send you a photo of the window.
+
+```
+  ✗ Step 6 of 6 (connecting the tunnel) failed: could not reach the server's SSH port
+    rh.example.com:2222 (timed out or blocked). Fix: a firewall on this network probably
+    blocks outgoing TCP port 2222. Try another network (for example a phone hotspot) or
+    ask the network's admin to allow it.
+
+  Diagnostics (read these out to the person helping you):
+    Computer:    ada-laptop, macOS 14.5
+    Public IP:   203.0.113.7 (as the server sees it)
+    Server:      https://rh.example.com
+    SSH tunnel:  rh.example.com:2222
+    Client:      RemoteHound script v1, OpenSSH_9.6p1
+    Install:     this user only (not root; '| sudo sh' installs system-wide)
+```
+
+(On screen the failure is one long line; it is wrapped here.)
+
+| Line | What it tells you |
+|---|---|
+| **Computer** | The hostname and operating system version, as the machine reports them. Check you are talking about the right machine. |
+| **Public IP** | The address the machine reaches RemoteHound from, **as your server sees it**. A machine cannot reliably learn this itself, so the server puts it into the script. This is the address to add to a device's IP allowlist or firewall rule. If your server sits behind a proxy that is not listed in `RH_TRUSTED_PROXIES`, this shows the proxy's address instead. If the address changes between downloading the script and registering, the script says so. |
+| **Server** | The RemoteHound address the script talks to (your **Public URL**). |
+| **SSH tunnel** | The host and port the tunnel connects to (2222 by default). The machine must be able to make outgoing connections to it. |
+| **Client** | The script's protocol version and the machine's ssh version. Very old versions (for example `OpenSSH_6.2` on OS X 10.9) need the **Older Mac** command. |
+| **Install** | **System-wide** (the permanent install, run with `sudo` or as Administrator) or **this user only** (the temporary install). |
+
+The block never shows the enrolment code or any key.
+
+**The failure lines**, and what to do:
+
+| The line says | What happened | What to do |
+|---|---|---|
+| **checking the code failed: … not valid or has expired / already used / has expired** | The code was mistyped, revoked, used or too old. | Create a new code. |
+| **Could not reach the server at …** | The machine got no answer from RemoteHound (offline, proxy, firewall or a TLS problem). | Check the machine can open your RemoteHound address in a browser. |
+| **The server refused the enrolment: …** | RemoteHound said no; the reason and its code follow (for example `ENROLL_WRONG_OS`). | Follow the **Fix** on the line. |
+| **… SSH port … refused the connection** | RemoteHound's SSH service is not listening there. | Check the service is running and the SSH host and port in **Settings**. |
+| **could not reach the server's SSH port … (timed out or blocked)** | A firewall on the machine's network blocks outgoing connections to the SSH port. | Try another network, or ask that network's admin to allow it. |
+| **… host key mismatch** | The server answered with a different key than the one the machine pinned. | Do not work around it: something may be intercepting the connection, or the server's key changed. |
+| **the server refused to forward port …** | The machine offered a service the device is not allowed to forward. | Add or remove that service on the device page; the tunnel then connects by itself. |
+| **the server refused this device's key** | The device was deleted or disabled. | Create a new code and run the command again. |
+| **connected, but Screen Sharing and Remote Login are both off** (Mac) | The tunnel works, but nothing on the Mac can be reached. | Turn on **Screen Sharing** in System Settings > General > Sharing (System Preferences > Sharing on older Macs). No need to run the command again. |
+
+For the tunnel failures the device is already registered: its background service keeps retrying, and connects by itself once the problem is fixed. On macOS and Linux the script ends with exit status 2 for those, 3 for the Mac with nothing switched on, and 1 for every other failure (Windows sets `$LASTEXITCODE` the same way), so remote-management tools can tell them apart.
+
+**Not an administrator?** Running without `sudo` (or in an ordinary PowerShell window) is not a failure: the script installs for the current user only and says so on the **Install** line. If `sudo` itself refuses (`… is not in the sudoers file`, or the password is wrong three times), the script never starts and prints nothing: the account is not an administrator. Sign in as one, or use the command without `sudo`.
+
 ## Setup guide for the person at the machine
 
 For a **macOS** or **Windows** code (or **Any**) with **Install: stays connected**, the code panel has a **Setup guide** button. It opens a printable guide in a new tab, already filled in with this code, the commands for your server, the device name and when the code expires. With a machine type set, it shows only that system's pages. Print it, or choose **Save as PDF** as the printer and send the file.
@@ -74,7 +124,8 @@ Used and expired codes cannot be edited; create a new code instead.
 
 > Codes use letters and digits that cannot be confused: there is no 0, o, 1, l or i.
 
-- **"This code is not valid or has expired."** The code was mistyped, already used, revoked or expired. Create a new one.
+- **"This code is not valid or has expired."** The code was mistyped, revoked or expired. Create a new one. A used or expired code says so ("this code was already used", "this code has expired").
+- **Which IP address is this machine coming from?** Read the **Public IP** line of the script's Diagnostics block (see [What the person sees](#what-the-person-sees-and-how-to-read-it)).
 - **"RemoteHound is busy … try again in a minute."** Too many wrong codes were tried recently from this network (or, during an attack, from everywhere). Your code was not checked and is still good: wait a minute and run the same command again.
 - **Waiting never finishes.** The device must reach the SSH tunnel port (2222 by default). Look at the last lines the script printed, then at the device's **Client logs**.
 - **macOS asks for Full Disk Access.** Turning on Remote Login from a script needs it for Terminal. The script prints where to grant it.

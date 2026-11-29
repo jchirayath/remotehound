@@ -293,7 +293,8 @@ RemoteHound: connecting this computer for remote support
   <table>
     <thead><tr><th scope="col">You see</th><th scope="col">What to do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">"This code is not valid or has expired."</th><td>The code was mistyped, already used or too old. Check it letter by letter; if it is right, ask for a new one.</td></tr>
+      <tr><th scope="row">A line starting with ✗ ("Step … failed: …"), then "Diagnostics"</th><td>The line says what went wrong and, after "Fix:", what to do. Read that line and the Diagnostics lines under it to the person who sent the code, or send them a photo of the window. The Public IP line is your internet address as their server sees it.</td></tr>
+      <tr><th scope="row">"This code is not valid or has expired." (or "already used", "has expired")</th><td>The code was mistyped, already used or too old. Check it letter by letter; if it is right, ask for a new one.</td></tr>
       <tr><th scope="row">"RemoteHound is busy … try again in a minute."</th><td>Too many wrong codes were tried from your network. Your code is still good: wait a minute and run the same command again.</td></tr>
       <tr><th scope="row">"This code is for a … machine, but this one reports …"</th><td>The code was made for a different kind of computer (for example a Windows code on a Mac). Ask for a code for this computer; the old one was not used up.</td></tr>
       <tr data-os="macos"><th scope="row">Mac: "macOS needs Full Disk Access for your terminal app to change Remote Login"</th><td>Either switch on <strong>Remote Login</strong> yourself in System Settings &gt; General &gt; Sharing, or allow Terminal in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access. Then run the command again.</td></tr>
