@@ -551,16 +551,20 @@ const (
 	preauthTimeout          = 5 * time.Second
 )
 
-// Handshake start rate per client (token bucket). The caps above bound how
-// many handshakes run at once, not how many start per second, and one costs
-// the server real CPU before any authentication: up to ~30 ms for a 4096-bit
-// diffie-hellman-group-exchange (which a client may demand) plus an RSA-3072
-// host signature. A device starts one per reconnect; a NAT with many devices
-// spends its burst after an outage and then reconnects at the refill rate.
+// Handshake start rate (token buckets), per client and per IPv6 /48 like the
+// concurrency caps. Those bound how many handshakes run at once, not how many
+// start per second, and one costs the server real CPU before any
+// authentication: up to ~30 ms for a 4096-bit diffie-hellman-group-exchange
+// (which a client may demand) plus an RSA-3072 host signature. A device starts
+// one per reconnect; a NAT with many devices spends its burst after an outage
+// and then reconnects at the refill rate.
 const (
-	handshakeBurst     = 20
-	handshakeRefillPer = 500 * time.Millisecond // 2 per second
-	maxRateBuckets     = 16384                  // idle buckets are pruned beyond this
+	handshakeBurst        = 20
+	handshakeRefillPer    = 500 * time.Millisecond // 2 per second per client
+	netHandshakeBurst     = 64
+	netHandshakeRefillPer = 125 * time.Millisecond // 8 per second per /48
+	maxRateBuckets        = 16384                  // per table, a hard cap
+	rateEvictScan         = 32                     // buckets looked at per eviction
 )
 
 // pending tracks unauthenticated handshakes per client, oldest first.
@@ -574,8 +578,9 @@ type pending struct {
 	byClient  map[string]int // pending per client key (mirrors len(lists[key]))
 	byNet     map[string]int // pending per IPv6 /48
 	lists     map[string]*list.List
-	rate      map[string]*rateBucket // handshake starts per client key
-	now       func() time.Time       // tests move the clock
+	rate      *rateTable       // handshake starts per client key
+	netRate   *rateTable       // handshake starts per IPv6 /48
+	now       func() time.Time // tests move the clock
 }
 
 type rateBucket struct {
@@ -583,29 +588,74 @@ type rateBucket struct {
 	last   time.Time
 }
 
-// takeLocked spends one handshake start for key, or reports that the client
-// is over its rate. Buckets refill continuously up to handshakeBurst; when the
-// map is large, buckets that have refilled completely (idle clients) go.
-func (p *pending) takeLocked(key string) bool {
-	now := p.now()
-	b := p.rate[key]
+// rateTable is a set of token buckets with a hard size cap.
+type rateTable struct {
+	burst  float64
+	refill time.Duration
+	max    int
+	m      map[string]*rateBucket
+}
+
+func newRateTable(burst int, refill time.Duration, max int) *rateTable {
+	return &rateTable{burst: float64(burst), refill: refill, max: max, m: map[string]*rateBucket{}}
+}
+
+func (r *rateTable) level(b *rateBucket, now time.Time) float64 {
+	return min(r.burst, b.tokens+float64(now.Sub(b.last))/float64(r.refill))
+}
+
+// peek reports whether key has a token now (without spending it).
+func (r *rateTable) peek(key string, now time.Time) bool {
+	b := r.m[key]
+	return b == nil || r.level(b, now) >= 1
+}
+
+// take spends one token for key; peek must have said yes. At the cap it
+// looks at up to rateEvictScan buckets (map order is random), drops those
+// that have refilled completely (idle clients), and if none had, drops the
+// first one seen: the work per insert is bounded, and an evicted busy client
+// only gets a fresh burst back, which the /48 table and the concurrency caps
+// still bound.
+func (r *rateTable) take(key string, now time.Time) {
+	b := r.m[key]
 	if b == nil {
-		if len(p.rate) >= maxRateBuckets {
-			for k, o := range p.rate {
-				if o.tokens+float64(now.Sub(o.last))/float64(handshakeRefillPer) >= handshakeBurst {
-					delete(p.rate, k)
+		if len(r.m) >= r.max {
+			var first string
+			freed, seen := false, 0
+			for k, o := range r.m {
+				if seen == 0 {
+					first = k
+				}
+				if r.level(o, now) >= r.burst {
+					delete(r.m, k)
+					freed = true
+				}
+				if seen++; seen >= rateEvictScan {
+					break
 				}
 			}
+			if !freed {
+				delete(r.m, first)
+			}
 		}
-		b = &rateBucket{tokens: handshakeBurst, last: now}
-		p.rate[key] = b
+		b = &rateBucket{tokens: r.burst, last: now}
+		r.m[key] = b
 	}
-	b.tokens = min(handshakeBurst, b.tokens+float64(now.Sub(b.last))/float64(handshakeRefillPer))
+	b.tokens = r.level(b, now) - 1
 	b.last = now
-	if b.tokens < 1 {
+}
+
+// takeLocked spends one handshake start for the client key and its /48 (nk,
+// "" for IPv4), or reports that either is over its rate (nothing is spent).
+func (p *pending) takeLocked(key, nk string) bool {
+	now := p.now()
+	if !p.rate.peek(key, now) || (nk != "" && !p.netRate.peek(nk, now)) {
 		return false
 	}
-	b.tokens--
+	p.rate.take(key, now)
+	if nk != "" {
+		p.netRate.take(nk, now)
+	}
 	return true
 }
 
@@ -619,7 +669,8 @@ type pendingConn struct {
 func newPending(perClient, perNet, total int) *pending {
 	return &pending{perClient: perClient, perNet: perNet, total: total,
 		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{},
-		rate: map[string]*rateBucket{}, now: time.Now}
+		rate: newRateTable(handshakeBurst, handshakeRefillPer, maxRateBuckets),
+		netRate: newRateTable(netHandshakeBurst, netHandshakeRefillPer, maxRateBuckets), now: time.Now}
 }
 
 // admit registers a handshake from ip. It refuses when that client (or its
@@ -634,7 +685,7 @@ func (p *pending) admit(ip string, c net.Conn) (*pendingConn, bool) {
 		metrics.Default.Inc("remotehound_tunnel_preauth_refused_total", "Unauthenticated SSH handshakes refused at the per-client or per-/48 cap.")
 		return nil, false
 	}
-	if !p.takeLocked(key) {
+	if !p.takeLocked(key, nk) {
 		p.mu.Unlock()
 		metrics.Default.Inc("remotehound_tunnel_preauth_rate_limited_total", "Unauthenticated SSH handshakes refused because the client started too many per second.")
 		return nil, false

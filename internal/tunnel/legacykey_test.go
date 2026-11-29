@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +122,39 @@ func TestHandshakeStartRateIsLimitedPerClient(t *testing.T) {
 	}
 	if n != handshakeBurst {
 		t.Fatalf("after an hour idle: %d handshakes, want %d", n, handshakeBurst)
+	}
+}
+
+// Rotating /64s inside one IPv6 /48 does not multiply the start rate.
+func TestHandshakeStartRateIsLimitedPerIPv6Net(t *testing.T) {
+	p := newPending(1<<20, 1<<20, 1<<20)
+	now := time.Unix(1_800_000_000, 0)
+	p.now = func() time.Time { return now }
+	n := 0
+	for i := 0; i < 10*netHandshakeBurst; i++ {
+		c, _ := pipeConn(t)
+		pc, ok := p.admit(fmt.Sprintf("2001:db8:7:%x::1", i), c)
+		if ok {
+			p.done(pc)
+			n++
+		}
+	}
+	if n != netHandshakeBurst {
+		t.Fatalf("one /48 started %d handshakes at once, want %d", n, netHandshakeBurst)
+	}
+}
+
+// The bucket table never grows past its cap, whoever fills it.
+func TestRateTableHasAHardCap(t *testing.T) {
+	r := newRateTable(handshakeBurst, handshakeRefillPer, 64)
+	now := time.Unix(1_800_000_000, 0)
+	for i := 0; i < 1000; i++ {
+		k := fmt.Sprintf("198.51.100.%d/%d", i%250, i)
+		if r.peek(k, now) {
+			r.take(k, now) // every bucket stays busy: nothing is idle to prune
+		}
+	}
+	if len(r.m) > 64 {
+		t.Fatalf("table grew to %d", len(r.m))
 	}
 }
