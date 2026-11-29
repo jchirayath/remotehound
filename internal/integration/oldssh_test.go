@@ -16,8 +16,10 @@ package integration
 import (
 	"context"
 	"net"
+	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,20 @@ func oldSSHHost() (string, []string) {
 		return "127.0.0.1", []string{"--network", "host"}
 	}
 	return "host.docker.internal", nil
+}
+
+// mountDir is a temp dir for the container's ~/.remotehound. The container
+// runs as root, so on Linux (no Docker Desktop ownership mapping) what it
+// writes there is root-owned and the test could not delete it: hand it back
+// to this user before t.TempDir's own cleanup (cleanups run last-in first-out).
+func mountDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	t.Cleanup(func() {
+		owner := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+		_ = exec.Command("docker", "run", "--rm", "-v", d+":/m", "rh-oldssh:6.0", "chown", "-R", owner, "/m").Run()
+	})
+	return d
 }
 
 func inOldSSH(t *testing.T, netArgs []string, mount, cmd string) string {
@@ -60,10 +76,10 @@ func TestOlderMacCommandsWithOpenSSH60(t *testing.T) {
 		}
 	}
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "old-ssh", "expected_os": "macos"}, 201, &r)
-	if v := inOldSSH(t, netArgs, t.TempDir(), "ssh -V"); !strings.Contains(v, "OpenSSH_6.") {
+	if v := inOldSSH(t, netArgs, mountDir(t), "ssh -V"); !strings.Contains(v, "OpenSSH_6.") {
 		t.Fatalf("not an OpenSSH 6 client: %s", v)
 	}
-	mount := t.TempDir()
+	mount := mountDir(t)
 	// The typed window stays open: end it once the server has answered.
 	out := inOldSSH(t, netArgs, mount, strings.Replace(r.Data.SSH["mac_legacy"], "caffeinate -is ssh", "timeout 8 ssh", 1))
 	if !strings.Contains(out, "connected as") || strings.Contains(out, "Permanently added") {
@@ -96,7 +112,7 @@ func TestOlderMacCommandsWithOpenSSH60(t *testing.T) {
 	}
 	// Why the older-Mac command exists: the regular one cannot work here.
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "old-ssh-modern", "expected_os": "macos"}, 201, &r)
-	if out := inOldSSH(t, netArgs, t.TempDir(), r.Data.SSH["unix"]); !strings.Contains(out, "unknown key type ed25519") {
+	if out := inOldSSH(t, netArgs, mountDir(t), r.Data.SSH["unix"]); !strings.Contains(out, "unknown key type ed25519") {
 		t.Fatalf("regular command on OpenSSH 6.0 did not fail as expected:\n%s", out)
 	}
 }

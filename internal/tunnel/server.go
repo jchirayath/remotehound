@@ -174,8 +174,8 @@ type Config struct {
 
 // Server is the tunnel endpoint.
 type Server struct {
-	cfg      Config
-	sshCfg   *ssh.ServerConfig
+	cfg     Config
+	sshCfg  *ssh.ServerConfig
 	hostKey ssh.Signer                   // ed25519
 	rsaKey  ssh.Signer                   // RSA, for OpenSSH without ed25519/ECC (OS X 10.9–10.10)
 	ln      atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
@@ -262,7 +262,7 @@ func New(cfg Config) (*Server, error) {
 		PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
 		ServerVersion:           "SSH-2.0-RemoteHound",
 		MaxAuthTries:            2,
-		PublicKeyCallback: s.authenticate,
+		PublicKeyCallback:       s.authenticate,
 		// "none" only for attended enrolment codes (authNone refuses the rest).
 		// No password or keyboard-interactive: unset callbacks are refused.
 		NoClientAuth:         true,
@@ -669,7 +669,7 @@ type pendingConn struct {
 func newPending(perClient, perNet, total int) *pending {
 	return &pending{perClient: perClient, perNet: perNet, total: total,
 		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{},
-		rate: newRateTable(handshakeBurst, handshakeRefillPer, maxRateBuckets),
+		rate:    newRateTable(handshakeBurst, handshakeRefillPer, maxRateBuckets),
 		netRate: newRateTable(netHandshakeBurst, netHandshakeRefillPer, maxRateBuckets), now: time.Now}
 }
 

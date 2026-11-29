@@ -19,7 +19,7 @@ for (const scheme of ['light', 'dark']) {
     await expect(page.getByText('One-time session')).toBeVisible()
     await expect(page.getByRole('tab', { name: /powershell/i })).toHaveCount(0) // no script for a one-time code
     await expect(page.getByText(/StrictHostKeyChecking=yes/).first()).toBeVisible()
-    await expect(page.getByText(/Server key fingerprint/)).toContainText('SHA256:')
+    await expect(page.getByText(/Server key fingerprint \(the command pins it\)/)).toContainText('SHA256:')
     await a11y(page)
     await page.screenshot({ path: info.outputPath(`enroll-onetime-unix-${scheme}.png`), fullPage: true })
     await page.getByRole('tab', { name: 'Windows' }).click()
