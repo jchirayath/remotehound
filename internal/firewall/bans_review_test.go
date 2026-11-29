@@ -6,15 +6,14 @@ package firewall
 // @feature:firewall
 
 import (
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// A deleted device's watchdog (or one holding an old key) retries forever
-// with the same username: one failure per window, so two of them behind an
+// A watchdog holding a stale key for an existing device retries forever
+// (the tunnel gives it a retry key, the device ID): one failure per window, so two of them behind an
 // office NAT — even with a spoofed knock flag on that address — never ban it.
 func TestStaleWatchdogRetriesCountOnce(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
@@ -22,16 +21,17 @@ func TestStaleWatchdogRetriesCountOnce(t *testing.T) {
 	office := "198.51.100.40"
 	s.Signal(SignalKnock, office) // forged junk knocks "from" the office
 	for i := 0; i < 200; i++ {
-		s.SignalTunnelFailure(office, "dev_deleted01")
+		s.SignalTunnelFailure(office, "dev_stale0001")
 		s.SignalTunnelFailure(office, "dev_oldkey02")
 		now = now.Add(2 * time.Second)
 	}
 	if c := s.candidates(defaultPolicy, now); len(c) != 0 {
 		t.Fatalf("stale watchdogs banned their own NAT: %+v", c)
 	}
-	// Guessing device IDs (a new username each time) still counts every attempt.
+	// Anything else (unknown device IDs, codes, several attempts in one
+	// handshake) arrives without a retry key and counts every time.
 	for i := 0; i < 10; i++ {
-		s.SignalTunnelFailure("203.0.113.9", "dev_guess"+strconv.Itoa(i))
+		s.SignalTunnelFailure("203.0.113.9", "")
 	}
 	c := s.candidates(defaultPolicy, now)
 	if len(c) != 1 || c[0].addr.String() != "203.0.113.9" || c[0].reason != model.BanTunnelAuth {

@@ -81,7 +81,7 @@ func TestAuthFailureSignalIsDeniedPathOnly(t *testing.T) {
 	if _, err := dial(t, srv, "dev_nosuch", signer); err == nil {
 		t.Fatal("unknown device accepted")
 	}
-	if got := waitN(fl, 2); got != 2 || fl.ips[1] != "127.0.0.1" || fl.users[0] != "dev_test01" || fl.users[1] != "dev_nosuch" {
+	if got := waitN(fl, 2); got != 2 || fl.ips[1] != "127.0.0.1" || fl.users[0] != "dev_test01" || fl.users[1] != "" {
 		t.Fatalf("signals after an unknown device: %v", fl.ips)
 	}
 

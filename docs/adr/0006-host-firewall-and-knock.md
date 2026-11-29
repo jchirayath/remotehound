@@ -128,15 +128,17 @@ Constraints:
     through `Config.OnAuthFailure`, fed by x/crypto's `AuthLogCallback`: it observes, never decides,
     and fires once per failed handshake (an agent that offers a wrong key, then the right one, logs in
     and is not counted). A *correct* key refused by policy (disabled or attended device) is not
-    counted, so a disabled device's watchdog cannot get its NAT banned. The same SSH username from
-    the same address counts **once per window**: a stale watchdog (a deleted device, an old key)
-    retrying forever is one failure, so a fleet cannot ban its own NAT — while guessing device IDs or
-    codes uses a new username each time and counts every attempt. Threshold
+    counted, so a disabled device's watchdog cannot get its NAT banned. Each failed handshake counts
+    once, with one exception: a handshake with **exactly one** refused attempt, for the username of
+    an **existing device** (a watchdog holding a stale key, retrying forever), carries that device ID
+    as a retry key and counts once per window per (address, device), so a fleet cannot ban its own
+    NAT. Any other failure — unknown device IDs, enrolment codes, several attempts or usernames in one
+    handshake — has no key and always counts; the key is never a free client choice. Threshold
     `firewall_ban_tunnel_failures` (default 10, 3–1000).
   - **wrong enrolment code**: a code that matches no enrolment, over HTTPS or as an SSH username
-    (`enroll.Service.OnWrongCode`); paused callers are not checked and not counted. An SSH code login
-    is not reported here (it may look the code up three times per connection) but once, by the
-    tunnel signal. Threshold `firewall_ban_wrong_codes` (default 10).
+    (`enroll.Service.OnWrongCode`), one signal per lookup — an SSH connection can try 3 codes and
+    counts 3, plus one tunnel failure for the handshake; paused callers are not checked and not
+    counted. Threshold `firewall_ban_wrong_codes` (default 10).
   - **knock spray**: the verifier throttled the source (20 junk/forged datagrams in 10 min).
 - **Spoofing.** The tunnel and code signals arrive over TCP after a completed handshake (and TLS or
   an SSH key exchange), and the code path's address comes from the one client-address rule

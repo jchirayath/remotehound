@@ -219,7 +219,7 @@ func reconnectCommand(host string, port int, deviceID, osName, keyType string, s
 // CodeLogin implements tunnel.Enroller: one Lookup, so the same wrong-code
 // limiter (and refund) as /e/{code}.
 func (s *Service) CodeLogin(code, ip string) (tunnel.CodeInfo, bool) {
-	e, state := s.lookup(code, ip, false) // the tunnel's failure signal counts it, once per handshake
+	e, state := s.Lookup(code, ip)
 	if state != "open" {
 		return tunnel.CodeInfo{}, false
 	}

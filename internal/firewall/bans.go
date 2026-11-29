@@ -69,12 +69,19 @@ type banSource struct {
 // maxUsersPerSource bounds banSource.users; beyond it every failure counts.
 const maxUsersPerSource = 64
 
-// SignalTunnelFailure records a refused tunnel login from ip for username
-// user. The same username from the same address counts once per window: a
-// stale watchdog (a deleted device, an old key) retrying forever is one
-// failure, not a stream of them, so a fleet cannot get its own NAT banned;
-// guessing device IDs or codes uses a new username every time and counts.
-func (s *Service) SignalTunnelFailure(ip, user string) {
+// SignalTunnelFailure records a refused tunnel login from ip. retryKey is
+// set by the tunnel only for a handshake with exactly one refused attempt
+// for an existing device ID (a watchdog with a stale key retrying forever):
+// that key counts once per window, so a fleet cannot get its own NAT banned.
+// Every other failure (retryKey "": unknown device IDs, codes, several
+// attempts or usernames in one handshake) always counts — the key is never
+// chosen freely by the client.
+func (s *Service) SignalTunnelFailure(ip, retryKey string) {
+	if retryKey == "" {
+		s.Signal(SignalTunnelAuth, ip)
+		return
+	}
+	user := retryKey
 	if s == nil {
 		return
 	}
