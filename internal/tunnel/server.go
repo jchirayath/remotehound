@@ -1200,9 +1200,11 @@ type deviceConn struct {
 	execDone  bool   // the one agent command has run
 	proto     int    // agent line version (1, 2); 0 until agent, and for typed tunnels
 	taskLevel string // the level an agent v2 line reported (ADR-0007)
-	lastAlive time.Time
-	closed    bool
-	done      chan struct{}
+	// taskWrites counts in-flight `task` control-line writes (NotifyTask).
+	taskWrites atomic.Int32
+	lastAlive  time.Time
+	closed     bool
+	done       chan struct{}
 
 	// Script-free tunnels (ADR-0005). id is written once, under mu, when a
 	// code login becomes a device; read it with devID() where that can race.

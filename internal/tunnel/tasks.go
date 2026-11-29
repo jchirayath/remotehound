@@ -125,9 +125,24 @@ func (s *Server) NotifyTask(deviceID, runID string) bool {
 	if dc == nil {
 		return false
 	}
-	go dc.control("task " + runID) // a non-reading client must not stall the scheduler
+	// A non-reading client must not stall the scheduler (so the write runs in
+	// its own goroutine), nor pile goroutines up: at most maxTaskWrites writes
+	// may be in flight per connection. Beyond that the run stays pending and
+	// the dispatcher tries again on its next tick. A stuck write ends when the
+	// connection closes.
+	if dc.taskWrites.Add(1) > maxTaskWrites {
+		dc.taskWrites.Add(-1)
+		return false
+	}
+	go func() {
+		defer dc.taskWrites.Add(-1)
+		dc.control("task " + runID)
+	}()
 	return true
 }
+
+// maxTaskWrites bounds in-flight `task` control-line writes per connection.
+const maxTaskWrites = 4
 
 // acquireTaskLogin admits one task login per device at a time, and at most
 // maxTaskLoginsPerMinute a minute: a runner needs a few per run, and a stolen

@@ -145,6 +145,31 @@ func TestParseAgentV2TaskLevel(t *testing.T) {
 	}
 }
 
+// A device that stops reading its tunnel cannot make the server pile up
+// goroutines: at most maxTaskWrites `task` writes may be in flight; beyond
+// that NotifyTask refuses (the run stays pending for the next tick).
+func TestNotifyTaskBoundsInFlightWrites(t *testing.T) {
+	srv, signer, _, _ := taskSetup(t)
+	agentTunnel(t, srv, signer, "agent v2 os=linux ver=1 host=box tasks=catalog services=ssh:22")
+	srv.mu.RLock()
+	dc := srv.conns["dev_test01"]
+	srv.mu.RUnlock()
+	if dc == nil {
+		t.Fatal("no live connection")
+	}
+	dc.taskWrites.Store(maxTaskWrites) // as if maxTaskWrites writes were stuck
+	if srv.NotifyTask("dev_test01", "run_mine0001") {
+		t.Fatal("NotifyTask accepted a write beyond the in-flight bound")
+	}
+	if got := dc.taskWrites.Load(); got != maxTaskWrites {
+		t.Fatalf("refused write leaked a slot: %d", got)
+	}
+	dc.taskWrites.Store(0)
+	if !srv.NotifyTask("dev_test01", "run_mine0001") {
+		t.Fatal("NotifyTask refused with free slots")
+	}
+}
+
 func TestTaskFetchAndResultHappyPath(t *testing.T) {
 	srv, signer, _, ft := taskSetup(t)
 	_, lines := agentTunnel(t, srv, signer, "agent v2 os=linux ver=1 host=box tasks=catalog services=ssh:22")
