@@ -61,6 +61,10 @@ test('@feature:firewall the Firewall screen shows Banned now and follows the Set
 
 test('@feature:notifications an admin adds a Slack channel, tests it and removes it; the URL is never shown again', async ({ page, request }) => {
   const url = 'https://hooks.slack.example/services/T0ADA/B0ADA/e2eSecretPart'
+  page.allowedErrors = [/status of 502/] // the test send fails (.example never resolves)
+  for (const c of (await api(request, ADMIN, 'GET', '/api/v1/notifications/channels')).body.data) {
+    if (c.label === 'e2e Ada Slack') await api(request, ADMIN, 'DELETE', `/api/v1/notifications/channels/${c.id}`) // a previous run's leftover
+  }
   await open(page, '/settings')
   const card = page.getByRole('region', { name: 'Push and chat notifications' })
   await expect(card.getByText('No push or chat channels')).toBeVisible()
@@ -85,6 +89,10 @@ test('@feature:notifications an admin adds a Slack channel, tests it and removes
   await expect(page.getByText('e2eSecretPart')).toHaveCount(0)
   expect((await auditFor(request, 'notify.channel_test', `notify_channel:${ch.id}`)).length).toBe(1)
 
+  // The error toast names the host only; dismiss it so it does not cover the list.
+  const alert = page.getByRole('alert').filter({ hasText: 'hooks.slack.example' })
+  await expect(alert).toBeVisible()
+  await alert.getByRole('button', { name: 'Dismiss notification' }).click()
   await card.getByRole('button', { name: 'Remove e2e Ada Slack' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
   await expect(card.getByText('e2e Ada Slack')).toHaveCount(0)
@@ -92,6 +100,7 @@ test('@feature:notifications an admin adds a Slack channel, tests it and removes
 })
 
 test('@feature:notifications a private webhook address is refused next to the field', async ({ page }) => {
+  page.allowedErrors = [/status of 400/] // the refused save
   await open(page, '/settings')
   const card = page.getByRole('region', { name: 'Push and chat notifications' })
   await card.getByRole('button', { name: 'Add channel' }).click()
@@ -107,7 +116,7 @@ test('@feature:devices the device page shows where the device was seen from', as
   await open(page, '/devices')
   await page.getByRole('searchbox', { name: 'Search devices' }).fill(SEED_DEVICE)
   await page.getByRole('row', { name: new RegExp(SEED_DEVICE) }).click()
-  const card = page.getByRole('region', { name: 'Seen from' })
+  const card = page.getByRole('region', { name: 'Seen from', exact: true })
   await expect(card).toBeVisible()
   // The seed device enrolled through the API and never connected: one row, its enrolment address.
   await expect(card.getByRole('row', { name: /Enrolled from here/ })).toBeVisible()
