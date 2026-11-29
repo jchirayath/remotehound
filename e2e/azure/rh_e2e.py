@@ -19,9 +19,27 @@ The first argument is always the tunnel's local URL (https://localhost:<port>).
   rh_e2e.py enr-state <enrollment_id> <state>
   rh_e2e.py no-dup-with <device_id> <other_device_id>
   rh_e2e.py audit-has <event> <outcome>
+  rh_e2e.py settings <public_url> <ssh_host>         what new codes and knock commands point at
+  rh_e2e.py stays-offline <device_id> <seconds>      the device does NOT come online (a dropped connection)
+  rh_e2e.py fw-mode <monitor|enforce> <timeout_s>    the helper answers, in that mode, table current
+  rh_e2e.py fw-blocked <profile> <ip> <yes|no> <timeout_s>   ip is (not) among the would-be-blocked sources
+  rh_e2e.py fw-packets <profile>                     prints the profile's blocked-packet counter
+  rh_e2e.py fw-more <profile> <before>               the counter grew past <before>
+  rh_e2e.py fw-allow <ip> <profile> <label> <device_id|-> <out_id_file>
+  rh_e2e.py fw-del <entry_id>
+  rh_e2e.py knock <device_id|-> <label> <out.json>   create a knock command (profile tunnel)
+  rh_e2e.py knock-opened <cred_id> <ip> <timeout_s>  an opening for ip appears
+  rh_e2e.py diag <output_file> <ip> <label>          the Diagnostics block, with the server's view of ip
+  rh_e2e.py failline <output_file> <label> [step]    one "Step N of 6 (...) failed: ... Fix: ..." line + block
+  rh_e2e.py device-delete <device_id>
+  rh_e2e.py jget <json_file> <key>[.<key>...]        prints one value (no PASS line)
+
+A knock command holds its secret: `knock` writes it to the run's private work
+folder only, and nothing here prints it.
 """
 import http.cookiejar
 import json
+import re
 import ssl
 import sys
 import time
@@ -59,11 +77,19 @@ def call(method, path, body=None, headers=None, form=None):
     req.add_header("Content-Type", ctype)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
-    try:
-        with _op.open(req, timeout=60) as r:
-            raw, status = r.read(), r.status
-    except urllib.error.HTTPError as e:
-        raw, status = e.read(), e.code
+    # The SSH tunnel to the UI reconnects by itself (run.sh); wait out a drop, up to a minute.
+    for attempt in range(13):
+        try:
+            with _op.open(req, timeout=60) as r:
+                raw, status = r.read(), r.status
+            break
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+            break
+        except (urllib.error.URLError, ConnectionError) as e:
+            if attempt == 12:
+                fail(f"{method} {path}: no answer through the tunnel ({e})")
+            time.sleep(5)
     try:
         return status, json.loads(raw) if raw else {}
     except ValueError:
@@ -103,8 +129,14 @@ def main(a):
                       {"If-Match": st["etag"]})
         ok("settings: public URL and SSH host") if s == 200 else fail(f"settings -> {s} {r}")
     elif cmd == "integration":
-        checks = data("/api/v1/integration").get("checks", [])
-        bad = [c for c in checks if c.get("status") not in ("pass", "skip")]
+        # Guacamole logs "Server startup" a moment before it answers: give the checks 90 s to settle.
+        deadline = time.time() + 90
+        while True:
+            checks = data("/api/v1/integration").get("checks", [])
+            bad = [c for c in checks if c.get("status") not in ("pass", "skip")]
+            if (checks and not bad) or time.time() > deadline:
+                break
+            time.sleep(5)
         ok(f"integration: {len(checks)} checks pass") if checks and not bad else fail(f"integration: {bad or 'no checks'}")
     elif cmd == "code":
         mode, name, os_, out = a[1], a[2], a[3], a[4]
@@ -187,8 +219,120 @@ def main(a):
         rows = data("/api/v1/audit?page_size=200")
         hit = any(e.get("event") == a[1] and e.get("outcome") == a[2] for e in rows)
         ok(f"audit has {a[1]} {a[2]}") if hit else fail(f"audit lacks {a[1]} {a[2]}")
+    elif cmd == "settings":
+        st = data("/api/v1/settings")
+        s, r = mutate("PATCH", "/api/v1/settings", {"public_url": a[1], "ssh_public_host": a[2], "ssh_public_port": 2222},
+                      {"If-Match": st["etag"]})
+        ok(f"settings: new codes point at {a[1]} and {a[2]}:2222") if s == 200 else fail(f"settings -> {s} {r}")
+    elif cmd == "stays-offline":
+        deadline = time.time() + float(a[2])
+        while time.time() < deadline:
+            if data(f"/api/v1/devices/{a[1]}")["online"]:
+                fail(f"device {a[1]} came online (its new connection was not dropped)")
+            time.sleep(3)
+        ok(f"device {a[1]} stayed offline for {a[2]} s")
+    elif cmd == "fw-mode":
+        deadline, last = time.time() + float(a[2]), {}
+        while time.time() < deadline:
+            fw_sync()
+            last = data("/api/v1/firewall")
+            if last.get("reachable") and last.get("mode") == a[1] and last.get("table_current"):
+                ok(f"firewall helper answers: mode {a[1]}, table current, profiles "
+                   f"{','.join(p['name'] for p in last.get('profiles', []))}, knocking {last.get('knock_ports') or 'off'}")
+                return
+            time.sleep(3)
+        fail(f"firewall not in mode {a[1]}: reachable={last.get('reachable')} mode={last.get('mode')} "
+             f"table_current={last.get('table_current')} error={last.get('error', '')}")
+    elif cmd == "fw-blocked":
+        want, deadline, srcs = a[3] == "yes", time.time() + float(a[4]), []
+        while time.time() < deadline:
+            fw_sync()
+            srcs = fw_profile(a[1]).get("blocked_sources") or []
+            if any(x.split()[0].split("/")[0] == a[2] for x in srcs) == want:  # entries read "10.0.0.5 (85387s left)"
+                ok(f"{a[1]}: {a[2]} {'is' if want else 'is not'} listed as blocked / would be blocked")
+                return
+            time.sleep(3)
+        fail(f"{a[1]}: {a[2]} {'missing from' if want else 'listed in'} the blocked sources ({len(srcs)} listed)")
+    elif cmd in ("fw-packets", "fw-more"):
+        fw_sync()
+        n = fw_profile(a[1]).get("blocked_packets", -1)
+        if cmd == "fw-packets":
+            say(str(n))
+        elif n > int(a[2]):
+            ok(f"{a[1]}: blocked-packet counter rose from {a[2]} to {n}")
+        else:
+            fail(f"{a[1]}: blocked-packet counter did not rise ({a[2]} -> {n})")
+    elif cmd == "fw-allow":
+        body = {"cidr": a[1], "profiles": [a[2]], "label": a[3]}
+        if a[4] != "-":
+            body["device_id"] = a[4]
+        s, r = mutate("POST", "/api/v1/firewall/entries", body)
+        if s != 201:
+            fail(f"allow {a[1]} -> {s} {r}")
+        with open(a[5], "w") as f:
+            f.write(r["data"]["id"])
+        ok(f"allowlisted {a[1]} for {a[2]} ({a[3]}; applied={r['data'].get('applied')})")
+    elif cmd == "fw-del":
+        s, r = mutate("DELETE", f"/api/v1/firewall/entries/{a[1]}", None)
+        ok(f"removed allowlist entry {a[1]}") if s in (200, 204) else fail(f"remove entry -> {s} {r}")
+    elif cmd == "knock":
+        body = {"label": a[2], "profiles": ["tunnel"]}
+        if a[1] != "-":
+            body["device_id"] = a[1]
+        s, r = mutate("POST", "/api/v1/firewall/knocks", body)
+        if s != 201 or not (r.get("data", {}).get("commands") or {}).get("unix"):
+            fail(f"create knock command -> {s} {r.get('error', '')}")
+        with open(a[3], "w") as f:  # holds the secret: the run's private work folder only
+            json.dump(r["data"], f)
+        ok(f"knock command created for {a[2]}")
+    elif cmd == "knock-opened":
+        t0, deadline = time.time(), time.time() + float(a[3])
+        while time.time() < deadline:
+            for o in data("/api/v1/firewall/openings"):
+                if o["cred_id"] == a[1] and o["addr"].split("/")[0] == a[2]:
+                    ok(f"knock opened {a[2]} for {','.join(o['profiles'])} {time.time() - t0:.0f} s after it was sent")
+                    return
+            time.sleep(1)
+        fail(f"no opening for {a[2]} from knock {a[1]} within {a[3]} s")
+    elif cmd == "diag":
+        text = open(a[1], errors="replace").read()
+        if "Diagnostics (read these out to the person helping you):" not in text:
+            fail(f"{a[3]}: no Diagnostics block in the output")
+        m = re.search(r"Public IP:\s+(\S+) \(as the server sees it\)", text)
+        missing = [f for f in ("Computer:", "Server:", "SSH tunnel:", "Client:") if f not in text]
+        if not m or m.group(1) != a[2] or missing:
+            fail(f"{a[3]}: Diagnostics shows public IP {m.group(1) if m else 'none'} (want the server's view, {a[2]})"
+                 f"{'; missing ' + ' '.join(missing) if missing else ''}")
+        ok(f"{a[3]}: Diagnostics block shows the public IP the server saw ({a[2]})")
+    elif cmd == "failline":
+        text = open(a[1], errors="replace").read()
+        m = re.search(r"Step (\d) of 6 \(([^)]*)\) failed: (.+?)\. Fix: (.+)", text)
+        if not m:
+            fail(f"{a[2]}: no 'Step N of 6 (...) failed: ... Fix: ...' line")
+        if len(a) > 3 and m.group(1) != a[3]:
+            fail(f"{a[2]}: failed at step {m.group(1)} ({m.group(2)}), want step {a[3]}")
+        if "Diagnostics (read these out" not in text[m.end():]:
+            fail(f"{a[2]}: no Diagnostics block after the failure line")
+        ok(f"{a[2]}: one-line failure at step {m.group(1)} ({m.group(2)}): {m.group(3)[:80]}; then the Diagnostics block")
+    elif cmd == "device-delete":
+        s, r = mutate("DELETE", f"/api/v1/devices/{a[1]}", None)
+        ok(f"deleted device {a[1]}") if s in (200, 204) else fail(f"delete device -> {s} {r}")
+    elif cmd == "jget":
+        v = json.load(open(a[1]))
+        for k in a[2].split("."):
+            v = v[k]
+        say(str(v))
     else:
         fail(f"unknown command {cmd}")
+
+
+def fw_sync():
+    """Ask RemoteHound to push to and read back from the helper now (rate-limited; best effort)."""
+    call("POST", "/api/v1/firewall/sync", {}, {"X-CSRF-Token": csrf()})
+
+
+def fw_profile(name):
+    return next((p for p in data("/api/v1/firewall").get("profiles", []) if p["name"] == name), {})
 
 
 if __name__ == "__main__":
