@@ -29,6 +29,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/secrets"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
@@ -412,6 +413,9 @@ type View struct {
 	// IdentityWarnings: signs this device is not the machine its name says
 	// (wrong machine enrolled, or one machine enrolled twice). Advisory.
 	IdentityWarnings []IdentityWarning `json:"identity_warnings"`
+	// Health: the worst health level, issues at warning or worse, the worst
+	// issue's title (ADR-0010; the full report is GET /devices/{id}/health).
+	Health health.Brief `json:"health"`
 }
 
 // ServiceView never exposes the sealed credential.
@@ -436,10 +440,33 @@ func timePtr(t time.Time) *time.Time {
 // lock: it reads the device's group peers for duplicate detection.
 func (s *Service) ToView(d *model.Device) View {
 	var peers []*model.Device
+	var hin health.Input
 	if s.Store != nil {
-		s.Store.View(func(st *model.State) { peers = groupPeers(st, d.GroupID) })
+		s.Store.View(func(st *model.State) {
+			peers = groupPeers(st, d.GroupID)
+			hin = healthInput(st, d, nil)
+		})
 	}
-	return s.toView(d, peers)
+	v := s.toView(d, peers)
+	if hin.Device != nil {
+		hin.Online = v.Online
+		v.Health = health.BriefOf(health.Evaluate(hin))
+	} else {
+		v.Health = health.Brief{Status: health.OK}
+	}
+	return v
+}
+
+// healthInput gathers what health.Evaluate reads for d (Online is set by the
+// caller from the view). since: the collection start, computed once per list.
+func healthInput(st *model.State, d *model.Device, since **time.Time) health.Input {
+	var cs *time.Time
+	if since != nil {
+		cs = *since
+	} else {
+		cs = health.CollectSince(st)
+	}
+	return health.Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: time.Now().UTC(), CollectSince: cs}
 }
 
 // groupPeers: devices in the same group. Duplicates are only looked for there,
@@ -499,6 +526,8 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 // Filter for List.
 type Filter struct {
 	Q, Status, GroupID, OS, OrderBy string
+	// Health: ok | info | warning | critical, or "attention" (warning or worse).
+	Health string
 	Online                          *bool
 	PageSize                        int
 	PageToken                       string
@@ -512,6 +541,7 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 		for _, d := range st.Devices {
 			byGroup[d.GroupID] = append(byGroup[d.GroupID], d)
 		}
+		since := health.CollectSince(st)
 		for _, d := range st.Devices {
 			if !authz.SeesGroup(a, d.GroupID) {
 				continue
@@ -522,7 +552,17 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 			if !store.Contains(f.Q, d.Name, d.Hostname, d.LastIP, strings.Join(d.Tags, " ")) {
 				continue
 			}
-			all = append(all, s.toView(d, byGroup[d.GroupID]))
+			v := s.toView(d, byGroup[d.GroupID])
+			hin := healthInput(st, d, &since)
+			hin.Online = v.Online
+			v.Health = health.BriefOf(health.Evaluate(hin))
+			switch {
+			case f.Health == "attention" && health.Rank(v.Health.Status) < health.Rank(health.Warning):
+				continue
+			case f.Health != "" && f.Health != "attention" && v.Health.Status != f.Health:
+				continue
+			}
+			all = append(all, v)
 		}
 	})
 	if f.Online != nil {
@@ -558,6 +598,17 @@ func sortViews(v []View, orderBy string) {
 		less = func(i, j int) bool { return deref(v[i].LastSeenAt).Before(deref(v[j].LastSeenAt)) }
 	case "created_at":
 		less = func(i, j int) bool { return v[i].CreatedAt.Before(v[j].CreatedAt) }
+	case "health": // worst first with "health desc"; ties by name
+		less = func(i, j int) bool {
+			a, b := health.Rank(v[i].Health.Status), health.Rank(v[j].Health.Status)
+			if a != b {
+				return a < b
+			}
+			if v[i].Health.Issues != v[j].Health.Issues {
+				return v[i].Health.Issues < v[j].Health.Issues
+			}
+			return strings.ToLower(v[i].Name) > strings.ToLower(v[j].Name)
+		}
 	}
 	sort.SliceStable(v, func(i, j int) bool {
 		if desc {
@@ -814,6 +865,7 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 				delete(st.FirewallEntries, k)
 			}
 		}
+		delete(st.DeviceHealth, id) // its inventories (ADR-0010)
 		for k, kc := range st.KnockCreds {
 			if kc.DeviceID == id {
 				delete(st.KnockCreds, k)

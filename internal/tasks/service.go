@@ -69,6 +69,9 @@ type Service struct {
 	UpdateScript func() ([]byte, error)
 	// Kick asks the scheduler job to run soon (jobs.RunNow); nil in tests.
 	Kick func()
+	// OnInventory receives the raw output of a system.inventory run that
+	// finished done (ADR-0010: the health service parses and stores it).
+	OnInventory func(deviceID, runID string, output []byte)
 	Now  func() time.Time
 
 	tickMu sync.Mutex
@@ -182,6 +185,10 @@ func resolve(st *model.State, t model.TaskTarget, scope []string, actor *authz.A
 				add(d)
 			}
 		}
+	case t.All:
+		for _, d := range st.Devices {
+			add(d)
+		}
 	}
 	sort.Slice(devs, func(i, j int) bool { return strings.ToLower(devs[i].Name) < strings.ToLower(devs[j].Name) })
 	return devs, missing
@@ -209,12 +216,18 @@ func TargetLabel(st *model.State, t model.TaskTarget) string {
 		return "a deleted group"
 	case t.Tag != "":
 		return "tag " + t.Tag
+	case t.All:
+		return "all devices that can run it"
 	}
 	return ""
 }
 
 func validTarget(st *model.State, t model.TaskTarget) []apierr.FieldError {
 	n := 0
+	if t.All {
+		// Only the server's own health schedule targets every device (ADR-0010).
+		return []apierr.FieldError{{Pointer: "/target/all", Code: "INVALID", Detail: "Choose devices, a saved set, a group or a tag."}}
+	}
 	for _, set := range []bool{len(t.DeviceIDs) > 0, t.SetID != "", t.GroupID != "", t.Tag != ""} {
 		if set {
 			n++
@@ -523,6 +536,9 @@ func TargetDesc(t model.TaskTarget) map[string]any {
 	if t.GroupID != "" {
 		out["group_id"] = t.GroupID
 	}
+	if t.All {
+		out["all"] = true
+	}
 	if t.Tag != "" {
 		out["tag"] = t.Tag
 	}
@@ -532,6 +548,9 @@ func TargetDesc(t model.TaskTarget) map[string]any {
 // ScheduleVisible: admins see all; others only schedules whose target lies
 // entirely inside their groups (other schedules are 404).
 func ScheduleVisible(st *model.State, a *authz.Actor, sch *model.TaskSchedule) bool {
+	if sch.System != "" || sch.Target.All {
+		return a.IsAdmin() && authz.Can(a, authz.TasksRead, authz.Any) // fleet-wide: admins only
+	}
 	if a.IsAdmin() {
 		return authz.Can(a, authz.TasksRead, authz.Any)
 	}
@@ -596,6 +615,9 @@ func (s *Service) mutateSchedule(a *authz.Actor, id string, operatorsRun bool, f
 		}
 		if !CanRun(a, Lookup(sch.Task), operatorsRun) {
 			return apierr.Forbidden("Your role cannot change this task. Ask an admin.")
+		}
+		if sch.System != "" {
+			return apierr.Conflict(apierr.CodeTaskRunState, "This schedule is kept by Settings (collect device health daily): turn that off there instead.")
 		}
 		if err := f(st, sch); err != nil {
 			return err
@@ -811,6 +833,11 @@ func (s *Service) Tick(ctx context.Context) error {
 				return r
 			}
 			for _, d := range devs {
+				if sch.Target.All {
+					if ok, _ := Eligible(d, def); !ok {
+						continue // fleet-wide: no run for devices that cannot take it (the Health view says why)
+					}
+				}
 				r := mk(d.ID, d.GroupID)
 				if ok, why := Eligible(d, def); !ok {
 					r.Status, r.Reason, r.FinishedAt = model.RunNotEligible, why, &now
@@ -930,6 +957,14 @@ const lostAfter = 6 * time.Hour
 // reach now (nil = all, an admin's). An operator's schedule reaches only the
 // groups they are still in, and only while Settings let operators run tasks.
 func creatorScope(st *model.State, sch *model.TaskSchedule) ([]string, bool, string) {
+	if sch.System != "" {
+		// The server's own schedule (ADR-0010): allowed only for the read-only
+		// inventory and only while its Setting is on, whoever turned it on.
+		if sch.System == model.SystemHealth && sch.Task == InventoryTask && st.Settings.HealthCollect {
+			return nil, true, ""
+		}
+		return nil, false, "device health collection is off (Settings)"
+	}
 	u, found := st.Users[sch.CreatedBy]
 	switch {
 	case !found:
@@ -1355,6 +1390,9 @@ func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 		"schedule_id": r0.ScheduleID, "status": res.Status, "exit": res.Exit, "truncated": res.Truncated})
 	metrics.Default.Inc("remotehound_task_results_total", "Device task results by status (ADR-0007).", "status", res.Status)
 	s.kick() // a concurrency slot is free
+	if r0.Task == InventoryTask && res.Status == model.RunDone && s.OnInventory != nil {
+		s.OnInventory(deviceID, runID, res.Output)
+	}
 	return nil
 }
 
@@ -1566,3 +1604,84 @@ func (s *Service) DeleteSet(ctx context.Context, id string) error {
 }
 
 var _ tunnel.Tasks = (*Service)(nil)
+
+// ---- the health collection schedule (ADR-0010) ------------------------------------------
+
+// Health collection: daily at 04:00 UTC, and a device offline then gets it
+// when it reconnects within 20 hours.
+const (
+	healthTime   = "04:00"
+	healthWindow = 20 * 60
+)
+
+// EnsureHealthSchedule keeps the server's daily system.inventory schedule in
+// line with Settings: on = one live schedule targeting every device that can
+// run it (the first occurrence now); off = no live one (pending runs
+// cancelled). byUserID is who changed the Setting (shown, not used for
+// authorization). Audited when it creates or stops one.
+func (s *Service) EnsureHealthSchedule(ctx context.Context, on bool, byUserID string) error {
+	now := s.now()
+	var created, stopped string
+	cancelled := 0
+	err := s.Store.Update(func(st *model.State) error {
+		var live []*model.TaskSchedule
+		for _, sch := range st.TaskSchedules {
+			if sch.System == model.SystemHealth && !sch.Finished {
+				live = append(live, sch)
+			}
+		}
+		sort.Slice(live, func(i, j int) bool { return live[i].CreatedAt.Before(live[j].CreatedAt) })
+		keep := 0
+		if on {
+			keep = 1
+		}
+		for i, sch := range live {
+			if i < keep {
+				if sch.Paused { // paused by an older rule check: the Setting is on again
+					sch.Paused, sch.PausedReason = false, ""
+					sch.NextRunAt = nextOccurrence(sch.When, now)
+					sch.Touch(now)
+				}
+				continue
+			}
+			sch.Finished, sch.Paused, sch.NextRunAt = true, false, nil
+			sch.Touch(now)
+			stopped = sch.ID
+			for _, r := range st.TaskRuns {
+				if r.ScheduleID == sch.ID && (r.Status == model.RunPending || r.Status == model.RunSent) {
+					r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "device health collection was turned off", &now
+					r.Touch(now)
+					cancelled++
+				}
+			}
+		}
+		if on && len(live) == 0 {
+			first := now
+			sch := &model.TaskSchedule{Meta: model.Meta{ID: ids.New("tsk"), CreatedAt: now, UpdatedAt: now, Version: 1},
+				Name: "Collect device health (daily)", Task: InventoryTask, Params: map[string]string{}, Target: model.TaskTarget{All: true},
+				When:      model.TaskWhen{Kind: "daily", TimeOfDay: healthTime, Timezone: "UTC", WindowMinutes: healthWindow},
+				NextRunAt: &first, CreatedBy: byUserID, System: model.SystemHealth}
+			st.TaskSchedules[sch.ID] = sch
+			created = sch.ID
+		}
+		if created == "" && stopped == "" {
+			return errNoChange
+		}
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if created != "" {
+		s.Audit.Record(ctx, "task.create", audit.Success, "task:"+created, map[string]any{"task": InventoryTask, "system": model.SystemHealth,
+			"target": map[string]any{"all": true}, "when": "daily"})
+		_ = s.Tick(ctx) // the first collection now, like a "now" schedule
+	}
+	if stopped != "" {
+		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+stopped, map[string]any{"system": model.SystemHealth, "cancelled_runs": cancelled})
+	}
+	return nil
+}

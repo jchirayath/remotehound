@@ -1,0 +1,362 @@
+package health
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/client"
+	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/tasks"
+)
+
+// Levels, best first. A device's status is its worst issue's level, or ok.
+const (
+	OK       = "ok"
+	Info     = "info"
+	Warning  = "warning"
+	Critical = "critical"
+)
+
+// Rank orders levels (unknown values rank as ok).
+func Rank(level string) int {
+	switch level {
+	case Info:
+		return 1
+	case Warning:
+		return 2
+	case Critical:
+		return 3
+	}
+	return 0
+}
+
+// Rule IDs (stable: the UI, the notifier's once-a-day key and the docs use them).
+const (
+	RuleOffline        = "offline"
+	RuleUnsupportedOS  = "os_unsupported"
+	RuleSecurity       = "security_updates"
+	RuleUpdates        = "updates_pending"
+	RuleDisk           = "disk_low"
+	RuleBattery        = "battery_service"
+	RuleSleepAC        = "sleep_on_ac"
+	RuleClientOld      = "client_old"
+	RuleInventoryStale = "inventory_stale"
+)
+
+// Rules lists every rule in evaluation (and display) order, with what it checks.
+var Rules = []struct{ ID, Checks string }{
+	{RuleOffline, "offline longer than the warning / critical days (Settings)"},
+	{RuleUnsupportedOS, "macOS older than the oldest version Apple still patches (critical)"},
+	{RuleSecurity, "security updates pending (warning), for longer than the critical days (critical)"},
+	{RuleUpdates, "more pending updates than the threshold (warning)"},
+	{RuleDisk, "free space on / under the warning / critical percent"},
+	{RuleBattery, "battery condition is not Normal (warning)"},
+	{RuleSleepAC, "sleeps on AC power, which drops the tunnel (warning)"},
+	{RuleClientOld, "client older than this server's (info; warning when it cannot collect health)"},
+	{RuleInventoryStale, "no inventory for longer than the stale days while collection is on (warning)"},
+}
+
+// MacOSOldestSupported is the oldest macOS that still gets security updates.
+// Keep it equal to MACOS_OLDEST_SUPPORTED in web/ui/lib/format.js (a test
+// checks); raise it each autumn.
+const MacOSOldestSupported = 15
+
+// InventoryMinClient is the first sh client version with system.inventory.
+const InventoryMinClient = 2
+
+// FixTask is a catalog task that fixes an issue, with its parameters.
+type FixTask struct {
+	Task   string            `json:"task"`
+	Params map[string]string `json:"params"`
+	// Available: the device can run it now (level, OS, transport); when not,
+	// Why says why (the same reasons as the Run task dialog).
+	Available bool   `json:"available"`
+	Why       string `json:"why,omitempty"`
+}
+
+// Issue is one rule that is not ok.
+type Issue struct {
+	Rule    string   `json:"rule"`
+	Level   string   `json:"level"`
+	Title   string   `json:"title"`
+	Reason  string   `json:"reason"`
+	Fix     string   `json:"fix"`
+	FixTask *FixTask `json:"fix_task,omitempty"`
+}
+
+// Inventory states.
+const (
+	InvFresh    = "fresh"     // collected within the stale days
+	InvStale    = "stale"     // older than that
+	InvNone     = "none"      // the device can run it, but nothing has arrived yet
+	InvTasksOff = "tasks_off" // the device cannot run system.inventory (InventoryWhy says why)
+)
+
+// Report is a device's health.
+type Report struct {
+	Status         string     `json:"status"`
+	Issues         []Issue    `json:"issues"`
+	Inventory      string     `json:"inventory"`
+	InventoryWhy   string     `json:"inventory_why,omitempty"`
+	CollectedAt    *time.Time `json:"collected_at,omitempty"`
+	CollectEnabled bool       `json:"collect_enabled"`
+	EvaluatedAt    time.Time  `json:"evaluated_at"`
+}
+
+// Brief is the health in the device list: the worst level, how many issues
+// are warning or worse, and the worst issue's title.
+type Brief struct {
+	Status string `json:"status"`
+	Issues int    `json:"issues"`
+	Top    string `json:"top,omitempty"`
+}
+
+// BriefOf shortens a report for the device list.
+func BriefOf(r Report) Brief {
+	b := Brief{Status: r.Status}
+	for _, i := range r.Issues {
+		if Rank(i.Level) >= Rank(Warning) {
+			b.Issues++
+		}
+	}
+	if len(r.Issues) > 0 {
+		b.Top = r.Issues[0].Title
+	}
+	return b
+}
+
+// Input is everything one evaluation reads. Health may be nil (no record).
+type Input struct {
+	Device   *model.Device
+	Health   *model.DeviceHealth
+	Settings model.Settings
+	Online   bool
+	Now      time.Time
+	// CollectSince: when the live health schedule was created (nil = collection off).
+	CollectSince *time.Time
+}
+
+// CollectSince returns when the live health collection schedule was created,
+// or nil when collection is off.
+func CollectSince(st *model.State) *time.Time {
+	if !st.Settings.HealthCollect {
+		return nil
+	}
+	var since *time.Time
+	for _, sch := range st.TaskSchedules {
+		if sch.System == model.SystemHealth && !sch.Finished && (since == nil || sch.CreatedAt.Before(*since)) {
+			t := sch.CreatedAt
+			since = &t
+		}
+	}
+	return since
+}
+
+var (
+	clientSHRe  = regexp.MustCompile(`(?m)^RH_CLIENT_VERSION=([0-9]{1,6})\b`)
+	clientPS1Re = regexp.MustCompile(`\$ClientVersion = '([0-9]{1,6})'`)
+	currentSH   = firstInt(clientSHRe, client.BootstrapSH)
+	currentPS1  = firstInt(clientPS1Re, client.BootstrapPS1)
+)
+
+func firstInt(re *regexp.Regexp, s string) int {
+	if m := re.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	return 0
+}
+
+// CurrentClient is the client version this server ships for an OS (0 = unknown).
+func CurrentClient(os string) int {
+	switch os {
+	case "macos", "linux":
+		return currentSH
+	case "windows":
+		return currentPS1
+	}
+	return 0
+}
+
+func days(d time.Duration) int { return int(d.Hours() / 24) }
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+func fix(d *model.Device, task string, params map[string]string) *FixTask {
+	f := &FixTask{Task: task, Params: params}
+	f.Available, f.Why = tasks.Eligible(d, tasks.Lookup(task))
+	return f
+}
+
+func macMajor(v string) int {
+	n, err := strconv.Atoi(strings.SplitN(strings.TrimSpace(v), ".", 2)[0])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// Evaluate runs every rule. It is pure: the same input gives the same report.
+func Evaluate(in Input) Report {
+	d, now, set := in.Device, in.Now.UTC(), in.Settings
+	set.HealthDefaults()
+	rep := Report{Status: OK, Issues: []Issue{}, EvaluatedAt: now, CollectEnabled: in.CollectSince != nil}
+	var inv *model.Inventory
+	if in.Health != nil && in.Health.Latest != nil {
+		inv = in.Health.Latest
+		t := inv.CollectedAt
+		rep.CollectedAt = &t
+	}
+	staleAfter := time.Duration(set.HealthInventoryStaleDays) * 24 * time.Hour
+	invOK, invWhy := tasks.Eligible(d, tasks.Lookup(tasks.InventoryTask))
+	switch {
+	case inv != nil && now.Sub(inv.CollectedAt) <= staleAfter:
+		rep.Inventory = InvFresh
+	case inv != nil:
+		rep.Inventory = InvStale
+	case invOK:
+		rep.Inventory = InvNone
+	default:
+		rep.Inventory = InvTasksOff
+	}
+	if !invOK {
+		rep.InventoryWhy = invWhy
+	}
+	if d.Status != model.DeviceActive {
+		return rep // a disabled device needs no attention
+	}
+	add := func(i Issue) { rep.Issues = append(rep.Issues, i) }
+
+	// Offline for long (what the server knows).
+	if !in.Online && !d.LastSeenAt.IsZero() {
+		off := now.Sub(d.LastSeenAt)
+		lvl := ""
+		switch {
+		case off > time.Duration(set.HealthOfflineCritDays)*24*time.Hour:
+			lvl = Critical
+		case off > time.Duration(set.HealthOfflineWarnDays)*24*time.Hour:
+			lvl = Warning
+		}
+		if lvl != "" {
+			add(Issue{Rule: RuleOffline, Level: lvl, Title: "Offline for " + plural(days(off), "day", "days"),
+				Reason: "Last seen " + d.LastSeenAt.UTC().Format("2006-01-02") + ".",
+				Fix:    "Check that the machine is on and has a network; its tunnel reconnects by itself. If it was retired, disable or delete it."})
+		}
+	}
+
+	// Unsupported OS (the support badge: macOS older than the oldest patched).
+	osVer := d.OSVersion
+	if inv != nil && inv.OSVersion != "" {
+		osVer = inv.OSVersion
+	}
+	if d.OS == "macos" {
+		if m := macMajor(osVer); m > 0 && m < MacOSOldestSupported {
+			add(Issue{Rule: RuleUnsupportedOS, Level: Critical, Title: "No security updates (macOS " + osVer + ")",
+				Reason: fmt.Sprintf("Apple no longer patches macOS %d; only %d and newer get security fixes.", m, MacOSOldestSupported),
+				Fix:    "Upgrade macOS if the hardware allows it, or plan to replace the Mac."})
+		}
+	}
+
+	if inv != nil {
+		// Security updates pending (and for how long).
+		if inv.UpdatesSecurity != nil && *inv.UpdatesSecurity > 0 {
+			n := *inv.UpdatesSecurity
+			lvl, reason := Warning, plural(n, "security update is", "security updates are")+" waiting to be installed."
+			if h := in.Health; h != nil && h.SecuritySince != nil {
+				age := now.Sub(*h.SecuritySince)
+				reason += " First seen " + h.SecuritySince.UTC().Format("2006-01-02") + "."
+				if age > time.Duration(set.HealthSecurityCritDays)*24*time.Hour {
+					lvl = Critical
+					reason += fmt.Sprintf(" Pending for over %d days.", set.HealthSecurityCritDays)
+				}
+			}
+			add(Issue{Rule: RuleSecurity, Level: lvl, Title: "Security updates pending", Reason: reason,
+				Fix: "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"})})
+		}
+		// Many updates pending.
+		if inv.UpdatesPending != nil && *inv.UpdatesPending > set.HealthUpdatesWarn {
+			add(Issue{Rule: RuleUpdates, Level: Warning, Title: plural(*inv.UpdatesPending, "update", "updates") + " pending",
+				Reason: fmt.Sprintf("More than %d updates are waiting.", set.HealthUpdatesWarn),
+				Fix:    "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"})})
+		}
+		// Low disk.
+		if inv.DiskTotalKB != nil && inv.DiskFreeKB != nil && *inv.DiskTotalKB > 0 {
+			pct := float64(*inv.DiskFreeKB) * 100 / float64(*inv.DiskTotalKB)
+			lvl := ""
+			switch {
+			case pct < float64(set.HealthDiskCritPct):
+				lvl = Critical
+			case pct < float64(set.HealthDiskWarnPct):
+				lvl = Warning
+			}
+			if lvl != "" {
+				add(Issue{Rule: RuleDisk, Level: lvl, Title: fmt.Sprintf("Low disk space (%.0f%% free)", pct),
+					Reason: fmt.Sprintf("%.1f GiB free of %.1f GiB on /.", float64(*inv.DiskFreeKB)/(1<<20), float64(*inv.DiskTotalKB)/(1<<20)),
+					Fix:    "Free space on the machine (empty the trash, remove old downloads and caches). OS updates need about 2 GiB free."})
+			}
+		}
+		// Battery service.
+		if inv.BatteryCondition != "" && !strings.EqualFold(inv.BatteryCondition, "Normal") {
+			r := "The battery reports \"" + inv.BatteryCondition + "\"."
+			if inv.BatteryCycles != nil {
+				r += " " + plural(*inv.BatteryCycles, "charge cycle", "charge cycles") + "."
+			}
+			add(Issue{Rule: RuleBattery, Level: Warning, Title: "Battery needs service", Reason: r,
+				Fix: "Have the battery checked or replaced; keep the machine on AC power meanwhile."})
+		}
+		// Sleep on AC drops the tunnel.
+		if inv.SleepACMinutes != nil && *inv.SleepACMinutes > 0 {
+			add(Issue{Rule: RuleSleepAC, Level: Warning, Title: "Sleeps on AC power",
+				Reason: fmt.Sprintf("The computer sleeps after %s idle on AC power: the device will drop its tunnel when idle.", plural(*inv.SleepACMinutes, "minute", "minutes")),
+				Fix:    "Turn computer sleep off on AC power with the Power settings task (sleep 0 on AC).",
+				FixTask: fix(d, "power.set", map[string]string{"on": "ac", "sleep_minutes": "0"})})
+		}
+	}
+
+	// Client older than this server's.
+	if d.Transport == model.TransportScript {
+		cur := CurrentClient(d.OS)
+		if have, err := strconv.Atoi(d.ClientVersion); err == nil && cur > 0 && have < cur {
+			lvl, reason := Info, fmt.Sprintf("The device runs client v%d; this server ships v%d.", have, cur)
+			if (d.OS == "macos" || d.OS == "linux") && have < InventoryMinClient && in.CollectSince != nil {
+				lvl = Warning
+				reason += " It cannot collect health facts until it is updated."
+			}
+			var ft *FixTask
+			if d.OS == "macos" || d.OS == "linux" {
+				ft = fix(d, "client.update", map[string]string{})
+			}
+			add(Issue{Rule: RuleClientOld, Level: lvl, Title: "Client update available", Reason: reason,
+				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom), or re-run the enrol command on the machine.", FixTask: ft})
+		}
+	}
+
+	// Inventory missing or old while collection is on.
+	if in.CollectSince != nil && invOK {
+		switch {
+		case inv != nil && now.Sub(inv.CollectedAt) > staleAfter:
+			add(Issue{Rule: RuleInventoryStale, Level: Warning, Title: "Health facts out of date",
+				Reason: "The last inventory is from " + inv.CollectedAt.UTC().Format("2006-01-02") + ".",
+				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{})})
+		case inv == nil && now.Sub(*in.CollectSince) > staleAfter:
+			add(Issue{Rule: RuleInventoryStale, Level: Warning, Title: "No health facts yet",
+				Reason: "Collection has been on since " + in.CollectSince.UTC().Format("2006-01-02") + " but this device has sent none.",
+				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{})})
+		}
+	}
+
+	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
+	if len(rep.Issues) > 0 {
+		rep.Status = rep.Issues[0].Level
+	}
+	return rep
+}

@@ -375,6 +375,9 @@ type TaskTarget struct {
 	SetID     string   `json:"set_id,omitempty"`
 	GroupID   string   `json:"group_id,omitempty"`
 	Tag       string   `json:"tag,omitempty"`
+	// All: every device (only the health collection schedule, ADR-0010; the
+	// API refuses it). Devices that cannot run the task get no run at all.
+	All bool `json:"all,omitempty"`
 }
 
 // TaskWhen is a schedule's timing: once (At, nil = now), or daily / weekly at
@@ -413,7 +416,14 @@ type TaskSchedule struct {
 	// when an operator made it (Settings tasks_operators_run); nil = admin.
 	ScopeGroups []string `json:"scope_groups,omitempty"`
 	CreatedBy   string   `json:"created_by"`
+	// System names a schedule the server maintains itself ("health": the
+	// daily system.inventory of ADR-0010). It is allowed while its Setting is
+	// on, whoever created it, and cannot be paused or stopped from Tasks.
+	System string `json:"system,omitempty"`
 }
+
+// SystemHealth is TaskSchedule.System of the health collection schedule.
+const SystemHealth = "health"
 
 // TaskEffective is the level the server may send to d: the lower of the
 // level the device reported and the console's cap, and off for devices that
@@ -487,6 +497,54 @@ type TaskSet struct {
 	CreatedBy string   `json:"created_by"`
 }
 
+// InventoryHistoryMax is how many inventories a device keeps (the latest included).
+const InventoryHistoryMax = 10
+
+// Inventory is one system.inventory result (CLIENT_PROTOCOL §11.7), as the
+// server validated it: every fact is optional (nil / "" = the device could not
+// tell), strings are allow-listed and short, numbers range-checked.
+type Inventory struct {
+	CollectedAt         time.Time  `json:"collected_at"`
+	RunID               string     `json:"run_id"`
+	OSName              string     `json:"os_name,omitempty"`
+	OSVersion           string     `json:"os_version,omitempty"`
+	OSBuild             string     `json:"os_build,omitempty"`
+	UpdatesPending      *int       `json:"updates_pending,omitempty"`
+	UpdatesSecurity     *int       `json:"updates_security,omitempty"`
+	DiskTotalKB         *int64     `json:"disk_total_kb,omitempty"`
+	DiskFreeKB          *int64     `json:"disk_free_kb,omitempty"`
+	UptimeSeconds       *int64     `json:"uptime_seconds,omitempty"`
+	BootAt              *time.Time `json:"boot_at,omitempty"`
+	BatteryPresent      *bool      `json:"battery_present,omitempty"`
+	BatteryPercent      *int       `json:"battery_percent,omitempty"`
+	BatteryCycles       *int       `json:"battery_cycles,omitempty"`
+	BatteryCondition    string     `json:"battery_condition,omitempty"`
+	SleepACMinutes      *int       `json:"sleep_ac_minutes,omitempty"`
+	SleepBatteryMinutes *int       `json:"sleep_battery_minutes,omitempty"`
+	Encryption          string     `json:"encryption,omitempty"`     // on | off
+	Firewall            string     `json:"firewall,omitempty"`       // on | off
+	RemoteLogin         string     `json:"remote_login,omitempty"`   // on | off (macOS)
+	ScreenSharing       string     `json:"screen_sharing,omitempty"` // on | off (macOS)
+	// ProbeErrors names the probes that failed or timed out (e.g. "updates").
+	ProbeErrors []string `json:"probe_errors,omitempty"`
+	// Dropped names facts the server refused (out of range, bad characters).
+	Dropped []string `json:"dropped,omitempty"`
+}
+
+// DeviceHealth is a device's inventory and its notification bookkeeping.
+type DeviceHealth struct {
+	DeviceID string      `json:"device_id"`
+	Latest   *Inventory  `json:"latest,omitempty"`
+	History  []Inventory `json:"history,omitempty"` // newest first, at most InventoryHistoryMax (Latest included)
+	// SecuritySince: when security updates were first seen pending without a
+	// clean inventory since (the "older than N days" rule).
+	SecuritySince *time.Time `json:"security_since,omitempty"`
+	// Critical: rules critical at the last evaluation (to tell "newly
+	// critical"); Notified: rule -> when it last went to the notifier.
+	Critical []string             `json:"critical,omitempty"`
+	Notified map[string]time.Time `json:"notified,omitempty"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -512,11 +570,38 @@ type Settings struct {
 	// on their own groups' devices.
 	TaskOutputRetentionDays int  `json:"task_output_retention_days"`
 	TasksOperatorsRun       bool `json:"tasks_operators_run"`
+	// Device health (ADR-0010). HealthCollect keeps a daily system.inventory
+	// schedule on every eligible device (off by default). The thresholds feed
+	// the health rules (a state written before them gets the defaults on load).
+	HealthCollect            bool `json:"health_collect"`
+	HealthOfflineWarnDays    int  `json:"health_offline_warn_days"`
+	HealthOfflineCritDays    int  `json:"health_offline_crit_days"`
+	HealthDiskWarnPct        int  `json:"health_disk_warn_pct"`
+	HealthDiskCritPct        int  `json:"health_disk_crit_pct"`
+	HealthUpdatesWarn        int  `json:"health_updates_warn"`
+	HealthSecurityCritDays   int  `json:"health_security_crit_days"`
+	HealthInventoryStaleDays int  `json:"health_inventory_stale_days"`
+}
+
+// HealthDefaults fills the health thresholds that are 0 (an older state).
+func (s *Settings) HealthDefaults() {
+	def := func(p *int, v int) {
+		if *p <= 0 {
+			*p = v
+		}
+	}
+	def(&s.HealthOfflineWarnDays, 7)
+	def(&s.HealthOfflineCritDays, 30)
+	def(&s.HealthDiskWarnPct, 10)
+	def(&s.HealthDiskCritPct, 5)
+	def(&s.HealthUpdatesWarn, 20)
+	def(&s.HealthSecurityCritDays, 14)
+	def(&s.HealthInventoryStaleDays, 3)
 }
 
 // DefaultSettings are applied on first boot; every value is editable in the UI.
 func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
-	return Settings{
+	s := Settings{
 		Meta:                    Meta{ID: "settings", Version: 1},
 		PublicURL:               publicURL,
 		SSHPublicHost:           sshHost,
@@ -536,6 +621,8 @@ func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
 		SessionRetentionDays:    90,
 		TaskOutputRetentionDays: 90,
 	}
+	s.HealthDefaults()
+	return s
 }
 
 // State is the whole persisted document (see core/store).
@@ -558,7 +645,10 @@ type State struct {
 	TaskRuns      map[string]*TaskRun      `json:"task_runs"`
 	TaskScripts   map[string]*TaskScript   `json:"task_scripts"`
 	TaskSets      map[string]*TaskSet      `json:"task_sets"`
-	Settings      Settings                 `json:"settings"`
+	// DeviceHealth: per device, the latest system.inventory and its history
+	// (ADR-0010), keyed by device ID; added like the task maps (no schema bump).
+	DeviceHealth map[string]*DeviceHealth `json:"device_health"`
+	Settings     Settings                 `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -581,5 +671,6 @@ func NewState() *State {
 		TaskRuns:        map[string]*TaskRun{},
 		TaskScripts:     map[string]*TaskScript{},
 		TaskSets:        map[string]*TaskSet{},
+		DeviceHealth:    map[string]*DeviceHealth{},
 	}
 }

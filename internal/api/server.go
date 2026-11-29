@@ -16,6 +16,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
+	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/tasks"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
@@ -47,6 +48,7 @@ type Server struct {
 	Firewall       *firewall.Service // never nil; Configured() is false without rh-firewall
 	Notifier       *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
 	Tasks          *tasks.Service    // device tasks (ADR-0007); nil answers 503
+	Health         *health.Service   // device health (ADR-0010); nil answers 503
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -109,6 +111,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/devices/{id}/probe", priv(s.probeDevice))
 	mux.Handle("GET /api/v1/devices/{id}/logs", priv(s.deviceLogs))
 	mux.Handle("PUT /api/v1/devices/{id}/tasks", priv(s.putDeviceTasks))
+	mux.Handle("GET /api/v1/devices/{id}/health", priv(s.deviceHealth))
+	mux.Handle("GET /api/v1/health/summary", priv(s.healthSummary))
 
 	// Device tasks (ADR-0007).
 	mux.Handle("GET /api/v1/tasks/catalog", priv(s.taskCatalog))

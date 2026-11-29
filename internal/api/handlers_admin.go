@@ -678,6 +678,15 @@ type settingsPatch struct {
 	SessionRetentionDays    *int                `json:"session_retention_days"`
 	TaskOutputRetentionDays *int                `json:"task_output_retention_days"`
 	TasksOperatorsRun       *bool               `json:"tasks_operators_run"`
+	// Device health (ADR-0010).
+	HealthCollect            *bool `json:"health_collect"`
+	HealthOfflineWarnDays    *int  `json:"health_offline_warn_days"`
+	HealthOfflineCritDays    *int  `json:"health_offline_crit_days"`
+	HealthDiskWarnPct        *int  `json:"health_disk_warn_pct"`
+	HealthDiskCritPct        *int  `json:"health_disk_crit_pct"`
+	HealthUpdatesWarn        *int  `json:"health_updates_warn"`
+	HealthSecurityCritDays   *int  `json:"health_security_crit_days"`
+	HealthInventoryStaleDays *int  `json:"health_inventory_stale_days"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	ID        *string `json:"id"`
 	ETag      *string `json:"etag"`
@@ -709,6 +718,13 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/audit_retention_days", p.AuditRetentionDays, 30, 3650)
 	rng("/session_retention_days", p.SessionRetentionDays, 7, 3650)
 	rng("/task_output_retention_days", p.TaskOutputRetentionDays, 7, 3650)
+	rng("/health_offline_warn_days", p.HealthOfflineWarnDays, 1, 365)
+	rng("/health_offline_crit_days", p.HealthOfflineCritDays, 1, 3650)
+	rng("/health_disk_warn_pct", p.HealthDiskWarnPct, 1, 50)
+	rng("/health_disk_crit_pct", p.HealthDiskCritPct, 1, 50)
+	rng("/health_updates_warn", p.HealthUpdatesWarn, 1, 10000)
+	rng("/health_security_crit_days", p.HealthSecurityCritDays, 1, 365)
+	rng("/health_inventory_stale_days", p.HealthInventoryStaleDays, 1, 90)
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -755,6 +771,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var out model.Settings
 	var changed []string
+	collectWas := false
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
 		if x.ETag() != etag {
@@ -834,6 +851,35 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.TasksOperatorsRun != nil {
 			set("tasks_operators_run", func() { x.TasksOperatorsRun = *p.TasksOperatorsRun })
 		}
+		collectWas = x.HealthCollect
+		if p.HealthCollect != nil {
+			set("health_collect", func() { x.HealthCollect = *p.HealthCollect })
+		}
+		ints := []struct {
+			name string
+			in   *int
+			out  *int
+		}{
+			{"health_offline_warn_days", p.HealthOfflineWarnDays, &x.HealthOfflineWarnDays},
+			{"health_offline_crit_days", p.HealthOfflineCritDays, &x.HealthOfflineCritDays},
+			{"health_disk_warn_pct", p.HealthDiskWarnPct, &x.HealthDiskWarnPct},
+			{"health_disk_crit_pct", p.HealthDiskCritPct, &x.HealthDiskCritPct},
+			{"health_updates_warn", p.HealthUpdatesWarn, &x.HealthUpdatesWarn},
+			{"health_security_crit_days", p.HealthSecurityCritDays, &x.HealthSecurityCritDays},
+			{"health_inventory_stale_days", p.HealthInventoryStaleDays, &x.HealthInventoryStaleDays},
+		}
+		for _, f := range ints {
+			if f.in != nil {
+				v, dst := *f.in, f.out
+				set(f.name, func() { *dst = v })
+			}
+		}
+		if x.HealthOfflineCritDays <= x.HealthOfflineWarnDays {
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/health_offline_crit_days", Code: "OUT_OF_RANGE", Detail: "Critical must be more days than warning."}})
+		}
+		if x.HealthDiskCritPct >= x.HealthDiskWarnPct {
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/health_disk_crit_pct", Code: "OUT_OF_RANGE", Detail: "Critical must be a lower percentage than warning."}})
+		}
 		x.Touch(time.Now().UTC())
 		out = *x
 		return nil
@@ -846,6 +892,13 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		logx.SetLevel(*p.LogLevel)
 	}
 	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", map[string]any{"fields": strings.Join(changed, ",")})
+	if out.HealthCollect != collectWas && s.Health != nil {
+		// Device health collection (ADR-0010): create or stop the daily
+		// schedule now (audited as task.create / task.delete); the job keeps it.
+		if err := s.Health.SetCollect(r.Context(), out.HealthCollect, authz.ActorFrom(r.Context()).UserID); err != nil {
+			logx.L().ErrorContext(r.Context(), "Health collection schedule not updated", logx.Event("health.collect"), logx.Err(err))
+		}
+	}
 	w.Header().Set("ETag", out.ETag())
 	writeJSON(w, http.StatusOK, settingsView{Settings: out, ETag: out.ETag()}, nil)
 }
