@@ -61,6 +61,10 @@ export const SECTIONS = [
     { k: 'firewall_ban_allowlisted', label: 'Also ban allowlisted and knocked addresses', type: 'checkbox' },
     { k: 'firewall_ban_ignore_knocks', label: 'Ignore knock sprays', type: 'checkbox' },
   ]],
+  ['Device tasks', 'Who may run tasks and how long their results are kept (the level itself is set on each device).', [
+    { k: 'tasks_operators_run', label: 'Operators may run catalog tasks on their groups', type: 'checkbox' },
+    { k: 'task_output_retention_days', label: 'Keep task runs and output for', type: 'number', min: 7, max: 3650, suffix: 'days' },
+  ]],
 ]
 
 export default function render(ctx) {

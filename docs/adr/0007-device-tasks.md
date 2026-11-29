@@ -1,6 +1,23 @@
 # ADR-0007 — Device tasks: scheduled maintenance and one-off jobs
 
-Status: proposed (2026-11-29). Builds after ADR-0006. Mac and Linux first; Windows later.
+Status: accepted, implemented (2026-11-29) for macOS and Linux; Windows later. Builds after ADR-0006.
+Contract: docs/specs/CLIENT_PROTOCOL.md §12 and the `tasks` endpoints in api/openapi.yaml.
+
+Implementation notes (where it differs from or sharpens the text below):
+- The runner's login is a separate SSH connection `<device ID>+task` (like `+install`), so it never
+  replaces the live tunnel; `task-fetch` needs a live `agent v2` tunnel with a level other than off.
+- `client.update` is server-supplied code (the install script in update mode), so it needs level
+  `custom`, like custom scripts, and is hash-checked the same way.
+- `user.add` is Linux only: macOS cannot set a password unattended without exposing it on a command
+  line (THREAT_MODEL S6). On Linux the password reaches `chpasswd` on stdin.
+- Stop-on-failure-rate is judged once two runs of the occurrence finished (or the only one did);
+  cancelled, missed and not-eligible runs do not count.
+- Schedules use a fixed IANA time zone (default UTC); the device's own time zone is not used yet.
+- Authorization is re-checked at every occurrence, dispatch and fetch (the creator's role, state and
+  current groups, and the operators setting), not only when a schedule is made; operators never run
+  `user.add`, and only admins lift a console limit.
+- Failures notify admins in a new e-mail category `tasks` (ADR-0008): the first failure of a task in an
+  hour is an e-mail, the rest are counted in the digest.
 
 ## Context
 Operators want routine maintenance (OS patches, software updates) and targeted one-off changes (add a

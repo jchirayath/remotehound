@@ -60,6 +60,19 @@ After adding a service, use **Diagnostics → Ask device to reconnect** so the d
 - **Sessions** lists sessions opened to this device.
 - **Client logs** shows the last lines from the tunnel script on the device, sent each time it connects. Turn on **Auto-refresh** while you watch a device reconnect.
 
+## Tasks
+
+The **Tasks** tab (for people who can see tasks) shows whether the device runs [tasks](tasks.md):
+
+- **Set on the device**: the task level its administrator chose — *off*, *catalog* (built-in tasks) or *custom* (also admin-written scripts). Only someone at the device can change it; the tab shows the command they run as root, for example `sudo sh /etc/remotehound/remotehound-tasks enable catalog` on Linux.
+- **Console limit** and **What RemoteHound sends**: the console can only lower the level. **Pause tasks on this device** stops every task from RemoteHound; **Allow catalog tasks only** stops custom scripts; **Lift the console limit** removes the limit (needs permission to edit the device).
+- **Client protocol**: tasks need a client that logs in with `agent v2`. An older device shows why it cannot run tasks and how to update.
+- **Last runs** lists the five newest runs; select one to read its output. **Run task…** opens the Run dialog for this device.
+
+Typed connections, one-time sessions, per-user installs and Windows devices cannot run tasks; the tab says so and why.
+
+To run a task on several devices, tick them on **Devices** and select **Run task on …**.
+
 ## Diagnostics
 
 - **Run probe** connects to each service through the tunnel and reports whether it answered, its greeting (for example `SSH-2.0` or `RFB 003.008`) and the latency, with a hint when it fails.

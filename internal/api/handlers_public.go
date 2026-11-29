@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -346,6 +347,11 @@ func (s *Server) meFor(r *http.Request) meView {
 	})
 	if v.Notifications.Off == nil {
 		v.Notifications.Off = []string{}
+	}
+	// Operators may run catalog tasks when an admin allows it (ADR-0007).
+	if !slices.Contains(v.Permissions, authz.TasksRun) && authz.Can(a, authz.TasksRead, authz.Any) && authz.Can(a, authz.DeviceConnect, authz.Any) && s.operatorsRunTasks() {
+		v.Permissions = append(v.Permissions, authz.TasksRun)
+		slices.Sort(v.Permissions)
 	}
 	v.Notifications.Configured = s.Notifier.EmailConfigured()
 	v.Notifications.Categories = notify.Categories

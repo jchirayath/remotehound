@@ -50,5 +50,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `PASSKEY_LIMIT` | You already have 10 passkeys. | Delete one you no longer use. |
 | `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
+| `TASK_NOT_FOUND` | No such task schedule, run, script or saved set — it was removed, or it belongs to devices you cannot see. | Reload the Tasks screen. |
+| `TASK_RUN_STATE` | Not possible in this state: a run can be cancelled only before the device fetched it, and retried only after it finished without success; a script an active schedule uses cannot be deleted. | Reload to see the current state; stop the schedule first to delete its script. See [Tasks](tasks.md). |
 | `CONTROL_ACTION_NOT_ALLOWED` | That action is not allowed for this service — by its container label, or because RemoteHound can only restart itself (stopping it would leave no console to start it again). | Use an allowed action, or change the container's `io.remotehound.control.actions` label. |
 | `CONTROL_TARGET_NOT_FOUND` | No container is labelled for that service. | Add `io.remotehound.control.service=<name>` to the container in compose and recreate it. |

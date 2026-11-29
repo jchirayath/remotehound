@@ -26,6 +26,10 @@ The script tells the server which one it ran, and **Devices** shows it in the **
 
 To make a temporary install permanent, open the device and choose **Make it permanent** (or create a new code), then run the permanent command. On macOS and Linux the script removes the per-user install; the old entry shows **Check identity** (enrolled twice) so you can delete it.
 
+### Allowing device tasks at enrolment (macOS and Linux)
+
+A permanent install can also allow [tasks](tasks.md) (patches, updates, power settings, restarts) from the start. Add `-s -- --tasks=catalog` to the `sh`, for example `curl -fsSL https://rh.example.com/e/k7q2mx | sudo sh -s -- --tasks=catalog`. Use `--tasks=custom` to also allow admin-written scripts. Without the flag tasks are **off**; a temporary install (no `sudo`) ignores the flag and stays off. The person at the machine can change it later with `remotehound-tasks enable|disable` (see the device's **Tasks** tab).
+
 ## What the person sees, and how to read it
 
 The script prints six numbered steps. After step 1 it prints a short **Diagnostics** block, and if anything goes wrong it prints it again, under a single line that says which step failed, why, and what to do. Ask the person to read the block out, or to send you a photo of the window.

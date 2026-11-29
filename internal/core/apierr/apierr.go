@@ -66,6 +66,8 @@ const (
 	CodePasskeyNotFound = "PASSKEY_NOT_FOUND"
 	CodePasskeyLimit    = "PASSKEY_LIMIT"
 	CodePasskeyExists   = "PASSKEY_EXISTS"
+	CodeTaskNotFound    = "TASK_NOT_FOUND" // schedule, run, script or saved set (ADR-0007)
+	CodeTaskRunState    = "TASK_RUN_STATE" // cancel / retry / delete not possible in this state
 )
 
 // FieldError points at one invalid input field (JSON Pointer).

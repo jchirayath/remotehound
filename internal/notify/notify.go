@@ -19,10 +19,11 @@ const (
 	CatDevices  = "devices"  // a new device joined or was created, or connected from a new address
 	CatFirewall = "firewall" // allowlist entries, knock commands, addresses opened by knock
 	CatSecurity = "security" // the 15-minute security digest
+	CatTasks    = "tasks"    // device task runs that failed (ADR-0007)
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatFirewall, CatSecurity}
+var Categories = []string{CatDevices, CatFirewall, CatSecurity, CatTasks}
 
 // Job names.
 const (
@@ -34,6 +35,8 @@ const (
 	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
 	instantPerHour    = 20            // instant e-mails per hour, all kinds (beyond: digest)
 	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
+	taskFailQuiet     = time.Hour     // one e-mail per task schedule per hour; more failures go into the digest
+	taskFailKind      = "Device task runs that failed (see Tasks → History)"
 	DigestInterval    = 15 * time.Minute
 	topSourcesPerKind = 5
 )
@@ -225,6 +228,10 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.countLocked(kind, src)
 		return
 	}
+	if e.Event == "task.run_result" && e.Outcome == audit.Failure {
+		n.taskFailedLocked(e)
+		return
+	}
 	if e.Outcome != audit.Success {
 		return
 	}
@@ -277,6 +284,24 @@ func (n *Notifier) OnAudit(e audit.Event) {
 				field("Until", e.Attrs["expires_at"])+field("Knock command", strings.TrimPrefix(e.Resource, "knock:"))+
 				"\nIf this address is not one you expect for this command, close it and delete the command: "+urlRef("/firewall"))
 	}
+}
+
+// taskFailedLocked: the first failure of a task schedule in an hour is an
+// instant e-mail (category tasks, under the hourly cap); the rest are a
+// digest line, so a fleet-wide failure is one e-mail plus a count.
+func (n *Notifier) taskFailedLocked(e audit.Event) {
+	sch, _ := e.Attrs["schedule_id"].(string)
+	key := "task|" + sch
+	if t, ok := n.knockSeen[key]; ok && n.now().Sub(t) < taskFailQuiet {
+		n.countLocked(taskFailKind, fmt.Sprint(e.Attrs["task"]))
+		return
+	}
+	n.knockSeen[key] = n.now()
+	dev, _ := e.Attrs["device_id"].(string)
+	n.queueLocked("device:"+dev, CatTasks, fmt.Sprintf("Task %v %v on {{DEVICE}}", e.Attrs["task"], e.Attrs["status"]),
+		"A device task did not succeed.\n\nDevice: {{DEVICE}}\n"+field("Task", e.Attrs["task"])+field("Status", e.Attrs["status"])+
+			field("Exit code", e.Attrs["exit"])+field("Run", strings.TrimPrefix(e.Resource, "task_run:"))+
+			"\nFurther failures of this task in the next hour are counted in the digest instead.\n"+urlRef("/tasks?tab=history"))
 }
 
 func field(label string, v any) string {
@@ -412,6 +437,8 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
 			alarm = true
 		case strings.HasPrefix(k, "Failed sign-ins") && dg.counts[k] >= 3:
+			alarm = true
+		case k == taskFailKind && dg.counts[k] >= 5:
 			alarm = true
 		case dg.counts[k] >= 20:
 			alarm = true

@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
+	"github.com/jchirayath/remotehound/internal/tasks"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
 
@@ -47,6 +48,7 @@ type Server struct {
 	Firewall       *firewall.Service // never nil; Configured() is false without rh-firewall
 	Notifier       *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
 	StepUp         *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
+	Tasks          *tasks.Service    // device tasks (ADR-0007); nil answers 503
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -108,6 +110,29 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/devices/{id}/enable", priv(s.enableDevice))
 	mux.Handle("POST /api/v1/devices/{id}/probe", priv(s.probeDevice))
 	mux.Handle("GET /api/v1/devices/{id}/logs", priv(s.deviceLogs))
+	mux.Handle("PUT /api/v1/devices/{id}/tasks", priv(s.putDeviceTasks))
+
+	// Device tasks (ADR-0007).
+	mux.Handle("GET /api/v1/tasks/catalog", priv(s.taskCatalog))
+	mux.Handle("POST /api/v1/tasks/preview", priv(s.taskPreview))
+	mux.Handle("GET /api/v1/tasks/schedules", priv(s.listTaskSchedules))
+	mux.Handle("POST /api/v1/tasks/schedules", priv(s.createTaskSchedule))
+	mux.Handle("GET /api/v1/tasks/schedules/{id}", priv(s.getTaskSchedule))
+	mux.Handle("DELETE /api/v1/tasks/schedules/{id}", priv(s.deleteTaskSchedule))
+	mux.Handle("POST /api/v1/tasks/schedules/{id}/pause", priv(s.pauseTaskSchedule))
+	mux.Handle("POST /api/v1/tasks/schedules/{id}/resume", priv(s.resumeTaskSchedule))
+	mux.Handle("GET /api/v1/tasks/runs", priv(s.listTaskRuns))
+	mux.Handle("GET /api/v1/tasks/runs/{id}", priv(s.getTaskRun))
+	mux.Handle("POST /api/v1/tasks/runs/{id}/cancel", priv(s.cancelTaskRun))
+	mux.Handle("POST /api/v1/tasks/runs/{id}/retry", priv(s.retryTaskRun))
+	mux.Handle("GET /api/v1/tasks/scripts", priv(s.listTaskScripts))
+	mux.Handle("POST /api/v1/tasks/scripts", priv(s.createTaskScript))
+	mux.Handle("GET /api/v1/tasks/scripts/{id}", priv(s.getTaskScript))
+	mux.Handle("DELETE /api/v1/tasks/scripts/{id}", priv(s.deleteTaskScript))
+	mux.Handle("POST /api/v1/tasks/scripts/{id}/versions", priv(s.addTaskScriptVersion))
+	mux.Handle("GET /api/v1/tasks/sets", priv(s.listTaskSets))
+	mux.Handle("POST /api/v1/tasks/sets", priv(s.createTaskSet))
+	mux.Handle("DELETE /api/v1/tasks/sets/{id}", priv(s.deleteTaskSet))
 
 	// Enrolments.
 	mux.Handle("GET /api/v1/enrollments", priv(s.listEnrollments))

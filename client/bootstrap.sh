@@ -36,10 +36,18 @@
 #   macOS, user   ~/Library/Application Support/RemoteHound/
 #                 ~/Library/LaunchAgents/net.remotehound.tunnel.plist
 #   The folder holds: id_ed25519 (+ .pub), known_hosts, device.conf,
-#   tunnel.sh, knock.sh, tunnel.log, state and uninstall.sh; and knock.conf
-#   when the server's host firewall uses knocking: this device's own knock
-#   secret (private like the key), so the tunnel can let itself back in
-#   when this computer's public address changes.
+#   tunnel.sh, knock.sh, tunnel.log, state, uninstall.sh, and remotehound-tasks
+#   with tasks.conf (device tasks; see below); and knock.conf when the
+#   server's host firewall uses knocking: this device's own knock secret
+#   (private like the key), so the tunnel can let itself back in when this
+#   computer's public address changes.
+#
+#  DEVICE TASKS (off unless you turn them on)
+#   RemoteHound can run maintenance tasks (OS updates, power settings, ...)
+#   on this computer only if root here allows it. To allow the built-in tasks
+#   at enrolment, run the script as root with:  | sudo sh -s -- --tasks=catalog
+#   (--tasks=custom also allows scripts written by your RemoteHound admins).
+#   Later, as root:  sh "<folder>/remotehound-tasks" enable catalog | disable
 #
 #  HOW TO UNDO
 #   sh "<folder>/uninstall.sh"      (prefix with sudo if you installed with sudo)
@@ -97,8 +105,13 @@ RH_KNOCK_SECRET='__RH_KNOCK_SECRET__'
 RH_KNOCK_BASE='__RH_KNOCK_BASE__'
 RH_KNOCK_RANGE='__RH_KNOCK_RANGE__'
 RH_KNOCK_HOST='__RH_KNOCK_HOST__'
+# ---- filled in (with 1) only for the client update a device runs as a task ---
+# (`client.update`, protocol section 12): rewrites the scripts in the existing
+# system install and restarts the tunnel; no code, no HTTPS, nothing else.
+RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
+RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_CLIENT_VERSION=2                      # 2: the watchdog knocks by itself (section 11)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
@@ -398,6 +411,18 @@ stage1() {
     warn "Not running as root: installing for your user only. For a system-wide"
     info "install that also runs before anyone logs in, use '| sudo sh' instead."
   fi
+  # Device tasks need the runner as root (tests: RH_TEST_ROOT=1 acts as root here).
+  rh_troot=$RH_ROOT
+  if [ "$RH_TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then rh_troot=1; fi
+  if [ "$RH_TASKS_LEVEL" != off ] && [ "$rh_troot" != 1 ]; then
+    warn "--tasks=$RH_TASKS_LEVEL needs a system-wide install (root): device tasks stay off."
+    RH_TASKS_LEVEL=off
+  fi
+  case $RH_TASKS_LEVEL in
+    off) if [ "$RH_TASKS_SET" = 1 ]; then ok "Device tasks: off"; fi ;;
+    catalog) ok "Device tasks: catalog (RemoteHound may run the built-in maintenance tasks as root)" ;;
+    custom) ok "Device tasks: custom (built-in tasks and admin-written scripts, as root)" ;;
+  esac
 
   # Which services are listening already? (localhost only, 1 s timeout)
   if [ "$RH_TEST" = 1 ] && [ -n "${RH_TEST_SERVICES:-}" ]; then
@@ -761,9 +786,15 @@ stage5() {
   rh_write_knock >"$RH_DIR/knock.sh.tmp"; chmod 700 "$RH_DIR/knock.sh.tmp"; mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp"; chmod 700 "$RH_DIR/tunnel.sh.tmp"; mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp"; chmod 700 "$RH_DIR/uninstall.sh.tmp"; mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
+  rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp"; chmod 700 "$RH_DIR/remotehound-tasks.tmp"; mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
+  # The task level: set with --tasks, else an earlier choice made at this computer stays.
+  if [ "$RH_TASKS_SET" = 1 ] || [ ! -f "$RH_DIR/tasks.conf" ]; then
+    printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=0\n' "$RH_TASKS_LEVEL" >"$RH_DIR/tasks.conf.tmp"
+    chmod 600 "$RH_DIR/tasks.conf.tmp"; mv -f "$RH_DIR/tasks.conf.tmp" "$RH_DIR/tasks.conf"
+  fi
   rm -f "$RH_DIR/state"                               # clears an old "revoked"
   printf '%s INFO enrolled as %s (%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RH_DEVICE_ID" "$RH_FPR" >>"$RH_DIR/tunnel.log"
-  ok "Wrote $rh_files, tunnel.sh, uninstall.sh to $RH_DIR"
+  ok "Wrote $rh_files, tunnel.sh, remotehound-tasks, tasks.conf, uninstall.sh to $RH_DIR"
 
   rh_tunnel="$RH_DIR/tunnel.sh"
   case $RH_SUP in
@@ -898,7 +929,8 @@ EOF
 rh_write_tunnel() {
   cat <<'RH_TUNNEL_EOF'
 #!/bin/sh
-# RemoteHound tunnel watchdog (written by the RemoteHound bootstrap; protocol v1).
+# RemoteHound tunnel watchdog (written by the RemoteHound bootstrap; protocol
+# v1 with the `agent v2` line of section 12).
 #
 # Keeps ONE outbound SSH connection to the RemoteHound server open. It carries
 # reverse port forwards (-R) so the server can reach the local services listed
@@ -912,6 +944,10 @@ rh_write_tunnel() {
 #    logged.
 #  - Control lines from the server (ok / ping / reconnect / revoked) are
 #    appended to tunnel.log as "server: <line>".
+#  - Device tasks (system install only): it reports this computer's task level
+#    (tasks.conf, set by root with remotehound-tasks) as tasks=<level>; on
+#    "task <run-id>" it starts remotehound-tasks, which fetches and checks the
+#    task itself, and after every "ok" it lets the runner re-send results.
 #  - "revoked": writes "revoked" to ./state and exits 0, which the service
 #    manager treats as "stay down". Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -1004,6 +1040,45 @@ mac_facts() {
   return 0
 }
 
+# Device tasks (protocol section 12): only a system install (root) with the
+# runner next to this file takes part. TASKS_ON says the runner may be
+# started; TASK_LEVEL is what the agent line reports (off when paused).
+tasks_setup() {
+  TASKS_ON=0; TASK_LEVEL=off
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then root=1
+  elif [ "$(id -u)" -eq 0 ]; then root=1; else root=0; fi
+  [ "$root" = 1 ] && [ -f "$DIR/remotehound-tasks" ] || return 0
+  TASKS_ON=1
+  lv=off; pz=0
+  if [ -r "$DIR/tasks.conf" ]; then
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+      case $k in RH_TASKS) lv=$v ;; RH_TASKS_PAUSED) pz=$v ;; esac
+    done <"$DIR/tasks.conf"
+  fi
+  case $lv in catalog|custom) [ "$pz" = 1 ] || TASK_LEVEL=$lv ;; esac
+  return 0
+}
+
+# Starts the runner outside this watchdog's lifetime, so stopping or
+# restarting the tunnel never kills a running task: a transient systemd unit
+# where systemd runs, else a new process group (launchd ends the job's group).
+start_runner() {
+  [ "$TASKS_ON" = 1 ] || return 0
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_TASKS_LOG:-}" ]; then printf '%s\n' "$*" >>"$RH_TEST_TASKS_LOG"; return 0; fi
+  r="$DIR/remotehound-tasks"
+  if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 \
+     && systemd-run --quiet --collect --unit="remotehound-task-$1-$(date +%s)-$$" /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
+  elif command -v perl >/dev/null 2>&1; then
+    nohup perl -e 'setpgrp(0, 0); exec @ARGV' -- /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
+  else
+    nohup /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
+  fi
+}
+
 # Reads ssh's stdout (the server's control lines) as they arrive.
 reader() {
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1011,6 +1086,10 @@ reader() {
     [ -n "$line" ] || continue
     printf '%s\n' "$line" >"$LAST"
     log INFO "server: $line"
+    case $line in
+      "ok $DEVICE_ID") start_runner flush ;;
+      "task "*) if valid '^task run_[a-z0-9]{6,40}$' "$line"; then start_runner run "${line#task }"; fi ;;
+    esac
   done
 }
 
@@ -1020,6 +1099,7 @@ run_session() {
   : >"$LAST"; : >"$ERRF"
   rm -f "$FIFO"
   mkfifo "$FIFO" || { log ERROR "cannot create $FIFO"; return 1; }
+  tasks_setup                              # read before the reader starts: it needs TASKS_ON
   reader <"$FIFO" &
   READER_PID=$!
   set -f                                   # forwards are expanded unquoted below
@@ -1029,8 +1109,8 @@ run_session() {
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -o ConnectTimeout=15 -o LogLevel=ERROR -p "$SSH_PORT"
   for f in $FORWARDS; do set -- "$@" -R "$f"; done
-  set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v1 "os=$OS" "ver=$CLIENT_VERSION" \
-    "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')"
+  set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v2 "os=$OS" "ver=$CLIENT_VERSION" \
+    "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')" "tasks=$TASK_LEVEL"
   if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
   set +f
   ssh "$@" <"$TAILF" >"$FIFO" 2>"$ERRF" &
@@ -1259,6 +1339,864 @@ main "$@"
 RH_UNINSTALL_EOF
 }
 
+# -----------------------------------------------------------------------------
+#  remotehound-tasks - the device task runner (ADR-0007, protocol section 12).
+#  Written verbatim.
+# -----------------------------------------------------------------------------
+rh_write_tasks() {
+  cat <<'RH_TASKS_EOF'
+#!/bin/sh
+# RemoteHound task runner (written by the RemoteHound bootstrap; protocol
+# section 12). Runs as root, one task at a time.
+#
+# What this computer runs is decided HERE, by its level in tasks.conf, which
+# only root on this computer can change:
+#   off      nothing (the default)
+#   catalog  the maintenance tasks built into this file. The server only names
+#            a task and sends parameters; every parameter is checked against
+#            this file's own rules before anything runs.
+#   custom   the catalog, plus scripts written by RemoteHound admins (and client
+#            updates), each run only if its SHA-256 matches.
+#
+# Usage (as root):
+#   sh remotehound-tasks status | history
+#   sh remotehound-tasks enable catalog|custom | disable | pause | resume
+# Used by tunnel.sh:
+#   remotehound-tasks run <run-id>   the server said "task <run-id>"
+#   remotehound-tasks flush          after every connect: re-send results,
+#                                    recover interrupted runs, fetch queued ones
+#
+# Every run has a folder tasks/runs/<run-id>/ whose "state" is written before
+# each step, so a crash, power loss or restart is noticed by the next flush:
+# a run found "running" is reported "interrupted" and not run again, unless
+# the task is idempotent. Results wait in tasks/outbox/ until the server
+# confirms them. Events are logged to tasks/tasks.log (never passwords, never
+# script bodies).
+set -u
+umask 077
+LC_ALL=C; export LC_ALL
+
+SELF=$0
+DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
+CONF="$DIR/device.conf"; TCONF="$DIR/tasks.conf"; T="$DIR/tasks"
+RUNS="$T/runs"; INBOX="$T/inbox"; OUTBOX="$T/outbox"; LOCK="$T/lock"; TLOG="$T/tasks.log"
+TEST=${RH_TEST_MODE:-0}
+MAX_PART=520000          # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
+MAX_SEND=262144          # output sent with a result: the last 256 KiB
+MAX_SCRIPT=65536         # custom scripts
+MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode)
+MAX_PAYLOAD=307200       # a task-fetch answer (base64 of the update script + JSON)
+MAX_RUNS=500             # run folders kept (oldest final ones are pruned first)
+HAVE_LOCK=0; FETCH_FAILED=0; P_ERR=""; SECRET_B64=""; SCRIPT_B64=""
+LOGIND_DIR=/etc/systemd/logind.conf.d; REBOOT_REQ=/var/run/reboot-required; PSDIR=/sys/class/power_supply
+GRACE=10
+if [ "$TEST" = 1 ]; then         # test hooks (client/test/run.sh only)
+  LOGIND_DIR=${RH_TEST_LOGIND_DIR:-$T/test-logind}; REBOOT_REQ=${RH_TEST_REBOOT_REQUIRED:-$T/test-reboot-required}
+  PSDIR=${RH_TEST_POWER_SUPPLY:-$T/test-power}; GRACE=${RH_TEST_KILL_GRACE:-$GRACE}
+fi
+RUN_RE='^run_[a-z0-9]{6,40}$'
+
+# ---- small helpers ------------------------------------------------------------
+have() { command -v "$1" >/dev/null 2>&1; }
+log() {
+  [ -d "$T" ] || return 0
+  size=$(wc -c <"$TLOG" 2>/dev/null | tr -d ' ')
+  if [ "${size:-0}" -gt 1048576 ] 2>/dev/null; then mv -f "$TLOG" "$TLOG.1"; fi
+  lvl=$1; shift
+  printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$lvl" "$*" >>"$TLOG"
+}
+clean() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c "1-$2"; }
+valid() {
+  case $2 in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -Eq "$1"
+}
+die() { printf 'remotehound-tasks: %s\n' "$*" >&2; exit 1; }
+now() { if [ "$TEST" = 1 ] && [ -n "${RH_TEST_NOW:-}" ]; then printf '%s' "$RH_TEST_NOW"; else date +%s; fi; }
+is_root() {
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then return 0; fi
+  [ "$(id -u)" -eq 0 ]
+}
+boot_id() {
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_BOOT_ID:-}" ]; then b=$RH_TEST_BOOT_ID
+  elif [ -r /proc/sys/kernel/random/boot_id ]; then b=$(cat /proc/sys/kernel/random/boot_id)
+  else b=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p'); fi
+  printf '%s' "$b" | tr -cd 'A-Za-z0-9-' | cut -c1-64
+}
+b64dec() {   # stdin -> stdout
+  if printf 'QQ==' | base64 -d >/dev/null 2>&1; then base64 -d
+  elif printf 'QQ==' | base64 -D >/dev/null 2>&1; then base64 -D
+  else openssl base64 -d -A; fi
+}
+sha256f() {
+  if have sha256sum; then sha256sum "$1" | awk '{ print $1 }'
+  elif have shasum; then shasum -a 256 "$1" | awk '{ print $1 }'
+  else openssl dgst -sha256 "$1" | awk '{ print $NF }'; fi
+}
+set_state() { printf '%s\n' "$2" >"$1/state.tmp" && mv -f "$1/state.tmp" "$1/state"; }
+alive() { case $1 in ''|*[!0-9]*) return 1 ;; esac; kill -0 "$1" 2>/dev/null; }
+
+# device.conf: parsed, never sourced; the same rules as tunnel.sh.
+load_conf() {
+  DEVICE_ID=""; SSH_HOST=""; SSH_PORT=""; OS=""; KEYFILE=id_ed25519
+  [ -r "$CONF" ] || return 1
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in
+      RH_DEVICE_ID) DEVICE_ID=$v ;; RH_SSH_HOST) SSH_HOST=$v ;; RH_SSH_PORT) SSH_PORT=$v ;;
+      RH_OS) OS=$v ;; RH_KEYFILE) KEYFILE=$v ;;
+    esac
+  done <"$CONF"
+  valid '^dev_[a-z0-9]{6,40}$' "$DEVICE_ID" || return 1
+  valid '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$SSH_HOST" || return 1
+  valid '^[0-9]{1,5}$' "$SSH_PORT" || return 1
+  case $OS in linux|macos) ;; *) case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac ;; esac
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_OS:-}" ]; then OS=$RH_TEST_OS; fi
+  case $KEYFILE in id_ed25519|id_rsa) ;; *) return 1 ;; esac
+  HOSTKEYALG=$(awk 'NR == 1 { print $2 }' "$DIR/known_hosts" 2>/dev/null)
+  case $HOSTKEYALG in ssh-ed25519|ssh-rsa) ;; *) return 1 ;; esac
+  [ -r "$DIR/$KEYFILE" ]
+}
+
+# tasks.conf: LEVEL (off|catalog|custom) and PAUSED (0|1). Anything odd is off.
+read_level() {
+  LEVEL=off; PAUSED=0
+  [ -r "$TCONF" ] || return 0
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in RH_TASKS) LEVEL=$v ;; RH_TASKS_PAUSED) PAUSED=$v ;; esac
+  done <"$TCONF"
+  case $LEVEL in off|catalog|custom) ;; *) LEVEL=off ;; esac
+  case $PAUSED in 1) ;; *) PAUSED=0 ;; esac
+}
+write_level() {
+  printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=%s\n' "$LEVEL" "$PAUSED" >"$TCONF.tmp" && chmod 600 "$TCONF.tmp" && mv -f "$TCONF.tmp" "$TCONF"
+}
+
+# The task login (protocol 11.4): its own connection, never the tunnel.
+ssh_task() {
+  ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o "HostKeyAlgorithms=$HOSTKEYALG" -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
+    -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+    -p "$SSH_PORT" "$DEVICE_ID+task@$SSH_HOST" "$@"
+}
+
+# JSON -> "path=value" lines (the bootstrap's parser): no eval, control
+# characters removed. Long values (scripts, the password) are cut out of the
+# payload before it gets here: they arrive base64-encoded.
+jflat() {
+  awk '
+  function ws() { while (pos <= n && index(" \t\r\n", substr(s, pos, 1)) > 0) pos++ }
+  function str(   c, out) {
+    out = ""; pos++
+    while (pos <= n) {
+      c = substr(s, pos, 1)
+      if (c == "\"") { pos++; return out }
+      if (c == "\\") {
+        pos++; c = substr(s, pos, 1)
+        if (c == "u") { c = "?"; pos += 4 }
+        else if (c == "n" || c == "r" || c == "t" || c == "b" || c == "f") c = " "
+      }
+      out = out c; pos++
+    }
+    bad = 1; return out
+  }
+  function val(path,   c, cl, d, k, i, start) {
+    if (bad || depth > 4) { bad = 1; return }
+    ws(); c = substr(s, pos, 1)
+    if (c == "{" || c == "[") {
+      cl = (c == "{") ? "}" : "]"
+      depth++; pos++; ws(); i = 0
+      if (substr(s, pos, 1) == cl) { pos++; depth--; return }
+      while (!bad) {
+        ws()
+        if (c == "{") {
+          if (substr(s, pos, 1) != "\"") { bad = 1; return }
+          k = str(); ws()
+          if (substr(s, pos, 1) != ":") { bad = 1; return }
+          pos++
+          val((path == "") ? k : (path "." k))
+        } else {
+          val((path == "") ? i : (path "." i)); i++
+        }
+        ws(); d = substr(s, pos, 1); pos++
+        if (d == cl) { depth--; return }
+        if (d != ",") { bad = 1; return }
+      }
+      return
+    }
+    if (c == "\"") { print path "=" str(); return }
+    start = pos
+    while (pos <= n && index("+-.0123456789abcdefghijklmnopqrstuvwxyzE", substr(s, pos, 1)) > 0) pos++
+    if (pos == start) { bad = 1; return }
+    print path "=" substr(s, start, pos - start)
+  }
+  { s = s $0 "\n" }
+  END { n = length(s); pos = 1; depth = 0; bad = 0; val(""); if (bad) exit 2 }
+  ' | tr -d '\000-\011\013-\037\177'
+}
+kvget() { awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$1"; }
+
+# ---- the lock: one run at a time, stale locks taken over -----------------------
+lock_alive() {
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" != "$$" ] || return 1
+  ps -p "$1" -o args= 2>/dev/null | grep -q 'remotehound-tasks'
+}
+lock_take() {
+  mkdir -p "$T" "$RUNS" "$INBOX" "$OUTBOX" && chmod 700 "$T" 2>/dev/null
+  if mkdir "$LOCK" 2>/dev/null; then echo "$$" >"$LOCK/pid"; HAVE_LOCK=1; return 0; fi
+  lp=$(cat "$LOCK/pid" 2>/dev/null || :)
+  if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null || :); fi
+  if lock_alive "$lp"; then return 1; fi
+  # Stale. Only one runner may take it over: the one that creates
+  # lock.takeover, and only if the lock still names the same dead pid (another
+  # runner may have taken it over meanwhile). A takeover marker left by a
+  # runner that died inside this block is removed after a minute.
+  if ! mkdir "$LOCK.takeover" 2>/dev/null; then
+    if [ -n "$(find "$LOCK.takeover" -prune -mmin +1 2>/dev/null)" ]; then rm -rf "$LOCK.takeover"; fi
+    return 1
+  fi
+  lp2=$(cat "$LOCK/pid" 2>/dev/null || :)
+  if [ "$lp2" != "$lp" ] || lock_alive "$lp2"; then rmdir "$LOCK.takeover" 2>/dev/null; return 1; fi
+  log WARN "taking over a stale lock (pid ${lp:-none} is gone)"
+  rm -rf "$LOCK"
+  if mkdir "$LOCK" 2>/dev/null; then echo "$$" >"$LOCK/pid"; HAVE_LOCK=1; fi
+  rmdir "$LOCK.takeover" 2>/dev/null
+  [ "$HAVE_LOCK" = 1 ]
+}
+lock_drop() { if [ "$HAVE_LOCK" = 1 ]; then rm -rf "$LOCK"; HAVE_LOCK=0; fi; }
+
+# ---- results ---------------------------------------------------------------------
+# finish DIR ID STATUS EXIT [MESSAGE]: final state, then queue the result.
+finish() {
+  [ $# -ge 5 ] && printf '%s\n' "$5" >>"$1/output.log"
+  printf '%s\n' "$4" >"$1/exit"
+  date +%s >"$1/finished"
+  set_state "$1" "$3"
+  printf '%s %s\n' "$3" "$4" >"$OUTBOX/$2.tmp" && mv -f "$OUTBOX/$2.tmp" "$OUTBOX/$2"
+  log INFO "run $2: $3 (exit $4)"
+}
+assemble_output() {   # DIR: the captured parts become output.log (after any earlier lines)
+  if [ -f "$1/out.1" ] || [ -f "$1/out.0" ]; then
+    cat "$1/out.1" "$1/out.0" 2>/dev/null >>"$1/output.log"
+    rm -f "$1/out.1" "$1/out.0"
+  fi
+}
+send_outbox() {
+  for f in "$OUTBOX"/run_*; do
+    [ -f "$f" ] || continue
+    id=${f##*/}
+    case $id in *.tmp) continue ;; esac
+    valid "$RUN_RE" "$id" || { rm -f "$f"; continue; }
+    read -r st ex <"$f" || :
+    valid '^(done|failed|timed_out|refused|interrupted|expired|skipped)$' "${st:-}" && valid '^-?[0-9]{1,3}$' "${ex:-}" \
+      || { log WARN "run $id: queued result unreadable; dropped"; rm -f "$f"; continue; }
+    out=$(tail -c "$MAX_SEND" "$RUNS/$id/output.log" 2>/dev/null | ssh_task task-result v1 "$id" "$st" "$ex" 2>"$T/result.err"); rc=$?
+    if [ "$out" = ok ]; then
+      rm -f "$f"; log INFO "run $id: result $st delivered"
+    elif grep -q 'not-found' "$T/result.err" 2>/dev/null; then
+      rm -f "$f"; log WARN "run $id: the server does not expect this result any more; dropped"
+    else
+      log WARN "run $id: result not delivered (ssh rc=$rc); kept for the next connect"
+      [ "$rc" -eq 255 ] && break            # no connection: try them all later
+    fi
+  done
+  rm -f "$T/result.err"
+}
+
+# ---- parameters (protocol 11.6): this file's rules are the authority -------------
+p_has() { grep -q "^params\.$1=" "$KV"; }
+p_get() { kvget "$KV" "params.$1"; }
+p_ok() { printf '%s=%s\n' "$1" "$2" >>"$PDIR/params.ok"; }
+p_enum() {   # NAME DEFAULT VALUE...
+  pn=$1; pd=$2; shift 2
+  if p_has "$pn"; then pv=$(p_get "$pn"); else pv=$pd; fi
+  [ -n "$pv" ] || { P_ERR="parameter '$pn' is required"; return 1; }
+  for po in "$@"; do if [ "$pv" = "$po" ]; then p_ok "$pn" "$pv"; return 0; fi; done
+  P_ERR="parameter '$pn' must be one of: $*"; return 1
+}
+p_int() {    # NAME DEFAULT MIN MAX ("" default: optional)
+  if p_has "$1"; then pv=$(p_get "$1"); else pv=$2; fi
+  [ -n "$pv" ] || return 0
+  if valid '^[0-9]{1,6}$' "$pv" && [ "$pv" -ge "$3" ] && [ "$pv" -le "$4" ]; then p_ok "$1" "$pv"; return 0; fi
+  P_ERR="parameter '$1' must be a whole number from $3 to $4"; return 1
+}
+p_re() {     # NAME REQUIRED(1|0) REGEX
+  if p_has "$1"; then pv=$(p_get "$1")
+  elif [ "$2" = 1 ]; then P_ERR="parameter '$1' is required"; return 1
+  else return 0; fi
+  if valid "$3" "$pv"; then p_ok "$1" "$pv"; return 0; fi
+  P_ERR="parameter '$1' is not valid"; return 1
+}
+check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
+  PDIR=$1; : >"$PDIR/params.ok"
+  case $2 in
+    os.patch) pa="restart allow_battery" ;;
+    user.add) pa="username full_name admin" ;;
+    power.set) pa="on sleep_minutes display_sleep_minutes disk_sleep_minutes" ;;
+    system.restart) pa="delay_minutes force" ;;
+    *) pa="" ;;
+  esac
+  sed -n 's/^params\.\([^=]*\)=.*/\1/p' "$KV" >"$PDIR/params.names"
+  while IFS= read -r pn || [ -n "$pn" ]; do
+    valid '^[a-z_]{1,32}$' "$pn" || { P_ERR="a parameter name is not valid"; return 1; }
+    case " $pa " in *" $pn "*) ;; *) P_ERR="unknown parameter '$pn' for $2"; return 1 ;; esac
+  done <"$PDIR/params.names"
+  rm -f "$PDIR/params.names"
+  case $2 in
+    os.patch) p_enum restart never never if-required && p_enum allow_battery false true false ;;
+    user.add) p_re username 1 '^[a-z_][a-z0-9_-]{0,30}$' && p_re full_name 0 "^[A-Za-z0-9 .,'-]{0,64}\$" &&
+              p_enum admin false true false ;;
+    power.set)
+      p_enum on "" ac battery both && p_int sleep_minutes "" 0 180 && p_int display_sleep_minutes "" 0 180 &&
+        p_int disk_sleep_minutes "" 0 180 || return 1
+      grep -Eq '^(sleep|display_sleep|disk_sleep)_minutes=' "$PDIR/params.ok" \
+        || { P_ERR="give at least one of sleep_minutes, display_sleep_minutes, disk_sleep_minutes"; return 1; } ;;
+    system.restart) p_int delay_minutes 1 1 60 && p_enum force false true false ;;
+    *) return 0 ;;
+  esac
+}
+pv() { kvget "$D/params.ok" "$1"; }
+
+# consent DIR ID TASK: re-reads tasks.conf right before anything runs (a first
+# run, or an idempotent run again after a crash or restart). Level off, paused,
+# or below what TASK needs -> the run is finished as refused and 1 returned.
+consent() {
+  read_level
+  if [ "$LEVEL" = off ]; then
+    finish "$1" "$2" refused -1 "refused: device tasks are off on this computer (level off). Someone at the computer can turn them on as root: remotehound-tasks enable catalog"
+    return 1
+  fi
+  if [ "$PAUSED" = 1 ]; then
+    finish "$1" "$2" refused -1 "refused: device tasks are paused on this computer (as root: remotehound-tasks resume)"
+    return 1
+  fi
+  case $3 in
+    client.update|script)
+      if [ "$LEVEL" != custom ]; then
+        finish "$1" "$2" refused -1 "refused: $3 needs task level custom; this computer is at level $LEVEL"
+        return 1
+      fi ;;
+  esac
+  return 0
+}
+
+idempotent() {   # DIR TASK
+  case $2 in
+    os.patch|software.update|power.set) return 0 ;;
+    script) grep -q '^# remotehound: idempotent' "$1/script.sh" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+start_state() {  # DIR TASK: tasks that may restart the computer say so first
+  case $2 in
+    system.restart) echo reboot_pending ;;
+    os.patch) if [ "$(kvget "$1/params.ok" restart)" = if-required ]; then echo reboot_pending; else echo running; fi ;;
+    *) echo running ;;
+  esac
+}
+
+# ---- pre-checks (reported as "skipped: <reason>") ----------------------------------
+console_user() {
+  if [ "$OS" = macos ]; then cu=$(stat -f%Su /dev/console 2>/dev/null || :)
+  else cu=$(who 2>/dev/null | awk 'NR == 1 { print $1 }'); fi
+  clean "$cu" 32
+}
+precheck() {   # TASK: prints a reason to skip, or nothing
+  case $1 in
+    os.patch)
+      fk=$(df -Pk / 2>/dev/null | awk 'NR == 2 { print $4 }')
+      if valid '^[0-9]+$' "${fk:-x}" && [ "$fk" -lt 2097152 ]; then echo "less than 2 GiB free on / ($((fk / 1024)) MiB)"; return; fi
+      if [ "$(pv allow_battery)" != true ]; then
+        if [ "$OS" = macos ]; then
+          if pmset -g batt 2>/dev/null | grep -q "'Battery Power'"; then echo "running on battery (allow_battery=true runs it anyway)"; fi
+        else
+          bat=0; ac=0
+          for ps in "$PSDIR"/*; do
+            [ -r "$ps/type" ] || continue
+            case $(cat "$ps/type" 2>/dev/null) in
+              Battery) bat=1 ;;
+              Mains|USB*) [ "$(cat "$ps/online" 2>/dev/null)" = 1 ] && ac=1 ;;
+            esac
+          done
+          if [ "$bat" = 1 ] && [ "$ac" = 0 ]; then echo "running on battery (allow_battery=true runs it anyway)"; fi
+        fi
+      fi ;;
+    system.restart)
+      if [ "$(pv force)" != true ]; then
+        cu=$(console_user)
+        if [ -n "$cu" ] && [ "$cu" != root ]; then echo "someone is signed in ($cu); force=true restarts anyway"; fi
+      fi ;;
+    user.add)
+      # macOS has no unattended way to set a password from stdin: sysadminctl
+      # and dscl take it on the command line (visible in the process list) or
+      # prompt on a terminal. Rather than expose it, macOS skips user.add.
+      if [ "$OS" = macos ]; then echo "macOS: the password cannot be set without exposing it on the command line, so user.add does not run on Macs"; return; fi
+      if id "$(pv username)" >/dev/null 2>&1; then echo "the user $(pv username) already exists"; fi ;;
+  esac
+}
+
+# ---- running a task: own process group, timeout, capped output ---------------------
+killgroup() {   # SIGNAL
+  if [ "$GROUPED" = 1 ]; then kill -s "$1" -- "-$TPID" 2>/dev/null; else killtree "$1" "$TPID"; fi
+}
+killtree() {
+  for kc in $(pgrep -P "$2" 2>/dev/null); do killtree "$1" "$kc"; done
+  kill -s "$1" "$2" 2>/dev/null
+}
+group_exec() {  # runs in the background subshell: becomes the task, in a new process group
+  if [ "$GROUPED" = 1 ] && have setsid; then exec setsid "$@"
+  elif [ "$GROUPED" = 1 ]; then exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!\n"; exec @ARGV or die "exec: $!\n"' -- "$@"
+  else exec "$@"; fi
+}
+run_task() {   # DIR ID STATE
+  D=$1; date +%s >"$D/started"
+  set_state "$D" "$3"
+  rm -f "$D/timedout" "$D/restarting" "$D/out.fifo" "$D/out.lines"
+  to=$(cat "$D/timeout" 2>/dev/null); valid '^[0-9]{1,6}$' "${to:-x}" || to=1800
+  if ! mkfifo "$D/out.fifo" || ! mkfifo "$D/out.lines"; then
+    rm -f "$D/out.fifo" "$D/out.lines"; finish "$D" "$2" failed -1 "failed: could not create a pipe for the output"; return
+  fi
+  # fold cuts lines at 4096 bytes, so output without newlines (even gigabytes)
+  # never piles up in memory; awk keeps at most two halves on disk.
+  fold -b -w 4096 <"$D/out.fifo" >"$D/out.lines" &
+  FOLD=$!
+  awk -v a="$D/out.0" -v b="$D/out.1" -v m="$MAX_PART" '
+    { print > a; n += length($0) + 1
+      if (n >= m) { close(a); printf "" > b; while ((getline l < a) > 0) print l > b; close(a); close(b); printf "" > a; n = 0 } }
+    END { close(a) }' <"$D/out.lines" &
+  CAP=$!
+  GROUPED=0
+  if have setsid || have perl; then GROUPED=1; fi
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_NOGROUP:-0}" = 1 ]; then GROUPED=0; fi
+  # The user.add password reaches the task on its stdin (printf is a shell
+  # builtin): never in an argument, the environment or a file. $! is the task.
+  printf '%s' "$SECRET_B64" | group_exec /bin/sh "$SELF" _exec "$2" >"$D/out.fifo" 2>&1 &
+  TPID=$!
+  printf '%s\n' "$TPID" >"$D/pid"
+  log INFO "run $2: started (pid $TPID, timeout ${to}s)"
+  (
+    i=0
+    while kill -0 "$TPID" 2>/dev/null; do
+      if [ "$i" -ge "$to" ]; then
+        : >"$D/timedout"; killgroup TERM
+        g=0; while [ "$g" -lt "$GRACE" ] && kill -0 "$TPID" 2>/dev/null; do sleep 1; g=$((g + 1)); done
+        killgroup KILL; exit 0
+      fi
+      sleep 1; i=$((i + 1))
+    done
+  ) &
+  WD=$!
+  wait "$TPID"; rc=$?
+  if [ -f "$D/timedout" ]; then killgroup KILL; fi
+  kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
+  w=0; while [ "$w" -lt 3 ] && kill -0 "$CAP" 2>/dev/null; do sleep 1; w=$((w + 1)); done   # a child may hold the pipe
+  kill "$FOLD" "$CAP" 2>/dev/null; wait "$FOLD" 2>/dev/null; wait "$CAP" 2>/dev/null
+  rm -f "$D/out.fifo" "$D/out.lines"
+  assemble_output "$D"
+  [ "$rc" -gt 255 ] && rc=255
+  if [ -f "$D/timedout" ]; then
+    finish "$D" "$2" timed_out "$rc" "timed out after ${to}s: the task's processes were stopped"
+  elif [ "$rc" -eq 0 ] && [ -f "$D/restarting" ]; then
+    printf '0\n' >"$D/exit"; set_state "$D" reboot_pending
+    log INFO "run $2: the computer restarts; the result is sent after the restart"
+  elif [ "$rc" -eq 0 ]; then finish "$D" "$2" done 0
+  else finish "$D" "$2" failed "$rc"; fi
+}
+
+# ---- one run: checks in the order of protocol 11.5 ----------------------------------
+process_run() {
+  id=$1; D="$RUNS/$id"
+  rm -f "$INBOX/$id"
+  [ -d "$D" ] && return 0
+  mkdir -p "$D/work" || return 1
+  : >"$D/output.log"
+  set_state "$D" received
+  boot_id >"$D/boot"
+  echo "$id" >"$LOCK/run" 2>/dev/null
+  consent "$D" "$id" "" || return 0          # off or paused: refused without fetching
+  # The payload is kept in memory only (it may carry the password), at most
+  # MAX_PAYLOAD bytes; only the exit status goes to a file.
+  rm -f "$D/fetch.rc"
+  raw=$( { ssh_task task-fetch v1 "$id" </dev/null 2>"$D/fetch.err"; echo "$?" >"$D/fetch.rc"; } | head -c "$((MAX_PAYLOAD + 1))" )
+  rc=$(cat "$D/fetch.rc" 2>/dev/null || echo 1); rm -f "$D/fetch.rc"
+  if [ "${#raw}" -gt "$MAX_PAYLOAD" ]; then
+    raw=""; rm -f "$D/fetch.err"; finish "$D" "$id" refused -1 "refused: the task payload is too large"; return 0
+  fi
+  if [ "$rc" != 0 ]; then
+    raw=""
+    if grep -q 'not-found' "$D/fetch.err" 2>/dev/null; then
+      log WARN "run $id: the server has no such run for this device; dropped"
+      rm -f "$D/fetch.err"; set_state "$D" dropped
+    else
+      log WARN "run $id: fetch failed (ssh rc=$rc: $(clean "$(head -n 1 "$D/fetch.err" 2>/dev/null)" 200)); retried at the next connect"
+      rm -rf "$D"; : >"$INBOX/$id"; FETCH_FAILED=1
+    fi
+    return 0
+  fi
+  rm -f "$D/fetch.err"
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_KILL_AFTER_FETCH:-0}" = 1 ]; then kill -9 $$; fi   # tests: power loss right after the fetch
+  # The password and the script are base64 (no quotes inside): cut them out
+  # first, so neither is written to disk with the payload nor fed to the parser.
+  # (printf is a shell builtin: the payload is never in a command line.)
+  SECRET_B64=$(printf '%s\n' "$raw" | sed -n 's/.*"secret_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' | head -n 1)
+  SCRIPT_B64=$(printf '%s\n' "$raw" | sed -n 's/.*"script_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' | head -n 1)
+  printf '%s\n' "$raw" | sed 's/"secret_b64":"[^"]*"/"secret_b64":""/g; s/"script_b64":"[^"]*"/"script_b64":""/g' >"$D/payload.json"
+  raw=""
+  KV="$D/payload.kv"
+  if ! jflat <"$D/payload.json" >"$KV" 2>/dev/null; then
+    SECRET_B64=""; finish "$D" "$id" refused -1 "refused: the server sent a payload that is not valid JSON"; return 0
+  fi
+  if [ "$(kvget "$KV" run_id)" != "$id" ]; then
+    SECRET_B64=""; log WARN "run $id: the payload names another run; dropped"; set_state "$D" dropped; return 0
+  fi
+  TASK=$(kvget "$KV" task)
+  case $TASK in
+    os.patch|software.update|user.add|power.set|system.restart) need=catalog ;;
+    client.update|script) need=custom ;;
+    *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
+  esac
+  log INFO "run $id: task $TASK"
+  consent "$D" "$id" "$TASK" || { SECRET_B64=""; return 0; }
+  if ! check_params "$D" "$TASK"; then
+    SECRET_B64=""; finish "$D" "$id" refused -1 "refused: $P_ERR"; return 0
+  fi
+  dl=$(kvget "$KV" deadline_unix)
+  if ! valid '^[0-9]{1,12}$' "$dl"; then SECRET_B64=""; finish "$D" "$id" refused -1 "refused: the payload has no valid deadline"; return 0; fi
+  if [ "$(now)" -gt "$dl" ]; then
+    SECRET_B64=""; finish "$D" "$id" expired -1 "expired: the deadline passed before this computer got the task, so it did not run"; return 0
+  fi
+  case $OS in linux|macos) ;; *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: this OS is not supported"; return 0 ;; esac
+  to=$(kvget "$KV" timeout_seconds)
+  { valid '^[0-9]{1,6}$' "$to" && [ "$to" -gt 0 ]; } || to=1800
+  ceil=1800; [ "$TASK" = os.patch ] && ceil=10800
+  [ "$to" -gt "$ceil" ] && to=$ceil
+  printf '%s\n' "$to" >"$D/timeout"
+  if [ "$need" = custom ]; then
+    want=$(kvget "$KV" script_sha256)
+    if ! valid '^[A-Za-z0-9+/]+=*$' "$SCRIPT_B64" || ! valid '^[0-9a-f]{64}$' "$want"; then
+      finish "$D" "$id" refused -1 "refused: the payload has no script or no valid SHA-256"; return 0
+    fi
+    if ! printf '%s' "$SCRIPT_B64" | b64dec >"$D/script.sh" 2>/dev/null; then
+      rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script could not be decoded"; return 0
+    fi
+    SCRIPT_B64=""
+    ssz=$(wc -c <"$D/script.sh" | tr -d ' ')
+    if [ "$TASK" = client.update ]; then smax=$MAX_UPDATE; slabel="192 KiB"; else smax=$MAX_SCRIPT; slabel="64 KiB"; fi
+    if [ "$ssz" -gt "$smax" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script is larger than $slabel"; return 0; fi
+    got=$(sha256f "$D/script.sh")
+    if [ "$got" != "$want" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script's SHA-256 does not match ($got)"; return 0; fi
+    chmod 600 "$D/script.sh"
+  fi
+  if [ "$TASK" = user.add ]; then
+    pwlen=0; pwok=-1
+    if valid '^[A-Za-z0-9+/]+=*$' "$SECRET_B64"; then
+      pwlen=$(printf '%s' "$SECRET_B64" | b64dec 2>/dev/null | wc -c | tr -d ' ')
+      pwok=$(printf '%s' "$SECRET_B64" | b64dec 2>/dev/null | tr -d '\000-\037\177' | wc -c | tr -d ' ')
+    fi
+    if [ "$pwlen" -lt 8 ] || [ "$pwlen" -gt 128 ] || [ "$pwlen" != "$pwok" ]; then
+      SECRET_B64=""; finish "$D" "$id" refused -1 "refused: the password is missing or not 8-128 printable characters"; return 0
+    fi
+  fi
+  if [ "$need" = catalog ]; then
+    why=$(precheck "$TASK")
+    if [ -n "$why" ]; then SECRET_B64=""; finish "$D" "$id" skipped -1 "skipped: $why"; return 0; fi
+  fi
+  consent "$D" "$id" "$TASK" || { SECRET_B64=""; return 0; }   # again, right before it runs
+  run_task "$D" "$id" "$(start_state "$D" "$TASK")"
+  SECRET_B64=""
+}
+
+drain() {
+  FETCH_FAILED=0
+  while [ "$FETCH_FAILED" = 0 ]; do
+    next=""
+    for f in "$INBOX"/run_*; do [ -f "$f" ] && { next=${f##*/}; break; }; done
+    [ -n "$next" ] || break
+    if valid "$RUN_RE" "$next"; then process_run "$next"; send_outbox; else rm -f "$INBOX/$next"; fi
+  done
+}
+
+# flush: runs left behind by a crash, power loss or restart (protocol 11.5).
+recover() {
+  cur=$(boot_id)
+  for D in "$RUNS"/run_*; do
+    [ -d "$D" ] || continue
+    id=${D##*/}; valid "$RUN_RE" "$id" || continue
+    rm -f "$D/payload.raw"            # older runners wrote the fetch answer here (it can hold the password)
+    st=$(cat "$D/state" 2>/dev/null || :)
+    old=$(cat "$D/boot" 2>/dev/null || :)
+    case $st in
+      received)
+        finish "$D" "$id" interrupted -1 "interrupted before the task started (the runner stopped); not run" ;;
+      running|reboot_pending)
+        if [ "$cur" = "$old" ] && alive "$(cat "$D/pid" 2>/dev/null)"; then continue; fi
+        assemble_output "$D"
+        ex=$(cat "$D/exit" 2>/dev/null || :); valid '^-?[0-9]{1,3}$' "${ex:-x}" || ex=-1
+        if [ "$st" = reboot_pending ] && [ "$cur" != "$old" ]; then
+          [ -f "$D/restarting" ] || ex=0
+          finish "$D" "$id" done "$ex" "the computer restarted as the task allowed; finished after the restart"
+          continue
+        fi
+        if [ "$st" = reboot_pending ] && [ -f "$D/restarting" ]; then continue; fi   # restart still to come
+        KV="$D/payload.kv"; TASK=$(kvget "$KV" task); dl=$(kvget "$KV" deadline_unix)
+        if idempotent "$D" "$TASK" && valid '^[0-9]{1,12}$' "${dl:-x}" && [ "$(now)" -le "$dl" ]; then
+          consent "$D" "$id" "$TASK" || continue   # the level may have been lowered meanwhile
+          printf '%s\n' "--- interrupted; $TASK is idempotent, so it runs again ---" >>"$D/output.log"
+          log INFO "run $id: interrupted; running the idempotent task $TASK again"
+          SECRET_B64=""; run_task "$D" "$id" "$(start_state "$D" "$TASK")"
+        else
+          finish "$D" "$id" interrupted "$ex" "interrupted: the runner stopped while the task ran (crash, power loss or restart); not run again"
+        fi ;;
+    esac
+  done
+}
+final_run() {   # DIR: final and its result delivered (or never to be sent)
+  case $(cat "$1/state" 2>/dev/null) in done|failed|timed_out|refused|interrupted|expired|skipped|dropped) ;; *) return 1 ;; esac
+  [ ! -f "$OUTBOX/${1##*/}" ]
+}
+# prune: final runs older than 30 days, "dropped" ones (a server can make many)
+# after a day, and beyond MAX_RUNS folders the oldest final ones.
+prune() {
+  for D in "$RUNS"/run_*; do
+    [ -d "$D" ] || continue
+    final_run "$D" || continue
+    if [ "$(cat "$D/state" 2>/dev/null)" = dropped ]; then age=+0; else age=+30; fi
+    if [ -n "$(find "$D" -prune -mtime "$age" 2>/dev/null)" ]; then rm -rf "$D"; fi
+  done
+  n=0; for D in "$RUNS"/run_*; do [ -d "$D" ] && n=$((n + 1)); done
+  [ "$n" -gt "$MAX_RUNS" ] || return 0
+  # shellcheck disable=SC2012
+  ls -tr "$RUNS" 2>/dev/null | while IFS= read -r old; do
+    [ "$n" -gt "$MAX_RUNS" ] || break
+    valid "$RUN_RE" "$old" || continue
+    final_run "$RUNS/$old" || continue
+    rm -rf "${RUNS:?}/$old"; n=$((n - 1))
+  done
+}
+
+# ---- commands ------------------------------------------------------------------------
+need_root() { is_root || die "run this as root: sudo sh '$SELF' $*"; }
+need_conf() { load_conf || die "device.conf, the key or known_hosts in $DIR is missing or invalid"; }
+has_inbox() { for f in "$INBOX"/run_*; do [ -f "$f" ] && return 0; done; return 1; }
+
+cmd_run() {
+  valid "$RUN_RE" "$1" || die "not a run ID: $(clean "$1" 60)"
+  need_root run; need_conf
+  mkdir -p "$T" "$RUNS" "$INBOX" "$OUTBOX"; chmod 700 "$T"
+  if [ -d "$RUNS/$1" ]; then log INFO "run $1: already received; ignored"; return 0; fi
+  : >"$INBOX/$1"
+  while :; do
+    if ! lock_take; then log INFO "run $1: another run is in progress; queued"; return 0; fi
+    drain; prune; lock_drop
+    [ "$FETCH_FAILED" = 0 ] && has_inbox || break
+  done
+}
+cmd_flush() {
+  need_root flush; need_conf
+  if ! lock_take; then log INFO "flush: another run is in progress"; return 0; fi
+  recover; prune; send_outbox; drain
+}
+cmd_status() {
+  read_level
+  if [ "$PAUSED" = 1 ]; then pz=" (paused)"; else pz=""; fi
+  printf 'Device tasks: level %s%s\n' "$LEVEL" "$pz"
+  lp=$(cat "$LOCK/pid" 2>/dev/null || :)
+  if lock_alive "$lp"; then printf 'Running: %s (pid %s)\n' "$(cat "$LOCK/run" 2>/dev/null)" "$lp"; else echo "Running: nothing"; fi
+  q=0; for f in "$OUTBOX"/run_*; do [ -f "$f" ] && q=$((q + 1)); done
+  w=0; for f in "$INBOX"/run_*; do [ -f "$f" ] && w=$((w + 1)); done
+  printf 'Results waiting to be sent: %s\nRuns waiting: %s\n' "$q" "$w"
+  printf 'Change it (as root): sh %s enable catalog|custom | disable | pause | resume\n' "'$SELF'"
+}
+cmd_history() {
+  [ -d "$RUNS" ] || { echo "No runs yet."; return 0; }
+  # shellcheck disable=SC2012
+  ls -t "$RUNS" 2>/dev/null | head -n 20 | while IFS= read -r id; do
+    valid "$RUN_RE" "$id" || continue
+    hd="$RUNS/$id"; ts=$(cat "$hd/started" 2>/dev/null || cat "$hd/finished" 2>/dev/null || :)
+    when=""
+    if valid '^[0-9]+$' "${ts:-x}"; then when=$(date -u -r "$ts" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$ts" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$ts"); fi
+    printf '%s  %-16s %-14s exit %-4s %s\n' "$id" "$(kvget "$hd/payload.kv" task 2>/dev/null)" "$(cat "$hd/state" 2>/dev/null)" "$(cat "$hd/exit" 2>/dev/null)" "$when"
+  done
+}
+reconnect() {
+  if [ "$TEST" = 1 ]; then log INFO "test: would reconnect the tunnel"; echo "(test mode) would reconnect the tunnel"; return 0; fi
+  tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
+  case $tp in ''|*[!0-9]*) echo "RemoteHound sees the change the next time the tunnel connects."; return 0 ;; esac
+  if pkill -P "$tp" -x ssh 2>/dev/null; then echo "The tunnel reconnects now, so RemoteHound sees the change in a few seconds."
+  else echo "RemoteHound sees the change the next time the tunnel connects."; fi
+}
+cmd_set() {
+  need_root "$@"
+  read_level
+  case $1 in
+    enable)
+      case ${2:-} in catalog|custom) LEVEL=$2; PAUSED=0 ;; *) die "usage: enable catalog|custom" ;; esac ;;
+    disable) LEVEL=off; PAUSED=0 ;;
+    pause) PAUSED=1 ;;
+    resume) PAUSED=0 ;;
+  esac
+  mkdir -p "$T"; chmod 700 "$T"
+  write_level || die "could not write $TCONF"
+  log INFO "level set to $LEVEL (paused=$PAUSED) by root on this computer"
+  if [ "$PAUSED" = 1 ]; then pz=", paused"; else pz=""; fi
+  echo "Device tasks: level $LEVEL$pz."
+  [ "$LEVEL" = custom ] && echo "Level custom also runs scripts written by RemoteHound admins, as root, on this computer."
+  reconnect
+}
+
+# ---- the task itself (runs as "_exec <run-id>" in its own process group) ------------
+run_cmd() { printf '+ %s\n' "$*"; "$@"; }
+restart_in() {   # MINUTES REASON
+  if run_cmd shutdown -r "+$1" "RemoteHound: $2"; then : >"$D/restarting"; return 0; fi
+  return 1
+}
+t_os_patch() {
+  rs=$(pv restart)
+  if [ "$OS" = macos ]; then
+    if [ "$rs" = if-required ]; then run_cmd softwareupdate -ia --restart; else run_cmd softwareupdate -ia; fi
+    return
+  fi
+  need=0
+  if have apt-get; then
+    DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
+    run_cmd apt-get -q update || return
+    run_cmd apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade || return
+    [ -f "$REBOOT_REQ" ] && need=1
+  elif have dnf || have yum; then
+    pm=dnf; have dnf || pm=yum
+    run_cmd "$pm" -y upgrade || return
+    if have needs-restarting; then needs-restarting -r >/dev/null 2>&1; [ $? -eq 1 ] && need=1; fi
+  else
+    echo "No supported package manager (apt-get, dnf, yum)."; return 1
+  fi
+  if [ "$need" = 1 ] && [ "$rs" = if-required ]; then restart_in 1 "restarting to finish installing updates"
+  elif [ "$need" = 1 ]; then echo "A restart is needed to finish the updates (not restarting: restart=never)."; fi
+  return 0
+}
+t_software_update() {
+  rc=0; did=0
+  if [ "$OS" = macos ]; then
+    cu=$(console_user); brew=""
+    tb=""; [ "$TEST" = 1 ] && tb=${RH_TEST_BREW:-}   # the test hook only in test mode
+    for b in $tb /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { brew=$b; break; }; done
+    if [ -n "$brew" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then
+      did=1; run_cmd sudo -u "$cu" -H "$brew" update && run_cmd sudo -u "$cu" -H "$brew" upgrade || rc=1
+    elif [ -n "$brew" ]; then
+      echo "Homebrew is installed but nobody is signed in at the screen; brew runs as that user, so it was skipped."
+    fi
+    if have mas && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then did=1; run_cmd sudo -u "$cu" -H mas upgrade || rc=1; fi
+  else
+    if have apt-get; then
+      did=1; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
+      run_cmd apt-get -q update && run_cmd apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade || rc=1
+    elif have dnf; then did=1; run_cmd dnf -y upgrade || rc=1; fi
+    if have snap; then did=1; run_cmd snap refresh || rc=1; fi
+    if have flatpak; then did=1; run_cmd flatpak update -y --noninteractive || rc=1; fi
+  fi
+  [ "$did" = 1 ] || echo "Nothing to update with on this computer."
+  return "$rc"
+}
+t_user_add() {
+  un=$(pv username); fn=$(pv full_name); adm=$(pv admin)
+  pw=$(printf '%s' "$SECRET_IN" | b64dec 2>/dev/null)
+  SECRET_IN=""
+  [ -n "$pw" ] || { echo "No password was delivered."; return 1; }
+  # The password never goes on a command line: useradd without -p, then
+  # chpasswd reads "user:password" on stdin. (macOS is skipped in precheck.)
+  [ "$OS" = linux ] || { pw=""; echo "user.add runs on Linux only."; return 1; }
+  run_cmd useradd -m -c "$fn" "$un" || { pw=""; return 1; }
+  echo "+ chpasswd (the password goes on stdin)"
+  printf '%s:%s\n' "$un" "$pw" | chpasswd || { pw=""; return 1; }
+  pw=""
+  if [ "$adm" = true ]; then
+    if getent group sudo >/dev/null 2>&1; then run_cmd usermod -aG sudo "$un"
+    elif getent group wheel >/dev/null 2>&1; then run_cmd usermod -aG wheel "$un"
+    else echo "No sudo or wheel group: $un was not made an administrator."; return 1; fi
+  fi
+}
+t_power_set() {
+  on=$(pv on); sl=$(pv sleep_minutes); ds=$(pv display_sleep_minutes); dk=$(pv disk_sleep_minutes)
+  if [ "$OS" = macos ]; then
+    case $on in ac) fl=-c ;; battery) fl=-b ;; *) fl=-a ;; esac
+    set -- "$fl"
+    [ -n "$sl" ] && set -- "$@" sleep "$sl"
+    [ -n "$ds" ] && set -- "$@" displaysleep "$ds"
+    [ -n "$dk" ] && set -- "$@" disksleep "$dk"
+    run_cmd pmset "$@"; return
+  fi
+  applied=0; prc=0
+  [ "$on" = both ] || echo "Note: Linux does not tell AC and battery apart for these settings; they apply to both."
+  if [ -n "$sl" ]; then
+    if [ -d /run/systemd/system ] || { [ "$TEST" = 1 ] && [ -n "${RH_TEST_LOGIND_DIR:-}" ]; }; then
+      if [ "$sl" = 0 ]; then act=ignore; else act=suspend; fi
+      mkdir -p "$LOGIND_DIR" && printf '[Login]\n# Written by RemoteHound (power.set). Delete this file to undo.\nIdleAction=%s\nIdleActionSec=%smin\n' "$act" "$sl" >"$LOGIND_DIR/remotehound-power.conf.tmp" \
+        && chmod 644 "$LOGIND_DIR/remotehound-power.conf.tmp" && mv -f "$LOGIND_DIR/remotehound-power.conf.tmp" "$LOGIND_DIR/remotehound-power.conf" || prc=1
+      if [ "$prc" = 0 ]; then
+        applied=1; echo "+ wrote $LOGIND_DIR/remotehound-power.conf (IdleAction=$act, IdleActionSec=${sl}min)"
+        run_cmd systemctl kill -s HUP systemd-logind || echo "systemd-logind did not reload; the setting applies after the next restart."
+      fi
+    else
+      echo "systemd-logind is not present: sleep_minutes was not applied."
+    fi
+  fi
+  if [ -n "$ds" ]; then
+    gu=$(console_user)
+    if have gsettings && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$gu" && [ "$gu" != root ]; then
+      guid=$(id -u "$gu" 2>/dev/null || :)
+      if run_cmd sudo -u "$gu" env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$guid/bus" gsettings set org.gnome.desktop.session idle-delay "$((ds * 60))"; then applied=1; else prc=1; fi
+    else
+      echo "gsettings or a signed-in desktop user is not present: display_sleep_minutes was not applied."
+    fi
+  fi
+  [ -n "$dk" ] && echo "disk_sleep_minutes is not applied on Linux."
+  [ "$prc" = 0 ] || return 1
+  [ "$applied" = 1 ] || return 1
+}
+t_restart() { dm=$(pv delay_minutes); restart_in "$dm" "restarting in $dm minute(s)"; }
+t_script() {
+  cd "$D/work" || return 1
+  printf '+ sh script (sha256 %s)\n' "$(kvget "$KV" script_sha256)"
+  /bin/sh "$D/script.sh"
+}
+exec_task() {
+  valid "$RUN_RE" "$1" || exit 1
+  load_conf || exit 1
+  D="$RUNS/$1"; KV="$D/payload.kv"
+  SECRET_IN=$(head -c 512 | tr -cd 'A-Za-z0-9+/=')   # the password (user.add only), base64, from stdin
+  exec </dev/null
+  cd "$D/work" 2>/dev/null || exit 1
+  case $(kvget "$KV" task) in
+    os.patch) t_os_patch ;;
+    software.update) t_software_update ;;
+    user.add) t_user_add ;;
+    power.set) t_power_set ;;
+    system.restart) t_restart ;;
+    client.update|script) t_script ;;
+    *) exit 1 ;;
+  esac
+}
+
+main() {
+  trap 'lock_drop' EXIT
+  trap 'lock_drop; exit 143' TERM INT HUP
+  case ${1:-} in
+    run) cmd_run "${2:-}" ;;
+    flush) cmd_flush ;;
+    status) cmd_status ;;
+    history) cmd_history ;;
+    enable|disable|pause|resume) cmd_set "$@" ;;
+    _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
+    _lock-probe)   # tests only: take the lock, hold it 2 s
+      [ "$TEST" = 1 ] || exit 2
+      if lock_take; then echo HOLD; sleep 2; else echo BUSY; fi ;;
+    *) echo "usage: sh remotehound-tasks status | history | enable catalog|custom | disable | pause | resume" >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
+RH_TASKS_EOF
+}
+
 # =============================================================================
 #  Stage 6: wait for the server to see the tunnel (every 2 s, up to 60 s).
 # =============================================================================
@@ -1280,6 +2218,7 @@ stage6() {
       fi
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+      rh_tasks_hint
       rh_sharing_check
       return 0
     fi
@@ -1297,6 +2236,15 @@ stage6() {
   info "The device is registered and keeps retrying in the background: once the"
   info "problem is fixed it connects by itself. To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
   rh_fail 2 "${RH_WHY:-the server has not seen the tunnel within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you; they also appear on the device page in RemoteHound once it connects}."
+}
+
+# rh_tasks_hint: after "Connected" on a system install, the task level and how
+# someone at this computer changes it (protocol section 12.1).
+rh_tasks_hint() {
+  [ "$RH_ROOT" = 1 ] || [ "$RH_TEST" = 1 ] || return 0
+  rh_tl=$(sed -n 's/^RH_TASKS=//p' "$RH_DIR/tasks.conf" 2>/dev/null | head -n 1)
+  case $rh_tl in catalog|custom) ;; *) rh_tl=off ;; esac
+  info "Device tasks: $rh_tl. To change it (as root):  sh '$RH_DIR/remotehound-tasks' enable catalog|custom | disable"
 }
 
 # rh_newlog: the lines tunnel.log gained since stage 5, in $RH_TMP/newlog.
@@ -1377,6 +2325,7 @@ stage6_adopt() {
       printf '\n  Connected as %s \342\234\223 (it now reconnects by itself, also after a restart)\n\n' "$RH_DEVICE_ID"
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+      rh_tasks_hint
       rh_sharing_check
       return 0
     fi
@@ -1390,7 +2339,74 @@ stage6_adopt() {
   rh_fail 2 "${RH_WHY:-the tunnel has not connected within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you}."
 }
 
+# Update mode (client.update, protocol section 12.6): run by the task runner
+# as root, from the server over the pinned SSH connection, hash-checked.
+# Rewrites tunnel.sh, remotehound-tasks and uninstall.sh in the existing
+# system install, keeps the key, known_hosts, device.conf and tasks.conf, and
+# restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
+update_main() {
+  case $(uname -s) in Linux) RH_OS=linux ;; Darwin) RH_OS=macos ;; *) echo "RemoteHound update: unsupported OS" >&2; exit 1 ;; esac
+  if [ "$RH_TEST" = 1 ]; then
+    [ -n "${RH_TEST_DIR:-}" ] || { echo "RemoteHound update: RH_TEST_DIR must be set in test mode" >&2; exit 1; }
+    RH_DIR="$RH_TEST_DIR/remotehound"
+  else
+    [ "$(id -u)" -eq 0 ] || { echo "RemoteHound update: must run as root (it is run by remotehound-tasks)" >&2; exit 1; }
+    if [ "$RH_OS" = linux ]; then RH_DIR=/etc/remotehound; else RH_DIR="/Library/Application Support/RemoteHound"; fi
+  fi
+  [ -r "$RH_DIR/device.conf" ] || { echo "RemoteHound update: no system install in $RH_DIR" >&2; exit 1; }
+  rh_uid=""; rh_uhost=""; rh_uport=""; rh_ukey=id_ed25519; rh_uver=1
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in
+      RH_DEVICE_ID) rh_uid=$v ;; RH_SSH_HOST) rh_uhost=$v ;; RH_SSH_PORT) rh_uport=$v ;;
+      RH_KEYFILE) rh_ukey=$v ;; RH_CLIENT_VERSION) rh_uver=$v ;;
+    esac
+  done <"$RH_DIR/device.conf"
+  rh_match '^dev_[a-z0-9]{6,40}$' "$rh_uid" && rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$rh_uhost" \
+    && rh_match '^[0-9]{1,5}$' "$rh_uport" && { [ "$rh_ukey" = id_ed25519 ] || [ "$rh_ukey" = id_rsa ]; } \
+    && [ -r "$RH_DIR/$rh_ukey" ] && [ -r "$RH_DIR/known_hosts" ] \
+    || { echo "RemoteHound update: device.conf, the key or known_hosts in $RH_DIR is invalid; nothing changed" >&2; exit 1; }
+  rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp" && chmod 700 "$RH_DIR/tunnel.sh.tmp" \
+    && rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp" && chmod 700 "$RH_DIR/remotehound-tasks.tmp" \
+    && rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp" && chmod 700 "$RH_DIR/uninstall.sh.tmp" \
+    || { rm -f "$RH_DIR"/*.tmp; echo "RemoteHound update: could not write to $RH_DIR; nothing changed" >&2; exit 1; }
+  mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
+  mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
+  mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
+  if rh_match '^[0-9]{1,6}$' "$rh_uver" && [ "$RH_CLIENT_VERSION" -gt "$rh_uver" ]; then
+    sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$RH_CLIENT_VERSION/" "$RH_DIR/device.conf" >"$RH_DIR/device.conf.tmp" \
+      && chmod 600 "$RH_DIR/device.conf.tmp" && mv -f "$RH_DIR/device.conf.tmp" "$RH_DIR/device.conf"
+    rh_uver=$RH_CLIENT_VERSION
+  fi
+  printf '%s INFO client updated (script v%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rh_uver" >>"$RH_DIR/tunnel.log"
+  rh_how="the tunnel restarted"
+  if [ "$RH_TEST" = 1 ]; then rh_how="(test mode) would restart the tunnel"
+  elif [ -f "/etc/systemd/system/$RH_UNIT" ]; then
+    systemctl restart "$RH_UNIT" >/dev/null 2>&1 || rh_how="the tunnel did not restart (systemctl status $RH_UNIT)"
+  elif [ -f "/Library/LaunchDaemons/$RH_LABEL.plist" ]; then
+    if ! launchctl kickstart -k "system/$RH_LABEL" >/dev/null 2>&1; then   # OS X < 10.10
+      launchctl unload "/Library/LaunchDaemons/$RH_LABEL.plist" >/dev/null 2>&1 || :
+      launchctl load -w "/Library/LaunchDaemons/$RH_LABEL.plist" >/dev/null 2>&1 || rh_how="restart the computer to use it"
+    fi
+  else
+    rh_kill_pidfile "$RH_DIR/tunnel.pid"
+    nohup /bin/sh "$RH_DIR/tunnel.sh" </dev/null >/dev/null 2>&1 &
+    rh_how="the tunnel restarted in the background"
+  fi
+  printf 'RemoteHound client updated in %s (script v%s); %s.\n' "$RH_DIR" "$rh_uver" "$rh_how"
+  exit 0
+}
+
 main() {
+  for rh_a in "$@"; do
+    case $rh_a in
+      --tasks=off|--tasks=catalog|--tasks=custom) RH_TASKS_LEVEL=${rh_a#--tasks=}; RH_TASKS_SET=1 ;;
+      *) die "Unknown option '$(rh_clean "$rh_a" 'A-Za-z0-9=._-' 40)'. The only option is --tasks=off|catalog|custom." ;;
+    esac
+  done
+  if [ "$RH_UPDATE" = 1 ]; then
+    case $RH_BASE_URL in *__RH_*) echo "RemoteHound update: this script has to come from your RemoteHound server" >&2; exit 1 ;; esac
+    update_main
+  fi
   printf 'RemoteHound: connecting this computer for remote support\n'
   # Adopt mode when the server filled the RH_ADOPT_ values at the top (install over SSH).
   case $RH_ADOPT_ID$RH_ADOPT_HOST$RH_ADOPT_PORT$RH_ADOPT_KH$RH_ADOPT_FWD$RH_ADOPT_KEY in *__RH_*) ;; *) RH_ADOPT=1 ;; esac

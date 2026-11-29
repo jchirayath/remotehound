@@ -8,7 +8,11 @@
 //   - Allowed: "tcpip-forward" for ports that are the device's declared
 //     services (the port is the service identity — the server binds its own
 //     internal port), "cancel-tcpip-forward", keepalives, and ONE "session"
-//     channel running exactly `agent v1 …`.
+//     channel running exactly `agent v1 …` or `agent v2 … tasks=<level>`.
+//   - Device tasks (ADR-0007), the only server-to-device request: the control
+//     line `task <run-id>` to a live agent v2 tunnel whose level is not off,
+//     and the separate `<device ID>+task` login (task-fetch v1 / task-result
+//     v1 for this device's own runs only). Its policy is in tasks.go.
 //   - Refused: shell, pty, X11, agent forwarding, env, subsystems, any other
 //     exec, and every "direct-tcpip" (local forward) — a device key can never
 //     be used to reach anything on the server side.
@@ -87,6 +91,11 @@ type Facts struct {
 	// Macs only (older-Mac command, macOS watchdog): hw.model, the account
 	// signed in at the screen, and sw_vers -productVersion.
 	Model, ConsoleUser, OSVersion string
+	// Protocol is the agent line's version (1 or 2; 0 for a typed hello).
+	// TaskLevel is what an `agent v2` line reported (ADR-0007): "off" for
+	// v1, hello, and any value that is not a level.
+	Protocol  int
+	TaskLevel string
 }
 
 // Hooks is how the tunnel server reads and updates the device registry.
@@ -209,6 +218,11 @@ type Server struct {
 	installTimeout time.Duration   // an install login's budget (tests shorten it)
 	rekeyGrace     time.Duration   // how long an old-key tunnel may outlive an install rekey
 	installing     map[string]bool // device ID -> an install login is open
+
+	tasks       atomic.Pointer[tasksBox] // device tasks (ADR-0007); nil: task logins refused
+	taskTimeout time.Duration            // a task login's budget (tests shorten it)
+	taskLogins  map[string]bool          // device ID -> a task login is open
+	taskStarts  map[string][]time.Time   // device ID -> task logins in the last minute
 }
 
 type enrollerBox struct{ e Enroller }
@@ -254,7 +268,8 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
-		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
+		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
+		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
@@ -524,12 +539,17 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if code := codeUser(id); code != "" {
 		return s.authCodeKey(meta, code, key)
 	}
-	install := false
+	install, task := false, false
 	if dev, ok := strings.CutSuffix(id, installSuffix); ok {
 		if !idRe.MatchString(dev) {
 			return authFail(meta, "malformed install login")
 		}
 		id, install = dev, true
+	} else if dev, ok := strings.CutSuffix(id, taskSuffix); ok {
+		if !idRe.MatchString(dev) {
+			return authFail(meta, "malformed task login")
+		}
+		id, task = dev, true
 	}
 	d := s.cfg.Hooks.Device(id)
 	fail := func(reason string) (*ssh.Permissions, error) { return authFail(meta, reason) }
@@ -557,16 +577,26 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if subtle.ConstantTimeCompare(stored.Marshal(), key.Marshal()) != 1 {
 		return fail("key mismatch")
 	}
+	if task && d.Transport != model.TransportScript {
+		return fail("task login from a device without a runner") // typed devices never run tasks (ADR-0007)
+	}
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "success")
 	ext := map[string]string{"device_id": d.ID, "key_fp": ssh.FingerprintSHA256(key)}
 	if install {
 		ext["install"] = "1"
 	}
+	if task {
+		ext["task"] = "1"
+	}
 	return &ssh.Permissions{Extensions: ext}, nil
 }
 
-// installSuffix marks the login that fetches a typed device's install script.
-const installSuffix = "+install"
+// installSuffix marks the login that fetches a typed device's install script;
+// taskSuffix the device task runner's login (ADR-0007, tasks.go).
+const (
+	installSuffix = "+install"
+	taskSuffix    = "+task"
+)
 
 var idRe = regexp.MustCompile(`^dev_[a-z0-9]{6,40}$`)
 
@@ -910,6 +940,16 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 		defer s.releaseInstall(dc.id)
 		s.serveInstall(ctx, sconn, chans, reqs, dc.id, ip) // never registered: a live tunnel stays
 		return
+	} else if ext["task"] == "1" {
+		if !s.acquireTaskLogin(dc.id) {
+			logx.L().Warn("Task login refused: one is already open", logx.Event("tunnel.task"), slog.String("app.outcome", "denied"),
+				slog.String("app.device.id", dc.id), slog.String("client.address", ip))
+			sconn.Close()
+			return
+		}
+		defer s.releaseTaskLogin(dc.id)
+		s.serveTask(ctx, sconn, chans, reqs, dc.id, ip) // never registered: the live tunnel stays
+		return
 	} else {
 		if d := s.cfg.Hooks.Device(dc.id); d != nil && manualTransport(d.Transport) {
 			dc.manual = true
@@ -1248,11 +1288,15 @@ type deviceConn struct {
 	mu        sync.Mutex
 	forwards  map[int]*forward // remote port -> forward
 	session   ssh.Channel
-	sessions  int  // session channels accepted (max 1)
-	execDone  bool // the one agent command has run
-	lastAlive time.Time
-	closed    bool
-	done      chan struct{}
+	sessions  int    // session channels accepted (max 1)
+	execDone  bool   // the one agent command has run
+	proto     int    // agent line version (1, 2); 0 until agent, and for typed tunnels
+	taskLevel string // the level an agent v2 line reported (ADR-0007)
+	// taskWrites counts in-flight `task` control-line writes (NotifyTask).
+	taskWrites atomic.Int32
+	lastAlive  time.Time
+	closed     bool
+	done       chan struct{}
 
 	// Script-free tunnels (ADR-0005). id is written once, under mu, when a
 	// code login becomes a device; read it with devID() where that can race.
@@ -1777,6 +1821,7 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 		dc.mu.Lock()
 		dc.session = ch
 		dc.version = facts.ClientVersion
+		dc.proto, dc.taskLevel = facts.Protocol, facts.TaskLevel
 		dc.mu.Unlock()
 		dc.srv.cfg.Hooks.Connected(dc.id, dc.remoteIP, facts)
 		_, _ = io.WriteString(ch, "ok "+dc.id+"\n")
@@ -1939,9 +1984,9 @@ func cleanLogLine(s string) string {
 	}, strings.ToValidUTF8(s, ""))
 }
 
-// ParseAgentCommand validates `agent v1 key=value …` and extracts facts.
+// ParseAgentCommand validates `agent v1|v2 key=value …` and extracts facts.
 // Unknown keys are ignored (forward-compatible); values are length- and
-// charset-limited.
+// charset-limited. Only v2 may report a task level (ADR-0007).
 func ParseAgentCommand(cmd string) (Facts, error) {
 	return parseFacts(cmd, "agent")
 }
@@ -1954,10 +1999,18 @@ func ParseHello(cmd string) (Facts, error) {
 }
 
 func parseFacts(cmd, verb string) (Facts, error) {
-	var f Facts
+	f := Facts{TaskLevel: model.TaskLevelOff}
 	fields := strings.Fields(cmd)
-	if len(fields) < 2 || fields[0] != verb || fields[1] != "v1" {
+	switch {
+	case len(fields) >= 2 && fields[0] == verb && fields[1] == "v1":
+		f.Protocol = 1
+	case len(fields) >= 2 && verb == "agent" && fields[0] == verb && fields[1] == "v2":
+		f.Protocol = 2
+	default:
 		return f, errors.New("not a " + verb + " v1 command")
+	}
+	if verb == "hello" {
+		f.Protocol = 0
 	}
 	if len(cmd) > 1024 {
 		return f, errors.New("command too long")
@@ -1992,6 +2045,10 @@ func parseFacts(cmd, verb string) (Facts, error) {
 		case "osver":
 			if osverRe.MatchString(v) {
 				f.OSVersion = v
+			}
+		case "tasks":
+			if f.Protocol == 2 && (v == model.TaskLevelCatalog || v == model.TaskLevelCustom) {
+				f.TaskLevel = v
 			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {

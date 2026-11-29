@@ -96,6 +96,32 @@ again with a new URL; "resolves to a private address": the URL points inside you
 refused by design). A webhook URL that leaked: delete the channel, revoke the webhook at the service,
 add a new one. Channel URLs are sealed with `RH_SECRET_KEY`; rotating that key means re-adding them.
 
+## Device tasks (ADR-0007)
+
+Tasks only reach devices whose **own** level allows them (Device → Tasks shows the level, the console
+limit and why a device is not eligible). The console can lower a level, never raise it.
+
+- **A device should run tasks:** at the device, as root: `sudo sh /etc/remotehound/remotehound-tasks enable catalog`
+  (macOS: `"/Library/Application Support/RemoteHound/remotehound-tasks"`); the tunnel reconnects and the
+  device page shows the level within seconds. "Client too old (agent v2 needed)": re-run the enrol
+  command (or `client.update` on a `custom` device).
+- **Stop everything now (incident):** set `tasks_operators_run` off; stop or pause every schedule on the
+  Tasks → Scheduled tab (pending runs are cancelled by Stop); for a device, Device → Tasks → Pause tasks
+  (`PUT /api/v1/devices/{id}/tasks {"cap":"off"}`), which also turns its waiting runs not eligible. Runs
+  already on a device finish (the runner's own timeout still applies). At the device:
+  `remotehound-tasks disable`.
+- **Runs stay `sent`:** the device got the line but did not fetch: check its `tasks/tasks.log` and
+  `remotehound-tasks status` on the device; the server re-sends every 5 minutes until the window ends
+  (then `missed`). Runs stay `running` until the device reports — results are queued on the device and
+  re-sent on reconnect, so an offline device reports later.
+- **A rollout paused itself:** Scheduled shows "stopped automatically: N of M finished runs failed";
+  read the outputs in History, fix, then Resume.
+- **Retention:** finished runs and their output (`<data>/blobs/task-output/`) are deleted after
+  `task_output_retention_days` (default 90) by the `task-retention` job. Back up `blobs/` with `state.json`.
+- **Rollback** past this version: older binaries drop the `task_*` maps on their next write (no schema
+  bump), losing schedules and history; devices keep working (they still accept `agent v1`-only servers
+  as no tasks).
+
 ## Host firewall (ADR-0006)
 
 Optional `firewall` profile: **rh-firewall** owns the nftables table `inet remotehound` on the host and

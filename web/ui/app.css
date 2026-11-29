@@ -864,6 +864,23 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .fw-sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xxs); }
 .fw-sources__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--touch); }
 
+/* ── device tasks (screens/tasks.js, task-run.js, device page Tasks tab) ── */
+.grid__table .check { min-width: var(--touch); justify-content: center; padding: 0; }   /* Devices: row select for Run task… */
+.task-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--space-xxxl) * 6)), 1fr)); gap: var(--space-lg); }
+.task-card { border: var(--hairline); border-radius: var(--radius-md); padding: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-sm); background: var(--color-surface-raised); min-width: 0; }
+.task-card p { margin: 0; }
+.task-card__actions { margin-top: auto; padding-top: var(--space-sm); }
+.task-toolbar { justify-content: space-between; margin-bottom: var(--space-md); }
+.task-toolbar p { margin: 0; flex: 1 1 calc(var(--space-xxxl) * 6); }
+.task-fieldset { border: var(--hairline); border-radius: var(--radius-md); padding: var(--space-md) var(--space-lg) var(--space-lg); margin: 0; display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; }
+.task-params, .task-target { display: flex; flex-direction: column; gap: var(--space-md); }
+.task-preview { border-top: var(--hairline); padding-top: var(--space-md); display: flex; flex-direction: column; gap: var(--space-xs); }
+.task-preview__list { margin: 0; padding-left: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-xxs); }
+.task-saveset { display: flex; align-items: flex-end; gap: var(--space-sm); flex-wrap: wrap; }
+.task-saveset .field { flex: 1 1 calc(var(--space-xxxl) * 4); }
+.task-raise { display: flex; flex-direction: column; gap: var(--space-xs); margin-top: var(--space-sm); }
+.task-output { margin: 0; max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-family-mono); font-size: var(--font-size-sm); line-height: var(--font-line-height-normal); background: var(--color-domain-code-bg); color: var(--color-domain-code-text); border-radius: var(--radius-md); padding: var(--space-md) var(--space-lg); }
+
 /* ── profile: notification switches ─────────────────────────────────────── */
 .notify-list { display: flex; flex-direction: column; gap: var(--space-sm); }
 

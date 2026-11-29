@@ -617,6 +617,76 @@
         }
       ],
       "doc": "/docs/firewall"
+    },
+    "tasks": {
+      "title": "Tasks",
+      "purpose": "Run maintenance and one-off changes on devices without opening a desktop session: OS patches, software updates, adding a user, power settings, restarts and (admins) custom scripts. For one device, a hand-picked set, a group or a tag, now or on a schedule. A device runs only what the person at that device allowed (its task level).",
+      "how_to": [
+        "Pick a task on **Catalog** (common maintenance) or **Targeted** (per-machine changes such as power settings) and select **Run …**.",
+        "In the Run dialog fill in the task's settings, then choose the target: devices, a saved set, a group or a tag. The preview lists who gets it and, for everyone else, why not.",
+        "Choose **When**: now, at a time, or daily / weekly at a time in a window. Devices that are offline get the task when they reconnect within the window; after that their run is **missed**.",
+        "Optionally limit the rollout: **Devices at a time** and **Pause if more than this many fail**.",
+        "Follow progress on **Scheduled** (pause, resume or stop a schedule) and **History** (every run with its output; cancel a run that has not reached the device, retry one that did not succeed).",
+        "Admins write custom scripts on **Scripts**. They run only on devices whose owners chose level **custom**, and only if their SHA-256 matches."
+      ],
+      "columns": {
+        "name": "The schedule's or script's name.",
+        "task": "The catalog task (for example os.patch) or script.",
+        "target": "Who it is for. A group or tag is resolved again at every run, so devices added later are included.",
+        "when": "Once (now or at a time), or daily / weekly at a time in the chosen time zone.",
+        "state": "active: runs are created and sent. paused: nothing new is sent (by an admin, or because too many runs failed). finished: a one-off that has run, or a stopped schedule.",
+        "next_run_at": "When the next occurrence starts.",
+        "counts": "Runs of this schedule by status.",
+        "device": "The device the run is for.",
+        "status": "Waiting, sent, running, then the result: done, failed, timed out, refused by the device, interrupted, expired, skipped, missed, cancelled or not eligible. The reason is shown underneath.",
+        "created_at": "When the run was created (its occurrence started).",
+        "finished_at": "When the device reported the result.",
+        "took": "How long the task ran on the device.",
+        "exit_code": "The task's exit code on the device (-1: it never ran).",
+        "latest_version": "The newest version. Schedules keep the version they were created with.",
+        "sha256": "The fingerprint of the latest version's text. The device checks it before running the script.",
+        "idempotent": "Whether the script says it is safe to run again after an interruption (a line '# remotehound: idempotent')."
+      },
+      "fields": {},
+      "roles": "Admins run tasks, manage custom scripts and see every run. Operators see runs and schedules of their own groups' devices; they may run catalog tasks there if an admin turns that on in Settings. Viewers have no access. Changing a device's console limit needs permission to edit the device.",
+      "tips": [
+        "The console can never turn tasks on or up: the level is set on each device by its administrator. The console can only pause tasks or allow catalog tasks only.",
+        "Catalog tasks are code in the RemoteHound client: RemoteHound sends only the task name and its settings, and the device checks every setting again before running anything.",
+        "A user.add password is delivered to the device once and then wiped; it is never shown again or logged.",
+        "Patches and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
+        "Task failures are e-mailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
+      ],
+      "troubleshooting": [
+        {
+          "problem": "A device is listed as not eligible",
+          "fix": "Read the reason: tasks off on the device (someone at the device turns them on as root), a per-user or typed install, an old client (run the enrol command again with sudo), Windows (not supported yet), disabled, or paused from the console."
+        },
+        {
+          "problem": "A run stays Waiting",
+          "fix": "The device is offline, or the schedule's concurrency limit is reached. It is sent when the device reconnects within the window; otherwise it becomes missed."
+        },
+        {
+          "problem": "A run was refused by the device",
+          "fix": "The device's own level does not allow the task (for example a custom script on a catalog device), tasks are paused there, or a setting failed the device's own check. The output says which."
+        },
+        {
+          "problem": "A run expired",
+          "fix": "The device fetched it after its deadline, so it did not run. Run it again, or give the schedule a longer window."
+        },
+        {
+          "problem": "A run was interrupted",
+          "fix": "The device restarted or lost power while the task ran. Tasks that are not safe to repeat are not run again; check the machine and retry if needed."
+        },
+        {
+          "problem": "A run timed out",
+          "fix": "The task ran longer than its limit (3 hours for OS patches, 30 minutes otherwise) and was stopped. Its output shows how far it got."
+        },
+        {
+          "problem": "A run was skipped",
+          "fix": "A pre-check said no: not enough disk space or on battery (patches), someone logged in (restart, unless forced), or the user already exists. The output names it."
+        }
+      ],
+      "doc": "/docs/tasks"
     }
   },
   "fields": {
@@ -718,7 +788,7 @@
     "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "profile.notifications": "Choose which e-mails you get. New devices, firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
     "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
     "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
     "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
@@ -747,7 +817,44 @@
     "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
     "settings.channel_url": "The https URL the service gives you: the ntfy topic URL (https://ntfy.sh/your-topic) or the incoming webhook URL. It is a secret: stored encrypted and never shown again. Only public addresses can be reached.",
     "settings.channel_token": "ntfy only, optional: an access token for a protected topic (sent as a bearer token). Stored encrypted and never shown again.",
-    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the e-mails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes)."
+    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the e-mails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes).",
+    "tasks.task": "What to run. Catalog tasks are built into the RemoteHound client; 'Custom script' runs an admin-written script (devices at level custom only).",
+    "tasks.script_id": "The script to run. Its latest version is used.",
+    "tasks.name": "A name for the Scheduled list. Defaults to the task.",
+    "tasks.devices": "The devices that get the task. The preview shows which of them can take it.",
+    "tasks.set_id": "A saved set of devices. Members are resolved at every run.",
+    "tasks.group_id": "Every device in the group, resolved at every run (devices added later are included).",
+    "tasks.tag": "Every device with this tag, resolved at every run.",
+    "tasks.set_name": "Save the chosen devices as a set, to target them again later.",
+    "tasks.at": "When to start, in your time zone.",
+    "tasks.time_of_day": "The time each day (or week) the task starts.",
+    "tasks.weekday": "The day of the week for a weekly task.",
+    "tasks.timezone": "The time zone for the time of day, as an IANA name such as Europe/London. UTC if empty.",
+    "tasks.window_minutes": "How long devices that are offline may still get the task after it starts (default: a day for one-off tasks, 2 hours for recurring ones). Later, their run is missed.",
+    "tasks.concurrency": "How many devices run it at the same time. Empty or 0: no limit.",
+    "tasks.stop_failure_pct": "Pause the rollout when more than this percentage of finished runs failed. Empty or 0: never.",
+    "tasks.script_name": "A short name for the script.",
+    "tasks.script_description": "What the script does, for the people who run it.",
+    "tasks.script_body": "A POSIX sh script, at most 64 KiB. It runs as root. Add a line '# remotehound: idempotent' if it is safe to run again after an interruption.",
+    "tasks.param_restart": "never: install updates but do not restart. if-required: restart when the updates need it.",
+    "tasks.param_allow_battery": "Patch laptops even when they are on battery (otherwise they are skipped).",
+    "tasks.param_username": "The account name: lower-case letters, digits, _ and -, starting with a letter or _ (at most 31).",
+    "tasks.param_full_name": "The person's full name, shown at the login screen.",
+    "tasks.param_admin": "Make the new account an administrator (sudo on Linux).",
+    "tasks.param_password": "8 to 128 characters. Delivered to the device once, then wiped; never shown again.",
+    "tasks.param_on": "Which power source the settings apply to on a laptop: ac (plugged in), battery, or both.",
+    "tasks.param_sleep_minutes": "Minutes of inactivity before the machine sleeps (0 = never). Leave empty to keep the current value.",
+    "tasks.param_display_sleep_minutes": "Minutes before the display sleeps (0 = never). Leave empty to keep it.",
+    "tasks.param_disk_sleep_minutes": "Minutes before disks spin down (0 = never; macOS). Leave empty to keep it.",
+    "tasks.param_delay_minutes": "Minutes before the restart, so people can save their work (1 to 60).",
+    "tasks.param_force": "Restart even if someone is logged in at the machine.",
+    "device.task_level": "The task level the device reported. It is set on the device by its administrator: off (nothing runs), catalog (built-in tasks) or custom (also admin-written scripts).",
+    "device.task_cap": "A limit set here in the console. It can only lower the level: pause tasks, or allow catalog tasks only.",
+    "device.task_effective": "What RemoteHound will send this device: the lower of its own level and the console limit.",
+    "device.agent_protocol": "The version of the line the device's client logs in with. Tasks need agent v2 (a client from this release or later).",
+    "device.task_raise": "Only someone at the device can allow tasks, because they run as root there. They run one of these commands in a terminal (it asks for an administrator password). The device then reconnects and reports its new level.",
+    "settings.tasks_operators_run": "Let operators run catalog tasks on devices in their own groups. Adding users, custom scripts and client updates stay admin-only. Turning this off pauses operators' scheduled tasks.",
+    "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days)."
   },
   "empty": {
     "filtered": {
@@ -999,6 +1106,36 @@
     "settings.channels": {
       "title": "No push or chat channels",
       "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
+    },
+    "tasks.catalog": {
+      "title": "No catalog tasks",
+      "body": "This server sent no catalog tasks. Update RemoteHound.",
+      "icon": "domain.action.run"
+    },
+    "tasks.targeted": {
+      "title": "No targeted tasks",
+      "body": "This server sent no per-machine tasks. Update RemoteHound.",
+      "icon": "domain.action.tune"
+    },
+    "tasks.scripts": {
+      "title": "No custom scripts yet",
+      "body": "Write a script to run on devices at level custom. It runs as root, and its SHA-256 is checked on the device first.",
+      "icon": "object.document"
+    },
+    "tasks.scheduled": {
+      "title": "Nothing scheduled",
+      "body": "Run a task from Catalog or Targeted, now or on a schedule. It then appears here.",
+      "icon": "object.calendar"
+    },
+    "tasks.history": {
+      "title": "No task runs yet",
+      "body": "Every run of every task appears here with its result and output.",
+      "icon": "domain.object.clock"
+    },
+    "device.tasks": {
+      "title": "No task runs on this device yet",
+      "body": "Runs of tasks sent to this device appear here with their output.",
+      "icon": "domain.action.run"
     }
   },
   "errors": {
@@ -1246,6 +1383,16 @@
       "title": "That passkey is already registered",
       "fix": "This authenticator already holds a passkey for RemoteHound. Use it, or add a different one.",
       "doc": "/docs/passkeys"
+    },
+    "TASK_NOT_FOUND": {
+      "title": "That task, run, script or set does not exist",
+      "fix": "It was removed, or it belongs to devices you cannot see. Reload the Tasks screen.",
+      "doc": "/docs/errors"
+    },
+    "TASK_RUN_STATE": {
+      "title": "Not possible in this state",
+      "fix": "A run can be cancelled only before the device fetched it, and retried only after it finished without success. A script used by an active schedule cannot be deleted. Reload to see the current state.",
+      "doc": "/docs/tasks"
     }
   }
 }

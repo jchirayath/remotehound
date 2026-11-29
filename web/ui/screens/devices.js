@@ -7,7 +7,7 @@ import { h, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { api } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
-import { page, grid, filterSelect, linkButton, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
+import { page, grid, filterSelect, linkButton, button, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
 import { osLabel, osSupport, toDate } from '../lib/format.js'
 
 export default function render(ctx) {
@@ -21,6 +21,28 @@ export default function render(ctx) {
     helpKey: 'devices',
     actions: [can('enrollment.create') ? linkButton({ href: '/enroll', label: 'Enroll a device', icon: 'domain.nav.enroll', variant: 'primary' }) : null],
   })
+
+  // Multi-select → Run task… (ADR-0007). Selection survives refreshes; filters keep it too.
+  const selectable = can('tasks.run')
+  const selected = new Set()
+  const runBtn = selectable ? button({ label: 'Run task…', icon: 'domain.action.run', variant: 'secondary', disabled: true,
+    onClick: () => ctx.navigate(`/tasks?devices=${[...selected].map(encodeURIComponent).join(',')}`) }) : null
+  const paintSelection = () => {
+    if (!runBtn) return
+    runBtn.disabled = !selected.size
+    runBtn.querySelector('.btn__label').textContent = selected.size ? `Run task on ${selected.size}…` : 'Run task…'
+  }
+  function selectBox(d) {
+    const id = `sel-${d.id}`
+    const input = h('input', { type: 'checkbox', id, class: 'check__input', checked: selected.has(d.id) })
+    input.addEventListener('change', () => { if (input.checked) selected.add(d.id); else selected.delete(d.id); paintSelection() })
+    return h('label', { class: 'check', for: id }, input, h('span', { class: 'check__box', 'aria-hidden': 'true' }, icon('state.check', { size: 'sm' })), h('span', { class: 'sr-only' }, `Select ${d.name}`))
+  }
+  if (runBtn) {
+    const bar = p.header.querySelector('.page__actions')
+    if (bar) bar.prepend(runBtn)
+    else p.header.append(h('div', { class: 'page__actions' }, runBtn))
+  }
 
   const apply = () => { ctx.setQuery(query); g.reload(query) }
   const clear = () => {
@@ -64,6 +86,7 @@ export default function render(ctx) {
       return api.get('/api/v1/devices', { ...qq, page_size: 50, page_token: pageToken }, { signal })
     },
     columns: [
+      selectable ? { id: 'select', label: 'Select', sortable: false, exportable: false, help: false, render: (d) => selectBox(d) } : null,
       { id: 'name', label: 'Name', primary: true, render: (d) => h('span', { class: 'cell-stack' },
         h('span', { class: 'cell-title' }, d.name, (d.identity_warnings || []).length ? h('span', { title: d.identity_warnings.map(w => w.message).join(' ') }, ' ', badge('Check identity', 'warning', 'status.warning')) : null),
         d.hostname && d.hostname !== d.name ? h('span', { class: 'cell-sub mono' }, d.hostname) : null) },
@@ -77,7 +100,7 @@ export default function render(ctx) {
       { id: 'last_seen_at', label: 'Last seen', value: (d) => (d.online ? Date.now() : toDate(d.last_seen_at)?.getTime() || 0), render: (d) => (d.online ? h('span', { class: 'live-text' }, 'Now') : relTime(d.last_seen_at)) },
       { id: 'install_scope', label: 'Install', value: (d) => d.install_scope || '', render: (d) => installScope(d) },
       { id: 'client_version', label: 'Client', className: 'mono' },
-    ],
+    ].filter(Boolean),
   })
   ctx.onCleanup(() => clearTimeout(timer))
   // Presence changes quickly; refresh quietly every 20 s.

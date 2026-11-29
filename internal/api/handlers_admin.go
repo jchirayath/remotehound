@@ -757,6 +757,8 @@ type settingsPatch struct {
 	FirewallBanRepeatMinutes   *int    `json:"firewall_ban_repeat_minutes"`
 	FirewallBanAllowlisted     *bool   `json:"firewall_ban_allowlisted"`
 	FirewallBanIgnoreKnocks    *bool   `json:"firewall_ban_ignore_knocks"`
+	TaskOutputRetentionDays    *int    `json:"task_output_retention_days"`
+	TasksOperatorsRun          *bool   `json:"tasks_operators_run"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	StepUp    *json.RawMessage `json:"step_up"`
 	ID        *string          `json:"id"`
@@ -796,6 +798,7 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	if p.FirewallAutoAllowProfile != nil && !firewall.ValidProfileName(*p.FirewallAutoAllowProfile) {
 		v.Add("/firewall_auto_allow_profile", "INVALID", "A profile name as the firewall helper reports it, e.g. tunnel.")
 	}
+	rng("/task_output_retention_days", p.TaskOutputRetentionDays, 7, 3650)
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -957,6 +960,12 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if x.FirewallBanRepeatMinutes < x.FirewallBanMinutes {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/firewall_ban_repeat_minutes", Code: "RANGE", Detail: "A repeat offender's ban cannot be shorter than a first ban."}})
+		}
+		if p.TaskOutputRetentionDays != nil {
+			set("task_output_retention_days", func() { x.TaskOutputRetentionDays = *p.TaskOutputRetentionDays })
+		}
+		if p.TasksOperatorsRun != nil {
+			set("tasks_operators_run", func() { x.TasksOperatorsRun = *p.TasksOperatorsRun })
 		}
 		x.Touch(time.Now().UTC())
 		out = *x

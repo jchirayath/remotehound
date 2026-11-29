@@ -15,11 +15,15 @@
 #     blocked, host key mismatch, forward refused, key refused, Mac with
 #     Screen Sharing off)
 # (d) watchdog: tunnel.sh with a stub `ssh`: revoked handling, state file,
-#     backoff sequence, SIGTERM, log rotation, bad config; auto-knock (protocol
-#     section 11): knocks on start and after a refused connect, not after the
-#     key was refused, once per window, real datagrams checked against the HMAC,
-#     never logs the secret, carries on without bash/openssl
-# Every result line is "PASS @feature:enroll <name>" or "FAIL @feature:enroll <name>".
+#     backoff sequence, SIGTERM, log rotation, bad config, the agent v2 line
+#     with tasks=<level>, the `task <run-id>` line starting the runner;
+#     auto-knock (protocol section 11): knocks on start and after a refused
+#     connect, not after the key was refused, once per window, real datagrams
+#     checked against the HMAC, never logs the secret, carries on without
+#     bash/openssl
+# (e) adopt mode (install over SSH); update mode (client.update)
+# (f) device tasks (tasks.sh): the remotehound-tasks runner's state machine
+# Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
 set -u
 LC_ALL=C; export LC_ALL
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +52,7 @@ perm()   { [ "$(ls -ld "$1" | cut -c1-10)" = "$2" ]; }
 shcmd()  { case $1 in zsh-sh) echo "zsh --emulate sh" ;; *) echo "$1" ;; esac; }
 shabs()  { case $1 in zsh-sh) echo "$(command -v zsh) --emulate sh" ;; *) command -v "$1" ;; esac; }   # for a reduced PATH
 extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
+. "$HERE/tasks.sh"                                     # tpass/tfail/tcheck, tasks_setup, tasks_suite
 
 # wait_pid PID TENTHS: wait for a background job with a timeout; returns its status
 wait_pid() {
@@ -74,14 +79,16 @@ echo "shells: $SHELLS"
 extract "$BS" RH_TUNNEL_EOF >"$WORK/tunnel.sh"
 extract "$BS" RH_UNINSTALL_EOF >"$WORK/uninstall.sh"
 extract "$BS" RH_KNOCK_EOF >"$WORK/knock.sh"
+extract "$BS" RH_TASKS_EOF >"$WORK/remotehound-tasks"
 check "syntax: tunnel.sh heredoc extracted" test -s "$WORK/tunnel.sh"
 check "syntax: knock.sh heredoc extracted" test -s "$WORK/knock.sh"
 for b in bash /bin/bash; do   # /bin/bash is 3.2 on macOS (as on OS X 10.9)
   if command -v "$b" >/dev/null 2>&1; then check "syntax: $b -n knock.sh" "$b" -n "$WORK/knock.sh"; fi
 done
 check "syntax: uninstall.sh heredoc extracted" test -s "$WORK/uninstall.sh"
+tcheck "syntax: remotehound-tasks heredoc extracted" test -s "$WORK/remotehound-tasks"
 for s in $SHELLS; do
-  for f in "$BS" "$WORK/tunnel.sh" "$WORK/uninstall.sh"; do
+  for f in "$BS" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks"; do
     check "syntax: $s -n $(basename "$f")" $(shcmd "$s") -n "$f"
   done
 done
@@ -90,12 +97,14 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
     -a "$(grep -c '__RH_SEEN_IP__' "$BS")" = 1 -a "$(grep -c '__RH_SSH_ADDR__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_ID__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_SECRET__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_BASE__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_RANGE__' "$BS")" = 1 \
-    -a "$(grep -c '__RH_KNOCK_HOST__' "$BS")" = 1
+    -a "$(grep -c '__RH_KNOCK_HOST__' "$BS")" = 1 \
+    -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"
   check "shellcheck: tunnel.sh" shellcheck -s sh -S warning "$WORK/tunnel.sh"
   check "shellcheck: knock.sh" shellcheck -s bash -S warning "$WORK/knock.sh"
+  tcheck "shellcheck: remotehound-tasks" shellcheck -s sh -S warning "$WORK/remotehound-tasks"
 fi
 
 # The knock receiver (stands in for rh-firewall's UDP listener) and the test
@@ -230,6 +239,9 @@ case ${STUB_MODE:-revoke} in
   hang)   echo "ok ${STUB_DEV:-dev_stub}"; echo "$$" >"$STUB_OUT/pid"; exec sleep 30 ;;
   # real OpenSSH resolves the options without connecting (-G): proves they parse
   config) "$REAL_SSH" -G "$@" >"$STUB_OUT/config" 2>&1; echo revoked; exit 0 ;;
+  # device tasks: a good and a hostile task line (protocol section 12.3)
+  tasks)  echo "ok ${STUB_DEV:-dev_stub}"; echo "task run_abcdefgh2345"; echo 'task run_X;touch /tmp/rh-pwned'
+          echo "task run_ab"; printf 'revoked\n'; exit 0 ;;
   # adopt mode's `rekey v1` login (install over SSH)
   rekey)     echo ok; exit 0 ;;
   # the server refused the key (an auth failure: the watchdog must not knock for it)
@@ -245,6 +257,7 @@ printf '%s\n' "$@" >"$STUB_OUT/caffeinate"
 STUB_EOF
 chmod 755 "$STUB/caffeinate"
 REAL_SSH=$(command -v ssh); export REAL_SSH
+tasks_setup
 
 for s in $SHELLS; do
   T="$WORK/$s home"; D="$T/remotehound"; O="$WORK/$s.out"
@@ -278,6 +291,10 @@ for s in $SHELLS; do
     test \"\$(ls -l '$D/knock.sh' | cut -c1-10)\" = -rwx------ && cmp -s '$D/knock.sh' '$WORK/knock.sh'"
   check "[$s] old server (no knock field): enrols, no knock.conf, says nothing about knocking" sh -c "
     test ! -e '$D/knock.conf' && ! grep -q 'knock' '$O'"
+  tcheck "[$s] files: remotehound-tasks (700, identical to the heredoc) and tasks.conf (600, level off)" sh -c "
+    cmp -s '$D/remotehound-tasks' '$WORK/remotehound-tasks' && test \"\$(ls -l '$D/remotehound-tasks' | cut -c1-10)\" = -rwx------ &&
+    grep -qx 'RH_TASKS=off' '$D/tasks.conf' && grep -qx 'RH_TASKS_PAUSED=0' '$D/tasks.conf' &&
+    test \"\$(ls -l '$D/tasks.conf' | cut -c1-10)\" = -rw-------"
   check "[$s] security: private key never printed" no_secret "$D/id_ed25519" "$O" "$D/tunnel.log" "$WORK/requests.jsonl"
   # -- diagnostics block after step 1 ---------------------------------------
   check "[$s] diagnostics: block shown once, after step 1 and before step 2" sh -c "
@@ -308,6 +325,23 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   check "[$s] re-enrol: key regenerated" test -n "$FP2" -a "$FP1" != "$FP2"
   check "[$s] re-enrol: device.conf replaced" test -n "$DEV2" -a "$DEV" != "$DEV2"
   check "[$s] re-enrol: key still mode 600" perm "$D/id_ed25519" "-rw-------"
+
+  # -- device tasks: --tasks=off|catalog|custom (protocol section 12.1) ---------------
+  TF="$WORK/$s tflag"; mkbs k7q2mx
+  RH_TEST_MODE=1 RH_TEST_DIR="$TF" RH_TEST_SERVICES="ssh:22" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" --tasks=catalog >"$O.tf1" 2>&1; RC=$?
+  tcheck "[$s] --tasks=catalog without root: warns, enrols with tasks off" sh -c "
+    test $RC = 0 && grep -q 'needs a system-wide install (root): device tasks stay off' '$O.tf1' && grep -qx 'RH_TASKS=off' '$TF/remotehound/tasks.conf'"
+  RH_TEST_MODE=1 RH_TEST_ROOT=1 RH_TEST_DIR="$TF" RH_TEST_SERVICES="ssh:22" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" --tasks=catalog >"$O.tf2" 2>&1; RC=$?
+  tcheck "[$s] --tasks=catalog as root: tasks.conf catalog, said in step 1 and at the end" sh -c "
+    test $RC = 0 && grep -qx 'RH_TASKS=catalog' '$TF/remotehound/tasks.conf' && grep -q 'Device tasks: catalog (RemoteHound may run' '$O.tf2' &&
+    grep -q \"Device tasks: catalog. To change it (as root):  sh '$TF/remotehound/remotehound-tasks' enable\" '$O.tf2'"
+  RH_TEST_MODE=1 RH_TEST_ROOT=1 RH_TEST_DIR="$TF" RH_TEST_SERVICES="ssh:22" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" >"$O.tf3" 2>&1; RC=$?
+  tcheck "[$s] re-enrol without --tasks keeps the level chosen at the computer" sh -c "test $RC = 0 && grep -qx 'RH_TASKS=catalog' '$TF/remotehound/tasks.conf'"
+  for bad in --tasks=root '--evil;id' --tasks; do
+    RH_TEST_MODE=1 RH_TEST_DIR="$WORK/$s tflag2" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" "$bad" >"$O.tf4" 2>&1; RC=$?
+    tcheck "[$s] unknown option $bad: exit 1 before anything changes" sh -c "
+      test $RC = 1 && grep -q 'Could not start: Unknown option' '$O.tf4' && test ! -e '$WORK/$s tflag2' && ! grep -q ';id' '$O.tf4'"
+  done
 
   # -- failures must leave the working enrolment untouched ----------------------
   cp "$D/device.conf" "$WORK/conf.before"; cp "$D/id_ed25519" "$WORK/key.before"
@@ -446,9 +480,9 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qx 'ConnectTimeout=15' \"\$a\" && grep -qx '2222' \"\$a\" &&
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
-    grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v1' \"\$a\" &&
+    grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
     grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=2' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
-    grep -qx 'services=ssh:22,vnc:5900' \"\$a\""
+    grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
       a='$SO/args'
@@ -461,6 +495,21 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   fi
   check "[$s] watchdog: stdin carried the log tail" has "$SO/stdin" "INFO connecting to rh.test.invalid:2222 as $DEV2"
   check "[$s] watchdog: no private key in log or upload" no_secret "$W/id_ed25519" "$W/tunnel.log" "$SO/stdin"
+  # device tasks: the level in the agent line, the runner started on "task" and "ok"
+  rm -f "$W/state" /tmp/rh-pwned; printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"; : >"$SO/tasks.log"
+  wd tasks RH_TEST_ROOT=1 RH_TEST_TASKS_LOG="$SO/tasks.log"; wait_pid "$WPID" 100
+  tcheck "[$s] watchdog (root, catalog): agent v2 … tasks=catalog" sh -c "grep -qx 'v2' '$SO/args' && grep -qx 'tasks=catalog' '$SO/args'"
+  tcheck "[$s] watchdog: 'ok' starts flush, a valid 'task' line starts the runner, bad ones nothing" sh -c "
+    test \"\$(cat '$SO/tasks.log')\" = \"\$(printf 'flush\nrun run_abcdefgh2345')\" && test ! -e /tmp/rh-pwned &&
+    grep -q 'INFO server: task run_abcdefgh2345\$' '$W/tunnel.log'"
+  rm -f "$W/state"; : >"$SO/tasks.log"; printf 'RH_TASKS=custom\nRH_TASKS_PAUSED=1\n' >"$W/tasks.conf"
+  wd tasks RH_TEST_ROOT=1 RH_TEST_TASKS_LOG="$SO/tasks.log"; wait_pid "$WPID" 100
+  tcheck "[$s] watchdog (paused): reports tasks=off, still lets the runner answer" sh -c "
+    grep -qx 'tasks=off' '$SO/args' && grep -qx 'run run_abcdefgh2345' '$SO/tasks.log'"
+  rm -f "$W/state"; : >"$SO/tasks.log"; printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"
+  wd tasks RH_TEST_TASKS_LOG="$SO/tasks.log"; wait_pid "$WPID" 100
+  tcheck "[$s] watchdog (not root): tasks=off and the runner is never started" sh -c "grep -qx 'tasks=off' '$SO/args' && test ! -s '$SO/tasks.log'"
+  printf 'RH_TASKS=off\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"
   rm -f "$W/state"
   wd config; wait_pid "$WPID" 100
   check "[$s] watchdog: real ssh -G accepts the options (paths with spaces)" sh -c "
@@ -633,6 +682,35 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     check "[$s] adopt: bad $what in the script -> exit 1, no rekey, nothing installed" sh -c "
       test $RC = 1 && test ! -e '$WORK/$s adopt3/remotehound/device.conf' && test ! -e '$WORK/$s adopt3.stub/args' && test ! -e '$PWN'"
   done
+
+  # -- update mode (client.update, protocol section 12.6): scripts rewritten, nothing else
+  UD="$WORK/$s update"; U="$UD/remotehound"; rm -rf "$UD"; mkdir -p "$UD"; cp -R "$D" "$U"
+  printf 'tampered\n' >"$U/tunnel.sh"; printf 'old\n' >"$U/remotehound-tasks"
+  printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=1\n' >"$U/tasks.conf"
+  mkdir -p "$UD.before"; for f in id_ed25519 known_hosts device.conf tasks.conf; do cp "$U/$f" "$UD.before/$f"; done
+  sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-$s.sh"
+  REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd" 2>&1; RC=$?
+  tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v1); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
+  tcheck "[$s] update mode: tunnel.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
+    cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
+    test \"\$(ls -l '$U/remotehound-tasks' | cut -c1-10)\" = -rwx------"
+  tcheck "[$s] update mode: key, known_hosts, device.conf and tasks.conf untouched" sh -c "
+    for f in id_ed25519 known_hosts device.conf tasks.conf; do cmp -s '$U/'\$f '$UD.before/'\$f || exit 1; done"
+  sed 's/^RH_DEVICE_ID=.*/RH_DEVICE_ID=dev_X;rm/' "$UD.before/device.conf" >"$U/device.conf"; printf 'tampered\n' >"$U/tunnel.sh"
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd2" 2>&1; RC=$?
+  tcheck "[$s] update mode: an invalid device.conf -> exit 1, nothing changed" sh -c "
+    test $RC = 1 && grep -q 'is invalid; nothing changed' '$O.upd2' && test \"\$(cat '$U/tunnel.sh')\" = tampered"
+  sed -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-raw-$s.sh"
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-raw-$s.sh" >"$O.upd3" 2>&1; RC=$?
+  tcheck "[$s] update mode: refuses without the server's address filled in" sh -c "test $RC = 1 && test \"\$(cat '$U/tunnel.sh')\" = tampered"
+
+  # ---------------------------------------------------------------------------
+  # (f) device tasks: the runner's state machine (tasks.sh)
+  # ---------------------------------------------------------------------------
+  tasks_suite "$s"
 done
 
 echo
