@@ -695,7 +695,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .svc-problems ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); }
 .svc-problem { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-md); background: var(--color-surface-sunken); }
 .svc-problem__text { flex-basis: 100%; font-family: var(--font-family-mono); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
-.svc-problems summary { cursor: pointer; color: var(--color-text-muted); }
+.svc-problems summary { cursor: pointer; color: var(--color-text-muted); min-height: var(--touch); line-height: var(--touch); } /* ≥ 44 px target (WCAG 2.5.5); keeps the disclosure marker */
 .svc-logs__wrap { display: flex; flex-direction: column; gap: var(--space-sm); min-height: 0; height: 100%; }
 .svc-logs__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); }
 .svc-logs { flex: 1; min-height: calc(var(--space-xxxl) * 6); overflow: auto; padding: var(--space-sm); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-family: var(--font-family-mono); font-size: var(--font-size-xs); }
