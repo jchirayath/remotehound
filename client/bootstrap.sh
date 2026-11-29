@@ -101,7 +101,7 @@ RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 11)
-RH_CLIENT_VERSION=1
+RH_CLIENT_VERSION=2                      # 2: system.inventory (ADR-0010)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1187,9 +1187,10 @@ rh_write_tasks() {
 # What this computer runs is decided HERE, by its level in tasks.conf, which
 # only root on this computer can change:
 #   off      nothing (the default)
-#   catalog  the maintenance tasks built into this file. The server only names
-#            a task and sends parameters; every parameter is checked against
-#            this file's own rules before anything runs.
+#   catalog  the maintenance tasks built into this file (and system.inventory,
+#            which only reads facts). The server only names a task and sends
+#            parameters; every parameter is checked against this file's own
+#            rules before anything runs.
 #   custom   the catalog, plus scripts written by RemoteHound admins (and client
 #            updates), each run only if its SHA-256 matches.
 #
@@ -1517,7 +1518,7 @@ consent() {
 
 idempotent() {   # DIR TASK
   case $2 in
-    os.patch|software.update|power.set) return 0 ;;
+    os.patch|software.update|power.set|system.inventory) return 0 ;;
     script) grep -q '^# remotehound: idempotent' "$1/script.sh" 2>/dev/null ;;
     *) return 1 ;;
   esac
@@ -1686,7 +1687,7 @@ process_run() {
   fi
   TASK=$(kvget "$KV" task)
   case $TASK in
-    os.patch|software.update|user.add|power.set|system.restart) need=catalog ;;
+    os.patch|software.update|user.add|power.set|system.restart|system.inventory) need=catalog ;;
     client.update|script) need=custom ;;
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
   esac
@@ -1993,6 +1994,211 @@ t_script() {
   printf '+ sh script (sha256 %s)\n' "$(kvget "$KV" script_sha256)"
   /bin/sh "$D/script.sh"
 }
+# ---- system.inventory: read-only facts for the Health view (protocol 11.7) ----------
+# Every probe runs with stdin from /dev/null under its own timeout; a probe that
+# fails, times out or prints something unexpected leaves its facts out and is
+# named in "errors". Values are allow-listed and cut short here, then checked
+# again by the server. Nothing is installed, written or changed.
+INV_J=""; INV_ERR=""
+inv_err() { case ",$INV_ERR," in *",$1,"*) ;; *) INV_ERR="${INV_ERR:+$INV_ERR,}$1" ;; esac; }
+inv_str() {   # KEY VALUE MAXLEN: a string fact, only safe characters kept
+  iv=$(printf '%s' "$2" | tr -cd 'A-Za-z0-9 ._()/+-' | cut -c "1-$3" | sed 's/^ *//; s/ *$//')
+  [ -n "$iv" ] && INV_J="$INV_J,\"$1\":\"$iv\""
+  return 0
+}
+inv_num() {   # KEY VALUE: a whole number fact
+  if valid '^[0-9]{1,15}$' "$2"; then INV_J="$INV_J,\"$1\":$2"; fi
+  return 0
+}
+inv_raw() { INV_J="$INV_J,\"$1\":$2"; }   # KEY true|false|"on"|"off" (literal, from this file only)
+inv_onoff() {  # KEY on|off
+  case $2 in on|off) inv_raw "$1" "\"$2\"" ;; esac
+}
+# probe SECONDS NAME CMD...: CMD's stdout (at most 64 KiB) in $PO; 1 when it
+# failed or timed out (then NAME is added to the errors).
+probe() {
+  pt=$1; pn=$2; shift 2
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_PROBE_TIMEOUT:-}" ]; then pt=$RH_TEST_PROBE_TIMEOUT; fi
+  PO="$D/work/probe.out"; rm -f "$PO" "$D/work/probe.to"
+  "$@" </dev/null >"$D/work/probe.raw" 2>/dev/null &
+  pp=$!
+  (
+    sleep "$pt" & sl=$!
+    trap 'kill "$sl" 2>/dev/null; exit 0' TERM
+    wait "$sl"
+    : >"$D/work/probe.to"; kill -TERM "$pp" 2>/dev/null; sleep 2; kill -KILL "$pp" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  pw=$!
+  wait "$pp"; prc=$?
+  kill -TERM "$pw" 2>/dev/null; wait "$pw" 2>/dev/null
+  head -c 65536 "$D/work/probe.raw" >"$PO" 2>/dev/null; rm -f "$D/work/probe.raw"
+  if [ -f "$D/work/probe.to" ]; then rm -f "$D/work/probe.to"; inv_err "${pn}_timeout"; return 1; fi
+  PRC=$prc
+  return 0
+}
+pfail() { inv_err "$1"; return 1; }
+
+inv_mac() {
+  if probe 15 os sw_vers && [ "$PRC" = 0 ]; then
+    inv_str os_name "$(awk -F':' '$1 ~ /ProductName/ { sub(/^[ \t]+/, "", $2); print $2; exit }' "$PO")" 64
+    inv_str os_version "$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 32
+    inv_str os_build "$(awk -F':' '$1 ~ /BuildVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 48
+  else pfail os; fi
+  # softwareupdate -l lists updates ("* Label: ..." on 10.15+, "   * name" before).
+  # macOS point releases carry Apple's security fixes, so macOS / OS X updates
+  # and anything labelled Security count as security updates.
+  if probe 180 updates softwareupdate -l; then
+    if [ "$PRC" = 0 ] || grep -q '^ *\* ' "$PO"; then
+      inv_num updates_pending "$(grep -c '^ *\* ' "$PO" | tr -d ' ')"
+      inv_num updates_security "$(grep '^ *\* ' "$PO" | grep -Eic 'security|macos|os x' | tr -d ' ')"
+    else pfail updates; fi
+  fi
+  if probe 15 boot sysctl -n kern.boottime && [ "$PRC" = 0 ]; then
+    bt=$(sed -n 's/^{ *sec *= *\([0-9]*\),.*/\1/p' "$PO" | head -n 1)
+    if valid '^[0-9]{9,12}$' "${bt:-x}"; then
+      inv_num boot_unix "$bt"; up=$(( $(now) - bt )); [ "$up" -ge 0 ] && inv_num uptime_seconds "$up"
+    else pfail boot; fi
+  else pfail boot; fi
+  if probe 15 battery pmset -g batt && [ "$PRC" = 0 ]; then
+    if grep -q 'InternalBattery' "$PO"; then
+      inv_raw battery_present true
+      inv_num battery_percent "$(grep 'InternalBattery' "$PO" | sed -n 's/.*[^0-9]\([0-9]\{1,3\}\)%.*/\1/p' | head -n 1)"
+      if probe 60 battery system_profiler SPPowerDataType && [ "$PRC" = 0 ]; then
+        inv_num battery_cycles "$(sed -n 's/^ *Cycle Count: *\([0-9]*\).*/\1/p' "$PO" | head -n 1)"
+        inv_str battery_condition "$(sed -n 's/^ *Condition: *//p' "$PO" | head -n 1)" 32
+      else pfail battery; fi
+    else
+      inv_raw battery_present false
+    fi
+  else pfail battery; fi
+  # pmset -g custom: a "Battery Power:" and/or "AC Power:" section, each with "sleep N".
+  if probe 15 power pmset -g custom && [ "$PRC" = 0 ]; then
+    inv_num sleep_ac_minutes "$(awk '/^AC Power/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $1 == "sleep" { print $2; exit }' "$PO")"
+    inv_num sleep_battery_minutes "$(awk '/^Battery Power/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $1 == "sleep" { print $2; exit }' "$PO")"
+  else pfail power; fi
+  if probe 15 encryption fdesetup status && [ "$PRC" = 0 ]; then
+    if grep -q 'FileVault is On' "$PO"; then inv_onoff encryption on
+    elif grep -q 'FileVault is Off' "$PO"; then inv_onoff encryption off
+    else pfail encryption; fi
+  else pfail encryption; fi
+  if probe 15 firewall "$SFW" --getglobalstate && [ "$PRC" = 0 ]; then
+    if grep -qi 'enabled' "$PO"; then inv_onoff firewall on
+    elif grep -qi 'disabled' "$PO"; then inv_onoff firewall off
+    else pfail firewall; fi
+  else pfail firewall; fi
+  # A launchd job that is loaded = the sharing service is on.
+  if probe 15 sharing launchctl list com.openssh.sshd; then
+    if [ "$PRC" = 0 ]; then inv_onoff remote_login on; else inv_onoff remote_login off; fi
+  fi
+  if probe 15 sharing launchctl list com.apple.screensharing; then
+    if [ "$PRC" = 0 ]; then inv_onoff screen_sharing on; else inv_onoff screen_sharing off; fi
+  fi
+}
+
+# logind_sleep: minutes after which logind suspends an idle machine (0 = never),
+# from logind.conf and its drop-ins (the last setting wins).
+logind_sleep() {
+  ia=""; ias=""
+  for f in "$LOGIND_CONF" "$LOGIND_DIR"/*.conf; do
+    [ -r "$f" ] || continue
+    v=$(sed -n 's/^[ \t]*IdleAction[ \t]*=[ \t]*\([A-Za-z-]*\).*/\1/p' "$f" | tail -n 1); [ -n "$v" ] && ia=$v
+    v=$(sed -n 's/^[ \t]*IdleActionSec[ \t]*=[ \t]*\([0-9A-Za-z]*\).*/\1/p' "$f" | tail -n 1); [ -n "$v" ] && ias=$v
+  done
+  case $ia in
+    suspend|hibernate|hybrid-sleep|suspend-then-hibernate) ;;
+    *) echo 0; return ;;
+  esac
+  case ${ias:-30min} in
+    *min) n=${ias%min} ;; *m) n=${ias%m} ;;
+    *h) n=$(( ${ias%h} * 60 )) ;;
+    *s) n=$(( ${ias%s} / 60 )) ;;
+    *[!0-9]*) n="" ;;
+    *) n=$(( ias / 60 )) ;;
+  esac
+  [ -z "$ias" ] && n=30
+  if valid '^[0-9]{1,6}$' "${n:-x}"; then [ "$n" = 0 ] && n=1; echo "$n"; fi
+}
+
+inv_linux() {
+  if [ -r "$OSREL" ]; then
+    inv_str os_name "$(sed -n 's/^NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$OSREL" | head -n 1)" 64
+    inv_str os_version "$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$OSREL" | head -n 1)" 32
+  else inv_err os; fi
+  if probe 15 os uname -r && [ "$PRC" = 0 ]; then inv_str os_build "$(head -n 1 "$PO")" 48; fi
+  # Pending updates from the package lists already on the machine (no refresh,
+  # no lock, nothing installed): apt-get -s, or dnf --cacheonly.
+  if have apt-get; then
+    if probe 120 updates env DEBIAN_FRONTEND=noninteractive apt-get -s -o Debug::NoLocking=1 dist-upgrade && [ "$PRC" = 0 ]; then
+      inv_num updates_pending "$(grep -c '^Inst ' "$PO" | tr -d ' ')"
+      inv_num updates_security "$(grep '^Inst ' "$PO" | grep -ic 'security' | tr -d ' ')"
+    else pfail updates; fi
+  elif have dnf; then
+    # check-update exits 100 when there are updates, 0 when none.
+    if probe 120 updates dnf -q --cacheonly check-update && { [ "$PRC" = 0 ] || [ "$PRC" = 100 ]; }; then
+      inv_num updates_pending "$(grep -Ec '^[A-Za-z0-9_.+-]+\.[A-Za-z0-9_]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*$' "$PO" | tr -d ' ')"
+      if probe 120 updates dnf -q --cacheonly updateinfo list --security && [ "$PRC" = 0 ]; then
+        inv_num updates_security "$(grep -Ec '^[A-Z0-9-]+[ \t]+[A-Za-z/.]+[ \t]+' "$PO" | tr -d ' ')"
+      fi
+    else pfail updates; fi
+  fi
+  if [ -r "$UPTIME_F" ]; then
+    up=$(awk '{ printf "%d", $1 }' "$UPTIME_F" 2>/dev/null)
+    if valid '^[0-9]{1,12}$' "${up:-x}"; then inv_num uptime_seconds "$up"; inv_num boot_unix "$(( $(now) - up ))"; else inv_err boot; fi
+  else inv_err boot; fi
+  # Batteries in /sys/class/power_supply: condition from capacity vs design.
+  bp=false
+  for ps in "$PSDIR"/*; do
+    [ "$(cat "$ps/type" 2>/dev/null)" = Battery ] || continue
+    bp=true
+    inv_num battery_percent "$(head -c 8 "$ps/capacity" 2>/dev/null | tr -cd '0-9')"
+    inv_num battery_cycles "$(head -c 12 "$ps/cycle_count" 2>/dev/null | tr -cd '0-9')"
+    full=$(head -c 16 "$ps/energy_full" 2>/dev/null | tr -cd '0-9'); des=$(head -c 16 "$ps/energy_full_design" 2>/dev/null | tr -cd '0-9')
+    if [ -z "$full" ]; then full=$(head -c 16 "$ps/charge_full" 2>/dev/null | tr -cd '0-9'); des=$(head -c 16 "$ps/charge_full_design" 2>/dev/null | tr -cd '0-9'); fi
+    if valid '^[0-9]{1,15}$' "${full:-x}" && valid '^[0-9]{1,15}$' "${des:-x}" && [ "$des" -gt 0 ]; then
+      if [ $((full * 100 / des)) -lt 80 ]; then inv_str battery_condition "Service Recommended" 32; else inv_str battery_condition Normal 32; fi
+    fi
+    break
+  done
+  [ -d "$PSDIR" ] && inv_raw battery_present "$bp"
+  # Linux does not tell AC and battery apart here: one value for both.
+  sm=$(logind_sleep)
+  if valid '^[0-9]{1,6}$' "${sm:-x}"; then inv_num sleep_ac_minutes "$sm"; inv_num sleep_battery_minutes "$sm"; fi
+  if have lsblk; then
+    if probe 15 encryption lsblk -rno TYPE && [ "$PRC" = 0 ]; then
+      if grep -qx crypt "$PO"; then inv_onoff encryption on; else inv_onoff encryption off; fi
+    else pfail encryption; fi
+  fi
+  if have ufw; then
+    if probe 15 firewall ufw status && [ "$PRC" = 0 ]; then
+      if grep -q '^Status: active' "$PO"; then inv_onoff firewall on
+      elif grep -q '^Status: inactive' "$PO"; then inv_onoff firewall off
+      else pfail firewall; fi
+    else pfail firewall; fi
+  elif have firewall-cmd; then
+    if probe 15 firewall firewall-cmd --state; then
+      if grep -qx running "$PO"; then inv_onoff firewall on; else inv_onoff firewall off; fi
+    fi
+  fi
+}
+
+t_inventory() {
+  SFW=/usr/libexec/ApplicationFirewall/socketfilterfw; OSREL=/etc/os-release; UPTIME_F=/proc/uptime; LOGIND_CONF=/etc/systemd/logind.conf
+  if [ "$TEST" = 1 ]; then
+    SFW=${RH_TEST_SOCKETFILTERFW:-socketfilterfw}; OSREL=${RH_TEST_OS_RELEASE:-$T/test-os-release}
+    UPTIME_F=${RH_TEST_PROC_UPTIME:-$T/test-uptime}; LOGIND_CONF=${RH_TEST_LOGIND_CONF:-$T/test-logind.conf}
+  fi
+  df=$(df -Pk / 2>/dev/null | awk 'NR == 2 { print $2 " " $4 }')
+  dt=${df% *}; dfree=${df#* }
+  if valid '^[0-9]{1,15}$' "${dt:-x}" && valid '^[0-9]{1,15}$' "${dfree:-x}"; then inv_num disk_total_kb "$dt"; inv_num disk_free_kb "$dfree"; else inv_err disk; fi
+  if [ "$OS" = macos ]; then inv_mac; else inv_linux; fi
+  [ -n "$INV_ERR" ] && INV_J="$INV_J,\"errors\":\"$INV_ERR\""
+  line="{\"v\":1$INV_J}"
+  if [ "${#line}" -gt 8000 ]; then line='{"v":1,"errors":"too_large"}'; fi
+  [ -n "$INV_ERR" ] && echo "Some facts could not be read: $INV_ERR"
+  printf 'RH-INVENTORY-V1 %s\n' "$line"
+  rm -f "$D/work/probe.out"
+  return 0
+}
 exec_task() {
   valid "$RUN_RE" "$1" || exit 1
   load_conf || exit 1
@@ -2006,6 +2212,7 @@ exec_task() {
     user.add) t_user_add ;;
     power.set) t_power_set ;;
     system.restart) t_restart ;;
+    system.inventory) t_inventory ;;
     client.update|script) t_script ;;
     *) exit 1 ;;
   esac
