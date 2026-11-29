@@ -168,6 +168,42 @@ func TestForgedDatagramsCannotResetAGenuineSequence(t *testing.T) {
 	}
 }
 
+// A sprayer that sends every port for each step (so the right one is always
+// among them) must not find the sequence, throttled or not: any wrong
+// datagram ends the sequence (security review 2026-11-29).
+func TestPortSprayCannotWalkTheSequence(t *testing.T) {
+	now := time.Unix(1_800_000_015, 0)
+	right := KnockPorts(tSecret, tID, KnockWindowOf(now), tBase, tRange)
+	for _, throttleFirst := range []bool{false, true} {
+		v := &Verifier{Base: tBase, Range: tRange}
+		if throttleFirst {
+			var junk []Datagram
+			for n := 0; n < badKnockLimit+5; n++ {
+				junk = append(junk, Datagram{Src: "192.0.2.60", Port: tBase, Payload: "junk", At: now})
+			}
+			v.Feed(junk, lookupT, now)
+		}
+		var spray []Datagram
+		for step := 0; step < 3; step++ {
+			for p := tBase; p < tBase+tRange; p++ {
+				spray = append(spray, Datagram{Src: "192.0.2.60", Port: p, Payload: "rh1 " + tID + " " + strconv.Itoa(step), At: now})
+			}
+			// Put the right port first so the spray cannot win by luck.
+			for j, d := range spray[step*tRange:] {
+				if d.Port == right[step] {
+					spray[step*tRange], spray[step*tRange+j] = spray[step*tRange+j], spray[step*tRange]
+					break
+				}
+			}
+		}
+		for _, r := range v.Feed(spray, lookupT, now) {
+			if r.OK {
+				t.Fatalf("throttled=%v: a port spray opened the address", throttleFirst)
+			}
+		}
+	}
+}
+
 // A backlog re-read after a restart (old datagrams) never opens anything.
 func TestStaleDatagramsAreIgnored(t *testing.T) {
 	v := &Verifier{Base: tBase, Range: tRange}

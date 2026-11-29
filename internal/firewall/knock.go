@@ -190,15 +190,19 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 			matches = pr != nil && pr.next == i && KnockPorts(cred.Secret, id, window, v.Base, v.Range)[i] == d.Port
 		}
 		if !matches {
+			// Any wrong datagram for this credential ends its sequence from
+			// this source — throttled or not. (Ignoring it while throttled
+			// would let a sprayer keep progress and find each port in turn:
+			// ~3×range packets instead of range³.)
+			delete(v.progress, key)
 			if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
-				continue // throttled: ignore quietly
+				continue // throttled: no strike, no result
 			}
 			v.strike(src, now)
 			if pr != nil && pr.next == i && i == knockSteps-1 {
 				// A known credential got two ports right and the third wrong.
 				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
 			}
-			delete(v.progress, key)
 			continue
 		}
 		if i == 0 {
