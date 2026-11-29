@@ -29,6 +29,24 @@ func TestLoadValidConfig(t *testing.T) {
 	}
 }
 
+func TestUserRateLimit(t *testing.T) {
+	c, err := Load(env(base()))
+	if err != nil || c.UserRatePerMinute != 600 {
+		t.Fatalf("default: %v %v", c, err)
+	}
+	m := base()
+	m["RH_RATE_LIMIT_USER_PER_MINUTE"] = "6000"
+	if c, err = Load(env(m)); err != nil || c.UserRatePerMinute != 6000 {
+		t.Fatalf("override: %v %v", c, err)
+	}
+	for _, bad := range []string{"59", "100001", "lots"} {
+		m["RH_RATE_LIMIT_USER_PER_MINUTE"] = bad
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "RH_RATE_LIMIT_USER_PER_MINUTE") {
+			t.Fatalf("%q accepted: %v", bad, err)
+		}
+	}
+}
+
 func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 	m := base()
 	m["RH_PUBLIC_URL"] = "http://insecure.example.com"

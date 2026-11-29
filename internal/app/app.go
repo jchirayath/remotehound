@@ -193,7 +193,7 @@ func New(cfg *config.Config) (*App, error) {
 	a.registerJobs()
 
 	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
-		TrustedProxies: cfg.TrustedProxies, RecordingsDir: cfg.RecordingsDir, Version: version, Commit: Commit,
+		TrustedProxies: cfg.TrustedProxies, UserRatePerMinute: cfg.UserRatePerMinute, RecordingsDir: cfg.RecordingsDir, Version: version, Commit: Commit,
 		StartedAt: time.Now(), SSHListen: cfg.SSHAddr, Static: web.SPA(uiweb.UI()), Docs: web.Docs(docs.User),
 		GuacProxy: web.GuacProxy(cfg.GuacURL, cfg.ProxyEmailHeader, cfg.ProxyNameHeader, cfg.ProxyGroupsHeader, cfg.ProxySubjectHeader), GuacPath: cfg.GuacPublicPath,
 		GuacSessions: &guac.Sessions{GuacURL: cfg.GuacURL, HTTP: internalHTTP, Key: sec.GuacJSONKey.Bytes()}, AllowHTTPPublicURL: cfg.Development()}

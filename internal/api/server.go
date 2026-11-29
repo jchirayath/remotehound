@@ -33,6 +33,8 @@ type Server struct {
 	Guac           *guac.Checker
 	Jobs           *jobs.Registry
 	TrustedProxies []netip.Prefix
+	// UserRatePerMinute: the per-user API limit (0 = 600; burst a fifth).
+	UserRatePerMinute int
 	RecordingsDir  string
 	Version        string
 	Commit         string
@@ -71,7 +73,11 @@ func (s *Server) Routes() http.Handler {
 	}
 	public := newLimiter(30, 10)   // script fetch / redeem / status poll per IP
 	login := newLimiter(20, 10)    // login starts and callbacks per IP
-	authed := newLimiter(600, 120) // per user
+	perUser := s.UserRatePerMinute
+	if perUser <= 0 {
+		perUser = 600
+	}
+	authed := newLimiter(perUser, perUser/5) // per user (RH_RATE_LIMIT_USER_PER_MINUTE)
 	connect := newLimiter(60, 20)  // connect mints per user
 
 	pub := func(h http.HandlerFunc) http.Handler { return s.limit(public, h) }

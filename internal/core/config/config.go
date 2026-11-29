@@ -94,6 +94,7 @@ var Keys = []Key{
 	{Name: "RH_GUACD_ADDR", Default: "guacd:4822", Help: "guacd host:port, used by integration checks."},
 	{Name: "RH_LOG_LEVEL", Default: "INFO", Help: "Initial log level; change it at runtime on the Debug screen."},
 	{Name: "RH_DEBUG_PPROF", Default: "false", Help: "Expose net/http/pprof on RH_METRICS_ADDR. Off in production unless you are debugging."},
+	{Name: "RH_RATE_LIMIT_USER_PER_MINUTE", Default: "600", Help: "API requests one signed-in user may make per minute (60–100000); short bursts of a fifth of it are allowed. Over it: 429. Raise it only for automation (the e2e overlay uses 6000)."},
 	{Name: "RH_VERSION", Default: "", Help: "Overrides the reported service.version (set by the image build)."},
 }
 
@@ -208,6 +209,7 @@ type Config struct {
 	GuacdAddr           string
 	LogLevel            string
 	DebugPprof          bool
+	UserRatePerMinute   int
 	Version             string
 }
 
@@ -286,6 +288,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	c.SSHPublicPort = atoi("RH_SSH_PUBLIC_PORT", 1, 65535)
 	c.TunnelPortMin = atoi("RH_TUNNEL_PORT_MIN", 1024, 65535)
 	c.TunnelPortMax = atoi("RH_TUNNEL_PORT_MAX", 1024, 65535)
+	c.UserRatePerMinute = atoi("RH_RATE_LIMIT_USER_PER_MINUTE", 60, 100000)
 	if c.TunnelPortMax < c.TunnelPortMin {
 		bad("RH_TUNNEL_PORT_MAX", "must be >= RH_TUNNEL_PORT_MIN")
 	}

@@ -11,6 +11,10 @@ services:
       RH_TRUSTED_PROXIES: 172.29.0.2/32
       RH_BOOTSTRAP_ADMIN: admin@example.com
       RH_PUBLIC_URL: https://localhost:8443
+      # The suite drives one admin through every screen back to back, which
+      # bursts past a person's per-user limit (600/min, burst 120) and made
+      # random journeys fail with 429. Tests only.
+      RH_RATE_LIMIT_USER_PER_MINUTE: "6000"
       # Container control is ON in the test bundle so the Services journey can
       # restart guacd for real. Token is a fixed TEST value.
       RH_CONTROL_URL: http://rh-control:9091

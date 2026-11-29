@@ -66,7 +66,9 @@ test('@feature:firewall create a knock command for a device, see it once, then d
   await d.getByLabel('Name').fill('e2e knock')
   await d.getByRole('button', { name: 'Create knock command' }).click()
   const shown = page.getByRole('dialog', { name: /Knock command for e2e knock/ })
-  await expect(shown.getByText(/openssl dgst -sha256 -hmac/)).toBeVisible()
+  // The secret is read from a here-document, never put on a command line (`ps`).
+  await expect(shown.getByText(/openssl dgst -sha256 -binary/)).toBeVisible()
+  await expect(shown.getByText(/-hmac/)).toHaveCount(0)
   await expect(shown.getByText(/HMACSHA256/)).toBeVisible()
   await shown.getByRole('button', { name: 'Done' }).click()
 
