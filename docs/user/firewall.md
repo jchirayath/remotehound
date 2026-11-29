@@ -3,7 +3,7 @@
 The Firewall screen decides which internet addresses may reach **protected ports** on the RemoteHound host. The most important one is the tunnel port that devices dial. Once the firewall **enforces**, a device or person can reach a protected port only from:
 
 - an address on the allowlist (this screen, or a device's **Firewall** tab);
-- an address that recently **knocked**, which lets a device whose address changed back in (coming with device knocking);
+- an address that recently **knocked**, which lets a device whose address changed back in (see *Knocking* below);
 - the server's **always-allowed** list, a break-glass list set by whoever runs the server, which this screen cannot change.
 
 The firewall never replaces sign-in. An allowed address still needs the device's key, or the service's own password, to get in. It only shrinks who can *try*.
@@ -31,6 +31,21 @@ Open the device and go to its **Firewall** tab. It shows the address the device 
 - are removed when the device is deleted;
 - are not applied while the device is disabled.
 
+## Knocking: let a device open its own new address
+
+A device on a home connection or travelling gets a new address now and then. Rather than editing the allowlist each time, give it a **knock command**:
+
+1. Open the device, go to its **Firewall** tab and select **Create knock command**. You can also use **New knock command** in the Knocking section of the Firewall screen, for a person or app.
+2. Choose which protected ports a knock opens and for how long (default 8 hours).
+3. Copy the command. It is **shown only once** because it contains the secret. There is one for macOS/Linux (Terminal) and one for Windows (PowerShell).
+4. Run it on the device. It sends three small UDP packets to the server; the server checks them and opens the address they came from. The device can then connect.
+
+How it works: the three ports change every 30 seconds and are derived from the command's secret, so a recorded knock is useless a minute later and cannot be replayed. The server never answers a knock, so a scan finds nothing. A knock only lets an address *try*: the device still needs its own key to get in.
+
+**Open by knock now** lists the addresses currently open; an admin can close one early. Deleting a knock command closes everything it opened. A device's knock commands stop working while it is disabled, and are deleted with it.
+
+Needs bash and openssl on macOS/Linux (both built in on macOS, including 10.9), or PowerShell 5+ on Windows. The device's clock must be within about a minute of the correct time.
+
 ## Entry states
 
 | State | Meaning |
@@ -54,7 +69,8 @@ The firewall is an optional helper container, **rh-firewall**. It runs in the ho
 3. Put your own admin address in `RH_FIREWALL_ALWAYS_ALLOW`, so you can never lock yourself out.
 4. Start it with `docker compose --profile firewall up -d --build`. It starts in monitor mode. Use `RH_FIREWALL_TOKEN_FILE` (a compose secret) rather than the plain variable where you can.
 5. If the host also has a cloud firewall (Azure NSG, AWS security group), that firewall must let the protected ports reach the host. The host's own firewall (ufw) must let the remotehound container reach `172.29.0.1:9092`.
-6. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
+6. For knocking, set `RH_FIREWALL_KNOCK_PORTS` (e.g. `40000-41023`) and let that UDP range through the cloud firewall and the host firewall (ufw).
+7. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
 
 After a host reboot, the protected ports are open until the helper starts, unless the boot table (`remotehound firewall-render`, see the runbook) is loaded at boot.
 

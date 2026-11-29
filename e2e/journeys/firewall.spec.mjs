@@ -56,6 +56,34 @@ test('@feature:firewall a too-broad range is refused next to the field', async (
   await expect(d.getByText(/at most \/16/i)).toBeVisible()
 })
 
+test('@feature:firewall create a knock command for a device, see it once, then delete it', async ({ page, request }) => {
+  await open(page, '/devices')
+  await page.getByRole('searchbox', { name: 'Search devices' }).fill(SEED_DEVICE)
+  await page.getByRole('row', { name: new RegExp(SEED_DEVICE) }).click()
+  await page.getByRole('tab', { name: /firewall/i }).click()
+  await page.getByRole('button', { name: 'Create knock command' }).click()
+  const d = page.getByRole('dialog', { name: 'New knock command' })
+  await d.getByLabel('Name').fill('e2e knock')
+  await d.getByRole('button', { name: 'Create knock command' }).click()
+  const shown = page.getByRole('dialog', { name: /Knock command for e2e knock/ })
+  await expect(shown.getByText(/openssl dgst -sha256 -hmac/)).toBeVisible()
+  await expect(shown.getByText(/HMACSHA256/)).toBeVisible()
+  await shown.getByRole('button', { name: 'Done' }).click()
+
+  const list = (await api(request, ADMIN, 'GET', '/api/v1/firewall/knocks')).body
+  const kc = list.data.find(k => k.label === 'e2e knock')
+  expect(kc).toBeTruthy()
+  expect(kc.commands).toBeUndefined() // the secret is never shown again
+  expect((await auditFor(request, 'firewall.knock_create', `knock:${kc.id}`)).length).toBe(1)
+
+  await open(page, '/firewall')
+  await expect(page.getByText(/Knocks arrive on udp\/40000-40063/)).toBeVisible()
+  await page.getByRole('button', { name: 'Delete e2e knock' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByRole('button', { name: 'Delete e2e knock' })).toHaveCount(0)
+  expect((await auditFor(request, 'firewall.knock_delete', `knock:${kc.id}`)).length).toBe(1)
+})
+
 test('@feature:firewall the device page has a Firewall tab', async ({ page }) => {
   await open(page, '/devices')
   await page.getByRole('searchbox', { name: 'Search devices' }).fill(SEED_DEVICE)

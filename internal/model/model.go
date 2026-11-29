@@ -292,6 +292,31 @@ func (e *FirewallEntry) Expired(now time.Time) bool {
 	return e.ExpiresAt != nil && !now.Before(*e.ExpiresAt)
 }
 
+// KnockCredential lets a device (or a person/app, for a named credential)
+// open its own address on the host firewall by knocking (ADR-0006). The
+// secret is sealed (AAD = "knock/" + ID) and shown only once, at creation.
+type KnockCredential struct {
+	Meta
+	DeviceID    string     `json:"device_id,omitempty"`
+	Label       string     `json:"label"`
+	Sealed      string     `json:"sealed"` // AES-GCM of the hex secret
+	Profiles    []string   `json:"profiles"`
+	OpenSeconds int        `json:"open_seconds"`
+	CreatedBy   string     `json:"created_by"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	LastAddr    string     `json:"last_addr,omitempty"`
+}
+
+// KnockOpening is one address a successful knock opened, until ExpiresAt.
+type KnockOpening struct {
+	ID        string    `json:"id"`
+	CredID    string    `json:"cred_id"`
+	Addr      string    `json:"addr"`
+	Profiles  []string  `json:"profiles"`
+	OpenedAt  time.Time `json:"opened_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -349,8 +374,10 @@ type State struct {
 	// FirewallEntries: the host firewall allowlist (ADR-0006). Added without a
 	// schema bump: older binaries start fine, but their next write drops this
 	// field, so a rollback past this version loses the allowlist (RUNBOOK).
-	FirewallEntries map[string]*FirewallEntry `json:"firewall_entries"`
-	Settings        Settings                  `json:"settings"`
+	FirewallEntries map[string]*FirewallEntry   `json:"firewall_entries"`
+	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
+	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
+	Settings        Settings                    `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -367,5 +394,7 @@ func NewState() *State {
 		Sessions:        map[string]*Session{},
 		Credentials:     map[string]*Credential{},
 		FirewallEntries: map[string]*FirewallEntry{},
+		KnockCreds:      map[string]*KnockCredential{},
+		KnockOpenings:   map[string]*KnockOpening{},
 	}
 }

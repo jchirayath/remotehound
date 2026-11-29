@@ -156,6 +156,11 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/v1/firewall/entries/{id}", priv(s.getFirewallEntry))
 	mux.Handle("PATCH /api/v1/firewall/entries/{id}", priv(s.patchFirewallEntry))
 	mux.Handle("DELETE /api/v1/firewall/entries/{id}", priv(s.deleteFirewallEntry))
+	mux.Handle("GET /api/v1/firewall/knocks", priv(s.listKnocks))
+	mux.Handle("POST /api/v1/firewall/knocks", priv(s.createKnock))
+	mux.Handle("DELETE /api/v1/firewall/knocks/{id}", priv(s.deleteKnock))
+	mux.Handle("GET /api/v1/firewall/openings", priv(s.listOpenings))
+	mux.Handle("DELETE /api/v1/firewall/openings/{id}", priv(s.closeOpening))
 
 	mux.Handle("GET /api/v1/audit", priv(s.listAudit))
 	mux.Handle("GET /api/v1/logs", priv(s.queryLogs))

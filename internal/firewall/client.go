@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/httpx"
@@ -45,7 +46,7 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 		return fmt.Errorf("rh-firewall is not configured (RH_FIREWALL_URL is empty)")
 	}
 	u := *c.base
-	u.Path = path
+	u.Path, u.RawQuery, _ = strings.Cut(path, "?")
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -86,6 +87,13 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	var st Status
 	err := c.call(ctx, http.MethodGet, "/v1/status", nil, &st)
 	return st, err
+}
+
+// Knocks returns datagrams recorded after seq.
+func (c *Client) Knocks(ctx context.Context, after int64) (KnocksPage, error) {
+	var p KnocksPage
+	err := c.call(ctx, http.MethodGet, "/v1/knocks?after="+strconv.FormatInt(after, 10), nil, &p)
+	return p, err
 }
 
 // Push replaces the helper's address sets.

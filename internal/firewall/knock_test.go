@@ -1,0 +1,167 @@
+package firewall
+
+// @feature:firewall
+
+import (
+	"net/netip"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// tSecret is a test fixture (deliberately low entropy, not a real secret).
+var tSecret = strings.Repeat("0123456789abcdef", 4)
+
+const (
+	tID     = "kn_ada0laptop"
+	tBase   = 40000
+	tRange  = 1024
+)
+
+func lookupT(id string) (KnockCred, bool) {
+	if id == tID {
+		return KnockCred{ID: tID, Secret: tSecret}, true
+	}
+	return KnockCred{}, false
+}
+
+func knockAt(src string, at time.Time, w int64) []Datagram {
+	ports := KnockPorts(tSecret, tID, w, tBase, tRange)
+	var ds []Datagram
+	for i, p := range ports {
+		ds = append(ds, Datagram{Src: src, Port: p, Payload: "rh1 " + tID + " " + strconv.Itoa(i), At: at.Add(time.Duration(i) * 300 * time.Millisecond)})
+	}
+	return ds
+}
+
+func TestKnockPortsAreStableAndInRange(t *testing.T) {
+	a := KnockPorts(tSecret, tID, 60000000, tBase, tRange)
+	b := KnockPorts(tSecret, tID, 60000000, tBase, tRange)
+	c := KnockPorts(tSecret, tID, 60000001, tBase, tRange)
+	if a != b || a == c {
+		t.Fatalf("ports %v %v %v", a, b, c)
+	}
+	for _, p := range a {
+		if p < tBase || p >= tBase+tRange {
+			t.Fatalf("port %d out of range", p)
+		}
+	}
+}
+
+// The shell client computes the same ports with `openssl dgst -sha256 -hmac`
+// (the key is the secret's hex TEXT). Skips nothing: openssl is required.
+func TestKnockPortsMatchOpenSSL(t *testing.T) {
+	w := int64(60000000)
+	cmd := exec.Command("openssl", "dgst", "-sha256", "-hmac", tSecret)
+	cmd.Stdin = strings.NewReader("rh-knock-v1|" + tID + "|" + strconv.FormatInt(w, 10))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("openssl: %v", err)
+	}
+	h := strings.TrimSpace(string(out))
+	h = h[strings.LastIndex(h, " ")+1:]
+	want := KnockPorts(tSecret, tID, w, tBase, tRange)
+	for i := 0; i < 3; i++ {
+		x, _ := strconv.ParseUint(h[4*i:4*i+4], 16, 16)
+		if got := tBase + int(x)%tRange; got != want[i] {
+			t.Fatalf("port %d: openssl gives %d, Go %d", i, got, want[i])
+		}
+	}
+}
+
+func TestKnockOpensOnceAndRefusesReplay(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_015, 0)
+	w := KnockWindowOf(now)
+	res := v.Feed(knockAt("198.51.100.7", now, w), lookupT, now)
+	if len(res) != 1 || !res[0].OK || res[0].Src.String() != "198.51.100.7" || res[0].CredID != tID {
+		t.Fatalf("first knock: %+v", res)
+	}
+	// The same sequence again (a sniffed knock replayed, from anywhere) is refused.
+	res = v.Feed(knockAt("203.0.113.66", now.Add(5*time.Second), w), lookupT, now.Add(5*time.Second))
+	if len(res) != 1 || res[0].OK || res[0].Reason != "replay" {
+		t.Fatalf("replay: %+v", res)
+	}
+}
+
+func TestKnockAcceptsThePreviousWindowForClockSkew(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_031, 0) // just into a new window
+	res := v.Feed(knockAt("198.51.100.7", now, KnockWindowOf(now)-1), lookupT, now)
+	if len(res) != 1 || !res[0].OK {
+		t.Fatalf("previous window: %+v", res)
+	}
+	res = v.Feed(knockAt("198.51.100.8", now, KnockWindowOf(now)-2), lookupT, now)
+	if len(res) != 0 {
+		t.Fatalf("two windows old must not open: %+v", res)
+	}
+}
+
+func TestKnockWrongOrderOrPortOrSlowFails(t *testing.T) {
+	now := time.Unix(1_800_000_015, 0)
+	w := KnockWindowOf(now)
+	good := knockAt("198.51.100.7", now, w)
+
+	v := &Verifier{Base: tBase, Range: tRange}
+	swapped := []Datagram{good[0], good[2], good[1]}
+	if res := v.Feed(swapped, lookupT, now); len(res) != 0 {
+		t.Fatalf("out of order opened: %+v", res)
+	}
+
+	v = &Verifier{Base: tBase, Range: tRange}
+	bad := append([]Datagram{}, good...)
+	bad[2].Port = tBase + (bad[2].Port-tBase+1)%tRange
+	if res := v.Feed(bad, lookupT, now); len(res) != 1 || res[0].OK || res[0].Reason != "bad_port" {
+		t.Fatalf("wrong last port: %+v", res)
+	}
+
+	v = &Verifier{Base: tBase, Range: tRange}
+	slow := append([]Datagram{}, good...)
+	slow[2].At = slow[1].At.Add(11 * time.Second)
+	if res := v.Feed(slow, lookupT, now.Add(12*time.Second)); len(res) != 1 || res[0].Reason != "slow" {
+		t.Fatalf("slow: %+v", res)
+	}
+
+	v = &Verifier{Base: tBase, Range: tRange}
+	other := knockAt("198.51.100.7", now, w)
+	for i := range other {
+		other[i].Payload = strings.Replace(other[i].Payload, tID, "kn_nobody000", 1)
+	}
+	if res := v.Feed(other, lookupT, now); len(res) != 1 || res[0].Reason != "unknown_credential" {
+		t.Fatalf("unknown credential: %+v", res)
+	}
+}
+
+func TestKnockSprayIsThrottled(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_015, 0)
+	var spray []Datagram
+	for p := 0; p < 50; p++ {
+		spray = append(spray, Datagram{Src: "192.0.2.50", Port: tBase + p, Payload: "rh1 " + tID + " 0", At: now})
+	}
+	v.Feed(spray, lookupT, now)
+	src := netip.MustParseAddr("192.0.2.50")
+	if !v.Throttled(src, now) {
+		t.Fatal("a port spray was not throttled")
+	}
+	// Even the right sequence is ignored while throttled.
+	if res := v.Feed(knockAt("192.0.2.50", now, KnockWindowOf(now)), lookupT, now); len(res) != 0 {
+		t.Fatalf("throttled source opened: %+v", res)
+	}
+	if v.Throttled(src, now.Add(11*time.Minute)) {
+		t.Fatal("throttle never ends")
+	}
+}
+
+func TestPayloadParsing(t *testing.T) {
+	for _, bad := range []string{"", "rh1", "rh2 " + tID + " 0", "rh1 " + tID + " 3", "rh1 " + tID + " -1", "rh1 KN_X 0", "rh1 " + tID + " 0 extra"} {
+		if _, _, ok := parsePayload(bad); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if id, i, ok := parsePayload("rh1 " + tID + " 2"); !ok || id != tID || i != 2 {
+		t.Fatal("valid payload refused")
+	}
+}

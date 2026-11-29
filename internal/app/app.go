@@ -143,7 +143,7 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	reg := jobs.New()
-	fw := &firewall.Service{Store: st}
+	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud}
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)

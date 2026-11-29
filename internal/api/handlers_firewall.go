@@ -112,6 +112,8 @@ type firewallStatusView struct {
 	Profiles     []firewallProfileView `json:"profiles"`
 	CheckedAt    *time.Time            `json:"checked_at"`
 	LastPush     *firewall.ApplyResult `json:"last_push"`
+	Knocking     bool                  `json:"knocking"`              // the helper listens for knocks
+	KnockPorts   string                `json:"knock_ports,omitempty"` // e.g. "udp/40000-41023"
 }
 
 func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +148,10 @@ func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
 		out.Reachable = true
 		out.Mode = snap.Status.Mode
 		out.TableCurrent = snap.Status.TableCurrent
+		if snap.Status.KnockRange > 0 {
+			out.Knocking = true
+			out.KnockPorts = "udp/" + strconv.Itoa(snap.Status.KnockBase) + "-" + strconv.Itoa(snap.Status.KnockBase+snap.Status.KnockRange-1)
+		}
 		if admin {
 			out.AlwaysAllow = nonNil(snap.Status.AlwaysAllow)
 		}

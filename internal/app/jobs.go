@@ -29,6 +29,11 @@ func (a *App) registerJobs() {
 			Interval: time.Minute, Timeout: 30 * time.Second, Quiet: true,
 			Run: a.Firewall.Sync,
 		})
+		a.Jobs.Register(jobs.Job{
+			Name: firewall.KnockJobName, Description: "Fetches knock datagrams from rh-firewall, verifies them and opens the knocking device's address (does nothing when knocking is off on the helper).",
+			Interval: 2 * time.Second, Timeout: 15 * time.Second, Quiet: true,
+			Run: a.Firewall.PollKnocks,
+		})
 	}
 	a.Jobs.Register(jobs.Job{
 		Name: "guac-health", Description: "Validates the Guacamole integration (reachability, guacd handshake, JSON auth round-trip, clocks).",

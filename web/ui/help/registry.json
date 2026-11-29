@@ -522,7 +522,8 @@
         "Select **Allow an address**, enter an address or range, choose the port profiles it may reach, name it and select **Add to allowlist**.",
         "To allow a device from wherever it last connected, open the device, go to its **Firewall** tab and select **Allow** with its address.",
         "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
-        "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error."
+        "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error.",
+        "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose."
       ],
       "columns": {
         "label": "The entry's name, e.g. the person or place it is for.",
@@ -530,14 +531,20 @@
         "profiles": "The protected port profiles this address may reach. Profiles are set by whoever runs the server.",
         "owner": "Who the entry belongs to: a device (removed with the device, not applied while it is disabled), a group, or a named entry (admins only).",
         "state": "active: applied. expired: past its expiry, no longer applied. inactive: its device was disabled or deleted.",
-        "expires_at": "When the entry stops being applied. Never = until someone removes it."
+        "expires_at": "When the entry stops being applied. Never = until someone removes it.",
+        "open_seconds": "How long a successful knock keeps the address open.",
+        "last_used_at": "When the command last opened an address, and which address.",
+        "openings": "Addresses this command has open right now.",
+        "addr": "The address a knock opened.",
+        "opened_at": "When the knock arrived."
       },
       "fields": {},
       "roles": "Admins add, edit and remove entries and see every detail. Operators see the entries of devices and groups in their own groups. Viewers have no access.",
       "tips": [
         "The firewall never replaces sign-in: an allowed address still needs the device's key (or the service's own password) to get in.",
         "Ranges broader than /16 (IPv4) or /48 (IPv6) are refused, so one entry can never open a port to a large part of the internet.",
-        "Addresses on the server's always-allowed (break-glass) list cannot be removed here."
+        "Addresses on the server's always-allowed (break-glass) list cannot be removed here.",
+        "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one."
       ],
       "troubleshooting": [
         {
@@ -551,6 +558,10 @@
         {
           "problem": "My address is refused as too broad",
           "fix": "Use a narrower range: at most /16 for IPv4 or /48 for IPv6."
+        },
+        {
+          "problem": "A knock does nothing",
+          "fix": "Check that knocking is on (Knocking section), that the cloud and host firewall let the UDP knock range in, and that the device's clock is right (within a minute). bash and openssl must be installed (macOS and most Linux have both)."
         }
       ],
       "doc": "/docs/firewall"
@@ -651,7 +662,10 @@
     "firewall.profiles": "Which protected ports this address may reach. The list comes from the server's firewall configuration.",
     "firewall.label": "A name you will recognise later, e.g. Ada home or Office. Up to 80 characters.",
     "firewall.note": "Optional: why this address is allowed. Up to 500 characters.",
-    "firewall.expires_at": "Optional: the entry stops being applied at this time (your time zone). Leave empty to keep it until removed."
+    "firewall.expires_at": "Optional: the entry stops being applied at this time (your time zone). Leave empty to keep it until removed.",
+    "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
+    "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
+    "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time."
   },
   "empty": {
     "filtered": {
@@ -874,6 +888,16 @@
     "device.firewall": {
       "title": "No firewall entries for this device",
       "body": "When the firewall enforces, this device can connect only from an allowed address (or after knocking). Allow the address it connects from.",
+      "icon": "object.lock"
+    },
+    "firewall.knocks": {
+      "title": "No knock commands yet",
+      "body": "Create one for a device whose address changes (home internet, travel), so it can open its own new address.",
+      "icon": "object.lock"
+    },
+    "firewall.openings": {
+      "title": "Nothing open by knock",
+      "body": "Addresses opened by a knock appear here until they close.",
       "icon": "object.lock"
     }
   },

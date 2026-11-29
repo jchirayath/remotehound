@@ -62,3 +62,16 @@ test('@feature:firewall screens never call fetch or set inline styles', () => {
     assert.ok(!/innerHTML|style=/.test(src), `${f} uses innerHTML or inline style`)
   }
 })
+
+test('@feature:firewall knock durations and help', async () => {
+  const { OPEN_CHOICES, openLabel } = await import('../lib/firewall-data.js')
+  assert.equal(openLabel(8 * 3600), '8 h')
+  assert.equal(openLabel(1800), '30 min')
+  assert.equal(openLabel(0), '—')
+  for (const c of OPEN_CHOICES) assert.ok(c.seconds >= 300 && c.seconds <= 86400, `choice ${c.label} within server limits`)
+  for (const f of ['knock_label', 'knock_profiles', 'knock_open']) assert.ok(registry.fields[`firewall.${f}`], `field ${f}`)
+  for (const e of ['firewall.knocks', 'firewall.openings']) assert.ok(registry.empty[e]?.title, `empty ${e}`)
+  for (const c of ['open_seconds', 'last_used_at', 'openings', 'addr', 'opened_at']) assert.ok(registry.screens.firewall.columns[c], `column ${c}`)
+  const src = readFileSync(join(here, '..', 'screens', 'knock-form.js'), 'utf8')
+  assert.ok(!/\bfetch\(|innerHTML|style=/.test(src))
+})

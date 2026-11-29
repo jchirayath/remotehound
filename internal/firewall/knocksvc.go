@@ -1,0 +1,230 @@
+package firewall
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/model"
+)
+
+// KnockJobName is the background job that fetches and verifies knocks.
+const KnockJobName = "firewall-knocks"
+
+// Sealer seals and opens knock secrets (core/secrets' Set).
+type Sealer interface {
+	Seal(plain, aad string) (string, error)
+	Open(sealed, aad string) (string, error)
+}
+
+// KnockAAD binds a sealed secret to its credential.
+func KnockAAD(id string) string { return "knock/" + id }
+
+// Knock limits.
+const (
+	DefaultOpenSeconds = 8 * 3600
+	MaxOpenSeconds     = int(MaxKnockTTL / time.Second)
+	MinOpenSeconds     = 300
+	MaxKnockCreds      = 2000
+)
+
+type knockState struct {
+	mu       sync.Mutex
+	verifier *Verifier
+	after    int64
+	secrets  map[string]cachedSecret // credID → opened secret, keyed by version
+}
+
+type cachedSecret struct {
+	version int
+	secret  string
+}
+
+// knockConfig returns the helper's knock range from the last status.
+func (s *Service) knockConfig() (base, rng int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.KnockBase, s.status.KnockRange
+}
+
+// PollKnocks fetches new datagrams from the helper, verifies them and opens
+// the addresses of complete, fresh sequences. Runs every 2 s as a job.
+func (s *Service) PollKnocks(ctx context.Context) error {
+	if !s.Configured() {
+		return nil
+	}
+	base, rng := s.knockConfig()
+	if rng == 0 {
+		if _, ok := s.Profiles(ctx); !ok { // no status yet: fetch it once
+			return nil
+		}
+		if base, rng = s.knockConfig(); rng == 0 {
+			return nil // knocking is off on the helper
+		}
+	}
+	s.knock.mu.Lock()
+	if s.knock.verifier == nil || s.knock.verifier.Base != base || s.knock.verifier.Range != rng {
+		s.knock.verifier = &Verifier{Base: base, Range: rng}
+		s.knock.secrets = map[string]cachedSecret{}
+	}
+	v, after := s.knock.verifier, s.knock.after
+	s.knock.mu.Unlock()
+
+	page, err := s.Client.Knocks(ctx, after)
+	if err != nil {
+		return err
+	}
+	if page.Next < after { // the helper restarted: its sequence numbers began again
+		after = 0
+		if page, err = s.Client.Knocks(ctx, 0); err != nil {
+			return err
+		}
+	}
+	s.knock.mu.Lock()
+	s.knock.after = page.Next
+	s.knock.mu.Unlock()
+	if len(page.Datagrams) == 0 {
+		return s.pruneOpenings(ctx)
+	}
+	now := s.now()
+	results := v.Feed(page.Datagrams, s.lookupKnock, now)
+	opened := false
+	for _, r := range results {
+		if !r.OK {
+			if s.Audit != nil && (r.Reason == "replay" || r.Reason == "bad_port" || r.Reason == "unknown_credential") {
+				s.Audit.Record(ctx, "firewall.knock_refused", audit.Denied, "knock:"+r.CredID,
+					map[string]any{"addr": r.Src.String(), "reason": r.Reason})
+			}
+			continue
+		}
+		if s.open(ctx, r, now) {
+			opened = true
+		}
+	}
+	if opened {
+		return s.Sync(ctx)
+	}
+	return nil
+}
+
+// lookupKnock returns a credential's secret (opened once, cached by version).
+// Credentials of deleted or disabled devices are unknown.
+func (s *Service) lookupKnock(id string) (KnockCred, bool) {
+	var c model.KnockCredential
+	found := false
+	s.Store.View(func(st *model.State) {
+		kc, ok := st.KnockCreds[id]
+		if !ok {
+			return
+		}
+		if kc.DeviceID != "" {
+			d, ok := st.Devices[kc.DeviceID]
+			if !ok || d.Status != model.DeviceActive {
+				return
+			}
+		}
+		c, found = *kc, true
+	})
+	if !found || s.Secrets == nil {
+		return KnockCred{}, false
+	}
+	s.knock.mu.Lock()
+	cached, ok := s.knock.secrets[id]
+	s.knock.mu.Unlock()
+	if ok && cached.version == c.Version {
+		return KnockCred{ID: id, Secret: cached.secret}, true
+	}
+	secret, err := s.Secrets.Open(c.Sealed, KnockAAD(id))
+	if err != nil {
+		logx.L().Error("Knock secret could not be opened", logx.Event("firewall.knock"), slog.String("app.credential", id), logx.Err(err))
+		return KnockCred{}, false
+	}
+	s.knock.mu.Lock()
+	s.knock.secrets[id] = cachedSecret{version: c.Version, secret: secret}
+	s.knock.mu.Unlock()
+	return KnockCred{ID: id, Secret: secret}, true
+}
+
+// open records (or extends) an opening for a successful knock.
+func (s *Service) open(ctx context.Context, r KnockResult, now time.Time) bool {
+	var op model.KnockOpening
+	err := s.Store.Update(func(st *model.State) error {
+		kc, ok := st.KnockCreds[r.CredID]
+		if !ok {
+			return errGone
+		}
+		secs := kc.OpenSeconds
+		if secs < MinOpenSeconds || secs > MaxOpenSeconds {
+			secs = DefaultOpenSeconds
+		}
+		t := now.UTC()
+		kc.LastUsedAt, kc.LastAddr = &t, r.Src.String()
+		for _, o := range st.KnockOpenings {
+			if o.CredID == r.CredID && o.Addr == r.Src.String() {
+				o.ExpiresAt = t.Add(time.Duration(secs) * time.Second)
+				o.Profiles = append([]string(nil), kc.Profiles...)
+				op = *o
+				return nil
+			}
+		}
+		op = model.KnockOpening{ID: ids.New("ko"), CredID: r.CredID, Addr: r.Src.String(),
+			Profiles: append([]string(nil), kc.Profiles...), OpenedAt: t, ExpiresAt: t.Add(time.Duration(secs) * time.Second)}
+		// Bound the table: drop the opening that expires first.
+		if len(st.KnockOpenings) >= MaxSetElements {
+			var first *model.KnockOpening
+			for _, o := range st.KnockOpenings {
+				if first == nil || o.ExpiresAt.Before(first.ExpiresAt) {
+					first = o
+				}
+			}
+			delete(st.KnockOpenings, first.ID)
+		}
+		st.KnockOpenings[op.ID] = &op
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	if s.Audit != nil {
+		s.Audit.Record(ctx, "firewall.knock_open", audit.Success, "knock:"+r.CredID,
+			map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt})
+	}
+	logx.L().Info("Knock opened an address", logx.Event("firewall.knock"), slog.String("app.credential", r.CredID),
+		slog.String("client.address", op.Addr), slog.Time("app.expires_at", op.ExpiresAt))
+	return true
+}
+
+type gone struct{}
+
+func (gone) Error() string { return "credential gone" }
+
+var errGone = gone{}
+
+// pruneOpenings deletes expired openings (the kernel already dropped them).
+func (s *Service) pruneOpenings(ctx context.Context) error {
+	now := s.now()
+	any := false
+	s.Store.View(func(st *model.State) {
+		for _, o := range st.KnockOpenings {
+			if !now.Before(o.ExpiresAt) {
+				any = true
+				return
+			}
+		}
+	})
+	if !any {
+		return nil
+	}
+	return s.Store.Update(func(st *model.State) error {
+		for k, o := range st.KnockOpenings {
+			if !now.Before(o.ExpiresAt) {
+				delete(st.KnockOpenings, k)
+			}
+		}
+		return nil
+	})
+}

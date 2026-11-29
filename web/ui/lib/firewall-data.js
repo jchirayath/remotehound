@@ -42,3 +42,19 @@ export function statusHeadline(st) {
   if (st.mode === 'enforce') return { tone: 'success', title: 'Enforcing', body: 'Protected ports accept only allowlisted, knocked and break-glass addresses.' }
   return { tone: 'info', title: 'Monitoring only', body: 'Nothing is blocked yet. Addresses that would be blocked are listed below; allow the ones you expect, then an admin switches the helper to enforce.' }
 }
+
+/** "Open for" choices for knock commands (5 min – 24 h, the server's limits). */
+export const OPEN_CHOICES = [
+  { seconds: 1800, label: '30 minutes' },
+  { seconds: 3600, label: '1 hour' },
+  { seconds: 4 * 3600, label: '4 hours' },
+  { seconds: 8 * 3600, label: '8 hours (default)' },
+  { seconds: 24 * 3600, label: '24 hours' },
+]
+
+/** "8 h" / "30 min" for an open duration in seconds. */
+export function openLabel(seconds) {
+  if (!seconds) return '—'
+  if (seconds % 3600 === 0) return `${seconds / 3600} h`
+  return `${Math.round(seconds / 60)} min`
+}

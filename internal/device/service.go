@@ -792,6 +792,16 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 				delete(st.FirewallEntries, k)
 			}
 		}
+		for k, kc := range st.KnockCreds {
+			if kc.DeviceID == id {
+				delete(st.KnockCreds, k)
+				for ok, o := range st.KnockOpenings {
+					if o.CredID == k {
+						delete(st.KnockOpenings, ok)
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {

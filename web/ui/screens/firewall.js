@@ -4,7 +4,8 @@
  * Below: every allowlist entry you can see; admins add, edit and remove them.
  *
  * Data: GET /api/v1/firewall (status), POST /api/v1/firewall/sync (push now, admin),
- *       GET /api/v1/firewall/entries + the entry form's POST/PATCH/DELETE (firewall-form.js).
+ *       GET /api/v1/firewall/entries + the entry form's POST/PATCH/DELETE (firewall-form.js),
+ *       GET /api/v1/firewall/knocks and /openings + knock-form.js (create, delete, close).
  * Operators see entries of devices and groups in their own groups, without the admin-only status
  * details (helper address, break-glass list, blocked sources). Viewers have no access.
  */
@@ -14,7 +15,8 @@ import { can } from '../lib/session.js'
 import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, emptyState, banner, kv, toast, toastError } from '../lib/ui.js'
 import { number } from '../lib/format.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
-import { ownerLabel, stateTone, sourceAddress, statusHeadline } from '../lib/firewall-data.js'
+import { openKnockForm, deleteKnock, closeOpening } from './knock-form.js'
+import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel } from '../lib/firewall-data.js'
 
 export default function render(ctx) {
   const writable = can('firewall.write')
@@ -101,13 +103,57 @@ export default function render(ctx) {
     ].filter(Boolean),
   })
 
-  function refresh() { loadStatus(); g.reload() }
+  // ── knocking: credentials (one-liners) and the addresses they opened ──
+  const kg = grid({
+    label: 'Knock commands',
+    helpScreen: 'firewall',
+    emptyKey: 'firewall.knocks',
+    initialSort: { id: 'label', dir: 'asc' },
+    load: ({ signal }) => api.get('/api/v1/firewall/knocks', null, { signal }),
+    columns: [
+      { id: 'label', label: 'Name', primary: true },
+      { id: 'owner', label: 'Belongs to', value: ownerLabel, render: (k) => k.device_id ? h('a', { class: 'link', href: `/devices/${encodeURIComponent(k.device_id)}` }, ownerLabel(k)) : ownerLabel(k) },
+      { id: 'profiles', label: 'Ports', value: (k) => k.profiles.join(', ') },
+      { id: 'open_seconds', label: 'Opens for', value: (k) => openLabel(k.open_seconds) },
+      { id: 'last_used_at', label: 'Last knock', render: (k) => k.last_used_at ? h('span', null, relTime(k.last_used_at), ' ', h('span', { class: 'mono muted' }, k.last_addr || '')) : 'Never' },
+      { id: 'openings', label: 'Open now', align: 'end', value: (k) => k.openings },
+      writable ? { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (k) =>
+        iconButton({ icon: 'action.delete', label: `Delete ${k.label}`, size: 'sm', onClick: () => deleteKnock(k, refresh) }) } : null,
+    ].filter(Boolean),
+  })
+  const og = grid({
+    label: 'Open by knock',
+    helpScreen: 'firewall',
+    emptyKey: 'firewall.openings',
+    initialSort: { id: 'expires_at', dir: 'asc' },
+    load: ({ signal }) => api.get('/api/v1/firewall/openings', null, { signal }),
+    columns: [
+      { id: 'addr', label: 'Address', primary: true, render: (o) => h('span', { class: 'mono' }, o.addr) },
+      { id: 'label', label: 'Knock command' },
+      { id: 'profiles', label: 'Ports', value: (o) => o.profiles.join(', ') },
+      { id: 'opened_at', label: 'Opened', render: (o) => relTime(o.opened_at) },
+      { id: 'expires_at', label: 'Closes', render: (o) => relTime(o.expires_at) },
+      writable ? { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (o) =>
+        iconButton({ icon: 'action.delete', label: `Close ${o.addr}`, size: 'sm', onClick: () => closeOpening(o, refresh) }) } : null,
+    ].filter(Boolean),
+  })
+
+  function refresh() { loadStatus(); g.reload(); kg.reload(); og.reload() }
 
   const listBox = h('section', { 'aria-label': 'Allowlist' })
-  append(p.body, statusBox, listBox)
+  const knockBox = h('section', { class: 'card', 'aria-labelledby': 'fw-knock-h' })
+  append(p.body, statusBox, listBox, knockBox)
   loadStatus().then(st => {
-    if (st && !st.configured) replace(listBox, emptyState('firewall.off'))
-    else append(listBox, g.el)
+    if (st && !st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; return }
+    append(listBox, g.el)
+    replace(knockBox,
+      h('div', { class: 'card__head' },
+        h('h2', { id: 'fw-knock-h', class: 'card__title' }, 'Knocking'),
+        st?.knocking && writable ? button({ label: 'New knock command', icon: 'action.add', size: 'sm', onClick: () => openKnockForm({ profiles, onSaved: refresh }) }) : null),
+      st?.knocking
+        ? h('p', { class: 'muted' }, `A device whose address changes runs its knock command to open its new address for a while. Knocks arrive on ${st.knock_ports}.`)
+        : banner('info', 'Knocking is off', 'An admin enables it on the firewall helper (RH_FIREWALL_KNOCK_PORTS). See the help.'),
+      kg.el, h('h3', { class: 'card__title' }, 'Open by knock now'), og.el)
   })
   return p.el
 }

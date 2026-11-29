@@ -71,6 +71,7 @@ var Keys = []Key{
 	{Name: "RH_FIREWALL_TOKEN_FILE", Help: "File holding RH_FIREWALL_TOKEN."},
 	{Name: "RH_FIREWALL_LISTEN", Default: "172.29.0.1:9092", Help: "rh-firewall only: API listen address. The helper runs in the host network, so this must be a specific internal address (the bundle's edge-network gateway), never 0.0.0.0/::."},
 	{Name: "RH_FIREWALL_ALLOW_FROM", Default: "172.29.0.10", Help: "rh-firewall only: comma-separated client addresses its API answers (RemoteHound's own address; the bundle pins 172.29.0.10). Every other container on the host is refused, token or not."},
+	{Name: "RH_FIREWALL_KNOCK_PORTS", Default: "", Help: "rh-firewall only: UDP port range for knocking, e.g. 40000-41023 (64 to 4096 ports). The helper listens there and never replies; the cloud firewall and the host firewall (ufw) must let this range in. Empty = knocking off."},
 	{Name: "RH_FIREWALL_PROFILES", Default: "tunnel=tcp/2222", Help: "rh-firewall only: protected ports, as name=proto/port[,proto/port];… e.g. tunnel=tcp/2222;admin-ssh=tcp/22. Only these ports are filtered; inbound mail (tcp/25) is refused."},
 	{Name: "RH_FIREWALL_ALWAYS_ALLOW", Default: "", Help: "rh-firewall only: comma-separated addresses/CIDRs always allowed on every protected port (break-glass, e.g. your admin address). The console cannot remove them."},
 	{Name: "RH_FIREWALL_MODE", Default: "monitor", Help: "rh-firewall only: monitor (count and list would-be-blocked addresses, block nothing) | enforce (drop protected-port traffic from addresses not allowed). Start in monitor."},
@@ -506,6 +507,7 @@ type FirewallConfig struct {
 	Env         string
 	Listen      string
 	AllowFrom   string
+	KnockPorts  string
 	Profiles    string
 	AlwaysAllow string
 	Mode        string
@@ -531,7 +533,7 @@ func LoadFirewall(lookup func(string) (string, bool)) (*FirewallConfig, error) {
 		}
 		return ""
 	}
-	c := &FirewallConfig{Env: get("RH_ENV"), Listen: get("RH_FIREWALL_LISTEN"), AllowFrom: get("RH_FIREWALL_ALLOW_FROM"), Profiles: get("RH_FIREWALL_PROFILES"),
+	c := &FirewallConfig{Env: get("RH_ENV"), Listen: get("RH_FIREWALL_LISTEN"), AllowFrom: get("RH_FIREWALL_ALLOW_FROM"), KnockPorts: get("RH_FIREWALL_KNOCK_PORTS"), Profiles: get("RH_FIREWALL_PROFILES"),
 		AlwaysAllow: get("RH_FIREWALL_ALWAYS_ALLOW"), Mode: get("RH_FIREWALL_MODE"), NFT: get("RH_FIREWALL_NFT"),
 		Token: get("RH_FIREWALL_TOKEN"), TokenFile: get("RH_FIREWALL_TOKEN_FILE"), LogLevel: strings.ToUpper(get("RH_LOG_LEVEL"))}
 	var errs []string

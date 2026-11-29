@@ -67,21 +67,30 @@ Constraints:
 
 ### Knocking
 - Each knock credential (per device, or standalone for a person/app) has a 256-bit secret, a profile
-  list and an open duration (default 8 h, max 24 h). Secrets are sealed in `state.json` (as service
-  credentials) and pushed to the helper over the token-authenticated channel; never logged.
-- **Sequence:** window `w = floor(unix/30)`; `h = HMAC-SHA256(secret, "rh-knock-v1|" + id + "|" + w)`;
-  three ports, each `base + (uint16(h[2i..2i+1]) mod range)` (range 1024, e.g. UDP 40000–41023).
-  Packet *i* is a UDP datagram to port *i* whose payload is `rh1 <id> <i>`. 2³⁰ sequences per window.
-- The helper listens on the whole UDP range (host network) and **never replies**. A source must hit the
-  three ports in order within 10 s; any other packet resets it. Window `w` and `w−1` are accepted
-  (clock skew); each (credential, window) opens at most once (replay of a sniffed knock is refused).
-  Success adds the source address to `kn_<p>_v4/v6` with the credential's timeout and is audited
-  (`firewall.knock_open`) with credential, address and profiles. Failures are counted per source;
-  20 bad knocks in 10 min ignore that source for 10 min. Metrics: `remotehound_knock_total{result}`.
-- **Client:** `nc -u` + `openssl dgst -sha256 -hmac` one-liner (macOS 10.9+, Linux), PowerShell
-  `UdpClient` + `HMACSHA256` (Windows). The device watchdog knocks before reconnecting after a refused
-  or timed-out connect, so a device that changes address heals itself. Typed (`ssh-manual`) devices
-  get the one-liner on their device page.
+  list and an open duration (default 8 h, 5 min–24 h). The secret is sealed in `state.json`
+  (AES-GCM, AAD `knock/<id>`), shown once in the creation answer (inside the commands), and **never
+  leaves RemoteHound otherwise** — the helper holds no knock secrets.
+- **Sequence:** window `w = floor(unix/30)`; `h = HMAC-SHA256(key = the secret's hex text,
+  "rh-knock-v1|" + id + "|" + w)`; three ports, each `base + (uint16 big-endian of h[2i..2i+1]) mod
+  range` (`RH_FIREWALL_KNOCK_PORTS`, 64–4096 ports, e.g. UDP 40000–41023: 2³⁰ sequences per window at
+  1024). Datagram *i* carries `rh1 <id> <i>`. The key is the hex *text* so a shell can pass it to
+  `openssl dgst -hmac` unchanged (a test checks openssl and Go agree).
+- **Split of duties.** The helper listens on the whole UDP range (host network), **never replies**,
+  and records datagrams (source, port, payload ≤ 64 printable bytes) in a bounded ring (4096; at most
+  200 per source per 10 s). RemoteHound fetches them every 2 s (`GET /v1/knocks?after=<seq>`, job
+  `firewall-knocks`) and verifies: the three ports in order within 10 s, any wrong datagram resets
+  the source; window `w` or `w−1` (clock skew); each (credential, window) opens at most once (a
+  sniffed knock cannot be replayed); 20 bad datagrams in 10 min ignore the source for 10 min.
+  Success stores an opening (address, profiles, expiry — a repeat knock extends it) and pushes it as
+  a temporary entry: the kernel set `kn_<p>_v4/v6` drops it at expiry. Audited:
+  `firewall.knock_create/delete`, `firewall.knock_open` (credential, address, profiles, expiry),
+  `firewall.knock_refused` (replay, wrong final port, unknown credential), `firewall.knock_close`.
+- **Client:** `bash` + `openssl dgst -sha256 -hmac` + bash's `/dev/udp` (macOS 10.9+, Linux; no
+  netcat needed), and PowerShell 5+ `HMACSHA256` + `UdpClient` (Windows). The device page shows
+  "Create knock command"; the commands are built server-side from allow-listed values only (hex
+  secret, ID by regex, the SSH public host by regex, integers). *Next:* the enrolment scripts' watchdog
+  knocks by itself before reconnecting (a client-protocol change, landing with the enrolment
+  diagnostics work).
 - **Knocking is not authentication.** It only lets an address *try*: the tunnel still needs the device
   key, admin SSH its key, mail its password. It exists to shrink who can reach the port.
 - Inbound mail (25) cannot be knock-gated (senders cannot knock); the profile list refuses it.

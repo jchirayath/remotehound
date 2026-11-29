@@ -133,6 +133,12 @@ func ensureMaps(s *model.State) {
 	if s.FirewallEntries == nil {
 		s.FirewallEntries = map[string]*model.FirewallEntry{}
 	}
+	if s.KnockCreds == nil {
+		s.KnockCreds = map[string]*model.KnockCredential{}
+	}
+	if s.KnockOpenings == nil {
+		s.KnockOpenings = map[string]*model.KnockOpening{}
+	}
 	if s.Settings.RolesMap == nil {
 		s.Settings.RolesMap = map[string]string{}
 	}

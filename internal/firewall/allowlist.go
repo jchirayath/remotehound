@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -23,9 +24,13 @@ var ErrNotConfigured = errors.New("the host firewall is not configured (RH_FIREW
 // Service is RemoteHound's side of the firewall: it turns stored entries into
 // the helper's desired state, pushes it, and caches the helper's status.
 type Service struct {
-	Store  store.Store
-	Client *Client // nil when not configured
-	Now    func() time.Time
+	Store   store.Store
+	Client  *Client // nil when not configured
+	Now     func() time.Time
+	Secrets Sealer     // opens knock secrets
+	Audit   *audit.Log // knock openings and refusals
+
+	knock knockState
 
 	syncMu sync.Mutex // one Sync at a time: read-the-store and push are one step
 
@@ -83,6 +88,34 @@ func (s *Service) Desired(known map[string]bool) DesiredState {
 			for _, p := range e.Profiles {
 				if ps, ok := d.Profiles[p]; ok {
 					ps.Static = append(ps.Static, e.CIDR)
+					d.Profiles[p] = ps
+				}
+			}
+		}
+		// Knocked openings: temporary, single addresses. Openings of a deleted
+		// credential, or of a disabled/deleted device, are not applied.
+		oids := make([]string, 0, len(st.KnockOpenings))
+		for id := range st.KnockOpenings {
+			oids = append(oids, id)
+		}
+		sort.Strings(oids)
+		for _, id := range oids {
+			o := st.KnockOpenings[id]
+			if !now.Before(o.ExpiresAt) {
+				continue
+			}
+			kc, ok := st.KnockCreds[o.CredID]
+			if !ok {
+				continue
+			}
+			if kc.DeviceID != "" {
+				if dev, ok := st.Devices[kc.DeviceID]; !ok || dev.Status != model.DeviceActive {
+					continue
+				}
+			}
+			for _, p := range o.Profiles {
+				if ps, ok := d.Profiles[p]; ok {
+					ps.Temp = append(ps.Temp, TempEntry{Addr: o.Addr, ExpiresAt: o.ExpiresAt})
 					d.Profiles[p] = ps
 				}
 			}

@@ -80,7 +80,7 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `audit.verify` failed | Treat as SEV1 security incident: preserve `/data`, compare with backups, rotate `RH_SECRET_KEY`. |
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
 | Suspected compromise | Disable affected users (sessions end immediately), disable devices, rotate `RH_GUAC_JSON_SECRET` and `RH_SECRET_KEY`, export the audit CSV. |
-| Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address (or wait for its knock, once knocking ships). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
+| Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
 ## Host firewall (ADR-0006)
 
@@ -96,6 +96,13 @@ filters only the ports in `RH_FIREWALL_PROFILES`.
 3. `docker compose --profile firewall up -d --build` and restart remotehound (it reads `RH_FIREWALL_URL` at start).
 4. Firewall screen: status **Monitoring only**, helper answering. `nft list table inet remotehound` on
    the host shows the table.
+5. Knocking (optional): `RH_FIREWALL_KNOCK_PORTS=40000-41023` for the helper; let that UDP range in at
+   the cloud firewall and on the host (`ufw allow 40000:41023/udp`); recreate the helper. The Firewall
+   screen's Knocking section then shows the range. Test: create a knock command for a device, run it
+   from another network, and see the address under **Open by knock now** within a few seconds
+   (`firewall.knock_open` in Audit). A knock that does nothing: check the device's clock, the UDP
+   range at both firewalls, and `firewall.knock_refused` in Audit (reason replay / bad_port /
+   unknown_credential).
 
 **Enforce:** after several days in monitor with every expected address allowed (nothing unexpected under
 *Would be blocked*), set `RH_FIREWALL_MODE=enforce` and `docker compose --profile firewall up -d rh-firewall`.

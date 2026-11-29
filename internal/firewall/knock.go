@@ -1,0 +1,267 @@
+package firewall
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Knocking (ADR-0006): three UDP datagrams to ports derived from a
+// credential's secret and the current 30-second window. The helper only
+// records datagrams; RemoteHound verifies them here and, on success, opens
+// the source address on the credential's profiles for a set time.
+//
+// Sequence: w = floor(unix/30); h = HMAC-SHA256(key = the secret's hex text,
+// msg = "rh-knock-v1|<id>|<w>"); port i = base + (uint16 big-endian of
+// h[2i:2i+2]) mod range. Datagram i carries "rh1 <id> <i>". The key is the
+// hex TEXT (not its bytes) so a shell client can pass it to
+// `openssl dgst -hmac` unchanged.
+
+const (
+	KnockWindow   = 30 * time.Second
+	knockSteps    = 3
+	knockMaxGap   = 10 * time.Second // the three datagrams must arrive within this
+	badKnockLimit = 20               // bad datagrams per source per badKnockWindow
+	badKnockWin   = 10 * time.Minute
+	maxSources    = 8192 // bound on tracked sources (oldest evicted)
+)
+
+var knockIDRe = regexp.MustCompile(`^kn_[a-z0-9]{8,32}$`)
+
+// ValidKnockID reports whether s is a well-formed knock credential ID.
+func ValidKnockID(s string) bool { return knockIDRe.MatchString(s) }
+
+// KnockPorts derives the three ports for a credential in window w.
+func KnockPorts(secretHex, id string, w int64, base, rng int) [knockSteps]int {
+	m := hmac.New(sha256.New, []byte(secretHex))
+	m.Write([]byte("rh-knock-v1|" + id + "|" + strconv.FormatInt(w, 10)))
+	sum := m.Sum(nil)
+	var out [knockSteps]int
+	for i := 0; i < knockSteps; i++ {
+		out[i] = base + int(binary.BigEndian.Uint16(sum[2*i:2*i+2]))%rng
+	}
+	return out
+}
+
+// KnockWindowOf returns the window number for t.
+func KnockWindowOf(t time.Time) int64 { return t.Unix() / int64(KnockWindow/time.Second) }
+
+// NewKnockSecret returns 32 random bytes as hex (the credential's secret).
+func NewKnockSecret(random func([]byte) error) (string, error) {
+	b := make([]byte, 32)
+	if err := random(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// Datagram is one UDP packet the helper saw on a knock port.
+type Datagram struct {
+	Seq     int64     `json:"seq"`
+	Src     string    `json:"src"`
+	Port    int       `json:"port"`
+	Payload string    `json:"payload"` // at most 64 bytes, printable
+	At      time.Time `json:"at"`
+}
+
+// KnockCred is what the verifier needs about a credential.
+type KnockCred struct {
+	ID     string
+	Secret string // hex text
+}
+
+// KnockResult is the outcome for one completed or refused sequence.
+type KnockResult struct {
+	CredID string
+	Src    netip.Addr
+	OK     bool
+	Reason string // "", "replay", "bad_port", "unknown_credential", "throttled", "slow"
+	Window int64
+}
+
+type knockProgress struct {
+	credID string
+	next   int
+	window int64 // fixed by datagram 0
+	last   time.Time
+}
+
+type badCount struct {
+	n     int
+	since time.Time
+}
+
+// Verifier turns datagrams into knock results. Safe for concurrent use.
+type Verifier struct {
+	Base, Range int
+
+	mu       sync.Mutex
+	progress map[netip.Addr]*knockProgress
+	bad      map[netip.Addr]*badCount
+	used     map[string]time.Time // credID|window → when it can be forgotten
+}
+
+func (v *Verifier) init() {
+	if v.progress == nil {
+		v.progress = map[netip.Addr]*knockProgress{}
+		v.bad = map[netip.Addr]*badCount{}
+		v.used = map[string]time.Time{}
+	}
+}
+
+// parsePayload reads "rh1 <id> <i>".
+func parsePayload(p string) (id string, i int, ok bool) {
+	f := strings.Fields(p)
+	if len(f) != 3 || f[0] != "rh1" || !ValidKnockID(f[1]) {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(f[2])
+	if err != nil || n < 0 || n >= knockSteps {
+		return "", 0, false
+	}
+	return f[1], n, true
+}
+
+// Feed processes datagrams in order. lookup returns a credential by ID.
+func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool), now time.Time) []KnockResult {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.init()
+	v.gc(now)
+	var out []KnockResult
+	for _, d := range ds {
+		src, err := netip.ParseAddr(d.Src)
+		if err != nil {
+			continue
+		}
+		src = src.Unmap()
+		if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
+			continue // ignored while throttled (no result: nothing to audit per packet)
+		}
+		id, i, ok := parsePayload(d.Payload)
+		if !ok {
+			v.strike(src, now)
+			continue
+		}
+		cred, known := lookup(id)
+		if !known {
+			v.strike(src, now)
+			if i == knockSteps-1 {
+				out = append(out, KnockResult{CredID: id, Src: src, Reason: "unknown_credential"})
+			}
+			continue
+		}
+		pr := v.progress[src]
+		if i == 0 {
+			// Start (or restart) a sequence: pick the window whose port matches.
+			w := KnockWindowOf(d.At)
+			matched := int64(-1)
+			for _, cw := range []int64{w, w - 1} {
+				if KnockPorts(cred.Secret, id, cw, v.Base, v.Range)[0] == d.Port {
+					matched = cw
+					break
+				}
+			}
+			if matched < 0 {
+				delete(v.progress, src)
+				v.strike(src, now)
+				continue
+			}
+			if len(v.progress) >= maxSources {
+				v.evictOldest()
+			}
+			v.progress[src] = &knockProgress{credID: id, next: 1, window: matched, last: d.At}
+			continue
+		}
+		if pr == nil || pr.credID != id || pr.next != i {
+			delete(v.progress, src)
+			v.strike(src, now)
+			continue
+		}
+		if d.At.Sub(pr.last) > knockMaxGap {
+			delete(v.progress, src)
+			out = append(out, KnockResult{CredID: id, Src: src, Reason: "slow", Window: pr.window})
+			continue
+		}
+		if KnockPorts(cred.Secret, id, pr.window, v.Base, v.Range)[i] != d.Port {
+			delete(v.progress, src)
+			v.strike(src, now)
+			if i == knockSteps-1 {
+				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
+			}
+			continue
+		}
+		pr.next, pr.last = i+1, d.At
+		if pr.next < knockSteps {
+			continue
+		}
+		delete(v.progress, src)
+		key := id + "|" + strconv.FormatInt(pr.window, 10)
+		if _, seen := v.used[key]; seen {
+			out = append(out, KnockResult{CredID: id, Src: src, Reason: "replay", Window: pr.window})
+			continue
+		}
+		v.used[key] = now.Add(3 * KnockWindow)
+		out = append(out, KnockResult{CredID: id, Src: src, OK: true, Window: pr.window})
+	}
+	return out
+}
+
+func (v *Verifier) strike(src netip.Addr, now time.Time) {
+	b := v.bad[src]
+	if b == nil || now.Sub(b.since) >= badKnockWin {
+		if b == nil && len(v.bad) >= maxSources {
+			for k := range v.bad { // drop an arbitrary entry: bounded memory
+				delete(v.bad, k)
+				break
+			}
+		}
+		b = &badCount{since: now}
+		v.bad[src] = b
+	}
+	b.n++
+}
+
+func (v *Verifier) evictOldest() {
+	var oldest netip.Addr
+	var t time.Time
+	for k, p := range v.progress {
+		if t.IsZero() || p.last.Before(t) {
+			oldest, t = k, p.last
+		}
+	}
+	delete(v.progress, oldest)
+}
+
+func (v *Verifier) gc(now time.Time) {
+	for k, until := range v.used {
+		if now.After(until) {
+			delete(v.used, k)
+		}
+	}
+	for k, b := range v.bad {
+		if now.Sub(b.since) >= badKnockWin {
+			delete(v.bad, k)
+		}
+	}
+	for k, p := range v.progress {
+		if now.Sub(p.last) > 2*knockMaxGap {
+			delete(v.progress, k)
+		}
+	}
+}
+
+// Throttled reports whether src is currently ignored (tests, status).
+func (v *Verifier) Throttled(src netip.Addr, now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	b := v.bad[src.Unmap()]
+	return b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin
+}

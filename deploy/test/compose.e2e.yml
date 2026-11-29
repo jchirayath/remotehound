@@ -42,6 +42,7 @@ services:
       RH_FIREWALL_TOKEN: e2e-test-firewall-token-not-a-secret-00000000000000000
       RH_FIREWALL_MODE: monitor          # never enforce in the test bundle
       RH_FIREWALL_PROFILES: tunnel=tcp/2222
+      RH_FIREWALL_KNOCK_PORTS: 40000-40063   # knocking on, so the journey can create a knock command
   caddy:
     environment:
       RH_DOMAIN: localhost

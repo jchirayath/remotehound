@@ -244,6 +244,7 @@ services:
       RH_FIREWALL_PROFILES: ${RH_FIREWALL_PROFILES:-tunnel=tcp/2222}
       RH_FIREWALL_ALWAYS_ALLOW: ${RH_FIREWALL_ALWAYS_ALLOW:-}
       RH_FIREWALL_MODE: ${RH_FIREWALL_MODE:-monitor}
+      RH_FIREWALL_KNOCK_PORTS: ${RH_FIREWALL_KNOCK_PORTS:-}   # e.g. 40000-41023; empty = knocking off
     # nft needs root inside the container; every capability but NET_ADMIN is
     # dropped and the root filesystem is read-only.
     cap_drop: [ALL]
@@ -251,7 +252,9 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     mem_limit: 64m
-    pids_limit: 64
+    pids_limit: 128
+    ulimits:
+      nofile: { soft: 8192, hard: 8192 }   # one UDP socket per knock port (up to 4096)
     depends_on: [remotehound]   # the edge network (and its gateway address) must exist first
     logging: *logging
 

@@ -20,6 +20,7 @@ import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, duration
 import { fieldHelp } from '../lib/help.js'
 import { openSession } from '../lib/connect.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
+import { openKnockForm } from './knock-form.js'
 import { stateTone } from '../lib/firewall-data.js'
 import { openCredentialForm } from './credential-form.js'
 
@@ -480,7 +481,8 @@ export default function render(ctx) {
       replace(intro, h('div', { class: 'btn-row' },
         device.last_ip ? h('span', null, 'Last connected from ', h('span', { class: 'mono' }, device.last_ip)) : null,
         writable && device.last_ip ? button({ label: `Allow ${device.last_ip}`, icon: 'action.add', variant: 'primary', size: 'sm', onClick: () => add(device.last_ip) }) : null,
-        writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null))
+        writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null,
+        writable && st.knocking ? button({ label: 'Create knock command', icon: 'object.lock', size: 'sm', onClick: () => openKnockForm({ profiles, deviceId: device.id, deviceName: device.name, onSaved: () => g.reload() }) }) : null))
     }).catch(err => { if (err?.name !== 'AbortError') replace(intro, formError(err)) })
   }
 

@@ -47,6 +47,16 @@ func Run(ctx context.Context, cfg *config.FirewallConfig, version string) error 
 		return err
 	}
 	h := &Helper{Spec: spec, NFT: ExecNFT{Path: cfg.NFT}, Token: tok.Bytes(), AllowFrom: allowFrom(cfg.AllowFrom)}
+	if base, rng, err := ParsePortRange(cfg.KnockPorts); err != nil {
+		return errors.New("RH_FIREWALL_KNOCK_PORTS: " + err.Error())
+	} else if rng > 0 {
+		h.Knocks = &KnockLog{Base: base, Range: rng}
+		go func() {
+			if err := h.Knocks.Listen(ctx); err != nil {
+				logx.L().Error("Knock listener failed: knocking is off", logx.Event("firewall.knock_listen"), logx.Err(err))
+			}
+		}()
+	}
 	ensure := func() {
 		ectx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()

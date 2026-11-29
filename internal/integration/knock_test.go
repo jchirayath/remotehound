@@ -1,0 +1,172 @@
+// Device knocking end to end in-process (ADR-0006): the real helper listening
+// on a real UDP port range, the API creating a credential, the generated bash
+// one-liner sending the knock over loopback, RemoteHound verifying it and the
+// helper applying the opening.
+//
+// @kind:integration
+// @feature:firewall
+package integration
+
+import (
+	"context"
+	"net"
+	"net/http/httptest"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/firewall"
+	"github.com/jchirayath/remotehound/internal/firewall/firewalltest"
+)
+
+// freeUDPRange finds 64 consecutive free UDP ports.
+func freeUDPRange(t *testing.T) int {
+	t.Helper()
+	for base := 52000; base < 60000; base += 97 {
+		ok := true
+		var held []net.PacketConn
+		for p := base; p < base+64; p++ {
+			c, err := net.ListenPacket("udp", ":"+strconv.Itoa(p))
+			if err != nil {
+				ok = false
+				break
+			}
+			held = append(held, c)
+		}
+		for _, c := range held {
+			c.Close()
+		}
+		if ok {
+			return base
+		}
+	}
+	t.Fatal("no free UDP range")
+	return 0
+}
+
+func startWithKnocks(t *testing.T) (*harness, *firewalltest.NFT, int) {
+	t.Helper()
+	nft := firewalltest.New()
+	ps, _ := firewall.ParseProfiles("tunnel=tcp/2222")
+	base := freeUDPRange(t)
+	kl := &firewall.KnockLog{Base: base, Range: 64}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go kl.Listen(ctx) //nolint:errcheck // a bind failure shows as no datagrams below
+	helper := &firewall.Helper{Spec: firewall.TableSpec{Profiles: ps, Mode: firewall.ModeEnforce}, NFT: nft, Token: []byte(fwToken), Knocks: kl}
+	srv := httptest.NewServer(helper.Handler())
+	t.Cleanup(srv.Close)
+	h := startWith(t, map[string]string{"RH_FIREWALL_URL": srv.URL, "RH_FIREWALL_TOKEN": fwToken})
+	var st struct {
+		Data struct {
+			ETag string `json:"etag"`
+		}
+	}
+	h.do("GET", "/api/v1/settings", nil, 200, &st)
+	h.do("PATCH", "/api/v1/settings", map[string]any{"ssh_public_host": "127.0.0.1"}, 200, nil, "If-Match", st.Data.ETag)
+	time.Sleep(200 * time.Millisecond) // listener up
+	return h, nft, base
+}
+
+type knockCreated struct {
+	Data struct {
+		ID       string
+		Commands *struct{ Unix, Windows string }
+	}
+}
+
+func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
+	h, nft, base := startWithKnocks(t)
+	var st struct {
+		Data struct {
+			Knocking   bool
+			KnockPorts string `json:"knock_ports"`
+		}
+	}
+	h.do("GET", "/api/v1/firewall", nil, 200, &st)
+	if !st.Data.Knocking || st.Data.KnockPorts != "udp/"+strconv.Itoa(base)+"-"+strconv.Itoa(base+63) {
+		t.Fatalf("status: %+v", st.Data)
+	}
+	var kc knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}, "open_seconds": 3600}, 201, &kc)
+	if kc.Data.Commands == nil || !strings.Contains(kc.Data.Commands.Unix, "openssl dgst -sha256 -hmac") || !strings.Contains(kc.Data.Commands.Windows, "HMACSHA256") {
+		t.Fatalf("commands: %+v", kc.Data.Commands)
+	}
+	// The secret is never returned again.
+	var list struct {
+		Data []struct {
+			ID       string
+			Commands any
+		}
+	}
+	h.do("GET", "/api/v1/firewall/knocks", nil, 200, &list)
+	if len(list.Data) != 1 || list.Data[0].Commands != nil {
+		t.Fatalf("list leaks commands: %+v", list.Data)
+	}
+
+	// Run the command exactly as a person pastes it.
+	out, err := exec.Command("sh", "-c", kc.Data.Commands.Unix).CombinedOutput() // nosemgrep: std.go.shell-exec -- the generated one-liner is what is under test
+	if err != nil || !strings.Contains(string(out), "knocked 127.0.0.1") {
+		t.Fatalf("one-liner: %v %s", err, out)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := nft.Set("kn_tunnel_v4")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "127.0.0.1 timeout ") {
+		t.Fatalf("knocked set = %v", got)
+	}
+	if !auditHas(t, h, "firewall.knock_open", "success") || !auditHas(t, h, "firewall.knock_create", "success") {
+		t.Fatal("knock not audited")
+	}
+	var ops struct{ Data []struct{ ID, Addr string } }
+	h.do("GET", "/api/v1/firewall/openings", nil, 200, &ops)
+	if len(ops.Data) != 1 || ops.Data[0].Addr != "127.0.0.1" {
+		t.Fatalf("openings: %+v", ops.Data)
+	}
+
+	// Closing the opening (or deleting the credential) removes it from the host.
+	h.do("DELETE", "/api/v1/firewall/openings/"+ops.Data[0].ID, nil, 204, nil)
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 0 {
+		t.Fatalf("closed opening still applied: %v", got)
+	}
+	h.do("DELETE", "/api/v1/firewall/knocks/"+kc.Data.ID, nil, 204, nil)
+}
+
+func TestKnockWithAWrongSecretOpensNothing(t *testing.T) {
+	h, nft, _ := startWithKnocks(t)
+	var kc knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}}, 201, &kc)
+	forged := strings.Replace(kc.Data.Commands.Unix, "S=", "S=0", 1) // a different (wrong) key
+	exec.Command("sh", "-c", forged).Run()                           //nolint:errcheck // nosemgrep: std.go.shell-exec -- forged copy of the one-liner under test
+	time.Sleep(200 * time.Millisecond)
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 0 {
+		t.Fatalf("a wrong secret opened %v", got)
+	}
+}
+
+func TestKnockDeniedPaths(t *testing.T) {
+	h, _, _ := startWithKnocks(t)
+	var grp struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
+	var named knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "admin laptop", "profiles": []string{"tunnel"}}, 201, &named)
+	var op struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{grp.Data.ID}}, 201, &op)
+	opH := h.as(op.Data.ID)
+	var list struct{ Data []any }
+	opH.do("GET", "/api/v1/firewall/knocks", nil, 200, &list)
+	if len(list.Data) != 0 {
+		t.Fatalf("operator sees a named credential: %v", list.Data)
+	}
+	opH.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "x", "profiles": []string{"tunnel"}}, 403, nil)
+	opH.do("DELETE", "/api/v1/firewall/knocks/"+named.Data.ID, nil, 403, nil)
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "x", "profiles": []string{"tunnel"}, "open_seconds": 10}, 400, nil)
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "x", "profiles": []string{"nope"}}, 400, nil)
+}

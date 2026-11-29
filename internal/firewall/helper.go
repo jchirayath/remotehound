@@ -80,6 +80,8 @@ type Helper struct {
 	// address; the helper's own listen address is always allowed for its
 	// healthcheck). Empty = no source check (tests).
 	AllowFrom []netip.Addr
+	// Knocks records datagrams on the knock port range (nil = knocking off).
+	Knocks *KnockLog
 
 	mu      sync.Mutex
 	desired *DesiredState // last accepted state, re-applied after a table rebuild
@@ -220,6 +222,8 @@ type Status struct {
 	AlwaysAllow  []string        `json:"always_allow"`
 	Profiles     []ProfileStatus `json:"profiles"`
 	LastApply    ApplyResult     `json:"last_apply"`
+	KnockBase    int             `json:"knock_base,omitempty"` // 0 = knocking off
+	KnockRange   int             `json:"knock_range,omitempty"`
 }
 
 // Status reads the live table.
@@ -228,6 +232,9 @@ func (h *Helper) Status(ctx context.Context) (Status, error) {
 	last := h.last
 	h.mu.Unlock()
 	st := Status{Mode: h.Spec.Mode, LastApply: last}
+	if h.Knocks != nil {
+		st.KnockBase, st.KnockRange = h.Knocks.Base, h.Knocks.Range
+	}
 	for _, p := range h.Spec.AlwaysAllow {
 		st.AlwaysAllow = append(st.AlwaysAllow, p.String())
 	}
@@ -445,7 +452,24 @@ func (h *Helper) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.Handle("GET /v1/status", h.fromAllowed(h.auth(http.HandlerFunc(h.status))))
 	mux.Handle("PUT /v1/state", h.fromAllowed(h.auth(http.HandlerFunc(h.putState))))
+	mux.Handle("GET /v1/knocks", h.fromAllowed(h.auth(http.HandlerFunc(h.knocks))))
 	return mux
+}
+
+// KnocksPage is GET /v1/knocks?after=N.
+type KnocksPage struct {
+	Datagrams []Datagram `json:"datagrams"`
+	Next      int64      `json:"next"`
+}
+
+func (h *Helper) knocks(w http.ResponseWriter, r *http.Request) {
+	if h.Knocks == nil {
+		writeJSON(w, http.StatusOK, KnocksPage{Datagrams: []Datagram{}})
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	ds, next := h.Knocks.Since(after)
+	writeJSON(w, http.StatusOK, KnocksPage{Datagrams: ds, Next: next})
 }
 
 // fromAllowed answers only RemoteHound (AllowFrom) and loopback. The listener
