@@ -5,6 +5,9 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Changed
+- Releases are created as drafts: GitHub releases here are immutable once published, so the release-gate results are uploaded before publishing ([docs/RELEASE.md](docs/RELEASE.md) step 6). v0.2.0 was published before this; its gate run was `rh-e2e-20261129-204124` (all 19 stages PASS on 2cfacb6).
+
 ## [0.2.0] — 2026-11-29
 
 ### Added

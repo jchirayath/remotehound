@@ -139,4 +139,7 @@ jobs:
             printf '\nThis release passed the full end-to-end release suite (e2e/azure/run.sh, docs/RELEASE.md); its results are attached to the release.\n'
           } > body.md
           pre=""; case "$TAG" in *-*) pre="--prerelease";; esac
-          gh release create "$TAG" --repo "$REPO" --verify-tag --title "RemoteHound $TAG" --notes-file body.md $pre
+          # A DRAFT: releases in this repo are immutable once published, so the
+          # release-gate results must be uploaded before the operator publishes
+          # it (docs/RELEASE.md step 6).
+          gh release create "$TAG" --repo "$REPO" --verify-tag --draft --title "RemoteHound $TAG" --notes-file body.md $pre

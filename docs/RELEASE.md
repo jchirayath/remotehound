@@ -32,11 +32,20 @@ tagged and its results folder is attached to the release.
    and public address from the text files; look through it anyway before publishing.
 5. Confirm nothing is left in Azure: `az group list --query "[?starts_with(name,'rh-e2e')].name"`
    prints nothing (deletion runs in the background and takes a few minutes).
-6. Tag and push (`git tag -s vX.Y.Z && git push origin vX.Y.Z`). When the GitHub release
-   exists, attach the results folder as a zip
-   (`cd e2e/azure/out && zip -r rh-e2e-vX.Y.Z.zip <run id>`;
-   `gh release upload vX.Y.Z rh-e2e-vX.Y.Z.zip`) and add the run id and the summary to the
-   release notes.
+6. Tag and push (`git tag -a vX.Y.Z <gated commit> && git push origin vX.Y.Z`; sign it with
+   `-s` where a signing key is set up). The release workflow creates the GitHub release as a
+   **draft**: releases in this repository are **immutable once published** (GitHub refuses
+   new assets and note edits), so everything goes on before publishing:
+   ```bash
+   cd e2e/azure/out && zip -r rh-e2e-vX.Y.Z.zip <run id>
+   gh release upload vX.Y.Z rh-e2e-vX.Y.Z.zip
+   gh release edit vX.Y.Z --notes-file <notes with the run id and summary.txt appended>
+   gh release edit vX.Y.Z --draft=false        # publish: from here on it cannot change
+   ```
+   Until it is published the release is visible only to maintainers; the images are already
+   on ghcr.io. (v0.2.0 was published before this step existed, so its gate results —
+   run `rh-e2e-20261129-204124`, all 19 stages PASS — are named in its tag message and
+   CHANGELOG instead of attached.)
 
 A failing stage blocks the release. Fix the product (with a test that would have caught
 it) or, if the test is wrong, fix the test in its own commit and run the whole suite again;
