@@ -111,10 +111,19 @@ func TestKnockWrongOrderOrPortOrSlowFails(t *testing.T) {
 	}
 
 	v = &Verifier{Base: tBase, Range: tRange}
-	bad := append([]Datagram{}, good...)
-	bad[2].Port = tBase + (bad[2].Port-tBase+1)%tRange
+	// A wrong last port opens nothing; past the miss budget it is reported.
+	wrong := good[2]
+	wrong.Port = tBase + (wrong.Port-tBase+1)%tRange
+	bad := append([]Datagram{}, good[0], good[1])
+	for n := 0; n <= missBudget; n++ {
+		bad = append(bad, wrong)
+	}
 	if res := v.Feed(bad, lookupT, now); len(res) != 1 || res[0].OK || res[0].Reason != "bad_port" {
 		t.Fatalf("wrong last port: %+v", res)
+	}
+	// ...and the window is burned: even the right port no longer completes it.
+	if res := v.Feed([]Datagram{good[2]}, lookupT, now); len(res) != 0 {
+		t.Fatalf("burned window completed: %+v", res)
 	}
 
 	v = &Verifier{Base: tBase, Range: tRange}
@@ -146,9 +155,13 @@ func TestKnockSprayIsThrottled(t *testing.T) {
 	if !v.Throttled(src, now) {
 		t.Fatal("a port spray was not throttled")
 	}
-	// Forged junk with this address throttles the junk, not the real device:
-	// datagrams on the right ports prove the secret and still get through.
-	if res := v.Feed(knockAt("192.0.2.50", now, KnockWindowOf(now)), lookupT, now); len(res) != 1 || !res[0].OK {
+	// The spray named this credential, so it burned the current window for
+	// this address (accepted residual: a forger who knows the address and the
+	// credential ID can make one window fail). The throttle itself never
+	// blocks the real device: in the next window, datagrams on the right
+	// ports prove the secret and get through.
+	next := now.Add(KnockWindow)
+	if res := v.Feed(knockAt("192.0.2.50", next, KnockWindowOf(next)), lookupT, next); len(res) != 1 || !res[0].OK {
 		t.Fatalf("genuine knock blocked by a spoofed spray: %+v", res)
 	}
 	if v.Throttled(src, now.Add(11*time.Minute)) {
@@ -201,6 +214,19 @@ func TestPortSprayCannotWalkTheSequence(t *testing.T) {
 				t.Fatalf("throttled=%v: a port spray opened the address", throttleFirst)
 			}
 		}
+	}
+}
+
+// A few forged datagrams for the victim's credential (within the miss budget)
+// cannot break a genuine sequence.
+func TestFewForgedMissesDoNotBreakAGenuineSequence(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_015, 0)
+	good := knockAt("198.51.100.7", now, KnockWindowOf(now))
+	forged := good[1]
+	forged.Port = tBase + (forged.Port-tBase+7)%tRange
+	if res := v.Feed([]Datagram{good[0], forged, forged, good[1], good[2]}, lookupT, now); len(res) != 1 || !res[0].OK {
+		t.Fatalf("two forged misses broke the knock: %+v", res)
 	}
 }
 

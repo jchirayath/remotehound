@@ -79,7 +79,9 @@ Constraints:
   and records datagrams (source, port, payload ≤ 64 printable bytes) in a bounded ring (4096; at most
   200 per source per 10 s). RemoteHound fetches them every 2 s (`GET /v1/knocks?after=<seq>`, job
   `firewall-knocks`) and verifies: the three ports in order within 10 s, tracked per (source,
-  credential) so datagrams naming another credential cannot reset a sequence; window `w` or `w−1`
+  credential) so datagrams naming another credential cannot reset a sequence, with a miss budget of 3
+  wrong datagrams per (source, credential, window) before that window is burned (forged misses
+  cannot break a genuine knock; a port spray cannot walk the ports); window `w` or `w−1`
   (clock skew); datagrams older than 60 s are ignored, and a fresh RemoteHound skips the helper's
   backlog (it remembers no used windows yet); each (credential, window) opens at most once (a sniffed
   knock cannot be replayed); 20 bad datagrams in 10 min throttle the source's *bad* datagrams, but a

@@ -100,6 +100,17 @@ type progKey struct {
 	cred string
 }
 
+// missKey: the miss budget is per (source, credential, window).
+type missKey struct {
+	src    netip.Addr
+	cred   string
+	window int64
+}
+
+// missBudget: wrong datagrams tolerated per (source, credential, window)
+// before that window is burned for them.
+const missBudget = 3
+
 // knockMaxAge: datagrams older than this (or from the future) are ignored, so
 // a backlog re-read after a RemoteHound restart (which forgets which
 // windows were used) can never replay an old sequence.
@@ -118,6 +129,8 @@ type Verifier struct {
 	progress map[progKey]*knockProgress
 	bad      map[netip.Addr]*badCount
 	used     map[string]time.Time // credID|window → when it can be forgotten
+	misses   map[missKey]int
+	burned   map[missKey]bool
 }
 
 func (v *Verifier) init() {
@@ -125,6 +138,8 @@ func (v *Verifier) init() {
 		v.progress = map[progKey]*knockProgress{}
 		v.bad = map[netip.Addr]*badCount{}
 		v.used = map[string]time.Time{}
+		v.misses = map[missKey]int{}
+		v.burned = map[missKey]bool{}
 	}
 }
 
@@ -189,18 +204,34 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		} else {
 			matches = pr != nil && pr.next == i && KnockPorts(cred.Secret, id, window, v.Base, v.Range)[i] == d.Port
 		}
+		mk := missKey{src, id, window}
+		if v.burned[mk] {
+			// Too many misses in this window: wait for the next one. Junk
+			// still counts towards the source's throttle.
+			if !matches {
+				if b := v.bad[src]; b == nil || b.n < badKnockLimit || now.Sub(b.since) >= badKnockWin {
+					v.strike(src, now)
+				}
+			}
+			continue
+		}
 		if !matches {
-			// Any wrong datagram for this credential ends its sequence from
-			// this source — throttled or not. (Ignoring it while throttled
-			// would let a sprayer keep progress and find each port in turn:
-			// ~3×range packets instead of range³.)
-			delete(v.progress, key)
+			// A miss budget per (source, credential, window), throttled or not:
+			// a few wrong datagrams are tolerated (forged ones cannot reset a
+			// genuine sequence), but a spray burns the window after
+			// missBudget misses, so finding the ports costs ~range³, not
+			// ~3×range.
+			v.misses[mk]++
+			if v.misses[mk] > missBudget {
+				v.burned[mk] = true
+				delete(v.progress, key)
+			}
 			if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
 				continue // throttled: no strike, no result
 			}
 			v.strike(src, now)
-			if pr != nil && pr.next == i && i == knockSteps-1 {
-				// A known credential got two ports right and the third wrong.
+			if v.burned[mk] && pr != nil && pr.next == knockSteps-1 {
+				// A known credential got two ports right, then too many wrong.
 				out = append(out, KnockResult{CredID: id, Src: src, Reason: "bad_port", Window: pr.window})
 			}
 			continue
@@ -260,6 +291,25 @@ func (v *Verifier) evictOldest() {
 }
 
 func (v *Verifier) gc(now time.Time) {
+	cur := KnockWindowOf(now)
+	for k := range v.misses {
+		if k.window < cur-2 {
+			delete(v.misses, k)
+		}
+	}
+	for k := range v.burned {
+		if k.window < cur-2 {
+			delete(v.burned, k)
+		}
+	}
+	// Bound memory under a spoofed-source flood: budgets are cheap to lose
+	// (a lost count only gives a sprayer a fresh 3 misses for one key).
+	if len(v.misses) > 4*maxSources {
+		v.misses = map[missKey]int{}
+	}
+	if len(v.burned) > 4*maxSources {
+		v.burned = map[missKey]bool{}
+	}
 	for k, until := range v.used {
 		if now.After(until) {
 			delete(v.used, k)
