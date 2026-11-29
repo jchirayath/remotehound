@@ -35,6 +35,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 	"github.com/jchirayath/remotehound/internal/web"
@@ -59,6 +60,7 @@ type App struct {
 	Guac     *guac.Checker
 	Jobs     *jobs.Registry
 	Firewall *firewall.Service
+	Notifier *notify.Notifier
 	API      *api.Server
 	Handler  http.Handler
 }
@@ -154,7 +156,12 @@ func New(cfg *config.Config) (*App, error) {
 		fw.Client = firewall.NewClient(u, tok.Bytes())
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
-	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw}
+	nt, err := newNotifier(cfg, st, fw)
+	if err != nil {
+		return nil, err
+	}
+	aud.Subscribe(nt.OnAudit)
+	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt}
 	a.registerJobs()
 
 	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -178,6 +185,7 @@ func New(cfg *config.Config) (*App, error) {
 	publicURL, sshPort := setting(func(s model.Settings) any { return s.PublicURL }), setting(func(s model.Settings) any { return s.SSHPublicPort })
 	srv.Control = ctl
 	srv.Firewall = fw
+	srv.Notifier = nt
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,

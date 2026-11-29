@@ -18,11 +18,22 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/notify"
 )
 
 // registerJobs declares every background job (CORE-10). Each one is
 // idempotent and safe to "Run now" from the Debug screen.
 func (a *App) registerJobs() {
+	if a.Notifier.Configured() {
+		a.Jobs.Register(jobs.Job{
+			Name: notify.SendJob, Description: "Sends queued notification e-mails to admins (new devices, firewall changes).",
+			Interval: 10 * time.Second, Timeout: 2 * time.Minute, Quiet: true, Run: a.Notifier.SendQueued,
+		})
+		a.Jobs.Register(jobs.Job{
+			Name: notify.DigestJob, Description: "Sends the security digest e-mail when something happened in the last 15 minutes (refused/forged knocks, wrong codes, failed sign-ins, blocked-traffic spikes).",
+			Interval: notify.DigestInterval, Timeout: 2 * time.Minute, Run: a.Notifier.Digest,
+		})
+	}
 	if a.Firewall.Configured() {
 		a.Jobs.Register(jobs.Job{
 			Name: firewall.JobName, Description: "Pushes the firewall allowlist to the rh-firewall helper and reads back what the host applied (also runs after every change).",

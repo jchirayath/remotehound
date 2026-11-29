@@ -3,7 +3,7 @@
 // (zero serious), screenshot light + dark; then the denied path as an operator.
 // @kind:walkthrough
 // @feature:overview @feature:devices @feature:enroll @feature:sessions @feature:groups @feature:users
-// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall
+// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall @feature:notifications
 import { test, expect, open, a11y, OPERATOR } from '../fixtures.mjs'
 
 const SCREENS = [

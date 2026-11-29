@@ -130,6 +130,36 @@ type Verifier struct {
 	bad      map[netip.Addr]*badCount
 	used     map[string]time.Time // credID|window → when it can be forgotten
 	misses   map[missKey]int      // > missBudget = that window is burned
+
+	// Counters for the security digest (traffic deliberately not audited).
+	junk, missCount, throttled int64
+	topJunk                    map[string]int64 // since the last TakeStats: source → junk datagrams
+}
+
+// KnockStats is the verifier's cumulative counters plus the junk sources
+// seen since the previous call.
+type KnockStats struct {
+	Junk, Misses, Throttled int64
+	TopJunk                 map[string]int64
+}
+
+// TakeStats returns the counters and resets the top-sources table.
+func (v *Verifier) TakeStats() KnockStats {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	s := KnockStats{Junk: v.junk, Misses: v.missCount, Throttled: v.throttled, TopJunk: v.topJunk}
+	v.topJunk = nil
+	return s
+}
+
+func (v *Verifier) countJunk(src netip.Addr) {
+	v.junk++
+	if v.topJunk == nil {
+		v.topJunk = map[string]int64{}
+	}
+	if _, ok := v.topJunk[src.String()]; ok || len(v.topJunk) < 1024 {
+		v.topJunk[src.String()]++
+	}
 }
 
 // maxMissKeys bounds the miss table. When it is full, a new key is treated
@@ -193,6 +223,7 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		}
 		id, i, ok := parsePayload(d.Payload)
 		if !ok {
+			v.countJunk(src)
 			v.strike(src, now)
 			continue
 		}
@@ -200,6 +231,7 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 		if !known {
 			// Counted, not reported: unknown credentials cost an attacker
 			// nothing, so they must not produce audit records.
+			v.countJunk(src)
 			v.strike(src, now)
 			continue
 		}
@@ -236,6 +268,7 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 			// genuine sequence), but a spray burns the window after
 			// missBudget misses, so finding the ports costs ~range³, not
 			// ~3×range. A step-0 miss counts against both candidate windows.
+			v.missCount++
 			burnedNow := false
 			for _, cw := range cands {
 				if v.miss(missKey{src, id, cw}) {
@@ -246,6 +279,7 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 				delete(v.progress, key)
 			}
 			if b := v.bad[src]; b != nil && b.n >= badKnockLimit && now.Sub(b.since) < badKnockWin {
+				v.throttled++
 				continue // throttled: no strike, no result
 			}
 			v.strike(src, now)

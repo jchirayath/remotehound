@@ -10,7 +10,7 @@ import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can, groups } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
-import { page, field, button, iconButton, skeleton, errorState, toast, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
+import { page, field, button, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { relativeTime } from '../lib/format.js'
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
@@ -140,6 +140,7 @@ export default function render(ctx) {
     sections.push(h('section', { class: 'card settings__section', 'aria-labelledby': 's-roles' },
       h('div', { class: 'settings__intro' }, h('h2', { id: 's-roles', class: 'card__title' }, 'Sign-in roles'), h('p', { class: 'muted' }, 'Give people a role automatically from a claim your identity provider sends.')),
       h('div', { class: 'settings__fields' }, rf.el, roles.el)))
+    sections.push(notifySection())
 
     replace(bar,
       h('span', { class: 'savebar__count' }),
@@ -170,6 +171,32 @@ export default function render(ctx) {
       !writable ? banner('info', 'Read only', 'Your role can view settings but not change them.') : null,
       current.updated_at ? h('p', { class: 'muted settings__updated' }, `Last changed ${relativeTime(current.updated_at)}`) : null,
       msg, sections, bar)
+  }
+
+  /** E-mail notifications (ADR-0008): status from the server, and a test send. */
+  function notifySection() {
+    const box = h('div', { class: 'settings__fields' }, skeleton('rows', 2))
+    const sec = h('section', { class: 'card settings__section', 'aria-labelledby': 's-notify' },
+      h('div', { class: 'settings__intro' }, h('h2', { id: 's-notify', class: 'card__title' }, 'E-mail notifications'),
+        h('p', { class: 'muted' }, 'Admins get an e-mail for new devices and firewall changes, and a security digest. Each admin chooses which on their Profile.')),
+      box)
+    const paintN = (st) => replace(box,
+      st.configured
+        ? h('dl', { class: 'kv' },
+          h('div', { class: 'kv__row' }, h('dt', null, 'Recipients'), h('dd', null, `${st.recipients} admin${st.recipients === 1 ? '' : 's'} with an e-mail address`)),
+          h('div', { class: 'kv__row' }, h('dt', null, 'Sent / failed'), h('dd', null, `${st.sent} / ${st.failed}`)),
+          h('div', { class: 'kv__row' }, h('dt', null, 'Last sent'), h('dd', null, st.last_sent_at && !st.last_sent_at.startsWith('0001') ? relativeTime(st.last_sent_at) : 'Never')),
+          st.last_error ? h('div', { class: 'kv__row' }, h('dt', null, 'Last error'), h('dd', { class: 'mono' }, st.last_error)) : null)
+        : banner('info', 'E-mail is not set up', 'Set RH_SMTP_HOST, RH_SMTP_FROM and the SMTP login on the server, then restart RemoteHound. See the help.'),
+      st.configured && writable ? h('div', { class: 'btn-row' }, button({ label: 'Send me a test e-mail', icon: 'status.success', busyLabel: 'Sending…', onClick: async () => {
+        try { const r = await api.post('/api/v1/notifications/test', {}); toast(`Test e-mail sent to ${r.data.sent_to}`, { tone: 'success' }) } catch (err) { toastError(err) }
+        loadN()
+      } })) : null)
+    async function loadN() {
+      try { paintN((await api.get('/api/v1/notifications', null, { signal: ctx.signal })).data) } catch (err) { if (err?.name !== 'AbortError') replace(box, errorState(err, loadN)) }
+    }
+    loadN()
+    return sec
   }
 
   load()

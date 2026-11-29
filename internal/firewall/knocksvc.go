@@ -253,3 +253,31 @@ func (s *Service) pruneOpenings(ctx context.Context) error {
 		return nil
 	})
 }
+
+// TakeKnockStats returns the verifier's counters (zero before knocking ran).
+func (s *Service) TakeKnockStats() KnockStats {
+	s.knock.mu.Lock()
+	v := s.knock.verifier
+	s.knock.mu.Unlock()
+	if v == nil {
+		return KnockStats{}
+	}
+	return v.TakeStats()
+}
+
+// BlockedPackets returns the helper's blocked-packet counter per profile from
+// the last status (nil when unknown).
+func (s *Service) BlockedPackets() map[string]int64 {
+	if !s.Configured() {
+		return nil
+	}
+	snap := s.Snapshot()
+	if snap.StatusAt.IsZero() || snap.StatusErr != nil {
+		return nil
+	}
+	out := map[string]int64{}
+	for _, p := range snap.Status.Profiles {
+		out[p.Name] = p.Blocked
+	}
+	return out
+}

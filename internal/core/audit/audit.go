@@ -74,6 +74,8 @@ type Log struct {
 	last    string
 	recent  []Event // newest last, capped
 	maxKeep int
+
+	subscriber func(Event)
 }
 
 // Open opens (or creates) the audit file and loads recent records.
@@ -177,6 +179,19 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	}
 	l.last = e.Hash
 	l.keep(e)
+	if l.subscriber != nil {
+		// Called with the lock held, so subscribers see records in chain order;
+		// they must not block (the notifier only enqueues).
+		l.subscriber(e)
+	}
+}
+
+// Subscribe registers fn to receive every record after it is written (one
+// subscriber: the notifier). fn must return quickly and never call Record.
+func (l *Log) Subscribe(fn func(Event)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.subscriber = fn
 }
 
 func sanitize(attrs map[string]any) map[string]any {

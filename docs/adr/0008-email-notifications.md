@@ -1,0 +1,55 @@
+# ADR-0008 — E-mail notifications to admins
+
+Status: accepted (2026-11-29)
+
+## Context
+Admins want to know when something changes access to their machines — a new device joins, the host
+firewall's allowlist changes, a knock opens an address — and when someone is probing: forged or
+replayed knocks, port sprays, wrong enrolment codes, failed sign-ins, floods against the tunnel port.
+The audit log already records every state change, but nobody reads it continuously.
+
+Constraints: one external Go module (x/crypto) — so `net/smtp` from the standard library; e-mail must
+never become a flood amplifier (most of the security signals are free for an attacker to trigger);
+notifications must not slow down or break the request that caused them.
+
+## Decision
+- **Source:** the audit log gets one subscriber (`audit.Log.Subscribe`), called after each record is
+  written. The notifier only queues or counts there (it may run under the audit lock, possibly inside a
+  store transaction, so it never reads the store — device names and links are filled at send time).
+  Traffic that is deliberately *not* audited (junk knocks) reaches the digest as counters from the
+  firewall service; blocked-packet counts come from the helper's status.
+- **Instant e-mails** (category `devices`, `firewall`): `enrollment.redeem` and `device.create`
+  successes; `firewall.entry_create/update`, `firewall.knock_create`; `firewall.knock_open` once per
+  (credential, address) per 6 h. At most **20 per hour** in total; beyond that, events are folded into
+  the next digest as counts. Sent by job `notify-send` every 10 s.
+- **Security digest** (category `security`): job `notify-digest` every 15 min builds a summary of
+  denied/failed audit events (refused knocks, wrong codes, failed/refused sign-ins, authz denials,
+  CSRF, Guacamole link misuse) with counts and top sources, plus junk/miss/throttled knock counters
+  and blocked-packet growth per profile. It is sent **only when a threshold is crossed** (any refused
+  knock, wrong-port or throttled knock traffic, ≥ 10 junk knocks, ≥ 5 wrong codes, ≥ 3 failed sign-ins,
+  ≥ 500 blocked packets on a profile, ≥ 20 of any kind, or folded instant events). Background noise
+  sends nothing.
+- **Recipients:** every enabled admin with an e-mail address, minus the categories they turned off on
+  their Profile (`User.NotifyOff`, `PUT /api/v1/me/notifications`, audited `user.notifications`). One
+  message per recipient (no shared To/Cc).
+- **Transport:** SMTP submission with TLS always required — STARTTLS (refusing a server that does not
+  offer it) or implicit TLS on 465; certificate verified; 15 s timeout. `RH_SMTP_HOST/PORT/USER/FROM`
+  and `RH_SMTP_PASSWORD(_FILE)`. Headers are refused if they contain CR/LF; subjects are RFC 2047
+  encoded; `Auto-Submitted: auto-generated`.
+- **Content:** what the audit log says (device name, OS, group, the enrolling address; entry address
+  and ports; knock address and expiry) and a link to the console. Never secrets: knock commands,
+  passwords and keys are not in any e-mail.
+- **Admin tools:** Settings shows status (sent/failed, last error, recipients) and **Send me a test
+  e-mail** (`POST /api/v1/notifications/test`, admin, audited `notify.test`).
+- The SMTP password is resolved by the notifier (value or file), not by `core/secrets`, which only holds
+  the master key and shared tokens today; moving it there is a follow-up.
+
+## Consequences
++ New devices and firewall changes are noticed within seconds; probing shows up within 15 minutes with
+  the source addresses, without anyone watching the audit screen.
++ An attacker cannot turn RemoteHound into a mail flood: at most 20 instant e-mails an hour plus four
+  digests an hour, whatever happens.
+− E-mail content (device names, addresses) sits in admins' mailboxes; admins can opt out per category.
+− A mail-server outage loses those e-mails (the audit log keeps everything; failures are counted and
+  shown on Settings).
+− In-memory queue: a restart drops unsent e-mails and the current digest window.

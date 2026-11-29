@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -76,6 +77,12 @@ var Keys = []Key{
 	{Name: "RH_FIREWALL_ALWAYS_ALLOW", Default: "", Help: "rh-firewall only: comma-separated addresses/CIDRs always allowed on every protected port (break-glass, e.g. your admin address). The console cannot remove them."},
 	{Name: "RH_FIREWALL_MODE", Default: "monitor", Help: "rh-firewall only: monitor (count and list would-be-blocked addresses, block nothing) | enforce (drop protected-port traffic from addresses not allowed). Start in monitor."},
 	{Name: "RH_FIREWALL_NFT", Default: "/usr/sbin/nft", Help: "rh-firewall only: path of the nft binary in the helper image."},
+	{Name: "RH_SMTP_HOST", Default: "", Help: "Optional: SMTP submission server for admin e-mail notifications (new devices, firewall changes, security digest; ADR-0008). TLS is always required: STARTTLS, or implicit TLS on port 465. Empty = notifications off."},
+	{Name: "RH_SMTP_PORT", Default: "587", Help: "SMTP port: 587 (STARTTLS) or 465 (implicit TLS)."},
+	{Name: "RH_SMTP_USER", Default: "", Help: "SMTP login (usually the sending address)."},
+	{Name: "RH_SMTP_PASSWORD", Secret: true, Help: "SMTP password. Prefer RH_SMTP_PASSWORD_FILE."},
+	{Name: "RH_SMTP_PASSWORD_FILE", Help: "File holding the SMTP password (e.g. a compose secret)."},
+	{Name: "RH_SMTP_FROM", Default: "", Required: "when RH_SMTP_HOST is set", Help: "Sender, e.g. RemoteHound <remotehound@example.com>."},
 	{Name: "RH_BOOTSTRAP_ADMIN", Default: "", Help: "Email that becomes admin on first sign-in while no admin exists."},
 	{Name: "RH_SECRET_KEY", Secret: true, Help: "64 hex chars (32 bytes): master key for session signing and credential sealing. Or RH_SECRET_KEY_FILE."},
 	{Name: "RH_SECRET_KEY_FILE", Help: "File holding RH_SECRET_KEY."},
@@ -183,6 +190,12 @@ type Config struct {
 	FirewallURL         string
 	FirewallToken       string
 	FirewallTokenFile   string
+	SMTPHost            string
+	SMTPPort            int
+	SMTPUser            string
+	SMTPPassword        string
+	SMTPPasswordFile    string
+	SMTPFrom            string
 	BootstrapAdmin      string
 	SecretKey           string
 	SecretKeyFile       string
@@ -252,6 +265,11 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		FirewallURL:         get("RH_FIREWALL_URL"),
 		FirewallToken:       get("RH_FIREWALL_TOKEN"),
 		FirewallTokenFile:   get("RH_FIREWALL_TOKEN_FILE"),
+		SMTPHost:            get("RH_SMTP_HOST"),
+		SMTPUser:            get("RH_SMTP_USER"),
+		SMTPPassword:        get("RH_SMTP_PASSWORD"),
+		SMTPPasswordFile:    get("RH_SMTP_PASSWORD_FILE"),
+		SMTPFrom:            get("RH_SMTP_FROM"),
 		BootstrapAdmin:      strings.ToLower(get("RH_BOOTSTRAP_ADMIN")),
 		SecretKey:           get("RH_SECRET_KEY"),
 		SecretKeyFile:       get("RH_SECRET_KEY_FILE"),
@@ -333,6 +351,15 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 			bad("RH_CONTROL_URL", err.Error())
 		} else if u.Path != "" && u.Path != "/" {
 			bad("RH_CONTROL_URL", "must be a base URL with no path, e.g. http://rh-control:9091")
+		}
+	}
+	c.SMTPPort = atoi("RH_SMTP_PORT", 1, 65535)
+	if c.SMTPHost != "" {
+		if strings.ContainsAny(c.SMTPHost, " /:@") {
+			bad("RH_SMTP_HOST", "must be a host name or IP address (no scheme, port or user)")
+		}
+		if a, err := mail.ParseAddress(c.SMTPFrom); err != nil || strings.ContainsAny(c.SMTPFrom, "\r\n") || a.Address == "" {
+			bad("RH_SMTP_FROM", "required when RH_SMTP_HOST is set: a sender such as RemoteHound <remotehound@example.com>")
 		}
 	}
 	if c.FirewallURL != "" {

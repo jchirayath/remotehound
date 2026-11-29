@@ -12,10 +12,11 @@ import { api } from '../lib/api.js'
 import { session, can } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import { setTheme, currentTheme, MODES } from '../lib/theme.js'
-import { page, segmented, grid, button, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink } from '../lib/ui.js'
+import { page, segmented, grid, button, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle } from '../lib/ui.js'
 import { serviceLabel, deviceLabels } from '../lib/format.js'
 import { openCredentialForm } from './credential-form.js'
 import { providerMark } from './login.js'
+import { NOTIFY_LABELS, toggledOff } from '../lib/notify-data.js'
 
 export default function render(ctx) {
   const me = session.me
@@ -126,6 +127,25 @@ export default function render(ctx) {
   }
   loadMethods()
 
-  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), credsCard)
+  /* notifications (ADR-0008): admins only receive them */
+  const n = me.notifications || {}
+  const notifyCard = n.receives ? h('section', { class: 'card', 'aria-labelledby': 'pf-notify' },
+    h('h2', { id: 'pf-notify', class: 'card__title' }, 'E-mail notifications'),
+    n.configured
+      ? h('p', { class: 'muted' }, `Sent to ${me.email}. ${fieldHelp('profile.notifications')}`)
+      : banner('info', 'E-mail is not set up on this server', 'Your choices are kept and apply once an admin sets up e-mail (RH_SMTP_HOST).'),
+    h('div', { class: 'notify-list' }, (n.categories || []).map(cat => toggle({
+      label: NOTIFY_LABELS[cat] || cat,
+      checked: !(n.off || []).includes(cat),
+      onChange: async (on) => {
+        try {
+          const r = await api.put('/api/v1/me/notifications', { off: toggledOff(n.off, cat, on) })
+          n.off = r.data.notifications.off
+          toast(on ? `${NOTIFY_LABELS[cat]}: on` : `${NOTIFY_LABELS[cat]}: off`, { tone: 'success', timeout: 2000 })
+        } catch (err) { toastError(err) }
+      },
+    }).el))) : null
+
+  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), notifyCard, credsCard)
   return p.el
 }

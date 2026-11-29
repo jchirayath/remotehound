@@ -1,0 +1,470 @@
+package notify
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/logx"
+)
+
+// Categories a recipient can opt out of (Profile → Notifications).
+const (
+	CatDevices  = "devices"  // a new device joined or was created
+	CatFirewall = "firewall" // allowlist entries, knock commands, addresses opened by knock
+	CatSecurity = "security" // the 15-minute security digest
+)
+
+// Categories lists them in display order.
+var Categories = []string{CatDevices, CatFirewall, CatSecurity}
+
+// Job names.
+const (
+	SendJob   = "notify-send"
+	DigestJob = "notify-digest"
+)
+
+const (
+	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
+	instantPerHour    = 20            // instant e-mails per hour, all kinds (beyond: digest)
+	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
+	DigestInterval    = 15 * time.Minute
+	topSourcesPerKind = 5
+)
+
+// Counters is cumulative traffic the firewall sees but does not audit
+// (junk knocks cost an attacker nothing, so they are counted, not recorded).
+type Counters struct {
+	KnockJunk       int64            // datagrams with a bad payload or an unknown credential
+	KnockMisses     int64            // wrong ports for a known credential
+	KnockThrottled  int64            // datagrams ignored from throttled sources
+	BlockedPackets  map[string]int64 // per protected-port profile (helper counter)
+	TopKnockSources map[string]int64 // since the last read: source → bad datagrams
+}
+
+// Notifier turns audit events into e-mails. Safe for concurrent use.
+type Notifier struct {
+	Mailer     Mailer                         // nil: notifications off
+	Recipients func(category string) []string // admin addresses not opted out of category
+	PublicURL  func() string
+	Describe   func(resource string) string // "device:dev_x" → "Ada laptop (macOS, group Ops)"
+	Counters   func() Counters              // nil when the firewall is off
+	Now        func() time.Time
+
+	mu        sync.Mutex
+	queue     []instant
+	sentTimes []time.Time
+	knockSeen map[string]time.Time
+	dg        digest
+	prev      Counters
+	stats     Stats
+}
+
+type instant struct {
+	resource, category, subject, body string // {{DEVICE}} and {{URL}} are filled at send time
+}
+
+// urlRef is a console link resolved at send time (OnAudit may run under the
+// audit lock, possibly inside a store transaction: it must not read the store).
+func urlRef(path string) string { return "{{URL}}" + path }
+
+// render fills the placeholders (send time: no locks held).
+func (n *Notifier) render(it instant) (string, string) {
+	base := ""
+	if n.PublicURL != nil {
+		base = strings.TrimRight(n.PublicURL(), "/")
+	}
+	r := strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base)
+	return r.Replace(it.subject), r.Replace(it.body)
+}
+
+// Stats is the notifier's own health, for the Settings screen.
+type Stats struct {
+	Configured bool      `json:"configured"`
+	Sent       int64     `json:"sent"`
+	Failed     int64     `json:"failed"`
+	Folded     int64     `json:"folded_into_digest"` // instant events mailed as a count instead
+	LastSentAt time.Time `json:"last_sent_at"`
+	LastError  string    `json:"last_error,omitempty"`
+	Queued     int       `json:"queued"`
+}
+
+type digest struct {
+	since    time.Time
+	counts   map[string]int            // kind → events
+	sources  map[string]map[string]int // kind → source → events
+	folded   int                       // instant events beyond the hourly cap
+	foldedBy map[string]int            // by category
+}
+
+func (n *Notifier) now() time.Time {
+	if n.Now != nil {
+		return n.Now()
+	}
+	return time.Now()
+}
+
+// Configured reports whether e-mail is set up.
+func (n *Notifier) Configured() bool { return n != nil && n.Mailer != nil }
+
+// Security digest kinds: audit event (+ outcome) → a line in the digest.
+var securityKinds = map[string]string{
+	"firewall.knock_refused|denied":   "Refused knocks (replayed, or wrong ports after a good start) for a real knock command",
+	"enrollment.redeem|failure":       "Wrong or unusable enrolment codes",
+	"auth.login|failure":              "Failed sign-ins",
+	"auth.login|denied":               "Refused sign-ins",
+	"authz.denied|denied":             "Requests refused for lack of permission",
+	"session.guacamole_denied|denied": "Desktop session links used by the wrong person",
+	"auth.csrf|denied":                "Requests refused by the CSRF check",
+}
+
+// OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
+// and never sends: it only queues or counts.
+func (n *Notifier) OnAudit(e audit.Event) {
+	if !n.Configured() {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.initLocked()
+	if kind, ok := securityKinds[e.Event+"|"+e.Outcome]; ok {
+		src := e.ClientAddress
+		if ip, ok := e.Attrs["client_ip"].(string); ok && ip != "" {
+			src = ip
+		}
+		if a, ok := e.Attrs["addr"].(string); ok && a != "" {
+			src = a
+		}
+		n.countLocked(kind, src)
+		return
+	}
+	if e.Outcome != audit.Success {
+		return
+	}
+	switch e.Event {
+	case "enrollment.redeem":
+		n.queueLocked(e.Resource, CatDevices, "New device joined: "+"{{DEVICE}}",
+			"A device was enrolled and can now be reached through RemoteHound.\n\n"+
+				"Device: "+"{{DEVICE}}"+"\n"+field("Method", e.Attrs["method"])+field("From", e.Attrs["client_ip"])+
+				"\nIf you did not expect this device, disable it now: "+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+	case "device.create":
+		n.queueLocked(e.Resource, CatDevices, "Device created: "+"{{DEVICE}}",
+			"A device was created by hand.\n\nDevice: "+"{{DEVICE}}"+"\n"+field("By", e.UserEmail)+
+				"\n"+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+	case "firewall.entry_create", "firewall.entry_update":
+		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
+		n.queueLocked(e.Resource, CatFirewall, fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
+			"An address was "+verb+" on the host firewall's allowlist.\n\n"+field("Address", e.Attrs["cidr"])+field("Ports", e.Attrs["profiles"])+
+				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
+	case "firewall.knock_create":
+		n.queueLocked(e.Resource, CatFirewall, "Knock command created",
+			"A knock command was created: whoever holds it can open their own address on the protected ports for a while.\n\n"+
+				field("Ports", e.Attrs["profiles"])+field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
+	case "firewall.knock_open":
+		addr, _ := e.Attrs["addr"].(string)
+		key := e.Resource + "|" + addr
+		if t, ok := n.knockSeen[key]; ok && n.now().Sub(t) < knockOpenQuiet {
+			return // the same opening again (a repeat knock extends it)
+		}
+		n.knockSeen[key] = n.now()
+		if len(n.knockSeen) > 4096 {
+			n.knockSeen = map[string]time.Time{key: n.now()}
+		}
+		n.queueLocked(e.Resource, CatFirewall, "Address opened by knock: "+addr,
+			"A knock command opened an address on the host firewall.\n\n"+field("Address", addr)+field("Ports", e.Attrs["profiles"])+
+				field("Until", e.Attrs["expires_at"])+field("Knock command", strings.TrimPrefix(e.Resource, "knock:"))+
+				"\nIf this address is not one you expect for this command, close it and delete the command: "+urlRef("/firewall"))
+	}
+}
+
+func field(label string, v any) string {
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if v == nil || s == "" || s == "<nil>" || s == "[]" {
+		return ""
+	}
+	return label + ": " + s + "\n"
+}
+
+func (n *Notifier) describe(resource string) string {
+	if n.Describe != nil {
+		if d := n.Describe(resource); d != "" {
+			return d
+		}
+	}
+	return resource
+}
+
+func (n *Notifier) link(path string) string {
+	if n.PublicURL == nil {
+		return path
+	}
+	return strings.TrimRight(n.PublicURL(), "/") + path
+}
+
+func (n *Notifier) initLocked() {
+	if n.knockSeen == nil {
+		n.knockSeen = map[string]time.Time{}
+	}
+	if n.dg.counts == nil {
+		n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}
+	}
+}
+
+func (n *Notifier) countLocked(kind, src string) {
+	n.dg.counts[kind]++
+	if src == "" {
+		return
+	}
+	m := n.dg.sources[kind]
+	if m == nil {
+		m = map[string]int{}
+		n.dg.sources[kind] = m
+	}
+	if _, ok := m[src]; ok || len(m) < 1024 {
+		m[src]++
+	}
+}
+
+// queueLocked adds an instant e-mail, or folds it into the digest when the
+// hourly cap or the queue is full (a burst of real events stays readable).
+func (n *Notifier) queueLocked(resource, category, subject, body string) {
+	now := n.now()
+	keep := n.sentTimes[:0]
+	for _, t := range n.sentTimes {
+		if now.Sub(t) < time.Hour {
+			keep = append(keep, t)
+		}
+	}
+	n.sentTimes = keep
+	if len(n.sentTimes) >= instantPerHour || len(n.queue) >= maxQueue {
+		n.dg.folded++
+		n.dg.foldedBy[category]++
+		n.stats.Folded++
+		return
+	}
+	n.sentTimes = append(n.sentTimes, now)
+	n.queue = append(n.queue, instant{resource: resource, category: category, subject: subject, body: body})
+}
+
+// SendQueued sends waiting instant e-mails (job notify-send, every 10 s).
+func (n *Notifier) SendQueued(ctx context.Context) error {
+	if !n.Configured() {
+		return nil
+	}
+	n.mu.Lock()
+	q := n.queue
+	n.queue = nil
+	n.mu.Unlock()
+	var firstErr error
+	for _, it := range q {
+		subject, body := n.render(it)
+		if err := n.deliver(ctx, it.category, "[RemoteHound] "+subject, body); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// Digest builds and sends the security digest when something happened
+// (job notify-digest, every 15 min). Nothing to report: no e-mail.
+func (n *Notifier) Digest(ctx context.Context) error {
+	if !n.Configured() {
+		return nil
+	}
+	var cur Counters
+	if n.Counters != nil {
+		cur = n.Counters()
+	}
+	n.mu.Lock()
+	n.initLocked()
+	dg := n.dg
+	prev := n.prev
+	n.prev = cur
+	n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}
+	n.mu.Unlock()
+
+	subject, body, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
+	if !any {
+		return nil
+	}
+	return n.deliver(ctx, CatSecurity, "[RemoteHound] "+subject, body)
+}
+
+// blockedAlarm: blocked-packet growth per profile in one digest window that
+// is worth an e-mail on its own (a scan or a flood, not background noise).
+const blockedAlarm = 500
+
+func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewallURL string) (string, string, bool) {
+	var lines []string
+	alarm := false
+	kinds := make([]string, 0, len(dg.counts))
+	for k := range dg.counts {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+	for _, k := range kinds {
+		lines = append(lines, fmt.Sprintf("- %s: %d%s", k, dg.counts[k], topSources(dg.sources[k])))
+		switch {
+		case strings.HasPrefix(k, "Refused knocks"):
+			alarm = true
+		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
+			alarm = true
+		case strings.HasPrefix(k, "Failed sign-ins") && dg.counts[k] >= 3:
+			alarm = true
+		case dg.counts[k] >= 20:
+			alarm = true
+		}
+	}
+	if d := cur.KnockJunk - prev.KnockJunk; d > 0 && prev.KnockJunk >= 0 {
+		lines = append(lines, fmt.Sprintf("- Junk knock datagrams (bad format or unknown knock command — possibly forged): %d%s", d, topSources64(cur.TopKnockSources)))
+		alarm = alarm || d >= 10
+	}
+	if d := cur.KnockMisses - prev.KnockMisses; d > 0 {
+		lines = append(lines, fmt.Sprintf("- Wrong-port knock datagrams for a real knock command: %d", d))
+		alarm = true
+	}
+	if d := cur.KnockThrottled - prev.KnockThrottled; d > 0 {
+		lines = append(lines, fmt.Sprintf("- Knock datagrams ignored from throttled sources (a spray): %d", d))
+		alarm = true
+	}
+	profiles := make([]string, 0, len(cur.BlockedPackets))
+	for p := range cur.BlockedPackets {
+		profiles = append(profiles, p)
+	}
+	sort.Strings(profiles)
+	for _, p := range profiles {
+		d := cur.BlockedPackets[p] - prev.BlockedPackets[p]
+		if d > 0 && prev.BlockedPackets != nil {
+			lines = append(lines, fmt.Sprintf("- Packets blocked (or that would be, in monitor mode) on %s: %d", p, d))
+			alarm = alarm || d >= blockedAlarm
+		}
+	}
+	if dg.folded > 0 {
+		cats := make([]string, 0, len(dg.foldedBy))
+		for c, k := range dg.foldedBy {
+			cats = append(cats, fmt.Sprintf("%s %d", c, k))
+		}
+		sort.Strings(cats)
+		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour): %d (%s) — see the Audit screen", instantPerHour, dg.folded, strings.Join(cats, ", ")))
+		alarm = true
+	}
+	if !alarm || len(lines) == 0 {
+		return "", "", false
+	}
+	subject := "Security digest: " + strings.SplitN(strings.TrimPrefix(lines[0], "- "), ":", 2)[0]
+	if len(lines) > 1 {
+		subject += fmt.Sprintf(" and %d more", len(lines)-1)
+	}
+	body := fmt.Sprintf("Security events between %s and %s (UTC):\n\n%s\n\nAudit: %s\nFirewall: %s\n\n"+
+		"Many refused or junk knocks from changing addresses usually mean someone is guessing or replaying; "+
+		"a jump in blocked packets is a scan or a flood. Neither gets in on its own — devices still need their keys — "+
+		"but check that the sources are not your own devices.\n",
+		dg.since.UTC().Format("2006-01-02 15:04"), now.UTC().Format("2006-01-02 15:04"), strings.Join(lines, "\n"), auditURL, firewallURL)
+	return subject, body, true
+}
+
+func topSources(m map[string]int) string {
+	conv := make(map[string]int64, len(m))
+	for k, v := range m {
+		conv[k] = int64(v)
+	}
+	return topSources64(conv)
+}
+
+func topSources64(m map[string]int64) string {
+	if len(m) == 0 {
+		return ""
+	}
+	type kv struct {
+		k string
+		v int64
+	}
+	var xs []kv
+	for k, v := range m {
+		xs = append(xs, kv{k, v})
+	}
+	sort.Slice(xs, func(i, j int) bool { return xs[i].v > xs[j].v || (xs[i].v == xs[j].v && xs[i].k < xs[j].k) })
+	if len(xs) > topSourcesPerKind {
+		xs = xs[:topSourcesPerKind]
+	}
+	parts := make([]string, len(xs))
+	for i, x := range xs {
+		parts[i] = fmt.Sprintf("%s ×%d", x.k, x.v)
+	}
+	more := ""
+	if len(m) > topSourcesPerKind {
+		more = fmt.Sprintf(", %d more sources", len(m)-topSourcesPerKind)
+	}
+	return " (top: " + strings.Join(parts, ", ") + more + ")"
+}
+
+// deliver sends one message to every recipient of category.
+func (n *Notifier) deliver(ctx context.Context, category, subject, body string) error {
+	var to []string
+	if n.Recipients != nil {
+		to = n.Recipients(category)
+	}
+	if len(to) == 0 {
+		return nil
+	}
+	body += "\n--\nYou get this because you are a RemoteHound admin. Choose which notifications you get on your Profile: " + n.link("/profile") + "\n"
+	var firstErr error
+	for _, addr := range to {
+		err := n.Mailer.Send(ctx, addr, subject, body)
+		n.mu.Lock()
+		if err != nil {
+			n.stats.Failed++
+			n.stats.LastError = err.Error()
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			n.stats.Sent++
+			n.stats.LastSentAt = n.now()
+		}
+		n.mu.Unlock()
+		if err != nil {
+			logx.L().WarnContext(ctx, "Notification e-mail not sent", logx.Event("notify.failed"), slog.String("app.category", category), logx.Err(err))
+		} else {
+			logx.L().InfoContext(ctx, "Notification e-mail sent", logx.Event("notify.sent"), slog.String("app.category", category))
+		}
+	}
+	return firstErr
+}
+
+// Test sends a test e-mail to one address (Settings → Send test e-mail).
+func (n *Notifier) Test(ctx context.Context, to string) error {
+	if !n.Configured() {
+		return fmt.Errorf("e-mail is not configured (RH_SMTP_HOST is empty)")
+	}
+	err := n.Mailer.Send(ctx, to, "[RemoteHound] Test e-mail",
+		"This is a test from RemoteHound. If you can read it, notifications can reach you.\n\n"+n.link("/settings")+"\n")
+	n.mu.Lock()
+	if err != nil {
+		n.stats.Failed++
+		n.stats.LastError = err.Error()
+	} else {
+		n.stats.Sent++
+		n.stats.LastSentAt = n.now()
+	}
+	n.mu.Unlock()
+	return err
+}
+
+// Snapshot returns the notifier's health.
+func (n *Notifier) Snapshot() Stats {
+	if n == nil {
+		return Stats{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	s := n.stats
+	s.Configured = n.Mailer != nil
+	s.Queued = len(n.queue)
+	return s
+}

@@ -369,7 +369,8 @@
       "how_to": [
         "Change values in any section. A bar at the bottom shows how many changes are unsaved.",
         "Select **Save changes**, or **Discard** to go back to the saved values.",
-        "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles."
+        "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
+        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -459,7 +460,8 @@
       "how_to": [
         "Pick **System**, **Light** or **Dark** under Appearance. The choice follows you to other browsers.",
         "Under **Sign-in methods**, select **Link** to add another provider, or **Unlink** to remove one. You always keep at least one.",
-        "Under **My saved logins**, select **Save a login**, choose the device and service, then enter your own username and password. Connect then uses your login."
+        "Under **My saved logins**, select **Save a login**, choose the device and service, then enter your own username and password. Connect then uses your login.",
+        "If you are an admin, choose which **E-mail notifications** you get: new devices, firewall changes, and the security digest."
       ],
       "columns": {
         "device_name": "The device this login is for.",
@@ -669,7 +671,8 @@
     "firewall.expires_at": "Optional: the entry stops being applied at this time (your time zone). Leave empty to keep it until removed.",
     "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
-    "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time."
+    "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
+    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened."
   },
   "empty": {
     "filtered": {
@@ -1104,6 +1107,11 @@
     "FIREWALL_ENTRY_NOT_FOUND": {
       "title": "That firewall entry does not exist",
       "fix": "It was removed, or it belongs to a device or group you cannot see. Reload the list.",
+      "doc": "/docs/errors"
+    },
+    "NOTIFICATIONS_UNAVAILABLE": {
+      "title": "E-mail is not available",
+      "fix": "E-mail is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
       "doc": "/docs/errors"
     }
   }

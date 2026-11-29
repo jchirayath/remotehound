@@ -862,3 +862,6 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .fw-profile__ports { font-family: var(--font-family-mono); font-size: var(--font-size-sm); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
 .fw-sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xxs); }
 .fw-sources__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--touch); }
+
+/* ── profile: notification switches ─────────────────────────────────────── */
+.notify-list { display: flex; flex-direction: column; gap: var(--space-sm); }
