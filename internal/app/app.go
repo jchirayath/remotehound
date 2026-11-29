@@ -156,6 +156,7 @@ func New(cfg *config.Config) (*App, error) {
 		fw.Client = firewall.NewClient(u, tok.Bytes())
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
+	enr.Firewall = fw // the device's own knock credential at enrolment (ADR-0006 auto-knock)
 	nt, err := newNotifier(cfg, st, fw)
 	if err != nil {
 		return nil, err

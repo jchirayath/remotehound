@@ -75,3 +75,19 @@ test('@feature:firewall knock durations and help', async () => {
   const src = readFileSync(join(here, '..', 'screens', 'knock-form.js'), 'utf8')
   assert.ok(!/\bfetch\(|innerHTML|style=/.test(src))
 })
+
+test('@feature:firewall auto-knock credentials get a badge, their own delete text and help', async () => {
+  const { knockBadge, knockDeleteBody } = await import('../lib/firewall-data.js')
+  assert.equal(knockBadge({ auto: false }), null)
+  assert.equal(knockBadge(null), null)
+  const b = knockBadge({ auto: true })
+  assert.equal(b.text, 'Auto')
+  assert.match(b.title, /created at enrolment/i)
+  assert.match(knockDeleteBody({ auto: true }), /next time it is enrolled/)
+  assert.match(knockDeleteBody({ auto: false }), /commands stop working/)
+  const s = registry.screens.firewall
+  assert.ok(s.how_to.some(x => x.includes('**Auto**')), 'how-to explains Auto')
+  assert.ok(s.troubleshooting.some(x => /knock by itself/.test(x.problem)), 'troubleshooting for auto-knock')
+  const src = readFileSync(join(here, '..', 'screens', 'firewall.js'), 'utf8')
+  assert.match(src, /knockBadge\(k\)/, 'the knock grid shows the badge')
+})

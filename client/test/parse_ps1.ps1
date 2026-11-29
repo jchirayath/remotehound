@@ -98,6 +98,33 @@ foreach ($a in $assigns) {
         foreach ($c in $cases) { if ((Quote $c[0]) -cne $c[1]) { $qok = $false; Write-Output ("ERR Quote({0}) = {1}, want {2}" -f $c[0], (Quote $c[0]), $c[1]) } }
         if ($qok) { Write-Output 'OK tunnel.ps1 Quote() follows CommandLineToArgvW rules' } else { $bad = 1 }
     }
+    # Auto-knock (protocol section 11): run the watchdog's own Read-Knock and
+    # Invoke-Knock against run.sh's UDP listener (RH_KNOCK_TEST_DIR holds a
+    # knock.conf for 127.0.0.1). run.sh checks the datagrams against the HMAC.
+    $fns = @($r | Where-Object { $_ -isnot [string] } | ForEach-Object {
+            $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                    $n.Name -in 'Read-Knock', 'Invoke-Knock', 'Write-Log', 'Clean', 'Test-Value' }, $false) })
+    if ($fns.Count -eq 5 -and $env:RH_KNOCK_TEST_DIR) {
+        foreach ($f in $fns) { . ([scriptblock]::Create($f.Extent.Text)) }
+        $Log = Join-Path $env:RH_KNOCK_TEST_DIR 'tunnel.log'
+        $KnockConf = Join-Path $env:RH_KNOCK_TEST_DIR 'knock.conf'
+        $KnockWin = Join-Path $env:RH_KNOCK_TEST_DIR '.knock_window'
+        $Utf8 = New-Object System.Text.UTF8Encoding $false
+        $kc = Read-Knock
+        if (-not $kc) { Write-Output 'ERR tunnel.ps1 Read-Knock refused a valid knock.conf'; $bad = 1 }
+        else {
+            Invoke-Knock $kc
+            # Pin "already knocked in this window" to the current window (the
+            # first call may have straddled a boundary): it must not knock again.
+            $w = [long][Math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() / 30)
+            Set-Content -LiteralPath $KnockWin -Value "$w"
+            Invoke-Knock $kc
+            Write-Output 'OK tunnel.ps1 Invoke-Knock ran twice (datagrams checked by run.sh)'
+        }
+        Set-Content -LiteralPath $KnockConf -Value "RH_KNOCK_ID=kn_adatest0001`nRH_KNOCK_SECRET=nothex`n"
+        if (Read-Knock) { Write-Output 'ERR tunnel.ps1 Read-Knock accepted an invalid secret'; $bad = 1 }
+        else { Write-Output 'OK tunnel.ps1 Read-Knock refuses an invalid knock.conf' }
+    }
 }
 
 # The enrol request body: a one-element services list must stay a JSON array.

@@ -162,6 +162,12 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			"An address was "+verb+" on the host firewall's allowlist.\n\n"+field("Address", e.Attrs["cidr"])+field("Ports", e.Attrs["profiles"])+
 				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
 	case "firewall.knock_create":
+		if auto, _ := e.Attrs["auto"].(bool); auto {
+			// A device's own credential, made at enrolment (auto-knock): the
+			// "New device joined" mail covers the enrolment, and install-over-SSH
+			// refetches must not be able to spend the instant-mail budget.
+			return
+		}
 		n.queueLocked(e.Resource, CatFirewall, "Knock command created",
 			"A knock command was created: whoever holds it can open their own address on the protected ports for a while.\n\n"+
 				field("Ports", e.Attrs["profiles"])+field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))

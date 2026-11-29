@@ -41,7 +41,7 @@ The script prints six numbered steps. After step 1 it prints a short **Diagnosti
     Public IP:   203.0.113.7 (as the server sees it)
     Server:      https://rh.example.com
     SSH tunnel:  rh.example.com:2222
-    Client:      RemoteHound script v1, OpenSSH_9.6p1
+    Client:      RemoteHound script v2, OpenSSH_9.6p1
     Install:     this user only (not root; '| sudo sh' installs system-wide)
 ```
 
@@ -73,6 +73,8 @@ The block never shows the enrolment code or any key.
 | **connected, but Screen Sharing and Remote Login are both off** (Mac) | The tunnel works, but nothing on the Mac can be reached. | Turn on **Screen Sharing** in System Settings > General > Sharing (System Preferences > Sharing on older Macs). No need to run the command again. |
 
 For the tunnel failures the device is already registered: its background service keeps retrying, and connects by itself once the problem is fixed. On macOS and Linux the script ends with exit status 2 for those, 3 for the Mac with nothing switched on, and 1 for every other failure (Windows sets `$LASTEXITCODE` the same way), so remote-management tools can tell them apart.
+
+**If your server's firewall uses knocking**, step 3 also says *"The server's firewall uses knocking: the tunnel knocks by itself when it cannot connect"*. The device then gets its own knock credential (stored next to its key in the install folder, as privately: `knock.conf`), and its background service knocks before it reconnects whenever the server could not be reached, so a device whose public address changes lets itself back in without anyone running a knock command. It appears on the [Firewall](/docs/firewall) screen with an **Auto** badge. The install command for a typed ssh device (below) sets this up too. The secret is never printed on screen, in the Diagnostics block or in the log.
 
 **Not an administrator?** Running without `sudo` (or in an ordinary PowerShell window) is not a failure: the script installs for the current user only and says so on the **Install** line. If `sudo` itself refuses (`… is not in the sudoers file`, or the password is wrong three times), the script never starts and prints nothing: the account is not an administrator. Sign in as one, or use the command without `sudo`.
 

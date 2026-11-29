@@ -12,6 +12,9 @@ what the bootstrap sent. Special codes trigger error paths:
   badhst  -> 201 with a hostile ssh_host       (client must refuse)
   badxpz  -> 201 with a hostile client_ip      (client must ignore it, and still enrol)
   dwnzzz  -> 201, but the tunnel never shows as online (stage 6 failure paths)
+  kncka2  -> 201 with a knock credential for the device (auto-knock, protocol section 11)
+  knbad2  -> 201 with a hostile knock credential (client must drop it, and still enrol)
+Every other code answers like a server without knocking (no "knock" field), as older servers do.
 Every 201 carries client_ip = the peer address (127.0.0.1).
 """
 import argparse
@@ -30,6 +33,8 @@ SERVER_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QtaG9zdC1rZXktbm90LXJlYWwtMDAwMDAwMA
 LOCK = threading.Lock()
 DEVICES = {}  # device_id -> {"fingerprint":..., "polls": int, "forwards": [...]}
 ARGS = None
+# The knock credential kncka2 gets (fixture values; the secret is a test constant).
+KNOCK = {"id": "kn_adatest0001", "secret": "5eed" * 16, "base": 40000, "range": 1024, "host": "rh.test.invalid"}
 
 
 def fingerprint(pub):
@@ -70,7 +75,7 @@ def validate(b):
                     or not isinstance(s["remote_port"], int) or isinstance(s["remote_port"], bool)
                     or not 1 <= s["remote_port"] <= 65535):
                 errs.append("service %r" % (s,))
-    if b.get("client_version") != "1":
+    if b.get("client_version") != "2":
         errs.append("client_version")
     if b.get("install_scope") not in ("system", "user"):
         errs.append("install_scope")
@@ -136,6 +141,10 @@ class Handler(BaseHTTPRequestHandler):
             res["forwards"] = fwd + ["-oProxyCommand=touch /tmp/rh-pwned"]
         elif code == "badhst":
             res["ssh_host"] = "-oProxyCommand=touch"
+        elif code == "kncka2":
+            res["knock"] = dict(KNOCK)
+        elif code == "knbad2":
+            res["knock"] = dict(KNOCK, secret="$(touch /tmp/rh-pwned)" + KNOCK["secret"][16:], host="evil.test.invalid")
         with LOCK:
             DEVICES[dev] = {"fingerprint": res["fingerprint"], "polls": 0, "forwards": fwd,
                             "never_online": code == "dwnzzz"}

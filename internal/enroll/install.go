@@ -22,6 +22,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -64,6 +65,8 @@ type adoptValues struct {
 	BaseURL, DeviceID, Host, KnownHosts, KeyFile string
 	Port                                         int
 	Forwards                                     []int
+	// Knock: the device's own knock credential (auto-knock), or nil.
+	Knock *firewall.DeviceKnock
 }
 
 // renderInstallScript fills the template; every value is allow-listed first
@@ -84,7 +87,20 @@ func renderInstallScript(v adoptValues) (string, bool) {
 		}
 		fw = append(fw, strconv.Itoa(p)+":localhost:"+strconv.Itoa(p))
 	}
+	var kid, ksecret, kbase, krange, khost string // "" = no auto-knock
+	if v.Knock != nil {
+		if !v.Knock.Valid() || v.Knock.Host != v.Host {
+			return "", false
+		}
+		kid, ksecret, khost = v.Knock.ID, v.Knock.Secret, v.Knock.Host
+		kbase, krange = strconv.Itoa(v.Knock.Base), strconv.Itoa(v.Knock.Range)
+	}
 	return strings.NewReplacer(
+		"__RH_KNOCK_ID__", kid,
+		"__RH_KNOCK_SECRET__", ksecret,
+		"__RH_KNOCK_BASE__", kbase,
+		"__RH_KNOCK_RANGE__", krange,
+		"__RH_KNOCK_HOST__", khost,
 		"__RH_BASE_URL__", v.BaseURL,
 		"__RH_ADOPT_ID__", v.DeviceID,
 		"__RH_ADOPT_HOST__", v.Host,
@@ -127,26 +143,68 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 			ports = append(ports, sv.RemotePort)
 		}
 	}
-	script, ok := renderInstallScript(adoptValues{BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
-		Port: st.SSHPublicPort, KnownHosts: kh, KeyFile: keyFile(kt), Forwards: ports})
+	// The watchdog this script installs gets its own knock credential (auto-knock).
+	knock := s.planKnock(ctx)
+	if !knock.For(st.SSHPublicHost, st.SSHPublicPort) {
+		knock = nil
+	}
+	av := adoptValues{BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
+		Port: st.SSHPublicPort, KnownHosts: kh, KeyFile: keyFile(kt), Forwards: ports}
+	if knock != nil {
+		k := knock.Knock
+		av.Knock = &k
+	}
+	script, ok := renderInstallScript(av)
 	if !ok {
 		return fail("settings", "the server's Public URL or SSH address is not set up correctly. Ask your admin to fix them in Settings.")
 	}
 	now := time.Now().UTC()
-	if err := s.Store.Update(func(x *model.State) error {
-		p := x.Devices[deviceID]
-		if p == nil || !installable(p) {
-			return errors.New("gone")
+	var replaced []string
+	knocked := false
+	record := func() error {
+		return s.Store.Update(func(x *model.State) error {
+			p := x.Devices[deviceID]
+			if p == nil || !installable(p) {
+				return errors.New("gone")
+			}
+			if knock != nil {
+				if replaced, knocked = knock.Apply(x, p.ID, p.Name, now); !knocked {
+					return errKnockFull
+				}
+			}
+			p.InstallFetchedAt = &now
+			p.Touch(now)
+			return nil
+		})
+	}
+	err := record()
+	skipped := false
+	if errors.Is(err, errKnockFull) {
+		// The credential could not be stored: render the script again without
+		// one rather than hand out a dead secret.
+		knock, av.Knock, skipped = nil, nil, true
+		if script, ok = renderInstallScript(av); ok {
+			err = record()
 		}
-		p.InstallFetchedAt = &now
-		p.Touch(now)
-		return nil
-	}); err != nil {
+	}
+	if err != nil {
 		return fail("not_installable", "this device changed while installing. Try again.")
 	}
-	s.Audit.Record(ctx, "device.install", audit.Success, "device:"+deviceID, map[string]any{"step": "fetch", "os": d.OS, "key_type": kt})
+	detail := map[string]any{"step": "fetch", "os": d.OS, "key_type": kt}
+	if knocked {
+		detail["auto_knock"] = knock.Knock.ID
+	} else if skipped {
+		detail["auto_knock"] = autoKnockSkipped(ctx, deviceID)
+	}
+	s.Audit.Record(ctx, "device.install", audit.Success, "device:"+deviceID, detail)
+	if knocked {
+		knock.Record(ctx, s.Audit, deviceID, replaced)
+	}
 	return script, nil
 }
+
+// errKnockFull: the knock credential table is full (enrolment goes on without one).
+var errKnockFull = errors.New("knock credentials full")
 
 // rekeyWindow: how long after fetching its install script a device may bind
 // the script's key (the script does it within seconds).

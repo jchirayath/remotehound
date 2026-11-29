@@ -4,6 +4,10 @@ Version: **v1**. The bootstrap scripts in `client/` and `internal/enroll` + `int
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **2**.
+Version 2 adds the watchdog's own knock (§11); the commands and control lines are unchanged, and the
+server keeps accepting version 1 clients (they get no knock credential and work as before).
+
 ## 1. Script delivery
 
 - `GET /e/{code}` → the server reads `client/bootstrap.sh` or `client/bootstrap.ps1` (embedded), and
@@ -24,6 +28,9 @@ v1 working (API-2).
     redeem answer's `ssh_host` / `ssh_port`).
   A script older than these placeholders simply has none; the install script of §10 leaves the two
   diagnostics placeholders unfilled, and the script treats an unfilled or invalid value as "not known".
+  - `__RH_KNOCK_ID__`, `__RH_KNOCK_SECRET__`, `__RH_KNOCK_BASE__`, `__RH_KNOCK_RANGE__`,
+    `__RH_KNOCK_HOST__` → always `''` here: a downloaded script gets its knock credential in the redeem
+    answer (§2, §11), never in the script. Only the install script of §10 fills them.
 - PowerShell is chosen when the User-Agent contains `PowerShell` (Windows PowerShell 5.1 and pwsh both
   send it), or the path ends `.ps1`. Otherwise sh.
 - A code that cannot be used → a tiny script that prints one line saying why and what to do, then the
@@ -46,7 +53,7 @@ person helping remotely can read it off the screen (7 lines; no code, no key):
     Public IP:   203.0.113.7 (as the server sees it)   (__RH_SEEN_IP__, then the redeem's client_ip)
     Server:      https://rh.example.com
     SSH tunnel:  rh.example.com:2222               (__RH_SSH_ADDR__, then ssh_host:ssh_port)
-    Client:      RemoteHound script v1, OpenSSH_9.6p1   (protocol version, first word of `ssh -V`)
+    Client:      RemoteHound script v2, OpenSSH_9.6p1   (protocol version, first word of `ssh -V`)
     Install:     system-wide (running as root)     (or: this user only (not root; …))
 ```
 A value not known yet reads `not known` / `not checked yet`. Every failure is **one line**:
@@ -62,7 +69,7 @@ nothing can be reached (§7).
 ```json
 {"code":"k7q2mx","public_key":"ssh-ed25519 AAAA... rh","hostname":"laptop1","os":"macos",
  "os_version":"15.1","services":[{"kind":"ssh","remote_port":22},{"kind":"vnc","remote_port":5900}],
- "client_version":"1","install_scope":"user","install_user":"alice"}
+ "client_version":"2","install_scope":"user","install_user":"ada"}
 ```
 `install_scope` is `system` (installed as root / Administrator: starts at boot) or `user` (one account's
 logins only); `install_user` names that account and is sent only with `user`. Both are optional: an
@@ -71,8 +78,13 @@ Response `201 {"data": EnrollResult}`:
 ```json
 {"device_id":"dev_8f3k…","device_name":"laptop1","ssh_host":"rh.example.com","ssh_port":2222,
  "known_hosts_line":"[rh.example.com]:2222 ssh-ed25519 AAAA…",
- "forwards":["22:localhost:22","5900:localhost:5900"],"fingerprint":"SHA256:…","client_ip":"203.0.113.7"}
+ "forwards":["22:localhost:22","5900:localhost:5900"],"fingerprint":"SHA256:…","client_ip":"203.0.113.7",
+ "knock":{"id":"kn_…","secret":"<64 hex>","base":40000,"range":1024,"host":"rh.example.com"}}
 ```
+`knock` (optional) is the device's own knock credential for its watchdog (§11). It is present only when
+the server's host firewall helper has knocking on, a helper profile holds the tunnel port and
+`client_version` is a number ≥ 2 (an older script would drop the secret). Older servers, and servers
+without knocking, omit it; the scripts then do not knock. The answer is sent `Cache-Control: no-store`.
 `client_ip` is the address this request came from, by the same rule and in the same form as
 `__RH_SEEN_IP__` (§1), or `""`. Scripts show it in the diagnostics block (and say so if it differs from
 the address that fetched the script); a value that is not an IP literal is ignored. Older servers omit it.
@@ -98,7 +110,11 @@ Directory contents: `id_ed25519` (+ `.pub`; private key mode 600 / Windows ACL o
 OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `device.conf` (KEY=VALUE:
 `RH_BASE_URL`, `RH_DEVICE_ID`, `RH_SSH_HOST`, `RH_SSH_PORT`, `RH_FORWARDS` space-separated,
 `RH_CLIENT_VERSION`), `tunnel.sh`|`tunnel.ps1` (the watchdog), `tunnel.log` (rotated at 1 MB, keep 1),
-`uninstall.sh`|`uninstall.ps1`.
+`uninstall.sh`|`uninstall.ps1`; `knock.sh` (macOS/Linux: the watchdog's knock, bash, always written) and,
+only with a knock credential (§11), `knock.conf` (KEY=VALUE: `RH_KNOCK_ID`, `RH_KNOCK_SECRET`,
+`RH_KNOCK_HOST`, `RH_KNOCK_BASE`, `RH_KNOCK_RANGE`; mode 600 in the 700 folder / the folder's protected
+ACL on Windows, exactly like the private key) and `.knock_window` (the last window it knocked in).
+Re-enrolment removes `knock.conf` when the new answer has no credential.
 
 ## 4. The tunnel connection
 
@@ -136,13 +152,16 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
 ## 5. Watchdog behaviour (self-healing)
 
 ```
-backoff = 2
+backoff = 2; knock_next = true                # knock on start, if there is a credential
 loop:
   if state file says revoked: exit 0
+  if knock_next: knock()                      # §11; nothing without knock.conf
   start = now
   run the ssh command above (blocking)
   rc = exit code; log "ssh exited rc=<rc>"
   if tunnel.log's last control line is "revoked": write state=revoked; exit 0
+  knock_next = ssh's stderr contains "Connection refused", "timed out" or "Timeout, server"
+                                              # unreachable, not "Permission denied"
   if now - start > 60: backoff = 2            # it was a healthy session; reconnect fast
   else: backoff = min(backoff * 2, 300)
   sleep backoff + random(0..backoff/2)        # jitter
@@ -316,7 +335,9 @@ Refused: every global request (`tcpip-forward`, …), any other channel, shell, 
 
 **The script** is `bootstrap.sh` in *adopt mode*: the server fills `RH_BASE_URL` and the `RH_ADOPT_*`
 values (device ID, SSH host and port, the known_hosts line for the device's key type, the forwards, the
-typed key's file name); `RH_CODE` stays a placeholder. Stages: 1 as usual; 2 makes a **fresh** key in
+typed key's file name), and the `RH_KNOCK_*` values with the device's knock credential (§11) or `''`;
+`RH_CODE` stays a placeholder. Each `install v1` makes a new credential and replaces the device's
+previous one. Stages: 1 as usual; 2 makes a **fresh** key in
 the install folder (ed25519, or 3072-bit RSA in PEM where ssh-keygen has no ed25519) and finds the typed key in
 `~/.remotehound/<host>-<port>/` of the user who ran the typed command (under sudo, `$SUDO_USER`'s home);
 3 takes the registration from the script (validated like a stage 3 answer; no HTTP); 4 as usual; 5 first
@@ -337,3 +358,53 @@ came in through it drops once. Afterwards the typed reconnect command is refused
 
 **Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_rsa`) picks the key,
 and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host key type.
+
+## 11. The watchdog knocks by itself (client version 2; ADR-0006)
+
+When the server's host firewall helper has knocking on, an installed device's tunnel port may be closed
+to its address after the address changes. The watchdog then lets itself back in with its **own knock
+credential**, made at enrolment.
+
+**Issuing.** On `POST /api/v1/enroll` (client version ≥ 2) and on `install v1` (§10) the server makes a
+device-owned credential when the helper reports a knock range and some profile holds
+`tcp/<ssh_public_port>` (else a profile named `tunnel`; else none). Its profiles are those, open duration
+the default (8 h), `auto: true` (the console shows "Auto: created at enrolment"), audited
+`firewall.knock_create` with `auto: true` (and `replaced` on rotation). Any earlier auto credential of
+the same device (same device ID: a repeated `install v1`; a script re-enrolment is a new device) is
+replaced in the same store transaction, and its open addresses move to the new one.
+The device receives `{id, secret, base, range, host}`; every value is allow-listed before it is sent
+(`^kn_[a-z0-9]{8,32}$`, 64 lower-case hex, range 64–4096 with base+range−1 ≤ 65535, host = the
+settings' SSH host by the hostname allow-list and equal to `ssh_host`). Without a helper, without
+knocking, or with a full credential table (2000) enrolment goes on without one. Deleting the credential
+in the console stops the device knocking until it enrols again. A disabled or deleted device's
+credential is unknown to the verifier, as for every device credential.
+
+**Device side.** The script re-checks each value (the same patterns, no leading zeros, and `host` must
+equal the tunnel host); an unusable credential is dropped with a warning and enrolment goes on. It
+writes `knock.conf` (§3) and never prints the secret (not in step output, the diagnostics block or
+`tunnel.log`).
+
+**When it knocks** (`tunnel.sh` and `tunnel.ps1`): once on start, and before the next connect after a
+session whose ssh errors contain `Connection refused`, `timed out` or `Timeout, server` (the address
+could not reach the server) — never after `Permission denied` or other errors. At most once per 30 s
+window (`.knock_window`; the server opens each window once anyway; a knock that could not be sent does
+not use up its window), then it waits 1.5 s (2 s where `sleep` has no fractions) and connects. Backoff is unchanged. Each knock logs
+`INFO knocked <host> <credential id>` (or `WARN knock failed (rc=N)` / `knock failed: <reason>`).
+
+**The knock** is the one from ADR-0006 (`w = floor(unix/30)`; `h = HMAC-SHA256(key = the secret's hex
+text, "rh-knock-v1|<id>|<w>")`; port i = `base + uint16be(h[2i..2i+1]) mod range`; three UDP datagrams
+`rh1 <id> <i>`, 0.3 s apart):
+- macOS/Linux: `bash knock.sh knock.conf`. The watchdog stays `/bin/sh`; bash is used for `/dev/udp`
+  only. `knock.sh` reads `knock.conf` itself (parsed, never sourced; values re-validated, exit 2
+  otherwise) and builds the HMAC from two plain `openssl dgst -sha256 -binary` runs over the key XOR
+  ipad/opad (the 64-byte hex key is exactly one SHA-256 block), so **the secret is never on a command
+  line** that other local users could read in `ps` (unlike `openssl dgst -hmac <key>`). Works with
+  bash 3.2 and OpenSSL 0.9.8 (OS X 10.9). Without bash or openssl the watchdog logs
+  `not knocking: bash or openssl is not installed` once and carries on.
+- Windows: `HMACSHA256` + `UdpClient` inside `tunnel.ps1`.
+
+A knock is not a login: the tunnel still needs the device key. As for every knock, the device's clock
+must be within about a minute of the server's.
+
+Test hooks (only with `RH_TEST_MODE=1`): `RH_TEST_KNOCK_WINDOW` (+ `RH_TEST_KNOCK_STEP` × attempts)
+replaces the watchdog's rate-limit window.

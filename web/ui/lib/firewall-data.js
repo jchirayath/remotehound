@@ -58,3 +58,18 @@ export function openLabel(seconds) {
   if (seconds % 3600 === 0) return `${seconds / 3600} h`
   return `${Math.round(seconds / 60)} min`
 }
+
+/**
+ * The "Auto" badge for a knock credential made at enrolment for the device's own watchdog
+ * (auto-knock), or null for one an admin created.
+ */
+export function knockBadge(k) {
+  if (!k?.auto) return null
+  return { text: 'Auto', tone: 'info', title: 'Created at enrolment: the device knocks by itself before reconnecting' }
+}
+
+/** Confirmation text for deleting a knock credential. */
+export function knockDeleteBody(k) {
+  if (k?.auto) return 'The device stops knocking by itself, and any address it opened is closed now. It gets a new one the next time it is enrolled.'
+  return 'Its commands stop working, and any address it opened is closed now.'
+}

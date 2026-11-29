@@ -105,6 +105,23 @@ func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
 	}
 }
 
+// A device's own knock credential (auto-knock) is part of its enrolment: no
+// mail of its own, so repeated install-over-SSH fetches cannot spend the budget.
+func TestAutoKnockCredentialIsNotMailed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	for i := 0; i < 30; i++ {
+		n.OnAudit(audit.Event{Event: "firewall.knock_create", Outcome: audit.Success, Resource: "knock:kn_auto" + strconv.Itoa(i),
+			Attrs: map[string]any{"device_id": "dev_ada", "profiles": []string{"tunnel"}, "auto": true}})
+	}
+	n.OnAudit(audit.Event{Event: "firewall.knock_create", Outcome: audit.Success, Resource: "knock:kn_manual", UserEmail: "ada@example.com",
+		Attrs: map[string]any{"profiles": []string{"tunnel"}}})
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Knock command created") || !strings.Contains(m.msgs[0].body, "By: ada@example.com") {
+		t.Fatalf("e-mails: %+v", m.msgs)
+	}
+}
+
 func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)

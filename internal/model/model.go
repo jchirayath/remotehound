@@ -308,6 +308,9 @@ type KnockCredential struct {
 	CreatedBy   string     `json:"created_by"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	LastAddr    string     `json:"last_addr,omitempty"`
+	// Auto: made at enrolment for the device's own watchdog (ADR-0006
+	// auto-knock); replaced on the next enrolment, never shown as a command.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // KnockOpening is one address a successful knock opened, until ExpiresAt.

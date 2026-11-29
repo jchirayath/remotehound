@@ -96,9 +96,37 @@ Constraints:
 - **Client:** `bash` + two `openssl dgst -sha256` runs (HMAC built by hand: the 64-byte key is one block) + bash's `/dev/udp`; the secret is read from a here-document on stdin, so it is never in any process's arguments (`ps`) (macOS 10.9+, Linux; no
   netcat needed), and PowerShell 5+ `HMACSHA256` + `UdpClient` (Windows). The device page shows
   "Create knock command"; the commands are built server-side from allow-listed values only (hex
-  secret, ID by regex, the SSH public host by regex, integers). *Next:* the enrolment scripts' watchdog
-  knocks by itself before reconnecting (a client-protocol change, landing with the enrolment
-  diagnostics work).
+  secret, ID by regex, the SSH public host by regex, integers).
+- **Auto-knock (the watchdog knocks by itself; CLIENT_PROTOCOL §11, client version 2).** When the
+  helper has knocking on, enrolment that installs a watchdog — the script redeem and `install v1` for a
+  typed device — creates a **device-owned credential** (`auto: true`, "created at enrolment"), for the
+  profiles holding the tunnel port, default open duration, audited `firewall.knock_create` (no e-mail of
+  its own: the new-device mail covers it); `install v1` replaces the device's previous one (a script
+  re-enrolment makes a new device, whose old entry keeps its own until deleted). The device gets `{id, secret, base, range, host}` (all
+  allow-listed) and stores it as `knock.conf` beside its key, as privately. The watchdog knocks on start
+  and before reconnecting after a refused or timed-out connect (not after an auth failure), at most
+  once per 30 s window, then waits 1.5 s; macOS/Linux use `knock.sh` (bash for `/dev/udp`, the watchdog
+  stays `/bin/sh`), Windows `HMACSHA256` + `UdpClient`. Deleting the credential in the console only
+  stops auto-knocking until the next enrolment. Choices beyond the first sketch, and why:
+  - *Only clients that say they can store it* (`client_version` ≥ 2) get one: a saved older script
+    would discard the secret, leaving a live credential nobody uses.
+  - *The secret is never on a command line.* The one-liner's `openssl dgst -hmac <secret>` shows the key
+    to every local user in `ps`; `knock.sh` instead builds HMAC-SHA256 from two plain
+    `openssl dgst -sha256 -binary` runs over key⊕ipad / key⊕opad (the 64-byte hex key is exactly one
+    block, so no key hashing or padding). Same bash 3.2 / OpenSSL 0.9.8 floor as the one-liner.
+  - *knock.sh is a file*, written verbatim like `tunnel.sh`, not a `bash -c` string: it can be
+    syntax-checked, and the integration test runs the very script the device installs.
+  - *Profiles*: those whose ports include `tcp/<ssh_public_port>`, else a profile named `tunnel`, else no
+    credential — never every profile, so a device secret cannot open admin SSH or mail unless the operator
+    put those ports in the tunnel's profile (the docs say to keep it on its own).
+  - *Rotation keeps the device reachable*: the replaced credential's openings move to the new one in the
+    same transaction, so an install over a knocked tunnel does not lock itself out.
+  - *The knock host must equal the tunnel host*, checked by the server and the client, so a credential
+    can never point knocks anywhere else.
+  - Plan (status, sealing) happens before the store transaction, only for a code that can be redeemed,
+    and storing inside it (re-checking the SSH host and port); a helper that is down is asked at most
+    every 30 s. A missing helper, knocking off or a full table (2000) never fails an enrolment (a full
+    table is logged and audited as `auto_knock: not_stored`).
 - **Knocking is not authentication.** It only lets an address *try*: the tunnel still needs the device
   key, admin SSH its key, mail its password. It exists to shrink who can reach the port.
 - Inbound mail (25) cannot be knock-gated (senders cannot knock); the profile list refuses it.
@@ -118,6 +146,10 @@ Constraints:
   the break-glass list.
 − The cloud firewall must pass the protected ports and the knock range to the host (once).
 − A device behind a NAT shares its opened address with everyone behind that NAT (they still need keys).
+− Auto-knock puts a knock secret on every installed device (when knocking is on). Stolen, it opens only
+  the thief's own address to the tunnel port; they still need the device key, which sits beside it with
+  the same protection (THREAT_MODEL S5b).
++ A device whose address changes heals by itself: no one runs its knock command.
 − An on-path observer who sees a knock can race it from another address within the same 30 s window
   (first use wins); residual, as knocking is not authentication.
 − Fail-open across reboots unless the boot-time template is installed.

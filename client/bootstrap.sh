@@ -36,7 +36,10 @@
 #   macOS, user   ~/Library/Application Support/RemoteHound/
 #                 ~/Library/LaunchAgents/net.remotehound.tunnel.plist
 #   The folder holds: id_ed25519 (+ .pub), known_hosts, device.conf,
-#   tunnel.sh, tunnel.log, state and uninstall.sh.
+#   tunnel.sh, knock.sh, tunnel.log, state and uninstall.sh; and knock.conf
+#   when the server's host firewall uses knocking: this device's own knock
+#   secret (private like the key), so the tunnel can let itself back in
+#   when this computer's public address changes.
 #
 #  HOW TO UNDO
 #   sh "<folder>/uninstall.sh"      (prefix with sudo if you installed with sudo)
@@ -86,9 +89,17 @@ RH_ADOPT_PORT='__RH_ADOPT_PORT__'
 RH_ADOPT_KH='__RH_ADOPT_KH__'
 RH_ADOPT_FWD='__RH_ADOPT_FWD__'
 RH_ADOPT_KEY='__RH_ADOPT_KEY__'
+# ---- this device's own knock credential (protocol section 11) ---------------
+# Filled only in the install script of section 10 (empty: the server's firewall
+# does not use knocking). A downloaded script gets it in the stage 3 answer.
+RH_KNOCK_ID='__RH_KNOCK_ID__'
+RH_KNOCK_SECRET='__RH_KNOCK_SECRET__'
+RH_KNOCK_BASE='__RH_KNOCK_BASE__'
+RH_KNOCK_RANGE='__RH_KNOCK_RANGE__'
+RH_KNOCK_HOST='__RH_KNOCK_HOST__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
-RH_CLIENT_VERSION=1
+RH_CLIENT_VERSION=2                      # 2: the watchdog knocks by itself (section 11)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -287,6 +298,28 @@ rh_daemon_enabled() {
 
 rh_add_service() {
   case " $RH_SERVICES " in *" $1 "*) ;; *) RH_SERVICES="${RH_SERVICES:+$RH_SERVICES }$1" ;; esac
+}
+
+rh_knock_off() { RH_KNOCK_ID=""; RH_KNOCK_SECRET=""; RH_KNOCK_BASE=""; RH_KNOCK_RANGE=""; RH_KNOCK_HOST=""; }
+
+# rh_knock_check: keeps the knock credential only if every value passes its
+# allow-list and it knocks at the host the tunnel dials; otherwise there is
+# none (enrolment goes on: the device just does not knock by itself). An
+# unfilled placeholder or a missing field (older server) means none. The
+# secret is never printed.
+rh_knock_check() {
+  case $RH_KNOCK_ID$RH_KNOCK_SECRET$RH_KNOCK_BASE$RH_KNOCK_RANGE$RH_KNOCK_HOST in
+    *__RH_*) rh_knock_off; return 0 ;;
+  esac
+  if [ -z "$RH_KNOCK_ID$RH_KNOCK_SECRET$RH_KNOCK_BASE$RH_KNOCK_RANGE$RH_KNOCK_HOST" ]; then return 0; fi
+  if rh_match '^kn_[a-z0-9]{8,32}$' "$RH_KNOCK_ID" && rh_match '^[0-9a-f]{64}$' "$RH_KNOCK_SECRET" \
+     && rh_match '^[1-9][0-9]{0,4}$' "$RH_KNOCK_BASE" && rh_match '^[1-9][0-9]{1,3}$' "$RH_KNOCK_RANGE" \
+     && [ "$RH_KNOCK_RANGE" -ge 64 ] && [ "$RH_KNOCK_RANGE" -le 4096 ] \
+     && [ $((RH_KNOCK_BASE + RH_KNOCK_RANGE - 1)) -le 65535 ] && [ "$RH_KNOCK_HOST" = "$RH_SSH_HOST" ]; then
+    return 0
+  fi
+  warn "The server sent an unusable knock credential; this device will not knock by itself"
+  rh_knock_off
 }
 
 # Stops a watchdog started without a service manager (nohup fallback).
@@ -570,8 +603,21 @@ stage3() {
   RH_DEVICE_NAME=$(rh_jget data.device_name | cut -c1-64)
   [ -n "$RH_DEVICE_NAME" ] || RH_DEVICE_NAME=$RH_HOSTNAME
   RH_DIAG_SSH="$RH_SSH_HOST:$RH_SSH_PORT"     # what the tunnel really dials
+  # This device's own knock credential (section 11); an older server sends none.
+  RH_KNOCK_ID=$(rh_jget data.knock.id); RH_KNOCK_SECRET=$(rh_jget data.knock.secret)
+  RH_KNOCK_BASE=$(rh_jget data.knock.base); RH_KNOCK_RANGE=$(rh_jget data.knock.range)
+  RH_KNOCK_HOST=$(rh_jget data.knock.host)
+  rh_knock_check
   ok "Registered as $RH_DEVICE_NAME ($RH_DEVICE_ID)"
   ok "Tunnel endpoint $RH_SSH_HOST:$RH_SSH_PORT, forwarding ${RH_FORWARDS:-nothing yet}"
+  rh_knock_note
+}
+
+# rh_knock_note: says whether the tunnel will knock by itself (no secret).
+rh_knock_note() {
+  if [ -n "$RH_KNOCK_ID" ]; then
+    ok "The server's firewall uses knocking: the tunnel knocks by itself when it cannot connect"
+  fi
 }
 
 # Adopt mode: the device is registered already (by the typed command). Its
@@ -592,7 +638,9 @@ stage3_adopt() {
   rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*$' "$RH_KNOWN_HOSTS" \
     || die "This script carries an invalid host key line; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_DEVICE_NAME=$RH_DEVICE_ID; RH_DIAG_SSH="$RH_SSH_HOST:$RH_SSH_PORT"
+  rh_knock_check
   ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding $RH_FORWARDS"
+  rh_knock_note
 }
 
 # Adopt mode: bind the new key, logged in once more with the typed key
@@ -694,11 +742,28 @@ stage5() {
     printf 'RH_KEYFILE=%s\n' "$RH_KEYFILE"
   } >"$RH_DIR/device.conf.tmp"
   mv -f "$RH_DIR/device.conf.tmp" "$RH_DIR/device.conf"
+  # The knock secret: private like the key (the folder is 700; root-only for a
+  # system install). Validated in stage 3; knock.sh validates it again.
+  rm -f "$RH_DIR/knock.conf" "$RH_DIR/knock.conf.tmp" "$RH_DIR/.knock_window"
+  rh_files="key, known_hosts, device.conf"
+  if [ -n "$RH_KNOCK_ID" ]; then
+    : >"$RH_DIR/knock.conf.tmp"; chmod 600 "$RH_DIR/knock.conf.tmp"
+    {
+      printf 'RH_KNOCK_ID=%s\n' "$RH_KNOCK_ID"
+      printf 'RH_KNOCK_SECRET=%s\n' "$RH_KNOCK_SECRET"
+      printf 'RH_KNOCK_HOST=%s\n' "$RH_KNOCK_HOST"
+      printf 'RH_KNOCK_BASE=%s\n' "$RH_KNOCK_BASE"
+      printf 'RH_KNOCK_RANGE=%s\n' "$RH_KNOCK_RANGE"
+    } >>"$RH_DIR/knock.conf.tmp"
+    mv -f "$RH_DIR/knock.conf.tmp" "$RH_DIR/knock.conf"
+    rh_files="$rh_files, knock.conf"
+  fi
+  rh_write_knock >"$RH_DIR/knock.sh.tmp"; chmod 700 "$RH_DIR/knock.sh.tmp"; mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp"; chmod 700 "$RH_DIR/tunnel.sh.tmp"; mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp"; chmod 700 "$RH_DIR/uninstall.sh.tmp"; mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
   rm -f "$RH_DIR/state"                               # clears an old "revoked"
   printf '%s INFO enrolled as %s (%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RH_DEVICE_ID" "$RH_FPR" >>"$RH_DIR/tunnel.log"
-  ok "Wrote key, known_hosts, device.conf, tunnel.sh, uninstall.sh to $RH_DIR"
+  ok "Wrote $rh_files, tunnel.sh, uninstall.sh to $RH_DIR"
 
   rh_tunnel="$RH_DIR/tunnel.sh"
   case $RH_SUP in
@@ -851,6 +916,11 @@ rh_write_tunnel() {
 #    manager treats as "stay down". Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
 #    jitter of up to half the delay; a session that lasted over 60 s resets it.
+#  - Knocking (only with knock.conf, i.e. the server's firewall uses it): on
+#    start, and before reconnecting after a connect that was refused or timed
+#    out (never after the server refused the key), it runs knock.sh (bash +
+#    openssl) to open this computer's current address, at most once per 30 s
+#    window, then waits 1.5 s. The secret is never logged.
 #  - SIGTERM/SIGINT/SIGHUP: stops ssh, logs, and exits by the same signal.
 #  - tunnel.log is rotated at 1 MB; one old copy (tunnel.log.1) is kept.
 set -u
@@ -860,7 +930,8 @@ LC_ALL=C; export LC_ALL
 DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
 CONF="$DIR/device.conf"; LOG="$DIR/tunnel.log"; STATE="$DIR/state"; PIDF="$DIR/tunnel.pid"
 FIFO="$DIR/.control"; LAST="$DIR/.last_control"; TAILF="$DIR/.log_tail"; ERRF="$DIR/.ssh_err"
-SSH_PID=""; READER_PID=""; NAP_PID=""
+KNOCKF="$DIR/knock.conf"; KNOCKSH="$DIR/knock.sh"; KNOCKW="$DIR/.knock_window"
+SSH_PID=""; READER_PID=""; NAP_PID=""; NETFAIL=0; KNOCK_SKIP=""; loops=0
 TEST=${RH_TEST_MODE:-0}
 
 # log LEVEL MESSAGE...: "<RFC3339 UTC> <LEVEL> <message>", with rotation.
@@ -968,11 +1039,42 @@ run_session() {
   SSH_PID=""
   wait "$READER_PID" 2>/dev/null; READER_PID=""
   rm -f "$FIFO" "$TAILF"
+  NETFAIL=0
   while IFS= read -r e || [ -n "$e" ]; do          # ssh's own messages
     e=$(clean "$e" 300); [ -n "$e" ] && log WARN "ssh: $e"
+    # The server could not be reached (a firewall may have closed this
+    # address): knock before the next attempt. Not for "Permission denied".
+    case $e in *'Connection refused'*|*'timed out'*|*'Timeout, server'*) NETFAIL=1 ;; esac
   done <"$ERRF"
   rm -f "$ERRF"
   return "$rc"
+}
+
+# knock: this device's knock (protocol section 11), when knock.conf exists.
+# At most once per 30 s window (the server opens each window once), then
+# 1.5 s for the server to open this address. Without bash or openssl it says
+# so once and the watchdog carries on as before. knock.sh reads the secret
+# from knock.conf itself and prints only "<host> <credential id>".
+knock() {
+  [ -f "$KNOCKF" ] && [ -f "$KNOCKSH" ] || return 0
+  if ! command -v bash >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then
+    [ -n "$KNOCK_SKIP" ] || log INFO "not knocking: bash or openssl is not installed"
+    KNOCK_SKIP=1; return 0
+  fi
+  w=$(($(date +%s) / 30))
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_KNOCK_WINDOW:-}" ]; then   # tests: window = base + attempts x step
+    w=$((RH_TEST_KNOCK_WINDOW + loops * ${RH_TEST_KNOCK_STEP:-0}))
+  fi
+  [ "$(cat "$KNOCKW" 2>/dev/null)" = "$w" ] && return 0
+  printf '%s\n' "$w" >"$KNOCKW"
+  if out=$(bash "$KNOCKSH" "$KNOCKF" </dev/null 2>/dev/null); then
+    log INFO "knocked $(clean "$out" 120)"
+  else
+    krc=$?
+    rm -f "$KNOCKW"                        # nothing (complete) was sent: the next attempt may knock
+    log WARN "knock failed (rc=$krc)"
+  fi
+  nap 1.5 || nap 2                         # an old sleep without fractions: 2 s
 }
 
 on_signal() {
@@ -998,12 +1100,13 @@ main() {
   if [ "$OS" = macos ] && command -v caffeinate >/dev/null 2>&1; then
     caffeinate -s -w "$$" </dev/null >/dev/null 2>&1 &
   fi
-  backoff=2; loops=0
+  backoff=2; loops=0; knock_next=1            # knock on start (if there is a credential)
   while :; do
     if [ "$(cat "$STATE" 2>/dev/null)" = revoked ]; then
       log INFO "device is revoked; not connecting (run the enrol command again to reconnect)"
       rm -f "$PIDF"; exit 0
     fi
+    if [ "$knock_next" = 1 ]; then knock; fi
     start=$(date +%s)
     log INFO "connecting to $SSH_HOST:$SSH_PORT as $DEVICE_ID (forwards: ${FORWARDS:-none})"
     run_session; rc=$?
@@ -1013,6 +1116,7 @@ main() {
       log WARN "the server revoked this device; stopping for good"
       rm -f "$PIDF" "$LAST"; exit 0
     fi
+    knock_next=$NETFAIL                    # refused / timed out: knock before the next try
     if [ $(($(date +%s) - start)) -gt 60 ]; then backoff=2
     else backoff=$((backoff * 2)); [ "$backoff" -gt 300 ] && backoff=300; fi
     jitter=$(awk -v b="$backoff" -v seed="$(($$ + loops * 7919 + $(date +%s)))" \
@@ -1028,6 +1132,67 @@ main() {
 
 main "$@"
 RH_TUNNEL_EOF
+}
+
+# -----------------------------------------------------------------------------
+#  knock.sh - the watchdog's knock (protocol section 11). Written verbatim.
+#  bash only for /dev/udp; the watchdog itself stays /bin/sh.
+# -----------------------------------------------------------------------------
+rh_write_knock() {
+  cat <<'RH_KNOCK_EOF'
+#!/bin/bash
+# RemoteHound knock (written by the RemoteHound bootstrap; protocol section 11).
+#
+#   bash knock.sh <knock.conf>
+#
+# Sends this device's knock to the RemoteHound server's host firewall, so it
+# lets this computer's current public address reach the tunnel port for a
+# while. Three UDP datagrams "rh1 <id> <i>" go to ports derived from the
+# secret and the current 30-second window:
+#   h = HMAC-SHA256(key = the secret's hex text, "rh-knock-v1|<id>|<window>")
+#   port i = base + (16-bit big-endian h[2i..2i+1]) mod range
+# A knock is not a login: the tunnel still needs this device's key.
+# The secret is read from knock.conf and never put on a command line (other
+# users of this computer can see command lines): the HMAC is built from two
+# plain SHA-256 runs of openssl. Prints "<host> <id>" on success, never the
+# secret. Exit 2: knock.conf missing or invalid; 3: no openssl; 4: hashing
+# failed; 5: a datagram could not be sent.
+set -u
+LC_ALL=C; export LC_ALL
+f=${1:-}
+[ -r "$f" ] || exit 2
+command -v openssl >/dev/null 2>&1 || exit 3
+id=""; s=""; h=""; b=""; r=""
+while IFS='=' read -r k v || [ -n "$k" ]; do            # parsed, never sourced
+  case $k in
+    RH_KNOCK_ID) id=$v ;;     RH_KNOCK_SECRET) s=$v ;;   RH_KNOCK_HOST) h=$v ;;
+    RH_KNOCK_BASE) b=$v ;;    RH_KNOCK_RANGE) r=$v ;;
+  esac
+done <"$f"
+re_id='^kn_[a-z0-9]{8,32}$'; re_hex='^[0-9a-f]{64}$'
+re_host='^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$'; re_num='^[1-9][0-9]{0,4}$'
+[[ $id =~ $re_id && $s =~ $re_hex && $h =~ $re_host && $b =~ $re_num && $r =~ $re_num ]] || exit 2
+(( r >= 64 && r <= 4096 && b + r - 1 <= 65535 )) || exit 2
+# The key is 64 bytes, exactly one SHA-256 block: no key hashing, no padding.
+# HMAC = H((K xor opad) || H((K xor ipad) || message)), the pads as \x escapes.
+ipad=""; opad=""
+for ((i = 0; i < 64; i++)); do
+  printf -v c '%d' "'${s:i:1}"
+  printf -v ipad '%s\\x%02x' "$ipad" $((c ^ 0x36))
+  printf -v opad '%s\\x%02x' "$opad" $((c ^ 0x5c))
+done
+w=$(($(date +%s) / 30))
+# shellcheck disable=SC2059 # the pads are format strings of \x escapes on purpose
+mac=$({ printf "$opad"; { printf "$ipad"; printf 'rh-knock-v1|%s|%s' "$id" "$w"; } | openssl dgst -sha256 -binary; } |
+  openssl dgst -sha256 | sed 's/.*= *//')
+[[ $mac =~ $re_hex ]] || exit 4
+for i in 0 1 2; do
+  p=$((b + 16#${mac:i*4:4} % r))
+  printf 'rh1 %s %s' "$id" "$i" >"/dev/udp/$h/$p" || exit 5
+  [ "$i" = 2 ] || sleep 0.3
+done
+printf '%s %s\n' "$h" "$id"
+RH_KNOCK_EOF
 }
 
 # -----------------------------------------------------------------------------
