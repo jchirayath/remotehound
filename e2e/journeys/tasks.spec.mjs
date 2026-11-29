@@ -29,7 +29,7 @@ test('@feature:tasks admin runs power.set on a device that cannot take it, and s
   await cards.getByRole('button', { name: /^Run .*…$/ }).first().click()
 
   const d = page.getByRole('dialog', { name: 'Run a task' })
-  await expect(d.getByLabel('Task')).toHaveValue('power.set')
+  await expect(d.getByLabel('Task', { exact: true })).toHaveValue('power.set')
   await d.locator('#f-tasks-param_sleep_minutes').fill('10')
   await d.getByRole('checkbox', { name: new RegExp(NAME) }).check({ force: true })
   // Live preview: the device never connected (no agent v2), so it is not eligible, with a reason.
@@ -68,7 +68,7 @@ test('@feature:tasks admin schedules a weekly task, pauses, resumes and stops it
   await open(page, '/tasks')
   await page.getByRole('button', { name: 'Run a task' }).first().click()
   const d = page.getByRole('dialog', { name: 'Run a task' })
-  await d.getByLabel('Task').selectOption('os.patch')
+  await d.getByLabel('Task', { exact: true }).selectOption('os.patch')
   await d.getByRole('checkbox').first().check({ force: true })
   await d.getByText('Weekly', { exact: true }).click()
   await d.getByLabel('Day of the week').selectOption('6')
@@ -94,17 +94,20 @@ test('@feature:tasks admin schedules a weekly task, pauses, resumes and stops it
   for (const ev of ['task.create', 'task.pause', 'task.resume', 'task.delete']) expect(await auditCount(request, ev), ev).toBeGreaterThanOrEqual(1)
 })
 
-test('@feature:tasks @feature:devices device list multi-select opens the Run dialog with the devices chosen', async ({ page }) => {
+test('@feature:tasks @feature:devices device list multi-select opens the Run dialog with the devices chosen', async ({ page, request }) => {
+  // Its own device: the module (and NAME) is evaluated again when a worker restarts.
+  const name = `${NAME}-sel`
+  await enrolDevice(request, { name, os: 'linux' })
   await open(page, '/devices')
   const run = page.getByRole('button', { name: /^Run task/ })
   await expect(run).toBeDisabled()
-  await page.getByLabel('Search devices').fill(NAME)
-  await page.getByRole('checkbox', { name: `Select ${NAME}` }).check({ force: true })
+  await page.getByLabel('Search devices').fill(name)
+  await page.getByRole('checkbox', { name: `Select ${name}` }).check({ force: true })
   await expect(run).toHaveText(/Run task on 1…/)
   await run.click()
   await expect(page).toHaveURL(/\/tasks\?devices=dev_/)
   const d = page.getByRole('dialog', { name: 'Run a task' })
-  await expect(d.getByRole('checkbox', { name: new RegExp(NAME) })).toBeChecked()
+  await expect(d.getByRole('checkbox', { name: new RegExp(name) })).toBeChecked()
   await d.getByRole('button', { name: 'Cancel' }).click()
 })
 
