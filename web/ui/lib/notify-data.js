@@ -5,7 +5,7 @@
 export const NOTIFY_CATEGORIES = ['devices', 'firewall', 'security']
 
 export const NOTIFY_LABELS = {
-  devices: 'New devices (one e-mail each)',
+  devices: 'New devices, and devices connecting from a new address (one e-mail each)',
   firewall: 'Firewall changes and addresses opened by knock (one e-mail each)',
   security: 'Security digest (at most every 15 minutes, only when something happened)',
 }

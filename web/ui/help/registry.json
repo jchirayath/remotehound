@@ -74,7 +74,8 @@
         "In **Overview**, change the name, group, tags or notes and select **Save changes**.",
         "In **Services**, add or edit the port on the device, a username and an optional stored password.",
         "If connecting fails, open **Diagnostics** and select **Run probe** to test each service through the tunnel.",
-        "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**)."
+        "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
+        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before."
       ],
       "fields": {
         "transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
@@ -85,7 +86,12 @@
         "ok": "Whether a TCP connection through the tunnel succeeded and the service answered.",
         "banner": "The first bytes the service sent, for example SSH-2.0 or RFB 003.008. Confirms the right program is listening.",
         "latency_ms": "Round-trip time through the tunnel to the service.",
-        "hint": "What the probe found and what to try next."
+        "hint": "What the probe found and what to try next.",
+        "addr": "An address the device enrolled or connected from. IPv6 addresses count as one per /64, because devices change the rest of the address by themselves.",
+        "first_seen": "When the device first came from this address.",
+        "last_seen": "When the device last came from this address.",
+        "connects": "How many tunnel logins came from this address.",
+        "seen_note": "Enrolled from here: the address the device enrolled from. Connected now / Last address: its current or latest address."
       },
       "roles": "Viewers can see this page but not connect. Operators can connect, edit, probe and reconnect. Deleting a device needs the Admin role.",
       "tips": [
@@ -672,7 +678,8 @@
     "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened."
+    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address."
   },
   "empty": {
     "filtered": {
@@ -906,6 +913,10 @@
       "title": "Nothing open by knock",
       "body": "Addresses opened by a knock appear here until they close.",
       "icon": "object.lock"
+    },
+    "device.seen_addrs": {
+      "title": "No addresses yet",
+      "body": "The device has not enrolled or connected since addresses started being recorded."
     }
   },
   "errors": {

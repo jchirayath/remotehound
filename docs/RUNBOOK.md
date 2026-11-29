@@ -80,6 +80,7 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `audit.verify` failed | Treat as SEV1 security incident: preserve `/data`, compare with backups, rotate `RH_SECRET_KEY`. |
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
 | Suspected compromise | Disable affected users (sessions end immediately), disable devices, rotate `RH_GUAC_JSON_SECRET` and `RH_SECRET_KEY`, export the audit CSV. |
+| "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enrol it after checking the machine. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
 ## Host firewall (ADR-0006)

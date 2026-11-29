@@ -303,6 +303,7 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 		if osName == "macos" { // Mac facts only from a Mac
 			d.Model, d.ConsoleUser = r.Facts.Model, r.Facts.ConsoleUser
 		}
+		device.NoteAddress(d, r.IP, now, true)
 		x.Devices[d.ID] = d
 		warnings = device.RedeemWarnings(d, x.Devices)
 		e.UsedAt, e.DeviceID = now, d.ID

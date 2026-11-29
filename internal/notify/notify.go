@@ -15,7 +15,7 @@ import (
 
 // Categories a recipient can opt out of (Profile → Notifications).
 const (
-	CatDevices  = "devices"  // a new device joined or was created
+	CatDevices  = "devices"  // a new device joined or was created, or connected from a new address
 	CatFirewall = "firewall" // allowlist entries, knock commands, addresses opened by knock
 	CatSecurity = "security" // the 15-minute security digest
 )
@@ -156,6 +156,14 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.queueLocked(e.Resource, CatDevices, "Device created: "+"{{DEVICE}}",
 			"A device was created by hand.\n\nDevice: "+"{{DEVICE}}"+"\n"+field("By", e.UserEmail)+
 				"\n"+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+	case "device.new_address":
+		// Raised once per device and address (the device's history), never for
+		// the first login after enrolment; folded into the digest over the cap.
+		n.queueLocked(e.Resource, CatDevices, fmt.Sprintf("Device connected from a new address: {{DEVICE}} from %v", e.Attrs["client_ip"]),
+			"A device's tunnel connected from an address it has not used before.\n\n"+
+				"Device: "+"{{DEVICE}}"+"\n"+field("New address", e.Attrs["client_ip"])+field("Previous address", e.Attrs["previous_ip"])+
+				"\nThis is normal when a laptop travels or a home connection gets a new address. If it is not expected, "+
+				"disable the device: "+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
 		n.queueLocked(e.Resource, CatFirewall, fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),

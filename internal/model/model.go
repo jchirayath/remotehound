@@ -108,10 +108,27 @@ type Device struct {
 	InstallRekeyedAt *time.Time `json:"install_rekeyed_at,omitempty"`
 	LastSeenAt       time.Time  `json:"last_seen_at"`
 	LastIP           string     `json:"last_ip"`
-	Notes            string     `json:"notes"`
-	Tags             []string   `json:"tags"`
-	Debug            bool       `json:"debug"`
-	EnrollmentID     string     `json:"enrollment_id"`
+	// SeenAddrs: the addresses this device enrolled and connected from, at
+	// most MaxSeenAddrs (least recently seen dropped first). A tunnel login
+	// from an address not in it raises device.new_address.
+	SeenAddrs    []SeenAddr `json:"seen_addrs,omitempty"`
+	Notes        string     `json:"notes"`
+	Tags         []string   `json:"tags"`
+	Debug        bool       `json:"debug"`
+	EnrollmentID string     `json:"enrollment_id"`
+}
+
+// MaxSeenAddrs bounds Device.SeenAddrs.
+const MaxSeenAddrs = 20
+
+// SeenAddr is one address a device came from. IPv6 addresses are matched by
+// their /64 (privacy addresses rotate inside it); Addr is the latest one.
+type SeenAddr struct {
+	Addr      string    `json:"addr"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Connects  int       `json:"connects"`        // tunnel logins from it
+	Enrol     bool      `json:"enrol,omitempty"` // the device enrolled from it
 }
 
 // Service returns a pointer to the device's service of the given kind, or nil.

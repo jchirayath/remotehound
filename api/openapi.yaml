@@ -471,6 +471,11 @@ components:
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }
         last_ip: { type: string }
+        seen_addrs:
+          type: array
+          maxItems: 20
+          description: "Addresses the device enrolled and connected from, newest first (IPv6 matched per /64). A tunnel login from an address not in this list, except the first login after enrolment, is audited device.new_address and mailed to admins (category devices)."
+          items: { type: object, properties: { addr: { type: string }, first_seen: { type: string, format: date-time }, last_seen: { type: string, format: date-time }, connects: { type: integer }, enrol: { type: boolean } } }
         connected_since: { type: string, format: date-time }
         connection_code: { type: string, description: "4 characters the person at a typed (ssh-manual / ssh-attended) device sees in their terminal, while its tunnel is live; empty otherwise" }
         notes: { type: string }

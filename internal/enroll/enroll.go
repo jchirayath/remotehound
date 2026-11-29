@@ -721,6 +721,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		}
 		d.Hostname, d.OSVersion, d.ClientVersion, d.Services = req.Hostname, req.OSVersion, req.ClientVersion, services
 		d.InstallScope, d.InstallUser = req.InstallScope, req.InstallUser
+		device.NoteAddress(d, ip, now, true) // the enrolment address: never a "new address" alert
 		x.Devices[d.ID] = d
 		warnings = device.RedeemWarnings(d, x.Devices)
 		e.UsedAt, e.DeviceID = now, d.ID

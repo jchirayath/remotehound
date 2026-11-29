@@ -20,8 +20,17 @@ notifications must not slow down or break the request that caused them.
   firewall service; blocked-packet counts come from the helper's status.
 - **Instant e-mails** (category `devices`, `firewall`): `enrollment.redeem` and `device.create`
   successes; `firewall.entry_create/update`, `firewall.knock_create`; `firewall.knock_open` once per
-  (credential, address) per 6 h. At most **20 per hour** in total; beyond that, events are folded into
-  the next digest as counts. Sent by job `notify-send` every 10 s.
+  (credential, address) per 6 h; `device.new_address` (category `devices`, below). At most **20 per
+  hour** in total; beyond that, events are folded into the next digest as counts. Sent by job
+  `notify-send` every 10 s.
+- **New device address** (added 2026-11-29): each device keeps its last 20 addresses
+  (`Device.seen_addrs`: address, first/last seen, tunnel logins, enrolled-from flag) inside its own
+  record, so the history is written in the same single-writer store transaction as the presence
+  update (ADR-0003) and goes away with the device. IPv6 is matched per /64 (privacy addresses rotate
+  inside it). A tunnel login from an address not in the history, by a device that has logged in
+  before, is audited `device.new_address` once; the enrolment address is seeded at redeem and the
+  first login after enrolment never alerts. Devices from before the history existed are seeded with
+  their `last_ip`. An address dropped from the full history alerts again if it returns.
 - **Security digest** (category `security`): job `notify-digest` every 15 min builds a summary of
   denied/failed audit events (refused knocks, wrong codes, failed/refused sign-ins, authz denials,
   CSRF, Guacamole link misuse) with counts and top sources, plus junk/miss/throttled knock counters
