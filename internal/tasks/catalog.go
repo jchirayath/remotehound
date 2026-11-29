@@ -43,12 +43,17 @@ type Def struct {
 	Restarts       bool     `json:"restarts"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
 	Recurring      bool     `json:"recurring"`
-	Params         []Param  `json:"params"`
+	// ReadOnly: the task only reads facts and changes nothing (system.inventory).
+	ReadOnly bool    `json:"read_only,omitempty"`
+	Params   []Param `json:"params"`
 	// AtLeastOne: at least one of these parameters must be given (power.set).
 	AtLeastOne []string `json:"-"`
 }
 
 func ip(n int) *int { return &n }
+
+// InventoryTask is the read-only health facts task (ADR-0010).
+const InventoryTask = "system.inventory"
 
 var unixOS = []string{"macos", "linux"}
 
@@ -90,6 +95,10 @@ var Catalog = []Def{
 			{Name: "display_sleep_minutes", Label: "Display sleep (" + minutes + ")", Type: "int", Min: ip(0), Max: ip(180)},
 			{Name: "disk_sleep_minutes", Label: "Disk sleep (" + minutes + ")", Type: "int", Min: ip(0), Max: ip(180)},
 		}, AtLeastOne: []string{"sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"}},
+	// Read-only (ADR-0010): facts for the Health view; every probe has a
+	// timeout and the output is one capped JSON line (CLIENT_PROTOCOL §12.7).
+	{Name: InventoryTask, Title: "Collect health facts", Description: "Reads OS version, pending updates, disk space, uptime, battery, sleep, encryption, firewall and sharing settings for the Health view. Reads only; changes nothing.",
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 600, Recurring: true},
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},
 }

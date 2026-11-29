@@ -4,6 +4,7 @@
  * secrets, identity provider) are environment config and are not shown here.
  *
  * Data: GET /api/v1/settings; PATCH (JSON Merge Patch, If-Match: etag) with only the changed fields.
+ * Turning health_collect on or off makes or ends the daily system.inventory schedule (server side).
  * Removed roles_map rows are sent as null (merge-patch delete). 412 → conflict banner + reload.
  * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
  * member lists admins without a passkey (shown before switching to required) and any recovery.
@@ -64,6 +65,16 @@ export const SECTIONS = [
   ['Device tasks', 'Who may run tasks and how long their results are kept (the level itself is set on each device).', [
     { k: 'tasks_operators_run', label: 'Operators may run catalog tasks on their groups', type: 'checkbox' },
     { k: 'task_output_retention_days', label: 'Keep task runs and output for', type: 'number', min: 7, max: 3650, suffix: 'days' },
+  ]],
+  ['Device health', 'The daily read-only inventory and when a device needs attention (ADR-0010).', [
+    { k: 'health_collect', label: 'Collect device health daily', type: 'checkbox' },
+    { k: 'health_offline_warn_days', label: 'Warn when offline for', type: 'number', min: 1, max: 365, suffix: 'days' },
+    { k: 'health_offline_crit_days', label: 'Critical when offline for', type: 'number', min: 1, max: 3650, suffix: 'days' },
+    { k: 'health_disk_warn_pct', label: 'Warn when free disk is under', type: 'number', min: 1, max: 50, suffix: '%' },
+    { k: 'health_disk_crit_pct', label: 'Critical when free disk is under', type: 'number', min: 1, max: 50, suffix: '%' },
+    { k: 'health_updates_warn', label: 'Warn when more updates are pending than', type: 'number', min: 1, max: 10000, suffix: 'updates' },
+    { k: 'health_security_crit_days', label: 'Critical when security updates wait longer than', type: 'number', min: 1, max: 365, suffix: 'days' },
+    { k: 'health_inventory_stale_days', label: 'Warn when health facts are older than', type: 'number', min: 1, max: 90, suffix: 'days' },
   ]],
 ]
 

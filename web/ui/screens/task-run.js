@@ -39,7 +39,7 @@ async function loadDevices() {
 
 /**
  * Open the Run dialog.
- * @param {{task?:string, deviceIds?:string[], scriptId?:string, onSaved?:(schedule:any)=>void}} [o]
+ * @param {{task?:string, params?:Record<string,string>, deviceIds?:string[], scriptId?:string, onSaved?:(schedule:any)=>void}} [o]
  */
 export function openRunDialog(o = {}) {
   const msg = h('div', { class: 'form__msg' })
@@ -191,7 +191,8 @@ export function openRunDialog(o = {}) {
     function selectedTask() { return choices.find(t => t.name === f.task.get()) || first }
     function onTask() {
       const t = selectedTask()
-      const vals = defaultParams(t)
+      // Prefilled values (e.g. a Health fix: power.set sleep 0 on AC) apply to the task they came with.
+      const vals = { ...defaultParams(t), ...(t.name === o.task ? (o.params || {}) : {}) }
       paramFields = {}
       const els = []
       for (const p of t.params || []) {

@@ -22,7 +22,8 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	v.MaxLen("/q", q.Get("q"), 100)
 	v.OneOf("/status", q.Get("status"), model.DeviceActive, model.DeviceDisabled, "pending")
 	v.OneOf("/os", q.Get("os"), "linux", "macos", "windows", "unknown")
-	v.OneOf("/order_by", q.Get("order_by"), "name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc")
+	v.OneOf("/order_by", q.Get("order_by"), "name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc")
+	v.OneOf("/health", q.Get("health"), "ok", "info", "warning", "critical", "attention")
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return
@@ -33,7 +34,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		status = "" // pending = never seen; filtered below
 	}
 	items, next, total := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
-		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"),
+		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"), Health: q.Get("health"),
 		Online: boolParam(r, "online"), PageSize: size, PageToken: token,
 	})
 	if q.Get("status") == "pending" {

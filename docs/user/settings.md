@@ -58,6 +58,17 @@ The break-glass list and trusted proxies are never banned.
 
 Whether a device runs tasks at all is set on the device itself, never here. See [Tasks](tasks.md).
 
+## Device health
+
+- **Collect device health daily** runs the read-only **Collect health facts** task every day at 04:00 UTC
+  (and once right away) on every device whose task level allows it. It reads facts and changes nothing.
+  Off by default. Turning it off ends the schedule; the facts already collected stay.
+- The thresholds decide when a check warns or turns critical: days offline (7 / 30), free disk (10 % / 5 %),
+  pending updates (20), days security updates may wait (14) and how old the facts may get while
+  collection is on (3 days). Critical must be stricter than warning.
+
+See [Device health](health.md).
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.

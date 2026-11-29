@@ -20,7 +20,8 @@
       "roles": "Everyone can see the overview. Quick actions appear only if your role allows them: enrolling needs Operator or Admin, running integration checks needs Admin.",
       "tips": [
         "Press **Ctrl+K** (or **⌘K** on a Mac) anywhere to jump to a device or screen.",
-        "Press **?** on any screen to open its help."
+        "Press **?** on any screen to open its help.",
+        "The **Health** card counts devices by health and lists the top issues; select a count to see those devices."
       ],
       "troubleshooting": [
         {
@@ -39,7 +40,7 @@
       "purpose": "Find a machine and open it to connect, edit, or diagnose it. Filter by presence, status, group and operating system.",
       "how_to": [
         "Type in **Search** to find a device by name or hostname.",
-        "Narrow the list with **Presence**, **Status**, **Group** and **OS**. The filters are kept in the address so you can share the view.",
+        "Narrow the list with **Presence**, **Status**, **Group**, **Health** and **OS**. The filters are kept in the address so you can share the view.",
         "Select a device to open its page, then use **Connect** for SSH, RDP or VNC.",
         "Use **CSV** or **JSON** to export the rows that are loaded."
       ],
@@ -51,12 +52,14 @@
         "services": "Remote-access services configured for the device. Highlighted chips are being forwarded through the tunnel right now.",
         "last_seen_at": "When the tunnel was last connected. 'Now' while it is online.",
         "install_scope": "How the tunnel was installed: Permanent (sudo or Administrator; starts at boot), Temporary (runs only while the named user is logged in) or Not reported (enrolled by an older script).",
-        "client_version": "Version of the RemoteHound tunnel script on the device."
+        "client_version": "Version of the RemoteHound tunnel script on the device.",
+        "health": "The worst health result (icon and words, plus how many issues are a warning or worse). Select it to open the device's Health tab. Filter with Health."
       },
       "roles": "Viewers see devices in their groups. Operators can also connect and edit them. Admins see every group and can delete devices.",
       "tips": [
         "The list refreshes presence every 20 seconds while it is open.",
-        "Bookmark a filtered view, for example only offline devices in one group."
+        "Bookmark a filtered view, for example only offline devices in one group.",
+        "Filter **Health** to *Needs attention* and sort the Health column to see the machines to fix first."
       ],
       "troubleshooting": [
         {
@@ -97,7 +100,8 @@
       "tips": [
         "A Connect button is disabled with the reason shown underneath when the device is offline or the service is not forwarded.",
         "Connect links are valid for about a minute; if a tab shows an expired link, select Connect again.",
-        "Select **Use my own login** under a Connect button to connect with your personal username and password instead of the device's shared login."
+        "Select **Use my own login** under a Connect button to connect with your personal username and password instead of the device's shared login.",
+        "The **Health** tab lists the checks that need attention, each with the reason and the fix; where a built-in task fixes it, **Run task…** opens it prefilled. See [Device health](/docs/health)."
       ],
       "troubleshooting": [
         {
@@ -384,7 +388,8 @@
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
-        "Listeners, secrets and the identity provider are set with environment variables and need a restart; they are not shown here."
+        "Listeners, secrets and the identity provider are set with environment variables and need a restart; they are not shown here.",
+        "**Device health**: turn on daily collection and tune the thresholds of the health checks. See [Device health](/docs/health)."
       ],
       "troubleshooting": [
         {
@@ -854,7 +859,18 @@
     "device.agent_protocol": "The version of the line the device's client logs in with. Tasks need agent v2 (a client from this release or later).",
     "device.task_raise": "Only someone at the device can allow tasks, because they run as root there. They run one of these commands in a terminal (it asks for an administrator password). The device then reconnects and reports its new level.",
     "settings.tasks_operators_run": "Let operators run catalog tasks on devices in their own groups. Adding users, custom scripts and client updates stay admin-only. Turning this off pauses operators' scheduled tasks.",
-    "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days)."
+    "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days).",
+    "device.health_status": "The worst result of this device's health checks: Healthy, Info, Needs attention (warning) or Critical. The server works it out from what it knows (presence, OS, client version) plus the latest inventory.",
+    "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
+    "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
+    "settings.health_collect": "Runs the read-only Collect health facts task every day (04:00 UTC; a device that is off then gets it when it reconnects within 20 hours) on every device whose task level is catalog or custom. It reads facts and changes nothing. Off by default.",
+    "settings.health_offline_warn_days": "A device not seen for longer than this is marked Needs attention.",
+    "settings.health_offline_crit_days": "A device not seen for longer than this is Critical. Must be more than the warning days.",
+    "settings.health_disk_warn_pct": "Free space on / below this percentage is a warning.",
+    "settings.health_disk_crit_pct": "Free space on / below this percentage is critical. Must be lower than the warning percentage.",
+    "settings.health_updates_warn": "More pending updates than this is a warning (security updates are a warning at any count).",
+    "settings.health_security_crit_days": "Security updates seen pending for longer than this (without an inventory showing none since) are critical.",
+    "settings.health_inventory_stale_days": "While daily collection is on, a device whose latest inventory is older than this is a warning."
   },
   "empty": {
     "filtered": {
@@ -1136,6 +1152,26 @@
       "title": "No task runs on this device yet",
       "body": "Runs of tasks sent to this device appear here with their output.",
       "icon": "domain.action.run"
+    },
+    "device.health": {
+      "title": "Every check passes",
+      "body": "Nothing needs attention on this device right now. Checks that depend on the inventory run when one arrives.",
+      "icon": "status.success"
+    },
+    "device.health_facts": {
+      "title": "No inventory yet",
+      "body": "Health facts arrive when the device runs Collect health facts: daily when an admin turns it on in Settings, or now with Collect now.",
+      "icon": "status.info"
+    },
+    "device.health_history": {
+      "title": "No history yet",
+      "body": "The last 10 inventories are kept here, newest first.",
+      "icon": "domain.object.clock"
+    },
+    "overview.health": {
+      "title": "No devices to check",
+      "body": "Health appears here once devices are enrolled.",
+      "icon": "status.success"
     }
   },
   "errors": {

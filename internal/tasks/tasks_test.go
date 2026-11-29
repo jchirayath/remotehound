@@ -138,3 +138,35 @@ func TestRetryableStatuses(t *testing.T) {
 		t.Fatal("failed/missed must be retryable")
 	}
 }
+
+// The server's health schedule (ADR-0010) skips its creator's re-check, so it
+// must reach only parameterless inventory runs, only while the Setting is on,
+// and the API can never target every device.
+func TestHealthScheduleBypassIsNarrow(t *testing.T) {
+	st := model.NewState()
+	sch := &model.TaskSchedule{Meta: model.Meta{ID: "tsk_health1"}, Task: InventoryTask, System: model.SystemHealth, Target: model.TaskTarget{All: true}, CreatedBy: "usr_gone"}
+	st.TaskSchedules[sch.ID] = sch
+	st.Devices["dev_ada"] = &model.Device{Meta: model.Meta{ID: "dev_ada"}}
+	run := func(task string, params map[string]string) *model.TaskRun {
+		return &model.TaskRun{ScheduleID: sch.ID, DeviceID: "dev_ada", Task: task, Params: params}
+	}
+	if ok, _ := runAllowed(st, run(InventoryTask, nil)); ok {
+		t.Fatal("allowed while health_collect is off")
+	}
+	st.Settings.HealthCollect = true
+	if ok, why := runAllowed(st, run(InventoryTask, map[string]string{})); !ok {
+		t.Fatalf("inventory refused: %s", why)
+	}
+	for _, r := range []*model.TaskRun{run("power.set", map[string]string{"on": "ac", "sleep_minutes": "0"}), run(InventoryTask, map[string]string{"x": "1"}), run("script", nil)} {
+		if ok, _ := runAllowed(st, r); ok {
+			t.Fatalf("the health schedule reached %s %v", r.Task, r.Params)
+		}
+	}
+	sch.Task = "os.patch"
+	if _, ok, _ := creatorScope(st, sch); ok {
+		t.Fatal("a system schedule for another task must not be allowed")
+	}
+	if fe := validTarget(st, model.TaskTarget{All: true}); len(fe) == 0 {
+		t.Fatal("the API must not target every device")
+	}
+}

@@ -34,6 +34,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
@@ -64,6 +65,7 @@ type App struct {
 	Firewall *firewall.Service
 	Notifier *notify.Notifier
 	Tasks    *tasks.Service
+	Health   *health.Service
 	API      *api.Server
 	Handler  http.Handler
 }
@@ -167,6 +169,9 @@ func New(cfg *config.Config) (*App, error) {
 		UpdateScript: enr.UpdateScript, Kick: func() { _ = reg.RunNow(tasks.SchedulerJob) }}
 	tun.SetTasks(tks)
 	devs.OnConnected = func(string) { tks.Wake() }
+	// Device health (ADR-0010): system.inventory results are parsed and stored.
+	hl := &health.Service{Store: st, Audit: aud, Tunnel: tun, Tasks: tks}
+	tks.OnInventory = hl.Ingest
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)
@@ -184,7 +189,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 	aud.Subscribe(nt.OnAudit)
-	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks}
+	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl}
 	a.registerJobs()
 
 	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -214,6 +219,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("RH_STEPUP_RECOVERY: %w", err)
 	}
 	srv.Tasks = tks
+	srv.Health = hl
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,

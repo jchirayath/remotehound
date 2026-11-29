@@ -57,10 +57,12 @@ type scheduleView struct {
 	CreatedBy      string            `json:"created_by"`
 	CreatedAt      time.Time         `json:"created_at"`
 	UpdatedAt      time.Time         `json:"updated_at"`
+	// System: "health" for the schedule Settings keeps (ADR-0010); changed only there.
+	System string `json:"system,omitempty"`
 }
 
 func toScheduleView(st *model.State, sch *model.TaskSchedule) scheduleView {
-	v := scheduleView{ID: sch.ID, Name: sch.Name, Task: sch.Task, Params: sch.Params, HasSecret: sch.SealedSecret != "",
+	v := scheduleView{ID: sch.ID, Name: sch.Name, Task: sch.Task, Params: sch.Params, HasSecret: sch.SealedSecret != "", System: sch.System,
 		ScriptID: sch.ScriptID, ScriptVersion: sch.ScriptVersion, Target: sch.Target, TargetLabel: tasks.TargetLabel(st, sch.Target),
 		When: sch.When, Concurrency: sch.Concurrency, StopFailurePct: sch.StopFailurePct, PausedReason: sch.PausedReason,
 		NextRunAt: sch.NextRunAt, LastRunAt: sch.LastRunAt, Counts: map[string]int{}, CreatedAt: sch.CreatedAt, UpdatedAt: sch.UpdatedAt}

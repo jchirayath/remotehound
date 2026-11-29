@@ -31,6 +31,7 @@ tags:
   - name: integration
   - name: firewall
   - name: tasks
+  - name: health
   - name: observability
 security:
   - session: []
@@ -173,7 +174,8 @@ paths:
         - { name: online, in: query, schema: { type: boolean } }
         - { name: group_id, in: query, schema: { type: string } }
         - { name: os, in: query, schema: { type: string, enum: [linux, macos, windows, unknown] } }
-        - { name: order_by, in: query, schema: { type: string, enum: ["name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc"] } }
+        - { name: health, in: query, description: "device health level (ADR-0010); attention = warning or critical", schema: { type: string, enum: [ok, info, warning, critical, attention] } }
+        - { name: order_by, in: query, schema: { type: string, enum: ["name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc"] } }
       responses:
         "200": { description: devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
     post:
@@ -402,6 +404,23 @@ paths:
     post: { tags: [tasks], summary: "Save a set of devices (tasks.run; audited task.set_create)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, device_ids], properties: { name: { type: string, maxLength: 80 }, device_ids: { type: array, items: { type: string }, minItems: 1, maxItems: 500 } } } } } }, responses: { "201": { description: set }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/tasks/sets/{id}:
     delete: { tags: [tasks], summary: "Delete a saved set (audited task.set_delete)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: deleted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
+  # Device health (ADR-0010). device.read, group-scoped (another group's device is 404, never 403).
+  # Collection is the Settings field health_collect (admins; audited settings.update + task.create/delete).
+  /api/v1/devices/{id}/health:
+    get:
+      tags: [devices, health]
+      summary: "The device's health: rules that are not ok (reason, fix, prefilled fix task), the inventory state, the latest system.inventory facts and the history (newest first, at most 10)"
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      responses:
+        "200": { description: health, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceHealth" } } } } } }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/health/summary:
+    get:
+      tags: [health]
+      summary: "Fleet health over the active devices the caller can read: counts by level and by inventory state, and the top issues (at most 5, worst first)"
+      responses:
+        "200": { description: summary, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/HealthSummary" } } } } } }
   /api/v1/devices/{id}/tasks:
     put: { tags: [tasks, devices], summary: "Lower (or lift the console's own limit on) the device's task level (device.update; audited device.task_cap). cap '' = no console limit (the device's own level applies), 'catalog' = no custom scripts, 'off' = no tasks. It can never raise the device above the level it reported.", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [cap], properties: { cap: { type: string, enum: ["", catalog, "off"] } } } } } }, responses: { "200": { description: device }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: DEVICE_NOT_FOUND } } }
 
@@ -592,6 +611,7 @@ components:
         task_level: { type: string, enum: ["off", catalog, custom], description: "the task level the device itself reported (set on the device by root)" }
         task_cap: { type: string, enum: ["", catalog, "off"], description: "the console's own limit (it can only lower the level)" }
         task_effective: { type: string, enum: ["off", catalog, custom], description: "what the server will send: the lower of task_level and task_cap; off for typed, attended, user-scope and Windows devices" }
+        health: { $ref: "#/components/schemas/HealthBrief" }
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }
         last_ip: { type: string }
@@ -747,6 +767,14 @@ components:
         firewall_ban_ignore_knocks: { type: boolean, default: false, description: "knock sprays never contribute (by default they lower the bar to 3 TCP-verified failures for that address; never enough alone)" }
         task_output_retention_days: { type: integer, minimum: 7, maximum: 3650, description: "how long task runs and their output are kept (default 90)" }
         tasks_operators_run: { type: boolean, description: "operators may run catalog tasks on their groups' devices (default false: admins only)" }
+        health_collect: { type: boolean, description: "keep a daily read-only system.inventory schedule on every device that can run it (ADR-0010; default false). Turning it on creates the schedule and runs it once now; off ends it (pending runs cancelled)." }
+        health_offline_warn_days: { type: integer, minimum: 1, maximum: 365, description: "offline longer than this: warning (default 7)" }
+        health_offline_crit_days: { type: integer, minimum: 1, maximum: 3650, description: "offline longer than this: critical (default 30; must exceed the warning days)" }
+        health_disk_warn_pct: { type: integer, minimum: 1, maximum: 50, description: "free disk below this percent: warning (default 10)" }
+        health_disk_crit_pct: { type: integer, minimum: 1, maximum: 50, description: "free disk below this percent: critical (default 5; must be below the warning percent)" }
+        health_updates_warn: { type: integer, minimum: 1, maximum: 10000, description: "more pending updates than this: warning (default 20)" }
+        health_security_crit_days: { type: integer, minimum: 1, maximum: 365, description: "security updates pending longer than this: critical (default 14)" }
+        health_inventory_stale_days: { type: integer, minimum: 1, maximum: 90, description: "while collecting, an inventory older than this: warning (default 3)" }
         etag: { type: string, readOnly: true }
         updated_at: { type: string, readOnly: true }
     SettingsEnvelope: { type: object, properties: { data: { $ref: "#/components/schemas/Settings" } } }
@@ -774,8 +802,68 @@ components:
     Job: { type: object, properties: { name: { type: string }, description: { type: string }, schedule: { type: string }, running: { type: boolean }, last_run_at: { type: string }, last_success_at: { type: string }, last_error: { type: string }, last_duration_ms: { type: integer }, consecutive_failures: { type: integer }, next_run_at: { type: string } } }
     Runtime: { type: object, properties: { version: { type: string }, commit: { type: string }, go_version: { type: string }, started_at: { type: string }, uptime_seconds: { type: integer }, goroutines: { type: integer }, heap_bytes: { type: integer }, log_level: { type: string }, auth_mode: { type: string }, store_path: { type: string }, store_recovered_from_backup: { type: boolean }, tunnels_online: { type: integer }, ssh_listen: { type: string } } }
     CatalogParam: { type: object, properties: { name: { type: string }, label: { type: string }, type: { type: string, enum: [enum, int, bool, string, secret] }, enum: { type: array, items: { type: string } }, min: { type: integer }, max: { type: integer }, pattern: { type: string }, required: { type: boolean }, default: { type: string } } }
-    CatalogTask: { type: object, properties: { name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [catalog, targeted, scripts] }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux] } }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
-    TaskTarget: { type: object, description: "exactly one of device_ids, set_id, group_id, tag; resolved at every occurrence", properties: { device_ids: { type: array, items: { type: string }, maxItems: 500 }, set_id: { type: string }, group_id: { type: string }, tag: { type: string, maxLength: 32 } } }
+    CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads facts, changes nothing (system.inventory)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [catalog, targeted, scripts] }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux] } }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
+    # TaskSchedule gains system: "health" for the schedule Settings → health_collect keeps (pause/stop answer 409 TASK_RUN_STATE).
+    HealthBrief: { type: object, description: "device health in lists (ADR-0010)", properties: { status: { type: string, enum: [ok, info, warning, critical] }, issues: { type: integer, description: "issues at warning or worse" }, top: { type: string, description: "the worst issue's title" } } }
+    HealthIssue:
+      type: object
+      properties:
+        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale] }
+        level: { type: string, enum: [info, warning, critical] }
+        title: { type: string }
+        reason: { type: string }
+        fix: { type: string }
+        fix_task: { type: object, description: "a catalog task that fixes it, prefilled", properties: { task: { type: string, example: power.set }, params: { type: object, additionalProperties: { type: string }, example: { "on": ac, sleep_minutes: "0" } }, available: { type: boolean, description: "the device can run it now" }, why: { type: string, description: "why not, when not available" } } }
+    Inventory:
+      type: object
+      description: "one system.inventory result as the server validated it (CLIENT_PROTOCOL §12.7); every fact optional"
+      properties:
+        collected_at: { type: string, format: date-time }
+        run_id: { type: string }
+        os_name: { type: string }
+        os_version: { type: string }
+        os_build: { type: string }
+        updates_pending: { type: integer }
+        updates_security: { type: integer }
+        disk_total_kb: { type: integer, format: int64 }
+        disk_free_kb: { type: integer, format: int64 }
+        uptime_seconds: { type: integer, format: int64 }
+        boot_at: { type: string, format: date-time }
+        battery_present: { type: boolean }
+        battery_percent: { type: integer }
+        battery_cycles: { type: integer }
+        battery_condition: { type: string, example: Normal }
+        sleep_ac_minutes: { type: integer, description: "0 = never" }
+        sleep_battery_minutes: { type: integer }
+        encryption: { type: string, enum: ["on", "off"] }
+        firewall: { type: string, enum: ["on", "off"] }
+        remote_login: { type: string, enum: ["on", "off"] }
+        screen_sharing: { type: string, enum: ["on", "off"] }
+        probe_errors: { type: array, items: { type: string } }
+        dropped: { type: array, items: { type: string }, description: "facts the server refused" }
+    DeviceHealth:
+      type: object
+      properties:
+        device_id: { type: string }
+        status: { type: string, enum: [ok, info, warning, critical] }
+        issues: { type: array, items: { $ref: "#/components/schemas/HealthIssue" }, description: "worst first" }
+        inventory: { type: string, enum: [fresh, stale, none, tasks_off] }
+        inventory_why: { type: string, description: "why the device cannot run system.inventory" }
+        collected_at: { type: string, format: date-time }
+        collect_enabled: { type: boolean }
+        evaluated_at: { type: string, format: date-time }
+        latest: { $ref: "#/components/schemas/Inventory" }
+        history: { type: array, items: { $ref: "#/components/schemas/Inventory" }, maxItems: 10 }
+    HealthSummary:
+      type: object
+      properties:
+        devices: { type: integer }
+        by_status: { type: object, properties: { ok: { type: integer }, info: { type: integer }, warning: { type: integer }, critical: { type: integer } } }
+        inventory: { type: object, properties: { fresh: { type: integer }, stale: { type: integer }, none: { type: integer }, tasks_off: { type: integer } } }
+        top_issues: { type: array, maxItems: 5, items: { type: object, properties: { rule: { type: string }, level: { type: string }, title: { type: string }, devices: { type: integer } } } }
+        collect_enabled: { type: boolean }
+        evaluated_at: { type: string, format: date-time }
+    TaskTarget: { type: object, description: "exactly one of device_ids, set_id, group_id, tag; resolved at every occurrence (all: only the server's health schedule; refused here)", properties: { device_ids: { type: array, items: { type: string }, maxItems: 500 }, set_id: { type: string }, group_id: { type: string }, tag: { type: string, maxLength: 32 }, all: { type: boolean, readOnly: true, description: "every device; set only on the server's health collection schedule" } } }
     TaskWhen: { type: object, properties: { kind: { type: string, enum: [once, daily, weekly] }, at: { type: string, format: date-time, description: "once: when (absent = now)" }, time_of_day: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "daily/weekly" }, weekday: { type: integer, minimum: 0, maximum: 6, description: "weekly; 0 = Sunday" }, timezone: { type: string, description: "IANA name, default UTC" }, window_minutes: { type: integer, minimum: 15, maximum: 10080, description: "how long offline devices may still get it (default: once 1440, recurring 120); later runs are missed" } } }
     TaskScheduleInput: { type: object, required: [task, target], properties: { name: { type: string, maxLength: 80 }, task: { type: string, description: "a catalog name or 'script'" }, params: { type: object, additionalProperties: { type: string } }, secret: { type: string, writeOnly: true, description: "user.add password (8-128): sealed, delivered once, never returned" }, script_id: { type: string }, script_version: { type: integer, description: "default: latest" }, target: { $ref: "#/components/schemas/TaskTarget" }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer, minimum: 0, maximum: 1000, description: "devices at a time (0 = no limit)" }, stop_failure_pct: { type: integer, minimum: 0, maximum: 100, description: "pause the rollout when more than this % of finished runs failed (0 = never)" } } }
     TaskSchedule: { type: object, properties: { id: { type: string }, name: { type: string }, task: { type: string }, params: { type: object, additionalProperties: { type: string } }, has_secret: { type: boolean }, script_id: { type: string }, script_version: { type: integer }, script_sha256: { type: string }, target: { $ref: "#/components/schemas/TaskTarget" }, target_label: { type: string }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer }, stop_failure_pct: { type: integer }, state: { type: string, enum: [active, paused, finished] }, paused_reason: { type: string }, next_run_at: { type: string, nullable: true }, last_run_at: { type: string, nullable: true }, counts: { type: object, additionalProperties: { type: integer } }, created_by: { type: string }, created_at: { type: string }, updated_at: { type: string } } }

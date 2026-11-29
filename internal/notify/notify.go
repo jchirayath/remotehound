@@ -20,10 +20,11 @@ const (
 	CatFirewall = "firewall" // allowlist entries, knock commands, addresses opened by knock
 	CatSecurity = "security" // the 15-minute security digest
 	CatTasks    = "tasks"    // device task runs that failed (ADR-0007)
+	CatHealth   = "health"   // devices that newly turned critical on a health rule (ADR-0010)
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatFirewall, CatSecurity, CatTasks}
+var Categories = []string{CatDevices, CatFirewall, CatSecurity, CatTasks, CatHealth}
 
 // Job names.
 const (
@@ -39,6 +40,7 @@ const (
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
 	DigestInterval    = 15 * time.Minute
 	topSourcesPerKind = 5
+	maxHealthLines    = 200 // health digest lines kept per window (beyond: counted)
 )
 
 // Counters is cumulative traffic the firewall sees but does not audit
@@ -75,6 +77,9 @@ type Notifier struct {
 	dg        digest
 	prev      Counters
 	stats     Stats
+	// health: newly critical device rules waiting for the next digest (ADR-0010).
+	health     []healthLine
+	healthMore int
 }
 
 type instant struct {
@@ -230,6 +235,16 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	}
 	if e.Event == "task.run_result" && e.Outcome == audit.Failure {
 		n.taskFailedLocked(e)
+		return
+	}
+	if e.Event == "device.health_critical" && e.Outcome == audit.Success {
+		// One line in the next health digest (the health service already
+		// keeps it to once per device and rule a day).
+		if len(n.health) < maxHealthLines {
+			n.health = append(n.health, healthLine{resource: e.Resource, title: fmt.Sprint(e.Attrs["title"]), reason: fmt.Sprint(e.Attrs["reason"])})
+		} else {
+			n.healthMore++
+		}
 		return
 	}
 	if e.Outcome != audit.Success {
@@ -408,14 +423,58 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	prev := n.prev
 	n.prev = cur
 	n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}
+	hl, more := n.health, n.healthMore
+	n.health, n.healthMore = nil, 0
+	healthOK := len(hl) == 0 || n.takeSlotLocked()
+	if !healthOK { // over the hourly cap: kept for the next window
+		n.health, n.healthMore = hl, more
+	}
 	n.mu.Unlock()
 
+	var firstErr error
+	if len(hl) > 0 && healthOK {
+		lines := make([]string, 0, len(hl))
+		for _, l := range hl {
+			lines = append(lines, "- "+n.describe(l.resource)+": "+l.title+" — "+l.reason+"\n  "+n.link("/devices/"+strings.TrimPrefix(l.resource, "device:")+"?tab=health"))
+		}
+		if more > 0 {
+			lines = append(lines, fmt.Sprintf("- and %d more (see Overview → Health)", more))
+		}
+		subject := fmt.Sprintf("Device health: %d newly critical", len(hl)+more)
+		body := "These devices newly turned critical on a health rule (each device and rule is mailed at most once a day):\n\n" +
+			strings.Join(lines, "\n") + "\n\nFleet health: " + n.link("/") + "\n"
+		firstErr = n.deliver(ctx, CatHealth, "[RemoteHound] "+subject, body)
+	}
 	subject, body, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
 	if !any {
-		return nil
+		return firstErr
 	}
-	return n.deliver(ctx, CatSecurity, "[RemoteHound] "+subject, body)
+	if err := n.deliver(ctx, CatSecurity, "[RemoteHound] "+subject, body); err != nil {
+		return err
+	}
+	return firstErr
 }
+
+// takeSlotLocked uses one of the hourly e-mail slots (the same cap as
+// instant e-mails); false when the hour's cap is reached.
+func (n *Notifier) takeSlotLocked() bool {
+	now := n.now()
+	keep := n.sentTimes[:0]
+	for _, t := range n.sentTimes {
+		if now.Sub(t) < time.Hour {
+			keep = append(keep, t)
+		}
+	}
+	n.sentTimes = keep
+	if len(n.sentTimes) >= instantPerHour {
+		return false
+	}
+	n.sentTimes = append(n.sentTimes, now)
+	return true
+}
+
+// healthLine is one device's newly critical rule, for the health digest.
+type healthLine struct{ resource, title, reason string }
 
 // blockedAlarm: blocked-packet growth per profile in one digest window that
 // is worth an e-mail on its own (a scan or a flood, not background noise).

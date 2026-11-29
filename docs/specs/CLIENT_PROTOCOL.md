@@ -5,8 +5,9 @@ this. Changing anything here is a breaking change for every enrolled device: bum
 v1 working (API-2).
 
 Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **2**.
-Version 2 adds the watchdog's own knock (§11); the commands and control lines are unchanged, and the
-server keeps accepting version 1 clients (they get no knock credential and work as before).
+Version 2 adds the watchdog's own knock (§11) and the read-only `system.inventory` task (§12.7); the
+commands and control lines are unchanged, and the server keeps accepting version 1 clients (they get no
+knock credential, cannot run `system.inventory`, and work as before).
 
 ## 1. Script delivery
 
@@ -533,7 +534,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
-  `power.set`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
+  `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
   deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
   start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
@@ -559,6 +560,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
+| `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode) | `sh` of the hash-checked script | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
@@ -580,12 +582,76 @@ tunnel (systemd, launchd, or the nohup watchdog), prints one line
 (`RemoteHound client updated in <dir> (script v<n>); the tunnel restarted.`) and exits 0. No HTTP, no
 prompts, no enrolment steps; an invalid install exits 1 with nothing changed.
 
+### 12.7 `system.inventory`: read-only health facts (ADR-0010; client v2)
+
+The first task that changes nothing. Shipped from client version 2 (`RH_CLIENT_VERSION=2`; an older
+runner refuses it as an unknown task, and the server shows the device's client as out of date). Level
+`catalog`; no parameters; server time limit 600 s (the runner's ceiling is 1800 s); idempotent.
+
+**Probes.** Each runs with stdin from `/dev/null`, stderr discarded, under its own timeout (15 s; 60 s for
+`system_profiler`; 120 s for the Linux package manager; 180 s for `softwareupdate -l`): at the timeout it
+gets TERM, then KILL 2 s later, and `<probe>_timeout` is added to `errors`. At most 64 KiB of each probe's
+stdout is read. A probe that fails or prints something unexpected leaves its facts out and adds its name
+to `errors`. Nothing is installed or reconfigured, and the runner writes only in the run's own work
+folder; the tools themselves may touch their own caches, locks and logs (`softwareupdate -l` contacts the
+update catalog and records the check; `dnf` takes its lock and logs; `apt-get -s` may rebuild its package
+cache), but no package lists are refreshed on purpose.
+
+| Facts | macOS | Linux |
+|---|---|---|
+| `os_name`, `os_version`, `os_build` | `sw_vers` | `NAME`, `VERSION_ID` of `/etc/os-release`; `uname -r` |
+| `updates_pending`, `updates_security` | `softwareupdate -l`: lines `* …`; security = labels with `Security`, `macOS` or `OS X` | `apt-get -s -o Debug::NoLocking=1 dist-upgrade`: `Inst` lines, security = those naming a `-security` suite; else `dnf -q --cacheonly check-update` (exit 0 or 100) and `dnf -q --cacheonly updateinfo list --security` |
+| `disk_total_kb`, `disk_free_kb` | `df -Pk /` | `df -Pk /` |
+| `boot_unix`, `uptime_seconds` | `sysctl -n kern.boottime` | `/proc/uptime` |
+| `battery_present`, `battery_percent`, `battery_cycles`, `battery_condition` | `pmset -g batt` (`InternalBattery`), `system_profiler SPPowerDataType` (`Cycle Count`, `Condition`) | the first `Battery` in `/sys/class/power_supply`: `capacity`, `cycle_count`; condition `Service Recommended` when `energy_full` (or `charge_full`) is under 80 % of its `_design` value, else `Normal`; `battery_present` false when the folder has no battery |
+| `sleep_ac_minutes`, `sleep_battery_minutes` | `pmset -g custom`: `sleep` under `AC Power:` / `Battery Power:` | logind: the last `IdleAction` / `IdleActionSec` in `/etc/systemd/logind.conf` and `/etc/systemd/logind.conf.d/*.conf`; `suspend`, `hibernate`, `hybrid-sleep`, `suspend-then-hibernate` → the minutes (default 30), anything else → 0; the same value for both |
+| `encryption` | `fdesetup status` | `lsblk -rno TYPE` has `crypt` (only when `lsblk` exists) |
+| `firewall` | `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate` | `ufw status`, else `firewall-cmd --state` (when present) |
+| `remote_login`, `screen_sharing` | `launchctl list com.openssh.sshd` / `com.apple.screensharing` exits 0 → `on`, else `off` | — |
+
+**Result.** The run's output ends with exactly one line
+`RH-INVENTORY-V1 <json>` (the line before it may say `Some facts could not be read: <errors>`). The JSON
+is one flat object, written by the runner from allow-listed values only, at most 8000 bytes (otherwise
+`{"v":1,"errors":"too_large"}`):
+
+```json
+{"v":1,"disk_total_kb":494384795,"disk_free_kb":201234567,"os_name":"macOS","os_version":"14.6.1","os_build":"23G93",
+ "updates_pending":3,"updates_security":1,"boot_unix":1764316800,"uptime_seconds":86400,"battery_present":true,
+ "battery_percent":87,"battery_cycles":1042,"battery_condition":"Normal","sleep_ac_minutes":0,"sleep_battery_minutes":10,
+ "encryption":"on","firewall":"on","remote_login":"on","screen_sharing":"off","errors":"sharing_timeout"}
+```
+
+| Key | Type | Server check (a value that fails is dropped and listed in the stored `dropped`) |
+|---|---|---|
+| `v` | integer | must be `1` (else the whole line is refused) |
+| `os_name` | string | `^[A-Za-z0-9 ._()/+-]{1,64}$` |
+| `os_version` | string | `^[A-Za-z0-9._ -]{1,32}$` |
+| `os_build` | string | `^[A-Za-z0-9._+-]{1,48}$` |
+| `updates_pending`, `updates_security` | integer | 0–100000 |
+| `disk_total_kb` | integer | 1–2^42; `disk_free_kb` 0–2^42 and not above the total |
+| `uptime_seconds` | integer | 0–20 years |
+| `boot_unix` | integer | 2000-01-01 to now + 1 day |
+| `battery_present` | boolean | |
+| `battery_percent` | integer | 0–100 |
+| `battery_cycles` | integer | 0–100000 |
+| `battery_condition` | string | `^[A-Za-z][A-Za-z ]{0,31}$` |
+| `sleep_ac_minutes`, `sleep_battery_minutes` | integer | 0–100000 (0 = never) |
+| `encryption`, `firewall`, `remote_login`, `screen_sharing` | string | `on` \| `off` |
+| `errors` | string | comma-separated probe names `^[a-z_]{1,24}$`, at most 16 |
+
+Every key but `v` is optional (absent = unknown). Unknown keys are ignored (a newer client). The server
+refuses the whole line (nothing stored, audited `device.inventory` failure) when it is missing, longer than
+8192 bytes, not a JSON object, has more than 64 keys, or is not version 1; the run itself stays `done`.
+The last such line in the output counts. The server keeps the latest inventory and the 10 newest per device.
+
 Test hooks (only with `RH_TEST_MODE=1`, used by `client/test/run.sh`): `RH_TEST_DIR` as in §7 (also
 for update mode), a stub `ssh` on `PATH`, `RH_TEST_ROOT=1` (act as root: runner, watchdog, and the
 bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (epoch seconds),
 `RH_TEST_OS=linux|macos`, `RH_TEST_KILL_GRACE` (seconds between TERM and KILL), `RH_TEST_NOGROUP=1`
 (use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
-`RH_TEST_REBOOT_REQUIRED` (paths used instead of the system's), `RH_TEST_BREW` (a brew path),
+`RH_TEST_REBOOT_REQUIRED`, `RH_TEST_OS_RELEASE`, `RH_TEST_PROC_UPTIME`, `RH_TEST_LOGIND_CONF` (paths used
+instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, found on `PATH`),
+`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path),
 `RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
 `_lock-probe` (take the lock and hold it 2 s),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting

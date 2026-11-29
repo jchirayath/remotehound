@@ -8,6 +8,9 @@ The Devices screen lists every machine you can see. Open one to connect to it, c
 - **Presence**: *Online* devices have a live tunnel right now; *Offline* ones do not.
 - **Status**: *Active* (normal), *Pending* (enrolled but never connected) or *Disabled* (blocked by an operator).
 - **Group** and **OS** narrow the list further.
+- **Health**: *Needs attention* shows devices with a warning or critical check; or pick one level. The
+  **Health** column shows each device's worst result and how many issues it has; select it to open the
+  device's **Health** tab. See [Device health](health.md).
 
 Filters are stored in the address bar, so you can bookmark or share a filtered view. Presence refreshes every 20 seconds. **CSV** and **JSON** export the rows currently loaded.
 

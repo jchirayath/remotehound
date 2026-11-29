@@ -23,6 +23,7 @@
 #     bash/openssl
 # (e) adopt mode (install over SSH); update mode (client.update)
 # (f) device tasks (tasks.sh): the remotehound-tasks runner's state machine
+# (g) device health (inventory.sh): the read-only system.inventory task
 # Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
 set -u
 LC_ALL=C; export LC_ALL
@@ -53,6 +54,7 @@ shcmd()  { case $1 in zsh-sh) echo "zsh --emulate sh" ;; *) echo "$1" ;; esac; }
 shabs()  { case $1 in zsh-sh) echo "$(command -v zsh) --emulate sh" ;; *) command -v "$1" ;; esac; }   # for a reduced PATH
 extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
 . "$HERE/tasks.sh"                                     # tpass/tfail/tcheck, tasks_setup, tasks_suite
+. "$HERE/inventory.sh"                                 # inventory_setup, inventory_suite (@feature:health)
 
 # wait_pid PID TENTHS: wait for a background job with a timeout; returns its status
 wait_pid() {
@@ -258,6 +260,7 @@ STUB_EOF
 chmod 755 "$STUB/caffeinate"
 REAL_SSH=$(command -v ssh); export REAL_SSH
 tasks_setup
+inventory_setup
 
 for s in $SHELLS; do
   T="$WORK/$s home"; D="$T/remotehound"; O="$WORK/$s.out"
@@ -712,6 +715,11 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   # (f) device tasks: the runner's state machine (tasks.sh)
   # ---------------------------------------------------------------------------
   tasks_suite "$s"
+
+  # ---------------------------------------------------------------------------
+  # (g) device health: the read-only system.inventory task (inventory.sh)
+  # ---------------------------------------------------------------------------
+  inventory_suite "$s"
 done
 
 echo
