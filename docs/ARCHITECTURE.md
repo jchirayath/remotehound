@@ -83,6 +83,17 @@ RemoteHound's session check first (defence in depth on top of Guacamole's own to
    Endpoint security often blocks the script. A code can instead be typed as the SSH username of a
    plain `ssh -R` command: *attended* codes (no key, one session, nothing installed) or *persistent*
    codes with a key the person generated (reconnects only when they rerun the printed command).
+9. **Host firewall through a separate helper: per-device IP allowlist and knocking**
+   ([ADR-0006](adr/0006-host-firewall-and-knock.md), in progress). Optional **rh-firewall** container
+   (host network, NET_ADMIN only) owns one nftables table that filters configured ports (the tunnel
+   port, admin SSH, …) before Docker's DNAT. RemoteHound holds the desired state (allowlist entries,
+   knock credentials) and pushes it; devices whose address changes reopen it with a time-based UDP
+   knock. Knocking narrows who can *reach* a port; it never replaces the key.
+10. **Device tasks with consent on the device** ([ADR-0007](adr/0007-device-tasks.md), planned).
+    Scheduled and one-off maintenance (patch, update software, add user, power settings, restart,
+    custom scripts) delivered over the tunnel (`agent v2`). Each device's task level (`off` / `catalog`
+    / `custom`) is set on the device and enforced there; the console can only lower it. Catalog tasks
+    are code inside the client — the server sends a name and checked parameters, not commands.
 
 ## 4. Components inside the binary
 
@@ -272,6 +283,9 @@ providers by their user API over TLS. Users may link several identities; matchin
   container holding the Docker socket, reachable only by remotehound with a shared token; it can
   start/stop/restart and tail logs of **labelled** containers only, and never returns their environment.
   RemoteHound authorises (admin), audits, and can only restart itself.
+- **Host firewall (optional, ADR-0006)**: `remotehound firewall` runs as **rh-firewall** (compose
+  profile `firewall`): applies the allowlist and knock openings to its own nftables table, listens for
+  knocks on a UDP range, and reports applied state and knock results back for the **Firewall** screen.
 - **Metrics**: Prometheus text on the internal listener (`:9090/metrics`): request duration histogram,
   tunnels online, bytes, job `last_success_timestamp`, guac probe state. `pprof` only when
   `RH_DEBUG_PPROF=true`, internal listener only.
