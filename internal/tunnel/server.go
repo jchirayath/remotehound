@@ -175,8 +175,10 @@ type Config struct {
 	// unknown device, refused enrolment code): the automatic bans' tunnel
 	// signal. It only observes — it changes nothing about what a login may
 	// do — and is not called for policy refusals of a correct key (disabled
-	// or attended devices), timeouts, scans or a later successful key.
-	OnAuthFailure func(ip string)
+	// or attended devices), timeouts, scans or a later successful key. user is
+	// the SSH username of the refused attempt (at most 64 bytes), so the
+	// receiver can count a retry loop with the same name once.
+	OnAuthFailure func(ip, user string)
 }
 
 // Server is the tunnel endpoint.
@@ -198,8 +200,8 @@ type Server struct {
 	codeMu     sync.Mutex
 	codeLogins map[string]int // enrollment ID -> code logins waiting for hello
 	codeTotal  int
-	codeChecks map[string]int  // remote addr -> code lookups during its handshake
-	denied     map[string]bool // remote addr -> a credential was refused during its handshake
+	codeChecks map[string]int    // remote addr -> code lookups during its handshake
+	denied     map[string]string // remote addr -> username whose credential was refused during its handshake
 
 	installTimeout time.Duration   // an install login's budget (tests shorten it)
 	rekeyGrace     time.Duration   // how long an old-key tunnel may outlive an install rekey
@@ -248,7 +250,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
-		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]bool{},
+		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]string{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
@@ -413,18 +415,23 @@ func (s *Server) authLog(meta ssh.ConnMetadata, _ string, err error) {
 	}
 	s.codeMu.Lock()
 	if len(s.denied) < maxHandshakesTotal*2 {
-		s.denied[meta.RemoteAddr().String()] = true
+		u := meta.User()
+		if len(u) > 64 {
+			u = u[:64]
+		}
+		s.denied[meta.RemoteAddr().String()] = u
 	}
 	s.codeMu.Unlock()
 }
 
-// takeDenied reports and forgets whether addr's handshake had a refusal.
-func (s *Server) takeDenied(addr string) bool {
+// takeDenied reports and forgets whether addr's handshake had a refusal
+// (and for which username).
+func (s *Server) takeDenied(addr string) (string, bool) {
 	s.codeMu.Lock()
 	defer s.codeMu.Unlock()
-	d := s.denied[addr]
+	u, ok := s.denied[addr]
 	delete(s.denied, addr)
-	return d
+	return u, ok
 }
 
 // codeUser returns the enrolment code a username spells, or "".
@@ -828,8 +835,8 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(s.preauthTimeout))
 	sconn, chans, reqs, err := ssh.NewServerConn(c, s.sshCfg)
 	s.forgetCodeChecks(c.RemoteAddr().String())
-	if denied := s.takeDenied(c.RemoteAddr().String()); denied && err != nil && s.cfg.OnAuthFailure != nil {
-		s.cfg.OnAuthFailure(ip)
+	if user, denied := s.takeDenied(c.RemoteAddr().String()); denied && err != nil && s.cfg.OnAuthFailure != nil {
+		s.cfg.OnAuthFailure(ip, user)
 	}
 	owned := s.pending.done(pc)
 	if err == nil && !owned {

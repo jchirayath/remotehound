@@ -45,9 +45,16 @@ func (s *Service) AllowEnrolment(ctx context.Context, deviceID, ip string) {
 		return
 	}
 	profile := st.FirewallAutoAllowProfile
-	if known, ok := s.Profiles(ctx); ok && !known[profile] {
-		log("the helper has no profile named " + profile)
-		return
+	// Only the cached status: enrolment must never wait for the helper.
+	if snap := s.Snapshot(); !snap.StatusAt.IsZero() && snap.StatusErr == nil {
+		known := false
+		for _, p := range snap.Status.Profiles {
+			known = known || p.Name == profile
+		}
+		if !known {
+			log("the helper has no profile named " + profile)
+			return
+		}
 	}
 	days := st.FirewallAutoAllowDays
 	if days < 1 || days > MaxAutoAllowDays {

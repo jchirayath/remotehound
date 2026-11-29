@@ -128,11 +128,15 @@ Constraints:
     through `Config.OnAuthFailure`, fed by x/crypto's `AuthLogCallback`: it observes, never decides,
     and fires once per failed handshake (an agent that offers a wrong key, then the right one, logs in
     and is not counted). A *correct* key refused by policy (disabled or attended device) is not
-    counted, so a disabled device's watchdog cannot get its NAT banned. Threshold
+    counted, so a disabled device's watchdog cannot get its NAT banned. The same SSH username from
+    the same address counts **once per window**: a stale watchdog (a deleted device, an old key)
+    retrying forever is one failure, so a fleet cannot ban its own NAT — while guessing device IDs or
+    codes uses a new username each time and counts every attempt. Threshold
     `firewall_ban_tunnel_failures` (default 10, 3–1000).
   - **wrong enrolment code**: a code that matches no enrolment, over HTTPS or as an SSH username
-    (`enroll.Service.OnWrongCode`); paused callers are not checked and not counted. Threshold
-    `firewall_ban_wrong_codes` (default 10).
+    (`enroll.Service.OnWrongCode`); paused callers are not checked and not counted. An SSH code login
+    is not reported here (it may look the code up three times per connection) but once, by the
+    tunnel signal. Threshold `firewall_ban_wrong_codes` (default 10).
   - **knock spray**: the verifier throttled the source (20 junk/forged datagrams in 10 min).
 - **Spoofing.** The tunnel and code signals arrive over TCP after a completed handshake (and TLS or
   an SSH key exchange), and the code path's address comes from the one client-address rule
@@ -167,7 +171,10 @@ Constraints:
   counter `bc_<p>`; each profile chain starts `ip saddr @bn_<p>_v4 counter name "bc_<p>" drop`, before
   the allowlist and knock sets. Bans drop in **both modes**: monitor mode is about the allowlist
   rollout; a ban is an explicit decision. Desired state gains `profiles.<p>.bans` (single addresses
-  with expiry; omitted when empty, so an older helper keeps working); the helper validates them
+  with expiry; omitted when empty, and only sent when the helper's status shows ban sets, so an
+  older helper — which refuses unknown fields — keeps taking allowlist and knock changes; TTLs are
+  sent at most an hour under `MaxBanTTL`, so a helper clock running behind cannot make it refuse the
+  whole state); the helper validates them
   (single client address, ≤ `MaxBanTTL`, ≤ 4096 per set) and carries ban sets across a rebuild.
 - **Admin:** Firewall → **Banned now** (admins; `GET /api/v1/firewall/bans`), **Unban**
   (`DELETE /api/v1/firewall/bans/{id}`, which also forgets the offences). Audited `firewall.ban`

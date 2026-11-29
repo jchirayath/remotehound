@@ -196,7 +196,7 @@ func TestActiveBansAndPolicy(t *testing.T) {
 	}
 	st.FirewallBans["ban_bad"] = &model.FirewallBan{ID: "ban_bad", Addr: "127.0.0.1", ExpiresAt: now.Add(time.Hour)}
 	got := activeBans(st, now)
-	if len(got) != 2 || got[0].Addr != "203.0.113.1" || !got[1].ExpiresAt.Equal(now.Add(MaxBanTTL)) {
+	if len(got) != 2 || got[0].Addr != "203.0.113.1" || !got[1].ExpiresAt.Equal(now.Add(MaxBanTTL-time.Hour)) {
 		t.Fatalf("active bans: %+v", got)
 	}
 	p := policyOf(model.Settings{FirewallBanMinutes: 120, FirewallBanRepeatMinutes: 30})

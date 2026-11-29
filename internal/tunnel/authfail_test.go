@@ -23,12 +23,17 @@ import (
 )
 
 type failLog struct {
-	mu  sync.Mutex
-	ips []string
+	mu    sync.Mutex
+	ips   []string
+	users []string
 }
 
-func (f *failLog) add(ip string) { f.mu.Lock(); f.ips = append(f.ips, ip); f.mu.Unlock() }
-func (f *failLog) n() int        { f.mu.Lock(); defer f.mu.Unlock(); return len(f.ips) }
+func (f *failLog) add(ip, user string) {
+	f.mu.Lock()
+	f.ips, f.users = append(f.ips, ip), append(f.users, user)
+	f.mu.Unlock()
+}
+func (f *failLog) n() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.ips) }
 
 func setupWithFailures(t *testing.T) (*Server, ssh.Signer, *fakeHooks, *failLog) {
 	t.Helper()
@@ -76,7 +81,7 @@ func TestAuthFailureSignalIsDeniedPathOnly(t *testing.T) {
 	if _, err := dial(t, srv, "dev_nosuch", signer); err == nil {
 		t.Fatal("unknown device accepted")
 	}
-	if got := waitN(fl, 2); got != 2 || fl.ips[1] != "127.0.0.1" {
+	if got := waitN(fl, 2); got != 2 || fl.ips[1] != "127.0.0.1" || fl.users[0] != "dev_test01" || fl.users[1] != "dev_nosuch" {
 		t.Fatalf("signals after an unknown device: %v", fl.ips)
 	}
 
@@ -110,6 +115,14 @@ func TestAuthFailureSignalIsDeniedPathOnly(t *testing.T) {
 	}
 	if got := waitN(fl, 3); got != 3 {
 		t.Fatalf("signals around a disabled device: %v, want exactly the wrong-key one", fl.ips)
+	}
+
+	// An install login for the disabled device with its own key: policy, no signal.
+	if _, err := dial(t, srv, "dev_test01+install", signer); err == nil {
+		t.Fatal("install login for a disabled device accepted")
+	}
+	if got := waitN(fl, 4); got != 3 {
+		t.Fatalf("a disabled device's install login raised a failure signal: %v", fl.ips)
 	}
 
 	// A scanner that connects and leaves sends nothing.

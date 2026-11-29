@@ -125,8 +125,10 @@ func (s *Service) Desired(known map[string]bool) DesiredState {
 				}
 			}
 		}
-		// Bans apply to every protected port.
-		if bans := activeBans(st, now); len(bans) > 0 {
+		// Bans apply to every protected port — sent only to a helper that
+		// reports ban sets (an older helper refuses the field, which would
+		// block every push while a ban is active).
+		if bans := activeBans(st, now); len(bans) > 0 && s.helperBans() {
 			for name, ps := range d.Profiles {
 				ps.Bans = bans
 				d.Profiles[name] = ps
@@ -134,6 +136,19 @@ func (s *Service) Desired(known map[string]bool) DesiredState {
 		}
 	})
 	return d
+}
+
+// helperBans reports whether the helper's last status shows ban support
+// (its profiles carry a "banned" list; an older helper omits it).
+func (s *Service) helperBans() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.status.Profiles {
+		if p.Banned == nil {
+			return false
+		}
+	}
+	return len(s.status.Profiles) > 0
 }
 
 // Sync refreshes the helper's status (for its profile list) and pushes the

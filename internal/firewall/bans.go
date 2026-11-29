@@ -63,6 +63,48 @@ const (
 type banSource struct {
 	since         time.Time // window start
 	tunnel, codes int
+	users         map[string]bool // tunnel usernames already counted this window
+}
+
+// maxUsersPerSource bounds banSource.users; beyond it every failure counts.
+const maxUsersPerSource = 64
+
+// SignalTunnelFailure records a refused tunnel login from ip for username
+// user. The same username from the same address counts once per window: a
+// stale watchdog (a deleted device, an old key) retrying forever is one
+// failure, not a stream of them, so a fleet cannot get its own NAT banned;
+// guessing device IDs or codes uses a new username every time and counts.
+func (s *Service) SignalTunnelFailure(ip, user string) {
+	if s == nil {
+		return
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return
+	}
+	a = a.Unmap().WithZone("")
+	if !BannableAddr(a) {
+		return
+	}
+	now := s.now()
+	s.bans.mu.Lock()
+	b := s.bans.src[a]
+	if b != nil && now.Sub(b.since) < BanWindow && b.users[user] {
+		s.bans.mu.Unlock()
+		return
+	}
+	s.bans.mu.Unlock()
+	s.Signal(SignalTunnelAuth, ip)
+	s.bans.mu.Lock()
+	if b := s.bans.src[a]; b != nil {
+		if b.users == nil {
+			b.users = map[string]bool{}
+		}
+		if len(b.users) < maxUsersPerSource {
+			b.users[user] = true
+		}
+	}
+	s.bans.mu.Unlock()
 }
 
 type banState struct {
@@ -378,8 +420,10 @@ func activeBans(st *model.State, now time.Time) []TempEntry {
 		if a, err := netip.ParseAddr(b.Addr); err != nil || !BannableAddr(a) {
 			continue
 		}
+		// An hour under the helper's limit, so a helper clock running behind
+		// cannot make it refuse the whole state.
 		exp := b.ExpiresAt
-		if max := now.Add(MaxBanTTL); exp.After(max) {
+		if max := now.Add(MaxBanTTL - time.Hour); exp.After(max) {
 			exp = max
 		}
 		out = append(out, TempEntry{Addr: b.Addr, ExpiresAt: exp})

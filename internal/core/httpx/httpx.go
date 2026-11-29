@@ -97,6 +97,11 @@ func New(o Options) *Client {
 		Transport: tr,
 		Timeout:   o.Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if o.SecretURLs {
+				// A webhook needs no redirect, and following one could carry
+				// the body (and a bearer token) to plain http.
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= 3 {
 				return errors.New("too many redirects")
 			}

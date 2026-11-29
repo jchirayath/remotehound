@@ -116,7 +116,7 @@ func New(cfg *config.Config) (*App, error) {
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
 		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,
-		OnAuthFailure: func(ip string) { fw.Signal(firewall.SignalTunnelAuth, ip) }})
+		OnAuthFailure: func(ip, user string) { fw.SignalTunnelFailure(ip, user) }})
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}

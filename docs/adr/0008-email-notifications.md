@@ -66,7 +66,8 @@ notifications must not slow down or break the request that caused them.
   opened only into the notifier's memory. Outbound calls use `core/httpx` with `SecretURLs` (path and
   query never logged; transport errors carry the host, not the URL) and the SSRF guard on — no
   private, loopback, link-local, CGNAT or metadata address, checked after DNS on every send (also on
-  redirects); the URL must be https, without credentials, and private host names and IP literals are
+  redirects — which are not followed at all for channels, so a body or bearer token never goes to
+  plain http); the URL must be https, without credentials, and private host names and IP literals are
   refused at save. POST is never retried. Errors shown to admins name the host and HTTP status only.
 - `notify-send` / `notify-digest` are always registered (channels can be added at runtime).
 - **Admin tools:** Settings → Push and chat notifications: add, remove, **Test**

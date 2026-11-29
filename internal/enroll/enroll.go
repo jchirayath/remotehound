@@ -453,12 +453,20 @@ func (s *Service) wrongCode(ip string) {
 // client at ip, counting a miss against it. It does not consume the code.
 // The state is open | used | expired | invalid | throttled.
 func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
+	return s.lookup(code, ip, true)
+}
+
+// lookup is Lookup; report=false leaves a wrong code out of OnWrongCode (an
+// SSH code login, which the tunnel reports once per handshake instead).
+func (s *Service) lookup(code, ip string, report bool) (*model.Enrollment, string) {
 	tok, ok := s.misses.reserve(ip)
 	if !ok {
 		return nil, "throttled"
 	}
 	if !ids.ValidCode(code) {
-		s.wrongCode(ip)
+		if report {
+			s.wrongCode(ip)
+		}
 		return nil, "invalid" // the reserved miss stands
 	}
 	h := s.hash(code)
@@ -474,7 +482,9 @@ func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
 		}
 	})
 	if found == nil {
-		s.wrongCode(ip)
+		if report {
+			s.wrongCode(ip)
+		}
 		return nil, "invalid"
 	}
 	s.misses.refund(tok)
