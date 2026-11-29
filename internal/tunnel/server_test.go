@@ -273,7 +273,7 @@ func TestParseAgentCommand(t *testing.T) {
 	if err != nil || f.OS != "macos" || len(f.Services) != 2 {
 		t.Fatalf("%+v %v", f, err)
 	}
-	for _, bad := range []string{"", "agent", "agent v2", "rm -rf /", "bash -c x"} {
+	for _, bad := range []string{"", "agent", "agent v3", "agent v0", "rm -rf /", "bash -c x"} {
 		if _, err := ParseAgentCommand(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}

@@ -44,6 +44,9 @@ type Service struct {
 	TunnelHost        string // RH_TUNNEL_ADVERTISE_HOST
 	GuacPublicPath    string
 	GuacRecordingPath string
+	// OnConnected runs after a device's tunnel login was recorded (device
+	// tasks send waiting runs); nil = nothing.
+	OnConnected func(deviceID string)
 
 	logMu      sync.Mutex
 	clientLogs map[string][]LogLine
@@ -147,6 +150,12 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		if f.OSVersion != "" {
 			d.OSVersion = f.OSVersion
 		}
+		// Device tasks (ADR-0007): the device's own level, as its line said.
+		d.AgentProtocol = f.Protocol
+		d.TaskLevel = f.TaskLevel
+		if f.Protocol < 2 || d.Transport != model.TransportScript {
+			d.TaskLevel = model.TaskLevelOff
+		}
 		if d.OS == "macos" { // Mac facts: anything else claiming them is ignored
 			if f.Model != "" {
 				d.Model = f.Model
@@ -169,7 +178,11 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		logx.L().Warn("Could not update presence", logx.Event("device.presence"), logx.Err(err))
 	}
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
-	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion})
+	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion,
+		"agent": f.Protocol, "task_level": f.TaskLevel})
+	if s.OnConnected != nil {
+		s.OnConnected(deviceID) // e.g. send waiting task runs
+	}
 }
 
 // PromoteTyped implements tunnel.Hooks: an ssh-manual device whose install
@@ -384,13 +397,18 @@ type View struct {
 	ConnectedSince *time.Time `json:"connected_since"`
 	// ConnectionCode: the 4 characters a typed (script-free) tunnel showed the
 	// person at the device, while it is live (ADR-0005); "" otherwise.
-	ConnectionCode string    `json:"connection_code"`
-	Notes          string    `json:"notes"`
-	Tags           []string  `json:"tags"`
-	Debug          bool      `json:"debug"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	ETag           string    `json:"etag"`
+	ConnectionCode string `json:"connection_code"`
+	// Device tasks (ADR-0007).
+	AgentProtocol int       `json:"agent_protocol"`
+	TaskLevel     string    `json:"task_level"`
+	TaskCap       string    `json:"task_cap"`
+	TaskEffective string    `json:"task_effective"`
+	Notes         string    `json:"notes"`
+	Tags          []string  `json:"tags"`
+	Debug         bool      `json:"debug"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ETag          string    `json:"etag"`
 	// IdentityWarnings: signs this device is not the machine its name says
 	// (wrong machine enrolled, or one machine enrolled twice). Advisory.
 	IdentityWarnings []IdentityWarning `json:"identity_warnings"`
@@ -450,7 +468,11 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 	v := View{ID: d.ID, Name: d.Name, GroupID: d.GroupID, OS: d.OS, OSVersion: d.OSVersion, Hostname: d.Hostname,
 		Status: d.Status, Online: online, Transport: d.Transport, KeyFingerprint: d.KeyFingerprint,
 		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
-		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag()}
+		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag(),
+		AgentProtocol: d.AgentProtocol, TaskLevel: d.TaskLevel, TaskCap: d.TaskCap, TaskEffective: d.TaskEffective()}
+	if v.TaskLevel == "" {
+		v.TaskLevel = model.TaskLevelOff
+	}
 	if v.Tags == nil {
 		v.Tags = []string{}
 	}

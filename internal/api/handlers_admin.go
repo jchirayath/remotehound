@@ -659,23 +659,25 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	PublicURL              *string             `json:"public_url"`
-	SSHPublicHost          *string             `json:"ssh_public_host"`
-	SSHPublicPort          *int                `json:"ssh_public_port"`
-	EnrollmentTTLMinutes   *int                `json:"enrollment_ttl_minutes"`
-	ConnectTokenTTLSeconds *int                `json:"connect_token_ttl_seconds"`
-	RecordingEnabled       *bool               `json:"recording_enabled"`
-	RecordingRetentionDays *int                `json:"recording_retention_days"`
-	LogLevel               *string             `json:"log_level"`
-	SessionIdleMinutes     *int                `json:"session_idle_minutes"`
-	SessionAbsoluteHours   *int                `json:"session_absolute_hours"`
-	RolesClaim             *string             `json:"roles_claim"`
-	RolesMap               *map[string]*string `json:"roles_map"` // merge patch: null deletes a key
-	DefaultGroupID         *string             `json:"default_group_id"`
-	VNCEnabled             *bool               `json:"vnc_enabled"`
-	ClientLogsEnabled      *bool               `json:"client_logs_enabled"`
-	AuditRetentionDays     *int                `json:"audit_retention_days"`
-	SessionRetentionDays   *int                `json:"session_retention_days"`
+	PublicURL               *string             `json:"public_url"`
+	SSHPublicHost           *string             `json:"ssh_public_host"`
+	SSHPublicPort           *int                `json:"ssh_public_port"`
+	EnrollmentTTLMinutes    *int                `json:"enrollment_ttl_minutes"`
+	ConnectTokenTTLSeconds  *int                `json:"connect_token_ttl_seconds"`
+	RecordingEnabled        *bool               `json:"recording_enabled"`
+	RecordingRetentionDays  *int                `json:"recording_retention_days"`
+	LogLevel                *string             `json:"log_level"`
+	SessionIdleMinutes      *int                `json:"session_idle_minutes"`
+	SessionAbsoluteHours    *int                `json:"session_absolute_hours"`
+	RolesClaim              *string             `json:"roles_claim"`
+	RolesMap                *map[string]*string `json:"roles_map"` // merge patch: null deletes a key
+	DefaultGroupID          *string             `json:"default_group_id"`
+	VNCEnabled              *bool               `json:"vnc_enabled"`
+	ClientLogsEnabled       *bool               `json:"client_logs_enabled"`
+	AuditRetentionDays      *int                `json:"audit_retention_days"`
+	SessionRetentionDays    *int                `json:"session_retention_days"`
+	TaskOutputRetentionDays *int                `json:"task_output_retention_days"`
+	TasksOperatorsRun       *bool               `json:"tasks_operators_run"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	ID        *string `json:"id"`
 	ETag      *string `json:"etag"`
@@ -706,6 +708,7 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/session_absolute_hours", p.SessionAbsoluteHours, 1, 168)
 	rng("/audit_retention_days", p.AuditRetentionDays, 30, 3650)
 	rng("/session_retention_days", p.SessionRetentionDays, 7, 3650)
+	rng("/task_output_retention_days", p.TaskOutputRetentionDays, 7, 3650)
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -824,6 +827,12 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.SessionRetentionDays != nil {
 			set("session_retention_days", func() { x.SessionRetentionDays = *p.SessionRetentionDays })
+		}
+		if p.TaskOutputRetentionDays != nil {
+			set("task_output_retention_days", func() { x.TaskOutputRetentionDays = *p.TaskOutputRetentionDays })
+		}
+		if p.TasksOperatorsRun != nil {
+			set("tasks_operators_run", func() { x.TasksOperatorsRun = *p.TasksOperatorsRun })
 		}
 		x.Touch(time.Now().UTC())
 		out = *x

@@ -106,12 +106,19 @@ type Device struct {
 	// InstallRekeyedAt: the install script bound its fresh root-owned key in
 	// place of the typed one; only then may its watchdog log in.
 	InstallRekeyedAt *time.Time `json:"install_rekeyed_at,omitempty"`
-	LastSeenAt       time.Time  `json:"last_seen_at"`
-	LastIP           string     `json:"last_ip"`
-	Notes            string     `json:"notes"`
-	Tags             []string   `json:"tags"`
-	Debug            bool       `json:"debug"`
-	EnrollmentID     string     `json:"enrollment_id"`
+	// AgentProtocol is the agent line version the watchdog last logged in
+	// with (1 or 2; 0 = typed hello or never connected). TaskLevel is the task
+	// level that line reported (ADR-0007: set on the device by root; "" = off).
+	// TaskCap is the console's own limit: it can only lower the level.
+	AgentProtocol int       `json:"agent_protocol,omitempty"`
+	TaskLevel     string    `json:"task_level,omitempty"`
+	TaskCap       string    `json:"task_cap,omitempty"`
+	LastSeenAt    time.Time `json:"last_seen_at"`
+	LastIP        string    `json:"last_ip"`
+	Notes         string    `json:"notes"`
+	Tags          []string  `json:"tags"`
+	Debug         bool      `json:"debug"`
+	EnrollmentID  string    `json:"enrollment_id"`
 }
 
 // Service returns a pointer to the device's service of the given kind, or nil.
@@ -320,6 +327,166 @@ type KnockOpening struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// Task levels (ADR-0007), lowest first. The device sets its own; the server
+// only stores it, caps it lower, and never sends above it.
+const (
+	TaskLevelOff     = "off"
+	TaskLevelCatalog = "catalog"
+	TaskLevelCustom  = "custom"
+)
+
+// TaskLevelRank orders levels ("" and unknown values rank as off).
+func TaskLevelRank(l string) int {
+	switch l {
+	case TaskLevelCatalog:
+		return 1
+	case TaskLevelCustom:
+		return 2
+	}
+	return 0
+}
+
+// Task run statuses. Pending, sent and running are open; the rest are final.
+const (
+	RunPending     = "pending"      // waiting for the device (online, eligible, under the concurrency cap)
+	RunSent        = "sent"         // the `task <run-id>` line went out
+	RunRunning     = "running"      // the device fetched it
+	RunDone        = "done"         // exit 0
+	RunFailed      = "failed"       // non-zero exit
+	RunTimedOut    = "timed_out"    // the runner's watchdog killed it
+	RunRefused     = "refused"      // the device refused (level, parameters, hash, OS)
+	RunInterrupted = "interrupted"  // crash or reboot mid-run; not re-run
+	RunExpired     = "expired"      // the deadline passed before it ran
+	RunSkipped     = "skipped"      // a pre-check said no (reason in output)
+	RunMissed      = "missed"       // the device did not come online within the window
+	RunCancelled   = "cancelled"    // cancelled before the device fetched it
+	RunNotEligible = "not_eligible" // the device cannot run it (reason)
+)
+
+// RunFinal reports whether a run status is final.
+func RunFinal(status string) bool {
+	return status != RunPending && status != RunSent && status != RunRunning
+}
+
+// TaskTarget is what a schedule runs on, resolved at every occurrence:
+// exactly one of DeviceIDs, SetID, GroupID or Tag.
+type TaskTarget struct {
+	DeviceIDs []string `json:"device_ids,omitempty"`
+	SetID     string   `json:"set_id,omitempty"`
+	GroupID   string   `json:"group_id,omitempty"`
+	Tag       string   `json:"tag,omitempty"`
+}
+
+// TaskWhen is a schedule's timing: once (At, nil = now), or daily / weekly at
+// TimeOfDay ("15:04") in Timezone, within WindowMinutes.
+type TaskWhen struct {
+	Kind          string     `json:"kind"` // once | daily | weekly
+	At            *time.Time `json:"at,omitempty"`
+	TimeOfDay     string     `json:"time_of_day,omitempty"`
+	Weekday       int        `json:"weekday"`
+	Timezone      string     `json:"timezone,omitempty"`
+	WindowMinutes int        `json:"window_minutes"`
+}
+
+// TaskSchedule is a task definition (catalog task + parameters, or a custom
+// script version) with its timing and target.
+type TaskSchedule struct {
+	Meta
+	Name           string            `json:"name"`
+	Task           string            `json:"task"`
+	Params         map[string]string `json:"params"`
+	ScriptID       string            `json:"script_id,omitempty"`
+	ScriptVersion  int               `json:"script_version,omitempty"`
+	Target         TaskTarget        `json:"target"`
+	When           TaskWhen          `json:"when"`
+	Concurrency    int               `json:"concurrency"`
+	StopFailurePct int               `json:"stop_failure_pct"`
+	Paused         bool              `json:"paused"`
+	PausedReason   string            `json:"paused_reason,omitempty"`
+	Finished       bool              `json:"finished"`
+	NextRunAt      *time.Time        `json:"next_run_at,omitempty"`
+	LastRunAt      *time.Time        `json:"last_run_at,omitempty"`
+	// SealedSecret is the user.add password until its occurrence (AAD
+	// "task/<id>"); each run then gets its own copy and this one is wiped.
+	SealedSecret string `json:"sealed_secret,omitempty"`
+	// ScopeGroups limits what the target resolves to: the creator's groups
+	// when an operator made it (Settings tasks_operators_run); nil = admin.
+	ScopeGroups []string `json:"scope_groups,omitempty"`
+	CreatedBy   string   `json:"created_by"`
+}
+
+// TaskEffective is the level the server may send to d: the lower of the
+// level the device reported and the console's cap, and off for devices that
+// have no runner (typed, attended, user-scope, Windows) — ADR-0007.
+func (d *Device) TaskEffective() string {
+	if d.Status != DeviceActive || d.Transport != TransportScript || d.InstallScope == "user" || d.OS == "windows" || d.AgentProtocol < 2 {
+		return TaskLevelOff
+	}
+	lvl := d.TaskLevel
+	if TaskLevelRank(lvl) == 0 {
+		return TaskLevelOff
+	}
+	if d.TaskCap != "" && TaskLevelRank(d.TaskCap) < TaskLevelRank(lvl) {
+		lvl = d.TaskCap
+	}
+	if TaskLevelRank(lvl) == 0 {
+		return TaskLevelOff
+	}
+	return lvl
+}
+
+// TaskRun is one occurrence of a schedule on one device.
+type TaskRun struct {
+	Meta
+	ScheduleID    string            `json:"schedule_id"`
+	DeviceID      string            `json:"device_id"`
+	GroupID       string            `json:"group_id"` // the device's group when the run was made (scoping if it is deleted)
+	Task          string            `json:"task"`
+	Params        map[string]string `json:"params"`
+	ScriptID      string            `json:"script_id,omitempty"`
+	ScriptVersion int               `json:"script_version,omitempty"`
+	Status        string            `json:"status"`
+	Reason        string            `json:"reason,omitempty"`
+	Occurrence    time.Time         `json:"occurrence"`
+	Deadline      time.Time         `json:"deadline"`
+	SentAt        *time.Time        `json:"sent_at,omitempty"`
+	FetchedAt     *time.Time        `json:"fetched_at,omitempty"`
+	FinishedAt    *time.Time        `json:"finished_at,omitempty"`
+	ExitCode      *int              `json:"exit_code,omitempty"`
+	HasOutput     bool              `json:"has_output,omitempty"`
+	Truncated     bool              `json:"output_truncated,omitempty"`
+	RetryOf       string            `json:"retry_of,omitempty"`
+	// SealedSecret: the user.add password (AAD = run ID), wiped once fetched.
+	SealedSecret string `json:"sealed_secret,omitempty"`
+}
+
+// TaskScriptVersion is one immutable version of a custom script.
+type TaskScriptVersion struct {
+	Version    int       `json:"version"`
+	Body       string    `json:"body"`
+	SHA256     string    `json:"sha256"`
+	Idempotent bool      `json:"idempotent"`
+	CreatedAt  time.Time `json:"created_at"`
+	CreatedBy  string    `json:"created_by"`
+}
+
+// TaskScript is an admin-written sh script (custom level only), versioned.
+type TaskScript struct {
+	Meta
+	Name        string              `json:"name"`
+	Description string              `json:"description"`
+	Versions    []TaskScriptVersion `json:"versions"`
+	CreatedBy   string              `json:"created_by"`
+}
+
+// TaskSet is a saved, named list of devices to target.
+type TaskSet struct {
+	Meta
+	Name      string   `json:"name"`
+	DeviceIDs []string `json:"device_ids"`
+	CreatedBy string   `json:"created_by"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -340,28 +507,34 @@ type Settings struct {
 	ClientLogsEnabled      bool              `json:"client_logs_enabled"`
 	AuditRetentionDays     int               `json:"audit_retention_days"`
 	SessionRetentionDays   int               `json:"session_retention_days"`
+	// TaskOutputRetentionDays: how long finished task runs and their output
+	// are kept (ADR-0007). TasksOperatorsRun lets operators run catalog tasks
+	// on their own groups' devices.
+	TaskOutputRetentionDays int  `json:"task_output_retention_days"`
+	TasksOperatorsRun       bool `json:"tasks_operators_run"`
 }
 
 // DefaultSettings are applied on first boot; every value is editable in the UI.
 func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
 	return Settings{
-		Meta:                   Meta{ID: "settings", Version: 1},
-		PublicURL:              publicURL,
-		SSHPublicHost:          sshHost,
-		SSHPublicPort:          sshPort,
-		EnrollmentTTLMinutes:   15,
-		ConnectTokenTTLSeconds: 60,
-		RecordingEnabled:       false,
-		RecordingRetentionDays: 30,
-		LogLevel:               "INFO",
-		SessionIdleMinutes:     30,
-		SessionAbsoluteHours:   12,
-		RolesClaim:             "groups",
-		RolesMap:               map[string]string{},
-		VNCEnabled:             true,
-		ClientLogsEnabled:      true,
-		AuditRetentionDays:     365,
-		SessionRetentionDays:   90,
+		Meta:                    Meta{ID: "settings", Version: 1},
+		PublicURL:               publicURL,
+		SSHPublicHost:           sshHost,
+		SSHPublicPort:           sshPort,
+		EnrollmentTTLMinutes:    15,
+		ConnectTokenTTLSeconds:  60,
+		RecordingEnabled:        false,
+		RecordingRetentionDays:  30,
+		LogLevel:                "INFO",
+		SessionIdleMinutes:      30,
+		SessionAbsoluteHours:    12,
+		RolesClaim:              "groups",
+		RolesMap:                map[string]string{},
+		VNCEnabled:              true,
+		ClientLogsEnabled:       true,
+		AuditRetentionDays:      365,
+		SessionRetentionDays:    90,
+		TaskOutputRetentionDays: 90,
 	}
 }
 
@@ -380,7 +553,12 @@ type State struct {
 	FirewallEntries map[string]*FirewallEntry   `json:"firewall_entries"`
 	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
 	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
-	Settings        Settings                    `json:"settings"`
+	// Device tasks (ADR-0007), added like the firewall maps (no schema bump).
+	TaskSchedules map[string]*TaskSchedule `json:"task_schedules"`
+	TaskRuns      map[string]*TaskRun      `json:"task_runs"`
+	TaskScripts   map[string]*TaskScript   `json:"task_scripts"`
+	TaskSets      map[string]*TaskSet      `json:"task_sets"`
+	Settings      Settings                 `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -399,5 +577,9 @@ func NewState() *State {
 		FirewallEntries: map[string]*FirewallEntry{},
 		KnockCreds:      map[string]*KnockCredential{},
 		KnockOpenings:   map[string]*KnockOpening{},
+		TaskSchedules:   map[string]*TaskSchedule{},
+		TaskRuns:        map[string]*TaskRun{},
+		TaskScripts:     map[string]*TaskScript{},
+		TaskSets:        map[string]*TaskSet{},
 	}
 }

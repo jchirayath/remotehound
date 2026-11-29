@@ -19,6 +19,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
 // registerJobs declares every background job (CORE-10). Each one is
@@ -46,6 +47,14 @@ func (a *App) registerJobs() {
 			Run: a.Firewall.PollKnocks,
 		})
 	}
+	a.Jobs.Register(jobs.Job{
+		Name: tasks.SchedulerJob, Description: "Device tasks: starts due schedules, sends waiting runs to online devices (within each task's concurrency), marks runs missed when their window passed, and pauses rollouts over their failure rate.",
+		Interval: 30 * time.Second, Timeout: 25 * time.Second, Quiet: true, Run: a.Tasks.Tick,
+	})
+	a.Jobs.Register(jobs.Job{
+		Name: tasks.RetentionJob, Description: "Deletes finished device task runs and their output older than the task output retention setting (default 90 days).",
+		Interval: time.Hour, Timeout: 5 * time.Minute, Run: a.Tasks.Purge,
+	})
 	a.Jobs.Register(jobs.Job{
 		Name: "guac-health", Description: "Validates the Guacamole integration (reachability, guacd handshake, JSON auth round-trip, clocks).",
 		Interval: 30 * time.Second, Timeout: 20 * time.Second, Quiet: true,

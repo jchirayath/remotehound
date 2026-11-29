@@ -238,7 +238,7 @@ func TestAgentPromotesATypedDeviceOnlyAfterTheRekey(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A malformed agent command does not promote.
-	if _, err := tryAgent(fresh, "agent v2 os=macos"); err == nil {
+	if _, err := tryAgent(fresh, "agent v9 os=macos"); err == nil {
 		t.Fatal("malformed agent command accepted")
 	}
 	h.mu.Lock()

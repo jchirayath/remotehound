@@ -188,3 +188,16 @@ func (s *Service) RekeyInstall(deviceID string, key ssh.PublicKey) error {
 	s.Audit.Record(ctx, "device.install", audit.Success, "device:"+deviceID, map[string]any{"step": "rekey", "key_type": key.Type(), "fingerprint": fpr})
 	return nil
 }
+
+// UpdateScript renders bootstrap.sh in update mode for the client.update
+// device task (ADR-0007, CLIENT_PROTOCOL §11): only __RH_BASE_URL__ and
+// __RH_UPDATE__ are filled; the script rewrites the watchdog and the task
+// runner in the existing system install and keeps its key and registration.
+func (s *Service) UpdateScript() ([]byte, error) {
+	var base string
+	s.Store.View(func(x *model.State) { base = strings.TrimRight(x.Settings.PublicURL, "/") })
+	if !scriptURLRe.MatchString(base) {
+		return nil, errors.New("the Public URL in Settings is not valid")
+	}
+	return []byte(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1").Replace(client.BootstrapSH)), nil
+}

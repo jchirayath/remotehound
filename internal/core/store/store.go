@@ -139,6 +139,21 @@ func ensureMaps(s *model.State) {
 	if s.KnockOpenings == nil {
 		s.KnockOpenings = map[string]*model.KnockOpening{}
 	}
+	if s.TaskSchedules == nil {
+		s.TaskSchedules = map[string]*model.TaskSchedule{}
+	}
+	if s.TaskRuns == nil {
+		s.TaskRuns = map[string]*model.TaskRun{}
+	}
+	if s.TaskScripts == nil {
+		s.TaskScripts = map[string]*model.TaskScript{}
+	}
+	if s.TaskSets == nil {
+		s.TaskSets = map[string]*model.TaskSet{}
+	}
+	if s.Settings.TaskOutputRetentionDays == 0 {
+		s.Settings.TaskOutputRetentionDays = 90 // a state written before tasks existed
+	}
 	if s.Settings.RolesMap == nil {
 		s.Settings.RolesMap = map[string]string{}
 	}

@@ -57,6 +57,8 @@ const (
 	CodeFirewallOff       = "FIREWALL_UNAVAILABLE"
 	CodeFirewallEntry     = "FIREWALL_ENTRY_NOT_FOUND"
 	CodeNotifyOff         = "NOTIFICATIONS_UNAVAILABLE"
+	CodeTaskNotFound      = "TASK_NOT_FOUND" // schedule, run, script or saved set (ADR-0007)
+	CodeTaskRunState      = "TASK_RUN_STATE" // cancel / retry / delete not possible in this state
 )
 
 // FieldError points at one invalid input field (JSON Pointer).

@@ -49,12 +49,16 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // decode reads a JSON body strictly: size cap, unknown fields rejected
 // (mass-assignment and typo guard, SEC-10), single value.
-func decode(r *http.Request, v any) error {
+func decode(r *http.Request, v any) error { return decodeLimit(r, v, 64<<10) }
+
+// decodeLimit is decode with another size cap (custom scripts: 64 KiB of sh
+// plus JSON escaping).
+func decodeLimit(r *http.Request, v any, limit int64) error {
 	ct := r.Header.Get("Content-Type")
 	if ct != "" && !strings.HasPrefix(ct, "application/json") && !strings.HasPrefix(ct, "application/merge-patch+json") {
 		return apierr.New(http.StatusUnsupportedMediaType, apierr.CodeBadJSON, "Send JSON (Content-Type: application/json).")
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	dec := json.NewDecoder(io.LimitReader(r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		var se *json.SyntaxError
