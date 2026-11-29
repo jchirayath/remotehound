@@ -31,6 +31,13 @@ Listeners, secrets and the identity provider are configured with environment var
 - **Collect device client logs** stores the log lines devices send.
 - **Keep audit events for** and **Keep session history for** set retention in days.
 
+## Device tasks
+
+- **Operators may run catalog tasks on their groups** lets operators run built-in tasks (patches, updates, power settings, restarts…) on devices in their own groups. Off by default: only admins run tasks. Custom scripts always stay admin-only.
+- **Keep task runs and output for** sets how long task runs and their output are kept (7 to 3650 days, default 90).
+
+Whether a device runs tasks at all is set on the device itself, never here. See [Tasks](tasks.md).
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.

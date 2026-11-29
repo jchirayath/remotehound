@@ -3,7 +3,7 @@
 // request ID so a person can quote it — are forced by answering the screen's
 // own list request, and the target-size rule (≥ 44 px) is measured.
 // @kind:walkthrough
-// @feature:devices @feature:groups @feature:users @feature:audit @feature:logs @feature:sessions @feature:enroll
+// @feature:devices @feature:groups @feature:users @feature:audit @feature:logs @feature:sessions @feature:enroll @feature:tasks
 import { test, expect, open } from '../fixtures.mjs'
 
 const LISTS = [
@@ -13,6 +13,7 @@ const LISTS = [
   ['audit', '/audit', '/api/v1/audit'],
   ['logs', '/logs', '/api/v1/logs'],
   ['sessions', '/sessions', '/api/v1/sessions'],
+  ['tasks', '/tasks?tab=history', '/api/v1/tasks/runs'],
 ]
 
 /** Answer only the screen's list request (exact path, any query). */

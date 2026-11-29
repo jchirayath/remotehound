@@ -1,0 +1,164 @@
+// Device tasks (ADR-0007): pure helpers (parameter checks mirroring the catalog schema, the schedule
+// request body and its secret, status mapping, raise commands, eligibility wording), route + help
+// wiring, and that the screens only reach the API through lib/api.js and never render output as HTML.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ROUTES } from '../lib/routes.js'
+import {
+  RUN_STATUS, runStatus, validateParams, buildScheduleBody, cleanTarget, hasTarget, targetsFromQuery, raiseCommand,
+  taskCapability, capChoices, levelAllows, runDurationMs, whenSummary, countsSummary, defaultParams, tasksForTab, byteLength,
+} from '../lib/tasks-data.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = join(here, '..', '..', '..')
+const registry = JSON.parse(readFileSync(join(here, '..', 'help', 'registry.json'), 'utf8'))
+
+// The catalog as the server describes it (api/openapi.yaml CatalogTask; CLIENT_PROTOCOL §11.6).
+const POWER = { name: 'power.set', tab: 'targeted', level: 'catalog', params: [
+  { name: 'on', type: 'enum', enum: ['ac', 'battery', 'both'], required: true, default: 'ac' },
+  { name: 'sleep_minutes', type: 'int', min: 0, max: 180 },
+  { name: 'display_sleep_minutes', type: 'int', min: 0, max: 180 },
+  { name: 'disk_sleep_minutes', type: 'int', min: 0, max: 180 },
+] }
+const USER = { name: 'user.add', tab: 'catalog', level: 'catalog', recurring: false, params: [
+  { name: 'username', label: 'User name', type: 'string', pattern: '^[a-z_][a-z0-9_-]{0,30}$', required: true },
+  { name: 'full_name', type: 'string', pattern: "^[A-Za-z0-9 .,'-]{0,64}$" },
+  { name: 'admin', type: 'bool', default: 'false' },
+  { name: 'password', label: 'Password', type: 'secret', required: true },
+] }
+const PATCH = { name: 'os.patch', tab: 'catalog', params: [{ name: 'restart', type: 'enum', enum: ['never', 'if-required'], default: 'never' }, { name: 'allow_battery', type: 'bool' }] }
+
+test('@feature:tasks route is gated by tasks.read and has help, columns, fields, empty states and a doc', () => {
+  const r = ROUTES.find(x => x.path === '/tasks')
+  assert.ok(r)
+  assert.equal(r.perm, 'tasks.read')
+  assert.equal(r.screen, 'tasks')
+  assert.equal(r.section, 'Operate')
+  const s = registry.screens.tasks
+  assert.ok(s.purpose && s.how_to.length && s.roles && s.doc === '/docs/tasks' && s.troubleshooting.length >= 5)
+  for (const c of ['task', 'target', 'when', 'state', 'next_run_at', 'counts', 'device', 'status', 'exit_code', 'sha256']) assert.ok(s.columns[c], `column ${c}`)
+  for (const f of ['task', 'devices', 'set_id', 'group_id', 'tag', 'at', 'time_of_day', 'weekday', 'timezone', 'window_minutes', 'concurrency', 'stop_failure_pct', 'script_body',
+    'param_restart', 'param_sleep_minutes', 'param_username', 'param_password', 'param_delay_minutes']) assert.ok(registry.fields[`tasks.${f}`], `field tasks.${f}`)
+  for (const f of ['task_level', 'task_cap', 'task_effective', 'agent_protocol', 'task_raise']) assert.ok(registry.fields[`device.${f}`], `field device.${f}`)
+  for (const f of ['tasks_operators_run', 'task_output_retention_days']) assert.ok(registry.fields[`settings.${f}`], `setting ${f}`)
+  for (const e of ['tasks.catalog', 'tasks.targeted', 'tasks.scripts', 'tasks.scheduled', 'tasks.history', 'device.tasks']) assert.ok(registry.empty[e]?.title, `empty ${e}`)
+  for (const code of ['TASK_NOT_FOUND', 'TASK_RUN_STATE']) assert.ok(registry.errors[code]?.fix, `error ${code}`)
+  const doc = readFileSync(join(root, 'docs', 'user', 'tasks.md'), 'utf8')
+  for (const w of ['not eligible', 'Refused', 'Expired', 'Missed', 'Interrupted', 'Timed out', 'Skipped', 'enable catalog', '--tasks=catalog', 'tasks** category']) assert.ok(doc.toLowerCase().includes(w.toLowerCase()), `doc mentions ${w}`)
+})
+
+test('@feature:tasks status mapping: what can be cancelled or retried', () => {
+  assert.equal(runStatus('done').tone, 'success')
+  assert.ok(runStatus('pending').cancellable && runStatus('sent').cancellable)
+  assert.ok(!runStatus('running').cancellable, 'a fetched run cannot be cancelled')
+  for (const s of ['failed', 'timed_out', 'interrupted', 'expired', 'missed', 'cancelled']) assert.ok(runStatus(s).retryable, s)
+  assert.ok(!runStatus('done').retryable && !runStatus('not_eligible').retryable)
+  assert.equal(runStatus('weird').label, 'weird')
+  assert.deepEqual(Object.keys(RUN_STATUS).sort(), ['cancelled', 'done', 'expired', 'failed', 'interrupted', 'missed', 'not_eligible', 'pending', 'refused', 'running', 'sent', 'skipped', 'timed_out'])
+})
+
+test('@feature:tasks parameters are checked against the catalog schema, as strings', () => {
+  assert.deepEqual(validateParams(POWER, { on: 'ac', sleep_minutes: 10 }).params, { on: 'ac', sleep_minutes: '10' })
+  assert.match(validateParams(POWER, { on: 'ac', sleep_minutes: '181' }).errors.sleep_minutes, /0 to 180/)
+  assert.match(validateParams(POWER, { on: 'ac', sleep_minutes: '1.5' }).errors.sleep_minutes, /whole number/)
+  assert.ok(validateParams(POWER, { on: 'mains', sleep_minutes: '5' }).errors.on)
+  assert.match(validateParams(POWER, { on: 'ac' }).errors.sleep_minutes, /at least one/, 'power.set needs one sleep time')
+  assert.ok(validateParams(PATCH, { restart: 'always' }).errors.restart)
+  assert.deepEqual(validateParams(PATCH, { restart: 'if-required', allow_battery: 'true' }).errors, {})
+  assert.ok(validateParams(PATCH, { allow_battery: 'yes' }).errors.allow_battery)
+})
+
+test('@feature:tasks a secret never lands in params, and bad input is refused before sending', () => {
+  const ok = validateParams(USER, { username: 'ada', full_name: 'Ada Lovelace', admin: 'true' }, 'correct horse battery')
+  assert.deepEqual(ok.errors, {})
+  assert.equal(ok.secret, 'correct horse battery')
+  assert.ok(!('password' in ok.params))
+  assert.ok(validateParams(USER, { username: 'Ada;rm' }, 'longenough').errors.username, 'regex refuses shell characters')
+  assert.ok(validateParams(USER, { username: 'ada' }, 'short').errors.password)
+  assert.ok(validateParams(USER, { username: 'ada' }, '').errors.password, 'password required')
+  assert.ok(validateParams(USER, { username: 'ada', full_name: 'Ada `id`' }, 'longenough').errors.full_name)
+  const body = buildScheduleBody({ task: 'user.add', params: ok.params, secret: ok.secret, target: { device_ids: ['dev_aaaaaaa1', 'dev_aaaaaaa1'] } })
+  assert.equal(body.secret, 'correct horse battery')
+  assert.ok(!body.params.password)
+  assert.deepEqual(body.target, { device_ids: ['dev_aaaaaaa1'] })
+  assert.deepEqual(body.when, { kind: 'once' })
+})
+
+test('@feature:tasks the schedule body: one target kind, recurring timing, rollout limits', () => {
+  const b = buildScheduleBody({ task: 'os.patch', params: { restart: 'never', allow_battery: '' }, name: '  Monthly patching ', target: { group_id: 'grp_x', tag: 'kiosk' },
+    when: { kind: 'weekly', time_of_day: '02:30', weekday: '6', timezone: 'Europe/London', window_minutes: 180 }, concurrency: '5', stopFailurePct: 20 })
+  assert.deepEqual(b, { task: 'os.patch', target: { group_id: 'grp_x' }, name: 'Monthly patching', params: { restart: 'never' },
+    when: { kind: 'weekly', time_of_day: '02:30', weekday: 6, timezone: 'Europe/London', window_minutes: 180 }, concurrency: 5, stop_failure_pct: 20 })
+  const once = buildScheduleBody({ task: 'system.restart', target: { tag: ' lab ' }, when: { kind: 'once', at: '2026-12-01T09:00:00.000Z', timezone: 'UTC' } })
+  assert.deepEqual(once.when, { kind: 'once', at: '2026-12-01T09:00:00.000Z' })
+  assert.deepEqual(once.target, { tag: 'lab' })
+  const sc = buildScheduleBody({ task: 'script', scriptId: 'scr_1', scriptVersion: '2', target: { set_id: 'set_1' } })
+  assert.equal(sc.script_id, 'scr_1')
+  assert.equal(sc.script_version, 2)
+  assert.ok(!('script_id' in buildScheduleBody({ task: 'os.patch', scriptId: 'scr_1', target: { set_id: 's' } })))
+  assert.ok(!hasTarget({}) && !hasTarget({ device_ids: [] }) && hasTarget({ tag: 'x' }))
+  assert.deepEqual(cleanTarget({ device_ids: [], set_id: 's1' }), { set_id: 's1' })
+})
+
+test('@feature:tasks preselected devices come only from valid IDs in the query', () => {
+  assert.deepEqual(targetsFromQuery({ device: 'dev_abcdef12' }), ['dev_abcdef12'])
+  assert.deepEqual(targetsFromQuery({ devices: 'dev_abcdef12,dev_bbbbbb22,dev_abcdef12,javascript:alert(1),' }), ['dev_abcdef12', 'dev_bbbbbb22'])
+  assert.deepEqual(targetsFromQuery({}), [])
+})
+
+test('@feature:tasks raising the level is a command at the device, per OS', () => {
+  assert.equal(raiseCommand('macos'), 'sudo sh "/Library/Application Support/RemoteHound/remotehound-tasks" enable catalog')
+  assert.equal(raiseCommand('linux', 'custom'), 'sudo sh /etc/remotehound/remotehound-tasks enable custom')
+  assert.equal(raiseCommand('linux', 'anything; rm -rf /'), 'sudo sh /etc/remotehound/remotehound-tasks enable catalog', 'only known levels')
+})
+
+test('@feature:tasks the device page explains why a device cannot run tasks', () => {
+  const base = { os: 'linux', transport: 'ssh-r', install_scope: 'system', agent_protocol: 2, task_level: 'catalog', task_effective: 'catalog', task_cap: '' }
+  assert.deepEqual(taskCapability(base), { ok: true, reason: '', raisable: true })
+  assert.match(taskCapability({ ...base, os: 'windows' }).reason, /Windows/)
+  assert.match(taskCapability({ ...base, transport: 'ssh-manual' }).reason, /typed/)
+  assert.match(taskCapability({ ...base, transport: 'ssh-attended' }).reason, /one-time/)
+  assert.match(taskCapability({ ...base, install_scope: 'user' }).reason, /per-user/)
+  assert.match(taskCapability({ ...base, agent_protocol: 1 }).reason, /too old/)
+  const off = taskCapability({ ...base, task_level: 'off', task_effective: 'off' })
+  assert.ok(!off.ok && off.raisable)
+  assert.match(taskCapability({ ...base, task_cap: 'off', task_effective: 'off' }).reason, /paused from the console/)
+  assert.ok(!taskCapability({ ...base, task_level: 'custom', task_effective: 'custom' }).raisable)
+})
+
+test('@feature:tasks the console can only lower the level', () => {
+  const caps = (d) => capChoices(d).map(c => c.cap)
+  assert.deepEqual(caps({ task_level: 'custom', task_cap: '' }), ['off', 'catalog'])
+  assert.deepEqual(caps({ task_level: 'catalog', task_cap: '' }), ['off'])
+  assert.deepEqual(caps({ task_level: 'catalog', task_cap: 'off' }), [''])
+  assert.ok(!capChoices({ task_level: 'off', task_cap: '' }).some(c => c.cap === 'custom' || c.cap === 'catalog'), 'never offers a raise')
+  assert.ok(levelAllows('custom', 'catalog') && levelAllows('catalog', 'catalog'))
+  assert.ok(!levelAllows('catalog', 'custom') && !levelAllows('off', 'catalog') && !levelAllows(undefined, 'catalog'))
+})
+
+test('@feature:tasks small formatters', () => {
+  assert.equal(runDurationMs({ fetched_at: '2026-11-29T10:00:00Z', finished_at: '2026-11-29T10:01:30Z' }), 90000)
+  assert.equal(runDurationMs({ created_at: '2026-11-29T10:00:00Z' }), null)
+  assert.equal(whenSummary({ kind: 'weekly', weekday: 1, time_of_day: '03:00', timezone: 'Europe/Paris' }), 'Weekly on Monday at 03:00 (Europe/Paris)')
+  assert.equal(whenSummary({ kind: 'daily', time_of_day: '01:00' }), 'Daily at 01:00 UTC')
+  assert.equal(whenSummary({ kind: 'once' }), 'Once, now')
+  assert.equal(countsSummary({ done: 3, failed: 1 }), '3 done · 1 failed')
+  assert.equal(countsSummary({}), 'No runs yet')
+  assert.deepEqual(defaultParams(USER), { admin: 'false' })
+  assert.deepEqual(defaultParams(POWER), { on: 'ac' })
+  assert.deepEqual(tasksForTab([POWER, USER, PATCH], 'targeted').map(t => t.name), ['power.set'])
+  assert.equal(byteLength('é'), 2)
+})
+
+test('@feature:tasks screens use lib/api.js only and show output as text', () => {
+  for (const f of ['tasks.js', 'task-run.js']) {
+    const src = readFileSync(join(here, '..', 'screens', f), 'utf8')
+    assert.ok(!/\bfetch\(|innerHTML|insertAdjacentHTML/.test(src), f)
+  }
+  const run = readFileSync(join(here, '..', 'screens', 'task-run.js'), 'utf8')
+  assert.match(run, /h\('pre', \{ class: 'task-output'[^)]*\}, r\.output\)/, 'output goes in as a text child of <pre>')
+  assert.match(run, /body\.secret = o\.secret|buildScheduleBody/, 'the secret goes through buildScheduleBody')
+})

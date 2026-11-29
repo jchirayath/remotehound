@@ -6,6 +6,8 @@
  * PUT/DELETE /devices/{id}/services/{kind}; POST connect | probe | reconnect | disable | enable;
  * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
+ * Tasks tab (ADR-0007): the device's task fields, PUT /devices/{id}/tasks {cap} (lower or lift the
+ * console limit; the level itself is set on the device), GET /tasks/runs?device_id=&page_size=5, Run dialog.
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -23,6 +25,8 @@ import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm } from './knock-form.js'
 import { stateTone } from '../lib/firewall-data.js'
 import { openCredentialForm } from './credential-form.js'
+import { openRunDialog, openRunOutput } from './task-run.js'
+import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
 
 const KINDS = ['ssh', 'rdp', 'vnc']
 /** Options the server allow-lists (ServiceUpsert.options), and which protocols they apply to. */
@@ -192,6 +196,7 @@ export default function render(ctx) {
         can('session.read') ? { id: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', render: sessionsTab } : null,
         { id: 'logs', label: 'Client logs', icon: 'domain.nav.logs', render: logsTab },
         can('firewall.read') ? { id: 'firewall', label: 'Firewall', icon: 'object.lock', render: firewallTab } : null,
+        can('tasks.read') ? { id: 'tasks', label: 'Tasks', icon: 'domain.action.run', render: tasksTab } : null,
         { id: 'diagnostics', label: 'Diagnostics', icon: 'domain.action.probe', render: diagnosticsTab },
       ].filter(Boolean),
     })
@@ -484,6 +489,68 @@ export default function render(ctx) {
         writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null,
         writable && st.knocking ? button({ label: 'Create knock command', icon: 'object.lock', size: 'sm', onClick: () => openKnockForm({ profiles, deviceId: device.id, deviceName: device.name, onSaved: () => g.reload() }) }) : null))
     }).catch(err => { if (err?.name !== 'AbortError') replace(intro, formError(err)) })
+  }
+
+  /* ── tasks tab (ADR-0007): task level, console limit, last runs, Run task… ── */
+
+  function tasksTab(panel) {
+    const cap = taskCapability(device)
+    const level = device.task_level || 'off'
+    const raise = (lv) => h('div', { class: 'task-raise' },
+      h('p', { class: 'field__label' }, device.os === 'macos' ? `On the Mac, in Terminal (level ${lv}):` : `On the machine, as root (level ${lv}):`),
+      codeBlock(raiseCommand(device.os, lv), { label: `Copy the command for level ${lv}` }))
+    const levelCard = h('section', { class: 'card', 'aria-labelledby': 'tasks-level-h' },
+      h('div', { class: 'card__head' },
+        h('h2', { id: 'tasks-level-h', class: 'card__title' }, 'Task level'),
+        cap.ok ? button({ label: 'Run task…', icon: 'domain.action.run', variant: 'primary', size: 'sm', permission: 'tasks.run', onClick: () => openRunDialog({ deviceIds: [device.id], onSaved: () => runs.reload() }) }) : null),
+      kv([
+        ['Set on the device', badge(levelLabel(level), level === 'off' ? 'neutral' : level === 'custom' ? 'warning' : 'info'), fieldHelp('device.task_level')],
+        ['Console limit', capLabel(device.task_cap || ''), fieldHelp('device.task_cap')],
+        ['What RemoteHound sends', badge(levelLabel(device.task_effective || 'off'), (device.task_effective || 'off') === 'off' ? 'neutral' : 'success'), fieldHelp('device.task_effective')],
+        ['Client protocol', device.agent_protocol ? `agent v${device.agent_protocol}` : 'Not reported', fieldHelp('device.agent_protocol')],
+      ]),
+      cap.ok ? null : banner(cap.raisable ? 'info' : 'warning', 'This device cannot run tasks now', cap.reason),
+      cap.raisable && ['macos', 'linux'].includes(device.os) ? h('div', null,
+        h('p', { class: 'muted' }, fieldHelp('device.task_raise')),
+        level === 'off' ? raise('catalog') : null,
+        level !== 'custom' ? raise('custom') : null) : null,
+      can('device.update') && capChoices(device).length && (level !== 'off' || device.task_cap)
+        ? h('div', { class: 'btn-row' }, capChoices(device).map(c => button({ label: c.label, size: 'sm', variant: c.cap === 'off' ? 'secondary' : 'ghost',
+          icon: c.cap === 'off' ? 'domain.action.pause' : c.cap === '' ? 'domain.action.start' : 'action.settings', onClick: () => setCap(c.cap) })))
+        : null)
+    const runs = grid({
+      label: `Last task runs on ${device.name}`,
+      helpScreen: 'tasks',
+      emptyKey: 'device.tasks',
+      searchable: false,
+      initialSort: { id: 'created_at', dir: 'desc' },
+      onRowClick: (r) => openRunOutput(r.id, { onChanged: () => runs.refresh() }),
+      load: ({ signal }) => api.get('/api/v1/tasks/runs', { device_id: device.id, page_size: 5 }, { signal }),
+      columns: [
+        { id: 'task', label: 'Task', className: 'mono', primary: true },
+        { id: 'status', label: 'Status', value: (r) => runStatus(r.status).label, render: (r) => badge(runStatus(r.status).label, runStatus(r.status).tone) },
+        { id: 'created_at', label: 'Created', render: (r) => relTime(r.created_at) },
+        { id: 'exit_code', label: 'Exit', align: 'end', className: 'mono' },
+        { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (r) => button({ label: 'Output', size: 'sm', variant: 'ghost', icon: 'object.document', onClick: () => openRunOutput(r.id, { onChanged: () => runs.refresh() }) }) },
+      ],
+    })
+    append(panel, levelCard, h('section', { class: 'card', 'aria-labelledby': 'tasks-runs-h' },
+      h('div', { class: 'card__head' }, h('h2', { id: 'tasks-runs-h', class: 'card__title' }, 'Last runs'),
+        linkButton({ href: `/tasks?tab=history&device_id=${encodeURIComponent(device.id)}`, label: 'All runs', size: 'sm', variant: 'ghost' })),
+      runs.el))
+  }
+
+  async function setCap(c) {
+    if (c === 'off') {
+      const ok = await confirmDialog({ title: `Pause tasks on ${device.name}?`, body: 'RemoteHound sends this device no more tasks until the limit is lifted. Runs already on the device finish.', confirmLabel: 'Pause tasks' })
+      if (!ok) return
+    }
+    try {
+      const r = await api.put(`${path}/tasks`, { cap: c })
+      device = r.data
+      toast(c === 'off' ? 'Tasks paused for this device' : c === 'catalog' ? 'Custom scripts no longer sent to this device' : 'Console limit lifted', { tone: 'success' })
+      paint()
+    } catch (err) { toastError(err) }
   }
 
   /* ── client logs tab ── */
