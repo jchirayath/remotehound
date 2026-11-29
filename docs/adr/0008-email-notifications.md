@@ -19,7 +19,7 @@ notifications must not slow down or break the request that caused them.
   Traffic that is deliberately *not* audited (junk knocks) reaches the digest as counters from the
   firewall service; blocked-packet counts come from the helper's status.
 - **Instant e-mails** (category `devices`, `firewall`): `enrollment.redeem` and `device.create`
-  successes; `firewall.entry_create/update`, `firewall.knock_create`; `firewall.knock_open` once per
+  successes; `firewall.entry_create/update`, `firewall.knock_create` (not a device's own auto credential, which its enrolment mail covers); `firewall.knock_open` once per
   (credential, address) per 6 h. At most **20 per hour** in total; beyond that, events are folded into
   the next digest as counts. Sent by job `notify-send` every 10 s.
 - **Security digest** (category `security`): job `notify-digest` every 15 min builds a summary of

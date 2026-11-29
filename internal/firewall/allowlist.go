@@ -41,6 +41,9 @@ type Service struct {
 	push       ApplyResult
 	pushErr    error
 	generation int64
+	// planStatusAt: when PlanAutoKnock last asked the helper for a status it
+	// had not cached (rate limit for enrolments while the helper is down).
+	planStatusAt time.Time
 }
 
 func (s *Service) now() time.Time {

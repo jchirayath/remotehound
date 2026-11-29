@@ -9,7 +9,7 @@
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { drawer, field, checkList, button, toast, toastError, applyFieldErrors, formError, banner, confirmDialog, codeBlock } from '../lib/ui.js'
-import { OPEN_CHOICES } from '../lib/firewall-data.js'
+import { OPEN_CHOICES, knockDeleteBody } from '../lib/firewall-data.js'
 
 /** Show the one-time commands after creation. */
 function showCommands(kc) {
@@ -63,7 +63,7 @@ export function openKnockForm(o) {
 /** Confirm and delete a credential (its open addresses close too). */
 export async function deleteKnock(kc, onDone) {
   const ok = await confirmDialog({ title: `Delete the knock credential ${kc.label}?`,
-    body: 'Its commands stop working, and any address it opened is closed now.', confirmLabel: 'Delete', tone: 'danger' })
+    body: knockDeleteBody(kc), confirmLabel: 'Delete', tone: 'danger' })
   if (!ok) return
   try { await api.del(`/api/v1/firewall/knocks/${encodeURIComponent(kc.id)}`); toast(`${kc.label} deleted`, { tone: 'success' }); onDone?.() } catch (err) { toastError(err) }
 }

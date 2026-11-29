@@ -106,6 +106,8 @@ SYSTEM + Administrators, or you + SYSTEM, have access):
 | `known_hosts` | The one pinned server host key line (`StrictHostKeyChecking=yes`). |
 | `device.conf` | `KEY=VALUE`: `RH_BASE_URL`, `RH_DEVICE_ID`, `RH_SSH_HOST`, `RH_SSH_PORT`, `RH_FORWARDS`, `RH_CLIENT_VERSION`, plus `RH_OS` and `RH_SERVICES` (used for the `agent v1` facts). It is parsed, never sourced. |
 | `tunnel.sh` / `tunnel.ps1` | The watchdog (see below). |
+| `knock.conf` | Only when the server's firewall uses knocking: this device's own knock credential (`RH_KNOCK_ID`, `RH_KNOCK_SECRET`, `RH_KNOCK_HOST`, `RH_KNOCK_BASE`, `RH_KNOCK_RANGE`), mode 600 / the folder's ACL, like the private key. Parsed, never sourced. |
+| `knock.sh` (Unix), `.knock_window` | The watchdog's knock (bash + openssl; reads the secret from `knock.conf`, never from a command line), and the last 30 s window it knocked in. |
 | `tunnel.log` (+ `tunnel.log.1`) | `<RFC3339 UTC> <LEVEL> <message>`. Rotated at 1 MB; one old copy is kept. |
 | `state` | Contains `revoked` after the server revoked the device. |
 | `uninstall.sh` / `uninstall.ps1` | Removes everything listed here. |
@@ -127,6 +129,10 @@ exactly the options in protocol §4. While it runs:
   - Windows: the task is disabled, and any later run exits at once.
 - **Backoff**: starts at 2 s and doubles to a 300 s cap after each short session. A random jitter
   of 0 to backoff/2 is added. A session longer than 60 s resets the backoff to 2 s.
+- **Knocking** (only with `knock.conf`; protocol §11): on start, and before reconnecting after ssh
+  reported `Connection refused`, `timed out` or `Timeout, server` (never after `Permission denied`),
+  it sends the device's knock, at most once per 30 s window, then waits 1.5 s. Logged as
+  `knocked <host> <id>`; the secret never is. Without bash or openssl it logs that once and goes on.
 - **Stopping**: SIGTERM, SIGINT or SIGHUP kills ssh, logs `stopping (SIGTERM)`, and the watchdog
   then exits by that same signal. On Windows, a `finally` block kills ssh, and stale ssh processes
   using this key are killed when the watchdog starts.

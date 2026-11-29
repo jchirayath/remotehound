@@ -93,6 +93,7 @@ func (s *Server) redeem(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store") // may carry the device's knock secret
 	writeJSON(w, http.StatusCreated, res, nil)
 }
 

@@ -34,6 +34,8 @@ type knockView struct {
 	LastUsedAt  *time.Time `json:"last_used_at"`
 	LastAddr    string     `json:"last_addr,omitempty"`
 	Openings    int        `json:"openings"` // addresses open right now
+	// Auto: made at enrolment for the device's own watchdog (auto-knock).
+	Auto bool `json:"auto"`
 	// Commands (create answer only): the knock one-liners, secret included.
 	Commands *knockCommands `json:"commands,omitempty"`
 }
@@ -75,7 +77,7 @@ func canSeeKnock(a *authz.Actor, kc *model.KnockCredential, st *model.State) boo
 
 func toKnockView(kc *model.KnockCredential, st *model.State, now time.Time) knockView {
 	v := knockView{ID: kc.ID, DeviceID: kc.DeviceID, Label: kc.Label, Profiles: nonNil(kc.Profiles), OpenSeconds: kc.OpenSeconds,
-		CreatedBy: kc.CreatedBy, CreatedAt: kc.CreatedAt, LastUsedAt: kc.LastUsedAt, LastAddr: kc.LastAddr}
+		CreatedBy: kc.CreatedBy, CreatedAt: kc.CreatedAt, LastUsedAt: kc.LastUsedAt, LastAddr: kc.LastAddr, Auto: kc.Auto}
 	if d, ok := st.Devices[kc.DeviceID]; ok {
 		v.DeviceName = d.Name
 	}

@@ -16,7 +16,7 @@ import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, e
 import { number } from '../lib/format.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm, deleteKnock, closeOpening } from './knock-form.js'
-import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel } from '../lib/firewall-data.js'
+import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel, knockBadge } from '../lib/firewall-data.js'
 
 export default function render(ctx) {
   const writable = can('firewall.write')
@@ -111,7 +111,10 @@ export default function render(ctx) {
     initialSort: { id: 'label', dir: 'asc' },
     load: ({ signal }) => api.get('/api/v1/firewall/knocks', null, { signal }),
     columns: [
-      { id: 'label', label: 'Name', primary: true },
+      { id: 'label', label: 'Name', primary: true, render: (k) => {
+        const b = knockBadge(k)
+        return b ? h('span', { class: 'btn-row btn-row--tight' }, k.label, h('span', { title: b.title }, badge(b.text, b.tone))) : k.label
+      } },
       { id: 'owner', label: 'Belongs to', value: ownerLabel, render: (k) => k.device_id ? h('a', { class: 'link', href: `/devices/${encodeURIComponent(k.device_id)}` }, ownerLabel(k)) : ownerLabel(k) },
       { id: 'profiles', label: 'Ports', value: (k) => k.profiles.join(', ') },
       { id: 'open_seconds', label: 'Opens for', value: (k) => openLabel(k.open_seconds) },

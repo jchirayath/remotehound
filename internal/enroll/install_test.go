@@ -5,6 +5,8 @@ package enroll
 import (
 	"strings"
 	"testing"
+
+	"github.com/jchirayath/remotehound/internal/firewall"
 )
 
 func TestInstallCommand(t *testing.T) {
@@ -60,6 +62,59 @@ func TestRenderInstallScript(t *testing.T) {
 	} {
 		if _, ok := renderInstallScript(bad); ok {
 			t.Errorf("%s: rendered from a bad value", name)
+		}
+	}
+}
+
+// Auto-knock: the install script carries the device's knock credential, every
+// value allow-listed; without one the knock values are empty (no knocking).
+func TestRenderInstallScriptKnock(t *testing.T) {
+	in := adoptValues{BaseURL: "https://rh.example.com", DeviceID: "dev_abc123", Host: "rh.example.com", Port: 2222,
+		KnownHosts: khLegacy, Forwards: []int{22, 5900}, KeyFile: "id_rsa"}
+	s, ok := renderInstallScript(in)
+	if !ok || !strings.Contains(s, "RH_KNOCK_ID=''") || !strings.Contains(s, "RH_KNOCK_SECRET=''") || strings.Contains(s, "__RH_KNOCK_") {
+		t.Fatal("without a credential the knock values must be empty")
+	}
+	k := firewall.DeviceKnock{ID: "kn_abcdefgh12", Secret: strings.Repeat("0f", 32), Base: 40000, Range: 1024, Host: "rh.example.com"}
+	in.Knock = &k
+	if s, ok = renderInstallScript(in); !ok {
+		t.Fatal("valid credential refused")
+	}
+	for _, want := range []string{"RH_KNOCK_ID='kn_abcdefgh12'", "RH_KNOCK_SECRET='" + k.Secret + "'", "RH_KNOCK_BASE='40000'",
+		"RH_KNOCK_RANGE='1024'", "RH_KNOCK_HOST='rh.example.com'"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("install script lacks %q", want)
+		}
+	}
+	for name, mut := range map[string]func(*firewall.DeviceKnock){
+		"id":          func(k *firewall.DeviceKnock) { k.ID = "kn_x';id;'" },
+		"secret":      func(k *firewall.DeviceKnock) { k.Secret = "';id;'" + strings.Repeat("0", 58) },
+		"range":       func(k *firewall.DeviceKnock) { k.Range = 1 },
+		"other host":  func(k *firewall.DeviceKnock) { k.Host = "evil.example.com" },
+		"host quotes": func(k *firewall.DeviceKnock) { k.Host = "rh.example.com'" },
+	} {
+		bad := k
+		mut(&bad)
+		v := in
+		v.Knock = &bad
+		if _, ok := renderInstallScript(v); ok {
+			t.Errorf("%s: rendered from a bad knock value", name)
+		}
+	}
+}
+
+// The downloaded script never carries a credential (it comes in the redeem answer).
+func TestFillScriptEmptiesKnockPlaceholders(t *testing.T) {
+	s := fillScript("A='__RH_KNOCK_ID__' B='__RH_KNOCK_SECRET__' C='__RH_KNOCK_BASE__' D='__RH_KNOCK_RANGE__' E='__RH_KNOCK_HOST__'", "https://x", "k7q2mx", scriptDiag{})
+	if s != "A='' B='' C='' D='' E=''" {
+		t.Fatalf("filled: %q", s)
+	}
+}
+
+func TestKnockCapable(t *testing.T) {
+	for v, want := range map[string]bool{"2": true, "3": true, "10": true, "1": false, "": false, "2a": false, "-2": false, " 2": false} {
+		if knockCapable(v) != want {
+			t.Errorf("knockCapable(%q) = %v", v, !want)
 		}
 	}
 }

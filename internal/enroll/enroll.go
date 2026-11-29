@@ -13,6 +13,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -27,11 +28,13 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/core/secrets"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/device"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
@@ -43,6 +46,9 @@ type Service struct {
 	Secrets *secrets.Set
 	Devices *device.Service
 	Tunnel  *tunnel.Server
+	// Firewall issues the device's own knock credential at enrolment when the
+	// host firewall helper has knocking on (ADR-0006 auto-knock). May be nil.
+	Firewall *firewall.Service
 	// AllowHTTP permits an http public_url (development only), as the
 	// settings validator does.
 	AllowHTTP bool
@@ -547,7 +553,10 @@ const (
 // single-quoted sh / PowerShell literals.
 func fillScript(tpl, base, code string, d scriptDiag) string {
 	return strings.NewReplacer("__RH_BASE_URL__", base, "__RH_CODE__", code,
-		"__RH_SEEN_IP__", d.IP, "__RH_SSH_ADDR__", d.SSHAddr).Replace(tpl)
+		"__RH_SEEN_IP__", d.IP, "__RH_SSH_ADDR__", d.SSHAddr,
+		// The script path gets its knock credential in the redeem answer, never in the script.
+		"__RH_KNOCK_ID__", "", "__RH_KNOCK_SECRET__", "", "__RH_KNOCK_BASE__", "",
+		"__RH_KNOCK_RANGE__", "", "__RH_KNOCK_HOST__", "").Replace(tpl)
 }
 
 // Script renders the bootstrap for code for the client at ip (one Lookup, so
@@ -617,6 +626,58 @@ type RedeemResult struct {
 	// ClientIP: the address this request came from as the server sees it
 	// (scriptIP; "" if unknown), shown in the script's diagnostics.
 	ClientIP string `json:"client_ip"`
+	// Knock: the device's own knock credential for its watchdog (ADR-0006
+	// auto-knock), only when the helper has knocking on and the client says it
+	// can store it (client_version >= 2). Every value is allow-listed.
+	Knock *firewall.DeviceKnock `json:"knock,omitempty"`
+}
+
+// autoKnockClient: the first client version whose watchdog knocks by itself.
+// An older (saved) script would drop the secret, so it gets none.
+const autoKnockClient = 2
+
+func knockCapable(clientVersion string) bool {
+	n, err := strconv.Atoi(clientVersion)
+	return err == nil && n >= autoKnockClient
+}
+
+// autoKnockSkipped logs that a planned knock credential was not stored (the
+// credential table is full, or the SSH settings changed meanwhile): the device
+// will not knock by itself. Returns the audit attribute value.
+func autoKnockSkipped(ctx context.Context, deviceID string) string {
+	logx.L().WarnContext(ctx, "Device got no knock credential: the knock credential table is full or the SSH settings changed; it will not knock by itself",
+		logx.Event("firewall.knock"), slog.String("app.device.id", deviceID))
+	return "not_stored"
+}
+
+// redeemable reports (read-only) whether the code with hash h would be
+// redeemed by a script reporting os now: open, not attended, the right OS.
+func (s *Service) redeemable(h, os string, now time.Time) bool {
+	ok := false
+	s.Store.View(func(x *model.State) {
+		for _, e := range x.Enrollments {
+			if hmac.Equal([]byte(e.CodeHash), []byte(h)) {
+				ok = e.State(now) == "open" && !e.Attended() && (e.ExpectedOS == "" || e.ExpectedOS == os)
+				return
+			}
+		}
+	})
+	return ok
+}
+
+// planKnock decides the device's knock credential before the store
+// transaction (it may ask the helper for its status). nil = none.
+func (s *Service) planKnock(ctx context.Context) *firewall.AutoKnock {
+	if s.Firewall == nil {
+		return nil
+	}
+	var st model.Settings
+	s.Store.View(func(x *model.State) { st = x.Settings })
+	p, ok := s.Firewall.PlanAutoKnock(ctx, st.SSHPublicHost, st.SSHPublicPort)
+	if !ok {
+		return nil
+	}
+	return p
 }
 
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -674,11 +735,20 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 
 	h := s.hash(code)
 	now := time.Now().UTC()
+	// Plan the device's knock credential only for a code that can be redeemed
+	// (a wrong code must not make the server seal secrets or ask the helper);
+	// the transaction below checks the code again.
+	var knock *firewall.AutoKnock
+	if knockCapable(req.ClientVersion) && s.redeemable(h, req.OS, now) {
+		knock = s.planKnock(ctx)
+	}
 	var res RedeemResult
 	var dev *model.Device
 	var wrongOS bool
 	var warnings []string
 	var hit bool // the code exists: refund the reserved miss
+	var replaced []string
+	knocked := false
 	err := s.Store.Update(func(x *model.State) error {
 		var e *model.Enrollment
 		for _, cand := range x.Enrollments {
@@ -733,6 +803,14 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		for _, sv := range services {
 			res.Forwards = append(res.Forwards, itoa(sv.RemotePort)+":localhost:"+itoa(sv.RemotePort))
 		}
+		// The plan must still match the host:port the watchdog dials
+		// (settings may have changed since).
+		if knock.For(st.SSHPublicHost, st.SSHPublicPort) {
+			if replaced, knocked = knock.Apply(x, d.ID, d.Name, now); knocked {
+				k := knock.Knock
+				res.Knock = &k
+			}
+		}
 		return nil
 	})
 	if hit {
@@ -750,7 +828,15 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	if len(warnings) > 0 {
 		detail["identity_warnings"] = warnings // e.g. NAME_OS_MISMATCH: run on the wrong machine?
 	}
+	if knocked {
+		detail["auto_knock"] = knock.Knock.ID
+	} else if knock != nil {
+		detail["auto_knock"] = autoKnockSkipped(ctx, dev.ID)
+	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
+	if knocked {
+		knock.Record(ctx, s.Audit, dev.ID, replaced)
+	}
 	return res, nil
 }
 

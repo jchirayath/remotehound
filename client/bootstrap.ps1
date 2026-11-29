@@ -39,7 +39,10 @@
 #              for your user at logon (and every 5 minutes; one instance)
 #   The folder holds: id_ed25519 (+ .pub), known_hosts, ssh_config (empty, so
 #   your own ssh settings cannot interfere), device.conf, tunnel.ps1,
-#   tunnel.log, state, uninstall.ps1.
+#   tunnel.log, state, uninstall.ps1; and knock.conf when the server's host
+#   firewall uses knocking: this device's own knock secret (private like the
+#   key), so the tunnel can let itself back in when this PC's public address
+#   changes.
 #
 #  HOW TO UNDO
 #   powershell -ExecutionPolicy Bypass -File "<folder>\uninstall.ps1"
@@ -68,7 +71,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '1'
+    $ClientVersion = '2'    # 2: the watchdog knocks by itself (protocol section 11)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -517,8 +520,25 @@ function Invoke-RemoteHoundEnrol {
         $deviceName = Clean ([string]$d.device_name) 64
         if (-not $deviceName) { $deviceName = $hostname }
         $diag.Ssh = '{0}:{1}' -f $sshHost, $sshPort      # what the tunnel really dials
+        # This device's own knock credential (protocol section 11); an older
+        # server sends none. Kept only if every value passes its allow-list and
+        # it knocks at the host the tunnel dials. The secret is never printed.
+        $knock = $null
+        if ($d.knock) {
+            $kid = [string]$d.knock.id; $ksec = [string]$d.knock.secret; $kbase = [string]$d.knock.base
+            $krange = [string]$d.knock.range; $khost = [string]$d.knock.host
+            if ((Test-Value '^kn_[a-z0-9]{8,32}\z' $kid) -and (Test-Value '^[0-9a-f]{64}\z' $ksec) -and
+                (Test-Value '^[1-9][0-9]{0,4}\z' $kbase) -and (Test-Value '^[1-9][0-9]{1,3}\z' $krange) -and
+                ([int]$krange -ge 64) -and ([int]$krange -le 4096) -and (([int]$kbase + [int]$krange - 1) -le 65535) -and
+                ($khost -ceq $sshHost)) {
+                $knock = @{ Id = $kid; Secret = $ksec; Base = $kbase; Range = $krange; Host = $khost }
+            } else {
+                Warn 'The server sent an unusable knock credential; this device will not knock by itself'
+            }
+        }
         Ok "Registered as $deviceName ($deviceId)"
         Ok ("Tunnel endpoint {0}:{1}, forwarding {2}" -f $sshHost, $sshPort, ($(if ($forwards) { $forwards -join ' ' } else { 'nothing yet' })))
+        if ($knock) { Ok "The server's firewall uses knocking: the tunnel knocks by itself when it cannot connect" }
 
         # =====================================================================
         #  Stage 4: built-in services. Never touches the firewall for RDP.
@@ -555,7 +575,7 @@ function Invoke-RemoteHoundEnrol {
         Stop-OldTunnel $dir
         $key = Join-Path $dir 'id_ed25519'
         # Delete-then-create for every file (see Write-TextFile); old logs go too.
-        foreach ($old in @($key, "$key.pub", 'tunnel.log', 'tunnel.log.1', 'state')) {
+        foreach ($old in @($key, "$key.pub", 'tunnel.log', 'tunnel.log.1', 'state', 'knock.conf', '.knock_window')) {
             $oldPath = $old; if (-not [IO.Path]::IsPathRooted($old)) { $oldPath = Join-Path $dir $old }
             if (Test-Path -LiteralPath $oldPath) { Remove-Item -LiteralPath $oldPath -Force }
         }
@@ -570,6 +590,14 @@ function Invoke-RemoteHoundEnrol {
             ("RH_SERVICES=" + (($svcList | ForEach-Object { '{0}:{1}' -f $_.kind, $_.remote_port }) -join ' '))
         ) -join "`n"
         Write-TextFile (Join-Path $dir 'device.conf') ($conf + "`n")
+        $wrote = 'key, known_hosts, device.conf'
+        if ($knock) {
+            # Private like the key: it inherits the folder's protected DACL (checked below).
+            $kconf = @("RH_KNOCK_ID=$($knock.Id)", "RH_KNOCK_SECRET=$($knock.Secret)", "RH_KNOCK_HOST=$($knock.Host)",
+                "RH_KNOCK_BASE=$($knock.Base)", "RH_KNOCK_RANGE=$($knock.Range)") -join "`n"
+            Write-TextFile (Join-Path $dir 'knock.conf') ($kconf + "`n")
+            $wrote = $wrote + ', knock.conf'
+        }
         Write-TextFile (Join-Path $dir 'tunnel.ps1') $tunnelPs1
         Write-TextFile (Join-Path $dir 'uninstall.ps1') $uninstallPs1
         $stamp = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
@@ -592,7 +620,7 @@ function Invoke-RemoteHoundEnrol {
         if (-not (Test-RhTrustedDirectory $dir $ownerSids $dirSids -Strict)) {
             Fail ("The files in {0} did not end up private; the task was not registered." -f $dir)
         }
-        Ok "Wrote key, known_hosts, device.conf, tunnel.ps1, uninstall.ps1 to $dir"
+        Ok "Wrote $wrote, tunnel.ps1, uninstall.ps1 to $dir"
 
         $psExe = Join-Path $PSHOME 'powershell.exe'
         if (-not (Test-Path $psExe)) { $psExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe' }
@@ -701,6 +729,11 @@ $tunnelPs1 = @'
 #    Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
 #    jitter of up to half the delay; a session that lasted over 60 s resets it.
+#  - Knocking (only with knock.conf, i.e. the server's firewall uses it): on
+#    start, and before reconnecting after a connect that was refused or timed
+#    out (never after the server refused the key), it sends this device's
+#    knock (HMACSHA256 + UdpClient) to open this PC's current address, at most
+#    once per 30 s window, then waits 1.5 s. The secret is never logged.
 #  - tunnel.log is rotated at 1 MB; one old copy (tunnel.log.1) is kept.
 $ErrorActionPreference = 'Continue'
 $Dir = $PSScriptRoot
@@ -710,6 +743,8 @@ $State = Join-Path $Dir 'state'
 $Key = Join-Path $Dir 'id_ed25519'
 $KnownHosts = Join-Path $Dir 'known_hosts'
 $SshConfig = Join-Path $Dir 'ssh_config'
+$KnockConf = Join-Path $Dir 'knock.conf'
+$KnockWin = Join-Path $Dir '.knock_window'
 $TaskName = 'RemoteHound Tunnel'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 
@@ -767,6 +802,54 @@ function Read-Conf {
     return $c
 }
 
+# This device's knock credential (protocol section 11), or $null: no
+# knock.conf, or a value that fails its allow-list.
+function Read-Knock {
+    if (-not (Test-Path -LiteralPath $KnockConf)) { return $null }
+    $k = @{}
+    foreach ($line in [IO.File]::ReadAllLines($KnockConf)) {
+        $i = $line.IndexOf('=')
+        if ($i -gt 0) { $k[$line.Substring(0, $i)] = $line.Substring($i + 1) }
+    }
+    if (-not (Test-Value '^kn_[a-z0-9]{8,32}\z' $k['RH_KNOCK_ID']) -or -not (Test-Value '^[0-9a-f]{64}\z' $k['RH_KNOCK_SECRET']) -or
+        -not (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z' $k['RH_KNOCK_HOST']) -or
+        -not (Test-Value '^[1-9][0-9]{0,4}\z' $k['RH_KNOCK_BASE']) -or -not (Test-Value '^[1-9][0-9]{1,3}\z' $k['RH_KNOCK_RANGE'])) { return $null }
+    $b = [int]$k['RH_KNOCK_BASE']; $r = [int]$k['RH_KNOCK_RANGE']
+    if ($r -lt 64 -or $r -gt 4096 -or ($b + $r - 1) -gt 65535) { return $null }
+    return @{ Id = $k['RH_KNOCK_ID']; Secret = $k['RH_KNOCK_SECRET']; Host = $k['RH_KNOCK_HOST']; Base = $b; Range = $r }
+}
+
+# Send the knock: h = HMAC-SHA256(key = the secret's hex text,
+# "rh-knock-v1|<id>|<window>"); port i = base + (h[2i] * 256 + h[2i+1]) mod range;
+# datagram i = "rh1 <id> <i>". At most once per 30 s window (the server opens
+# each window once), then 1.5 s for the server to open this address.
+function Invoke-Knock($k) {
+    $w = [long][Math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() / 30)
+    try { if ((Test-Path -LiteralPath $KnockWin) -and ([IO.File]::ReadAllText($KnockWin).Trim() -eq [string]$w)) { return } } catch { }
+    try { [IO.File]::WriteAllText($KnockWin, "$w`n", $Utf8) } catch { }
+    $m = $null; $u = $null
+    try {
+        $m = New-Object System.Security.Cryptography.HMACSHA256 (, [Text.Encoding]::ASCII.GetBytes($k.Secret))
+        $h = $m.ComputeHash([Text.Encoding]::ASCII.GetBytes(('rh-knock-v1|{0}|{1}' -f $k.Id, $w)))
+        $u = New-Object System.Net.Sockets.UdpClient
+        for ($i = 0; $i -lt 3; $i++) {
+            $p = $k.Base + ((([int]$h[2 * $i]) * 256 + [int]$h[2 * $i + 1]) % $k.Range)
+            $d = [Text.Encoding]::ASCII.GetBytes(('rh1 {0} {1}' -f $k.Id, $i))
+            [void]$u.Send($d, $d.Length, $k.Host, $p)
+            if ($i -lt 2) { Start-Sleep -Milliseconds 300 }
+        }
+        Write-Log 'INFO' ('knocked {0} {1}' -f $k.Host, $k.Id)
+    } catch {
+        Write-Log 'WARN' ('knock failed: {0}' -f (Clean $_.Exception.Message 200))
+        # Nothing (complete) was sent: the next attempt may knock in this window.
+        Remove-Item -LiteralPath $KnockWin -Force -ErrorAction SilentlyContinue
+    } finally {
+        if ($u) { $u.Close() }
+        if ($m) { $m.Dispose() }
+    }
+    Start-Sleep -Milliseconds 1500
+}
+
 function Find-Ssh {
     $p = Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'
     if (-not (Test-Path $p)) { $p = Join-Path $env:WINDIR 'Sysnative\OpenSSH\ssh.exe' }
@@ -812,11 +895,15 @@ function Invoke-Session($c) {
     }
     $p.WaitForExit()
     $script:SshProc = $null
+    $netFail = $false
     foreach ($e in ($errTask.Result -split "`r?`n")) {
         $e = Clean $e 300
         if ($e) { Write-Log 'WARN' "ssh: $e" }
+        # The server could not be reached (a firewall may have closed this
+        # address): knock before the next attempt. Not for "Permission denied".
+        if ($e -match 'Connection refused|timed out|Timeout, server') { $netFail = $true }
     }
-    return @{ Rc = $p.ExitCode; Last = $last }
+    return @{ Rc = $p.ExitCode; Last = $last; NetFail = $netFail }
 }
 
 $script:SshProc = $null
@@ -841,12 +928,16 @@ try {
             Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Key) } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     } catch { }
+    $knock = Read-Knock
+    if ((Test-Path -LiteralPath $KnockConf) -and -not $knock) { Write-Log 'WARN' 'knock.conf is invalid; not knocking (run the enrol command again)' }
+    $knockNext = $true     # knock on start (if there is a credential)
     $backoff = 2
     while ($true) {
         if ((Test-Path -LiteralPath $State) -and (([IO.File]::ReadAllText($State)).Trim() -eq 'revoked')) {
             Write-Log 'INFO' 'device is revoked; not connecting (run the enrol command again to reconnect)'
             exit 0
         }
+        if ($knockNext -and $knock) { Invoke-Knock $knock }
         $start = Get-Date
         Write-Log 'INFO' ('connecting to {0}:{1} as {2} (forwards: {3})' -f $c['RH_SSH_HOST'], $c['RH_SSH_PORT'], $c['RH_DEVICE_ID'], ($c['Forwards'] -join ' '))
         $r = Invoke-Session $c
@@ -857,6 +948,7 @@ try {
             try { Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null } catch { }
             exit 0
         }
+        $knockNext = $r.NetFail    # refused / timed out: knock before the next try
         if (((Get-Date) - $start).TotalSeconds -gt 60) { $backoff = 2 } else { $backoff = [Math]::Min($backoff * 2, 300) }
         $jitter = Get-Random -Minimum 0 -Maximum ([int][Math]::Floor($backoff / 2) + 1)
         Write-Log 'INFO' ('retrying in {0}s (+{1}s jitter)' -f $backoff, $jitter)
