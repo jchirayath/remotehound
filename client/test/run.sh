@@ -10,7 +10,10 @@
 #     with the real parser (pwsh), and checks the file is pure ASCII (PS 5.1 safe)
 # (c) functional: bootstrap.sh in RH_TEST_MODE against fake_server.py: files,
 #     permissions, the JSON it sent, hostile hostname, hostile server answers,
-#     refused code, re-enrolment, uninstall dry run
+#     refused code, re-enrolment, uninstall dry run; the diagnostics block and
+#     the failure lines (code refused, server unreachable, SSH port refused or
+#     blocked, host key mismatch, forward refused, key refused, Mac with
+#     Screen Sharing off)
 # (d) watchdog: tunnel.sh with a stub `ssh`: revoked handling, state file,
 #     backoff sequence, SIGTERM, log rotation, bad config
 # Every result line is "PASS @feature:enroll <name>" or "FAIL @feature:enroll <name>".
@@ -73,7 +76,8 @@ for s in $SHELLS; do
   done
 done
 check "placeholders: bootstrap.sh has each placeholder exactly once" \
-  test "$(grep -c '__RH_BASE_URL__' "$BS")" = 1 -a "$(grep -c '__RH_CODE__' "$BS")" = 1
+  test "$(grep -c '__RH_BASE_URL__' "$BS")" = 1 -a "$(grep -c '__RH_CODE__' "$BS")" = 1 \
+    -a "$(grep -c '__RH_SEEN_IP__' "$BS")" = 1 -a "$(grep -c '__RH_SSH_ADDR__' "$BS")" = 1
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"
@@ -88,7 +92,13 @@ if [ -f "$PS" ]; then
   check "ps1: bootstrap.ps1 is pure ASCII (safe for PS 5.1 and irm|iex)" \
     sh -c "! LC_ALL=C grep -n '[^ -~	]' '$PS' | grep -q ."
   check "placeholders: bootstrap.ps1 has each placeholder exactly once" \
-    test "$(grep -c '__RH_BASE_URL__' "$PS")" = 1 -a "$(grep -c '__RH_CODE__' "$PS")" = 1
+    test "$(grep -c '__RH_BASE_URL__' "$PS")" = 1 -a "$(grep -c '__RH_CODE__' "$PS")" = 1 \
+      -a "$(grep -c '__RH_SEEN_IP__' "$PS")" = 1 -a "$(grep -c '__RH_SSH_ADDR__' "$PS")" = 1
+  check "ps1: classifies the same ssh errors as bootstrap.sh" sh -c "
+    for p in 'Host key verification failed' 'remote port forwarding failed' 'Connection refused' 'timed out' \
+             'Could not resolve hostname' 'Permission denied' 'Unable to negotiate'; do
+      grep -qF \"\$p\" '$PS' && grep -qF \"\$p\" '$BS' || exit 1
+    done"
   if [ -x "$PWSH" ]; then
     "$PWSH" -NoProfile -NonInteractive -File "$HERE/parse_ps1.ps1" "$PS" >"$WORK/ps.out" 2>&1
     ps_rc=$?
@@ -113,7 +123,13 @@ PORT=$(cat "$WORK/port" 2>/dev/null)
 check "fake server started" test -n "$PORT"
 BASE="http://127.0.0.1:$PORT"
 
-mkbs() { sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_CODE__#$1#" "$BS" >"$WORK/bs-$1.sh"; }
+# The server fills the diagnostics values too: the address that fetched the
+# script (a documentation address here, so the redeem's 127.0.0.1 differs) and
+# the SSH tunnel address from settings. MKBS_IP overrides the first.
+mkbs() {
+  sed -e "s#__RH_BASE_URL__#${MKBS_BASE:-$BASE}#" -e "s#__RH_CODE__#$1#" \
+    -e "s#__RH_SEEN_IP__#${MKBS_IP:-203.0.113.7}#" -e "s#__RH_SSH_ADDR__#rh.test.invalid:2222#" "$BS" >"$WORK/bs-$1.sh"
+}
 # runbs SHELL CODE TESTDIR OUT [hostname]: sets RC
 runbs() {
   mkbs "$2"
@@ -158,6 +174,8 @@ STUB="$WORK/stub"; mkdir -p "$STUB"
 cat >"$STUB/ssh" <<'STUB_EOF'
 #!/bin/sh
 # Stub ssh for the watchdog tests. STUB_MODE: revoke | fail | hang
+# (-V: the version the bootstrap shows in its diagnostics; not a connection)
+case ${1:-} in -V) echo "OpenSSH_9.9p1 stub, LibreSSL 3.3.6" >&2; exit 0 ;; esac
 printf '%s\n' "$@" >"$STUB_OUT/args"
 cat >"$STUB_OUT/stdin"
 case ${STUB_MODE:-revoke} in
@@ -209,6 +227,20 @@ for s in $SHELLS; do
   check "[$s] files: tunnel.sh identical to the heredoc" cmp -s "$D/tunnel.sh" "$WORK/tunnel.sh"
   check "[$s] files: tunnel.log has the enrol line" has "$D/tunnel.log" "INFO enrolled as $DEV"
   check "[$s] security: private key never printed" no_secret "$D/id_ed25519" "$O" "$D/tunnel.log" "$WORK/requests.jsonl"
+  # -- diagnostics block after step 1 ---------------------------------------
+  check "[$s] diagnostics: block shown once, after step 1 and before step 2" sh -c "
+    awk '/^\[1\/6\]/ { s1 = NR } /Diagnostics \(read these out/ { d = NR; n++ } /^\[2\/6\]/ { s2 = NR }
+         END { exit !(n == 1 && s1 < d && d < s2) }' '$O'"
+  check "[$s] diagnostics: computer, public IP as the server saw it, server, SSH tunnel, client, install" sh -c "
+    grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
+    grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
+    grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v1, OpenSSH_' '$O' &&
+    grep -qF '    Install:     this user only (not root' '$O'"
+  check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
+  check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
+  check "[$s] diagnostics: at most 8 lines" sh -c "
+    awk '/Diagnostics \(read these out/ { on = 1; n = 0 } on && /^$/ && n > 0 { on = 0 } on { n++ } END { exit !(n >= 6 && n <= 8) }' '$O'"
   check "[$s] status poll sent the URL-encoded local fingerprint" python3 -I -c "
 import json,sys
 gets=[json.loads(l) for l in open(sys.argv[1]) if '\"GET\"' in l]
@@ -229,7 +261,56 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   cp "$D/device.conf" "$WORK/conf.before"; cp "$D/id_ed25519" "$WORK/key.before"
   runbs "$s" usedzz "$T" "$O.used"
   check "[$s] used code: exit 1" test "$RC" = 1
-  check "[$s] used code: server detail shown" has "$O.used" "This code has already been used. (ENROLL_CODE_USED). Ask whoever"
+  check "[$s] used code: one line with the step, the server's reason and the fix" has "$O.used" \
+    "Step 3 of 6 (registering) failed: The server refused the enrolment: This code has already been used (ENROLL_CODE_USED). Fix: ask whoever gave you the command for a new code."
+  check "[$s] used code: diagnostics block follows the error" sh -c "
+    awk '/failed: The server refused/ { e = NR } /Diagnostics \(read these out/ { d = NR }
+         END { exit !(e && d > e) }' '$O.used' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O.used'"
+  # -- server unreachable (nothing listens on port 1) ---------------------------
+  MKBS_BASE="http://127.0.0.1:1"; export MKBS_BASE
+  runbs "$s" k7q2mx "$WORK/$s unreach" "$O.unreach"
+  unset MKBS_BASE
+  check "[$s] server unreachable: exit 1, says so with a fix, then diagnostics" sh -c "
+    test $RC = 1 && grep -qF 'Step 3 of 6 (registering) failed: Could not reach the server at http://127.0.0.1:1 (no answer' '$O.unreach' &&
+    grep -qF 'Fix: check that this computer is online' '$O.unreach' && grep -qxF '    Server:      http://127.0.0.1:1' '$O.unreach' &&
+    test \$(grep -c 'Diagnostics (read these out' '$O.unreach') = 2"
+  # -- the value the server put in for the public IP is checked too ---------------
+  MKBS_IP='not-an-ip$(id)'; export MKBS_IP
+  runbs "$s" usedzz "$T" "$O.badip"
+  unset MKBS_IP
+  check "[$s] diagnostics: a public IP that is not an IP literal is not shown" sh -c "
+    grep -qxF '    Public IP:   not known' '$O.badip' && ! grep -q 'not-an-ip' '$O.badip'"
+  # -- stage 6: ssh errors the watchdog logged become one clear line (exit 2) ------
+  for case in "refused|ssh: connect to host rh.test.invalid port 2222: Connection refused|the server's SSH port rh.test.invalid:2222 refused the connection" \
+              "timeout|ssh: connect to host rh.test.invalid port 2222: Operation timed out|could not reach the server's SSH port rh.test.invalid:2222 (timed out or blocked). Fix: a firewall on this network probably blocks outgoing TCP port 2222" \
+              "hostkey|Host key verification failed.|(host key mismatch). Fix: do not work around this" \
+              "forward|Error: remote port forwarding failed for listen port 5900|the server refused to forward port 5900 from this computer (forward refused)" \
+              "denied|dwnzzz@rh.test.invalid: Permission denied (publickey).|the server refused this device's key"; do
+    what=${case%%|*}; rest=${case#*|}; err=${rest%%|*}; want=${rest#*|}
+    RH_TEST_SSH_ERR=$err; export RH_TEST_SSH_ERR
+    runbs "$s" dwnzzz "$WORK/$s down $what" "$O.down"
+    unset RH_TEST_SSH_ERR
+    check "[$s] tunnel $what: exit 2, step 6, reason and fix, then diagnostics" sh -c "
+      test $RC = 2 && grep -qF 'Step 6 of 6 (connecting the tunnel) failed: ' '$O.down' && grep -qF \"\$1\" '$O.down' &&
+      awk '/Step 6 of 6/ { e = NR } /Diagnostics \(read these out/ { d = NR } END { exit !(e && d > e) }' '$O.down' &&
+      grep -qF 'keeps retrying in the background' '$O.down'" rh "$want"
+  done
+  # -- macOS: connected, but Screen Sharing (and Remote Login) off -----------------
+  RH_TEST_SHARING=off; export RH_TEST_SHARING
+  runbs "$s" k7q2mx "$WORK/$s share" "$O.share"
+  check "[$s] sharing off: exit 3, says nobody can reach the Mac and how to fix it" sh -c "
+    test $RC = 3 && grep -qF 'Connected as' '$O.share' &&
+    grep -qF 'Step 6 of 6 (checking Screen Sharing) failed: connected, but Screen Sharing and Remote Login are both off' '$O.share' &&
+    grep -qF 'Fix: turn on Screen Sharing in System' '$O.share' && grep -qF 'Diagnostics (read these out' '$O.share'"
+  RH_TEST_SHARING=ssh
+  runbs "$s" k7q2mx "$WORK/$s share" "$O.share2"
+  check "[$s] sharing off, Remote Login on: exit 0 with a warning" sh -c "
+    test $RC = 0 && grep -qF 'Screen Sharing is off: the person helping you gets a terminal only' '$O.share2'"
+  unset RH_TEST_SHARING
+  # -- a hostile client_ip in the redeem answer is ignored -------------------------
+  runbs "$s" badxpz "$WORK/$s badxpz" "$O.badxpz"
+  check "[$s] hostile client_ip: ignored, enrolment still works" sh -c "
+    test $RC = 0 && ! grep -q 'touch' '$O.badxpz' && grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O.badxpz'"
   for bad in badzzz badfwd badhst; do
     runbs "$s" "$bad" "$T" "$O.$bad"
     check "[$s] hostile answer $bad: refused (exit 1)" test "$RC" = 1
@@ -243,7 +324,10 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   # -- not substituted / not served by the server ------------------------------
   RH_TEST_MODE=1 RH_TEST_DIR="$WORK/raw" $(shcmd "$s") "$BS" >"$O.raw" 2>&1; RC=$?
   check "[$s] raw script refuses to run" test "$RC" = 1
-  check "[$s] raw script explains why" has "$O.raw" "has to be downloaded from your RemoteHound server"
+  check "[$s] raw script explains why" has "$O.raw" "Could not start: This script has to be downloaded from your RemoteHound server"
+  check "[$s] raw script: diagnostics say what is not known" sh -c "
+    grep -qxF '    Server:      not set (this script did not come from a RemoteHound server)' '$O.raw' &&
+    grep -qxF '    Public IP:   not known' '$O.raw' && grep -qxF '    Computer:    not checked yet' '$O.raw'"
 
   # -- wget instead of curl (also keeps the problem+json body of a 410) -----------
   if [ "$s" = sh ] && command -v wget >/dev/null 2>&1; then
@@ -253,7 +337,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     check "[$s] wget: connected" has "$O.wget" "Connected as"
     check "[$s] wget: request JSON well-formed" json_ok k7q2mz wget-host.1 "$WORK/wget home/remotehound/id_ed25519.pub"
     runbs "$s" usedzz "$WORK/wget home" "$O.wget2"
-    check "[$s] wget: used code detail shown" has "$O.wget2" "This code has already been used."
+    check "[$s] wget: used code detail shown" has "$O.wget2" "This code has already been used (ENROLL_CODE_USED). Fix:"
     unset RH_TEST_NO_CURL
   fi
 

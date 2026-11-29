@@ -74,8 +74,16 @@ it. Every stage is commented inline.
    Packages are never installed.
 5. **Install.** Writes the files below and the supervisor entry, then starts it.
 6. **Confirm.** Polls `GET /api/v1/enroll/status` every 2 s for up to 60 s. Prints
-   `Connected as <name> ✓`. On a timeout it prints the last 10 log lines; `bootstrap.sh` then exits
-   with status 2.
+   `Connected as <name> ✓`. Otherwise it turns ssh's own errors from `tunnel.log` into one line
+   (SSH port refused or blocked, host key mismatch, forward refused, key refused; it stops waiting
+   once ssh has failed twice with one of them), prints the last log lines and exits with status 2
+   (Windows: `$LASTEXITCODE` 2). On a Mac with Screen Sharing and Remote Login both off it exits 3.
+
+After step 1, and after any failure, both scripts print a **Diagnostics** block: hostname and OS,
+the public IP as the server saw it (filled in by the server), the server and SSH tunnel address,
+the script and ssh versions, and the install type. A failure is one line,
+`Step <n> of 6 (<stage>) failed: <why>. Fix: <what to do>`, followed by that block
+(`docs/specs/CLIENT_PROTOCOL.md` §1a).
 
 Running the command again with a new code is safe. It reuses the folder, makes a new key, and
 replaces `device.conf`, `known_hosts`, the scripts and the supervisor entry. It also clears a

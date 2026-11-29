@@ -62,15 +62,81 @@ function Invoke-RemoteHoundEnrol {
     # ---- filled in by the server when it hands out this script --------------
     $BaseUrl = '__RH_BASE_URL__'
     $Code = '__RH_CODE__'
+    # For the diagnostics block only (checked below, never used in a command):
+    # the address this computer fetched the script from, as the server saw it,
+    # and the server's SSH tunnel address. Empty if the server did not know.
+    $SeenIp = '__RH_SEEN_IP__'
+    $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
     $ClientVersion = '1'
     $TaskName = 'RemoteHound Tunnel'
+    # Diagnostics (protocol section 1a): each value once known and validated.
+    $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
 
     # ---- output (the check/cross marks only where the console can show them)
     $utf8 = $false
     try { $utf8 = ([Console]::OutputEncoding.CodePage -eq 65001) } catch { }
     if ($utf8) { $markOk = [string][char]0x2713; $markBad = [string][char]0x2717 } else { $markOk = '+'; $markBad = 'x' }
-    function Step([int]$n, [string]$text) { Write-Host ''; Write-Host ("[{0}/6] {1}" -f $n, $text) }
+    function Step([int]$n, [string]$text) {
+        $diag.Step = $n
+        $diag.StepName = @('starting', 'checking this computer', 'creating the key', 'registering', 'turning on services', 'installing the tunnel', 'connecting the tunnel')[$n]
+        Write-Host ''; Write-Host ("[{0}/6] {1}" -f $n, $text)
+    }
+    # The diagnostics block: printed after step 1 and after every failure, so
+    # whoever helps can read it off the screen. No code, no key.
+    function Show-Diag {
+        if ($null -eq $diag.Admin) { $inst = 'not checked yet' }
+        elseif ($diag.Admin) { $inst = 'system-wide (running as Administrator)' }
+        else { $inst = 'this user only (not Administrator; run PowerShell as administrator for system-wide)' }
+        if ($diag.Ip) { $ipText = '{0} (as the server sees it)' -f $diag.Ip } else { $ipText = 'not known' }
+        $client = 'RemoteHound script v' + $ClientVersion
+        if ($diag.SshVer) { $client = $client + ', ' + $diag.SshVer }
+        Write-Host ''
+        Write-Host '  Diagnostics (read these out to the person helping you):'
+        Write-Host ('    Computer:    {0}' -f $(if ($diag.Computer) { $diag.Computer } else { 'not checked yet' }))
+        Write-Host ('    Public IP:   {0}' -f $ipText)
+        Write-Host ('    Server:      {0}' -f $(if ($diag.Url) { $diag.Url } else { 'not set (this script did not come from a RemoteHound server)' }))
+        Write-Host ('    SSH tunnel:  {0}' -f $(if ($diag.Ssh) { $diag.Ssh } else { 'not known yet' }))
+        Write-Host ('    Client:      {0}' -f $client)
+        Write-Host ('    Install:     {0}' -f $inst)
+    }
+    # An IPv4 or IPv6 literal's characters only (the allow-list before printing).
+    function Test-IpText($value) {
+        return ($value -is [string]) -and ($value -cmatch '^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]{2,45})\z') -and ($value -match '[:.]')
+    }
+    # Turns ssh's own errors, as the watchdog logs them ("WARN ssh: ..."), into
+    # @(what failed, what to do), or $null if none is recognised.
+    function Get-SshDiagnosis([string[]]$lines, [string]$sshHost, [string]$sshPort) {
+        # Only the watchdog's own "WARN ssh:" lines (server lines are "INFO server: ...").
+        $e = (@($lines | Where-Object { $_ -cmatch '^\S+ WARN ssh: ' }) | Select-Object -Last 5) -join "`n"
+        $a = '{0}:{1}' -f $sshHost, $sshPort
+        if ($e -match 'Host key verification failed|IDENTIFICATION HAS CHANGED|host key is known') {
+            return @(("the server at {0} answered with a different SSH host key than the one pinned when this device registered (host key mismatch)" -f $a),
+                "do not work around this. Something on this network may be intercepting the connection, or the server's key changed; tell the person helping you")
+        }
+        if ($e -match 'remote port forwarding failed for listen port ([0-9]+)') {
+            return @(("the server refused to forward port {0} from this computer (forward refused)" -f $Matches[1]),
+                'the person helping you adds that service to this device in RemoteHound (or removes it); the tunnel then connects by itself')
+        }
+        if ($e -match 'Connection refused') {
+            return @(("the server's SSH port {0} refused the connection" -f $a),
+                'the RemoteHound SSH service is down, or the SSH port in its Settings is wrong; tell the person helping you')
+        }
+        if ($e -match 'timed out|No route to host|Network is unreachable|unreachable network|attempt was made to access a socket') {
+            return @(("could not reach the server's SSH port {0} (timed out or blocked)" -f $a),
+                ("a firewall on this network probably blocks outgoing TCP port {0}. Try another network (for example a phone hotspot) or ask the network's admin to allow it" -f $sshPort))
+        }
+        if ($e -match 'Could not resolve hostname|not known|No such host') {
+            return @(("could not look up the SSH host {0} (DNS)" -f $sshHost), "check this computer's internet connection and DNS settings")
+        }
+        if ($e -match 'Permission denied') {
+            return @("the server refused this device's key", 'the device may have been deleted or disabled in RemoteHound; ask for a new code and run the command again')
+        }
+        if ($e -match 'Unable to negotiate|no matching') {
+            return @("this computer's ssh and the server found no encryption method in common", 'update the OpenSSH Client (Settings > System > Optional features)')
+        }
+        return $null
+    }
     function Ok([string]$text) { Write-Host ("  {0} {1}" -f $markOk, $text) -ForegroundColor Green }
     function Warn([string]$text) { Write-Host ("  ! {0}" -f $text) -ForegroundColor Yellow }
     function Info([string]$text) { Write-Host ("    {0}" -f $text) }
@@ -278,7 +344,11 @@ function Invoke-RemoteHoundEnrol {
         if (($BaseUrl + $Code).Contains('__RH_')) { Fail 'This script has to be downloaded from your RemoteHound server (its settings are not filled in).' }
         $BaseUrl = $BaseUrl.TrimEnd('/')
         if (-not (Test-Value '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\z' $BaseUrl)) { Fail 'The server address in this script looks wrong.' }
+        $diag.Url = $BaseUrl
         if (-not (Test-Value '^[a-hjkmnp-z2-9]{6}\z' $Code)) { Fail 'The enrolment code in this script looks wrong.' }
+        # Diagnostics only: anything but an IP literal / host:port is ignored.
+        if (Test-IpText $SeenIp) { $diag.Ip = $SeenIp }
+        if (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}\z' $SshAddr) { $diag.Ssh = $SshAddr }
         # Windows PowerShell 5.1 on older .NET does not offer TLS 1.2 by default.
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
@@ -293,10 +363,12 @@ function Invoke-RemoteHoundEnrol {
         $ssh = Join-Path $sshDir 'ssh.exe'
         $keygen = Join-Path $sshDir 'ssh-keygen.exe'
         if (-not (Test-Path $ssh) -or -not (Test-Path $keygen)) {
-            Fail ("The built-in OpenSSH Client is not installed. Add it in Settings > System > Optional features > " +
+            Fail ("The built-in OpenSSH Client is not installed. Fix: add it in Settings > System > Optional features > " +
                 "Add a feature > 'OpenSSH Client' (or, as Administrator: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0), " +
                 "then run the command again.")
         }
+        # e.g. "OpenSSH_for_Windows_9.5p1", for the diagnostics block
+        try { $diag.SshVer = Clean ((((Invoke-Native $ssh '-V').Err -split "`r?`n")[0] -split ',')[0] -replace '[^A-Za-z0-9._ -]', '') 40 } catch { }
 
         $osInfo = Get-CimInstance Win32_OperatingSystem
         $edition = ''
@@ -311,6 +383,8 @@ function Invoke-RemoteHoundEnrol {
         if ($hostname.Length -gt 64) { $hostname = $hostname.Substring(0, 64) }
         if (-not $hostname) { $hostname = 'device' }
         Ok ("{0} (build {1}), hostname {2}" -f (Clean ([string]$osInfo.Caption) 80), $osVersion, $hostname)
+        $diag.Computer = '{0}, {1} (build {2})' -f $hostname, (Clean ([string]$osInfo.Caption) 80), $osVersion
+        $diag.Admin = $isAdmin
 
         if ($isAdmin) {
             $dir = Join-Path $env:ProgramData 'RemoteHound'
@@ -348,6 +422,7 @@ function Invoke-RemoteHoundEnrol {
         #  Stage 2: a fresh key, written as id_ed25519.new until the server
         #  has accepted it.
         # =====================================================================
+        Show-Diag
         Step 2 "Creating this device's key"
         # Folder: protected DACL, no inherited entries. Admin: SYSTEM +
         # Administrators, owner Administrators. User: you + SYSTEM, owner you
@@ -389,38 +464,50 @@ function Invoke-RemoteHoundEnrol {
                 -Headers @{ Accept = 'application/json' }
         } catch {
             $status = Get-StatusCode $_
-            if ($status -eq 0) { Fail ("Could not reach {0} (network, proxy or TLS problem): {1}" -f $BaseUrl, (Clean $_.Exception.Message 200)) }
+            if ($status -eq 0) {
+                Fail ("Could not reach the server at {0} (no answer: network, proxy, firewall or TLS problem: {1}). Fix: check that this computer is online and can open {0} in a browser, then run the command again." -f $BaseUrl, (Clean $_.Exception.Message 200))
+            }
             $detail = "HTTP $status"; $ecode = ''
             try {
                 $p = (Get-ErrorBody $_) | ConvertFrom-Json
                 if ($p.detail) { $detail = Clean ([string]$p.detail) 300 } elseif ($p.title) { $detail = Clean ([string]$p.title) 300 }
                 if ($p.code) { $ecode = ([string]$p.code) -replace '[^A-Z_]', '' }
             } catch { }
-            $hint = ''
-            if ($ecode -like 'ENROLL_CODE_*') { $hint = ' Ask whoever gave you the command for a new code.' }
-            elseif ($ecode -eq 'RATE_LIMITED') { $hint = ' Wait a minute, then try again.' }
+            $detail = $detail.TrimEnd('.')
+            if ($ecode -like 'ENROLL_CODE_*') { $hint = 'ask whoever gave you the command for a new code.' }
+            elseif ($ecode -eq 'RATE_LIMITED') { $hint = 'wait a minute, then run the same command again.' }
+            elseif ($ecode -eq 'ENROLL_WRONG_OS') { $hint = 'run it on the machine it was made for, or ask for a code for this kind of machine.' }
+            elseif ($ecode -eq 'ENROLL_WRONG_METHOD') { $hint = 'use the ssh command shown with the code instead.' }
+            elseif ($status -ge 500) { $hint = 'the server has a problem; tell the person helping you, then try again later.' }
+            else { $hint = 'tell the person helping you what this says.' }
             if ($ecode) { $detail = "$detail ($ecode)" }
-            Fail ("The server refused the enrolment: {0}.{1}" -f $detail, $hint)
+            Fail ("The server refused the enrolment: {0}. Fix: {1}" -f $detail, $hint)
         }
         $d = $resp.data
-        if (-not $d) { Fail 'The server sent an unexpected answer; stopping.' }
+        if (-not $d) { Fail 'The server sent an unexpected answer; stopping. Fix: tell the person helping you.' }
+        # The address this request came from, as the server saw it.
+        $seenNow = [string]$d.client_ip
+        if ((Test-IpText $seenNow) -and ($seenNow -ne $diag.Ip)) {
+            if ($diag.Ip) { Info ("Public IP as the server sees it now: {0} (the script was fetched from {1})" -f $seenNow, $diag.Ip) }
+            $diag.Ip = $seenNow
+        }
         $deviceId = [string]$d.device_id
-        if (-not (Test-Value '^dev_[a-z0-9]{6,40}\z' $deviceId)) { Fail 'The server sent an invalid device id; stopping.' }
+        if (-not (Test-Value '^dev_[a-z0-9]{6,40}\z' $deviceId)) { Fail 'The server sent an invalid device id; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).' }
         $sshHost = [string]$d.ssh_host
-        if (-not (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z' $sshHost)) { Fail 'The server sent an invalid tunnel host; stopping.' }
+        if (-not (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z' $sshHost)) { Fail 'The server sent an invalid tunnel host; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).' }
         $sshPort = [string]$d.ssh_port
-        if (-not (Test-Value '^[0-9]{1,5}\z' $sshPort) -or [int]$sshPort -lt 1 -or [int]$sshPort -gt 65535) { Fail 'The server sent an invalid tunnel port; stopping.' }
+        if (-not (Test-Value '^[0-9]{1,5}\z' $sshPort) -or [int]$sshPort -lt 1 -or [int]$sshPort -gt 65535) { Fail 'The server sent an invalid tunnel port; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).' }
         $forwards = @()
         foreach ($f in @($d.forwards)) {
             if ($null -eq $f) { continue }
-            if (-not (Test-Value '^[0-9]{1,5}:localhost:[0-9]{1,5}\z' ([string]$f))) { Fail 'The server sent an invalid port forward; stopping.' }
+            if (-not (Test-Value '^[0-9]{1,5}:localhost:[0-9]{1,5}\z' ([string]$f))) { Fail 'The server sent an invalid port forward; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).' }
             $forwards += [string]$f
         }
-        if ($forwards.Count -gt 16) { Fail 'The server sent too many port forwards; stopping.' }
+        if ($forwards.Count -gt 16) { Fail 'The server sent too many port forwards; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).' }
         if ($forwards.Count -eq 0) { Warn 'The server allowed no port forwards yet; the operator can add services later' }
         $knownHosts = [string]$d.known_hosts_line
         if (-not (Test-Value '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|rsa-sha2-(256|512)|ssh-rsa) [A-Za-z0-9+/]+=*\z' $knownHosts)) {
-            Fail 'The server sent an invalid host key line; stopping.'
+            Fail 'The server sent an invalid host key line; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it).'
         }
         if ($sshPort -eq '22') { $khHost = $sshHost } else { $khHost = "[$sshHost]:$sshPort" }
         if (-not $knownHosts.StartsWith("$khHost ")) { Warn "The pinned host key is not for $khHost; the tunnel may fail to connect" }
@@ -429,6 +516,7 @@ function Invoke-RemoteHoundEnrol {
         }
         $deviceName = Clean ([string]$d.device_name) 64
         if (-not $deviceName) { $deviceName = $hostname }
+        $diag.Ssh = '{0}:{1}' -f $sshHost, $sshPort      # what the tunnel really dials
         Ok "Registered as $deviceName ($deviceId)"
         Ok ("Tunnel endpoint {0}:{1}, forwarding {2}" -f $sshHost, $sshPort, ($(if ($forwards) { $forwards -join ' ' } else { 'nothing yet' })))
 
@@ -545,6 +633,8 @@ function Invoke-RemoteHoundEnrol {
         Step 6 'Waiting for the tunnel to come up'
         $statusUrl = "$BaseUrl/api/v1/enroll/status?device_id=$deviceId&fingerprint=" + [Uri]::EscapeDataString($fpr)
         $uninstallCmd = 'powershell -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $dir 'uninstall.ps1')
+        $logPath = Join-Path $dir 'tunnel.log'
+        $why = $null
         for ($i = 0; $i -lt 30; $i++) {
             try {
                 $st = Invoke-RestMethod -Method Get -Uri $statusUrl -UseBasicParsing -TimeoutSec 10
@@ -552,26 +642,41 @@ function Invoke-RemoteHoundEnrol {
                     Write-Host ''
                     Write-Host ("  Connected as {0} {1}" -f $deviceName, $markOk) -ForegroundColor Green
                     Write-Host ''
-                    Info ("Log file:   {0}" -f (Join-Path $dir 'tunnel.log'))
+                    Info ("Log file:   {0}" -f $logPath)
                     Info ("To remove:  {0}" -f $uninstallCmd)
                     return
                 }
             } catch { }
+            # ssh failed twice with an error we recognise: say so now, not after 60 s.
+            # (tunnel.log was written fresh in stage 5, so every line is new.)
+            $logLines = @(Get-Content -LiteralPath $logPath -ErrorAction SilentlyContinue)
+            if (@($logLines | Where-Object { $_ -match ' INFO ssh exited rc=' }).Count -ge 2) {
+                $why = Get-SshDiagnosis $logLines $sshHost $sshPort
+                if ($why) { break }
+            }
             Start-Sleep -Seconds 2
         }
-        Warn 'The server has not seen the tunnel yet. It keeps retrying in the background.'
-        Info ("Last lines of {0}:" -f (Join-Path $dir 'tunnel.log'))
-        Get-Content -LiteralPath (Join-Path $dir 'tunnel.log') -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Info ("  " + $_) }
-        Info ("To remove:  {0}" -f $uninstallCmd)
+        if (-not $why) { $why = Get-SshDiagnosis @(Get-Content -LiteralPath $logPath -ErrorAction SilentlyContinue) $sshHost $sshPort }
+        if (-not $why) { $why = @('the server has not seen the tunnel within 60 s', 'read the log lines above to the person helping you; they also appear on the device page in RemoteHound once it connects') }
+        Info ("Last lines of {0}:" -f $logPath)
+        Get-Content -LiteralPath $logPath -Tail 6 -ErrorAction SilentlyContinue | ForEach-Object { Info ("  " + (Clean $_ 200)) }
+        Info 'The device is registered and keeps retrying in the background: once the'
+        Info ("problem is fixed it connects by itself. To remove:  {0}" -f $uninstallCmd)
+        $diag.Exit = 2
+        Fail ("{0}. Fix: {1}." -f $why[0], $why[1])
     } catch {
         $msg = $_.Exception.Message
         if ($msg.StartsWith('RH:')) { $msg = $msg.Substring(3) } else { $msg = 'Unexpected error: ' + $msg }
+        if ($diag.Step -ge 1) { $msg = ('Step {0} of 6 ({1}) failed: ' -f $diag.Step, $diag.StepName) + $msg } else { $msg = 'Could not start: ' + $msg }
+        Write-Host ''
         Write-Host ("  {0} {1}" -f $markBad, $msg) -ForegroundColor Red
+        Show-Diag
         if ($newKey) { Remove-Item -LiteralPath $newKey, "$newKey.pub" -Force -ErrorAction SilentlyContinue }
         # No `exit`: under `irm | iex` it would close the person's PowerShell
         # window. A failed run still reports failure to automation (run-command,
-        # RMM tools) through the last exit code.
-        $global:LASTEXITCODE = 1
+        # RMM tools) through the last exit code: 1 error, 2 registered but the
+        # tunnel did not come up (it keeps retrying).
+        $global:LASTEXITCODE = $diag.Exit
     }
 }
 

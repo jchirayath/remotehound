@@ -143,7 +143,11 @@
         },
         {
           "problem": "Waiting never finishes",
-          "fix": "Check that the device can reach the SSH tunnel port (2222 by default) and look at the last lines the script printed. Then see the device's **Client logs**."
+          "fix": "Ask the person to read out the line that starts with a cross and the **Diagnostics** block under it: it says which step failed, why, and what to do (for example a firewall blocking the SSH tunnel port, 2222 by default). Then see the device's **Client logs**."
+        },
+        {
+          "problem": "Which IP address is the machine coming from?",
+          "fix": "The **Public IP** line of the script's Diagnostics block: the address your server saw when the script was downloaded and the code was used. Use it for a device's IP allowlist."
         },
         {
           "problem": "The ssh command says 'Host key verification failed'",

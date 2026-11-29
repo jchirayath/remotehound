@@ -482,6 +482,7 @@ components:
         known_hosts_line: { type: string, description: "[host]:port ssh-ed25519 AAAA… — the script pins this" }
         forwards: { type: array, items: { type: string }, description: "ssh -R arguments, e.g. 3389:localhost:3389" }
         fingerprint: { type: string }
+        client_ip: { type: string, description: "the address this request came from, as the server sees it (X-Forwarded-For honoured only from RH_TRUSTED_PROXIES): an IPv4 or IPv6 literal, or empty. The script shows it in its diagnostics." }
     Enrollment:
       type: object
       properties:
