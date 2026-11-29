@@ -54,7 +54,8 @@ test('@feature:firewall a too-broad range is refused next to the field', async (
   await d.getByLabel('IP address or range').fill('10.0.0.0/8')
   await d.getByLabel('Name').fill('too wide')
   await d.getByRole('button', { name: 'Add to allowlist' }).click()
-  await expect(d.getByText(/at most \/16/i)).toBeVisible()
+  // The error next to the field (the field's help text also mentions /16).
+  await expect(d.locator('.field__error').getByText(/at most \/16/i)).toBeVisible()
 })
 
 test('@feature:firewall create a knock command for a device, see it once, then delete it', async ({ page, request }) => {
