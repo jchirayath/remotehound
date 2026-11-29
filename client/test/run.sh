@@ -360,12 +360,12 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   #     with the typed key (`rekey v1`), and the typed pin.
   # ---------------------------------------------------------------------------
   AH="$WORK/$s adopthome"; AK="$AH/.remotehound/rh.test.invalid-2222"; mkdir -p "$AK"
-  ssh-keygen -q -t ecdsa -b 256 -N '' -C remotehound -f "$AK/id_ecdsa" </dev/null >/dev/null 2>&1
-  AKH="[rh.test.invalid]:2222 ecdsa-sha2-nistp256 $(awk '{ print $2 }' "$AK/id_ecdsa.pub")"
+  ssh-keygen -q -t rsa -b 3072 -m PEM -N '' -C remotehound -f "$AK/id_rsa" </dev/null >/dev/null 2>&1
+  AKH="[rh.test.invalid]:2222 ssh-rsa $(awk '{ print $2 }' "$AK/id_rsa.pub")"
   mkadopt() {  # mkadopt OUT DEVICE_ID [FORWARDS] [KNOWN_HOSTS] [KEY]
     sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_ADOPT_ID__#$2#" -e "s#__RH_ADOPT_HOST__#rh.test.invalid#" \
       -e "s#__RH_ADOPT_PORT__#2222#" -e "s#__RH_ADOPT_KH__#${4:-$AKH}#" -e "s#__RH_ADOPT_FWD__#${3:-22:localhost:22 5900:localhost:5900}#" \
-      -e "s#__RH_ADOPT_KEY__#${5:-id_ecdsa}#" "$BS" >"$1"
+      -e "s#__RH_ADOPT_KEY__#${5:-id_rsa}#" "$BS" >"$1"
   }
   # runadopt SCRIPT DIR OUT STUBMODE [HOME]: sets RC; the stub ssh records the rekey login in DIR.stub
   runadopt() {
@@ -379,26 +379,26 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt" "$AO" rekey
   check "[$s] adopt: exit 0" test "$RC" = 0
   check "[$s] adopt: no HTTP request at all" test "$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')" = "$REQS"
-  NK=$(ls "$AD" 2>/dev/null | grep -E '^id_(ed25519|ecdsa)$' | head -1)
+  NK=$(ls "$AD" 2>/dev/null | grep -E '^id_(ed25519|rsa)$' | head -1)
   check "[$s] adopt: a fresh key of its own (600), not the typed key" sh -c "
-    test -n '$NK' && ! cmp -s '$AK/id_ecdsa' '$AD/$NK' && test \"\$(ls -l '$AD/$NK' | cut -c1-10)\" = -rw-------"
+    test -n '$NK' && ! cmp -s '$AK/id_rsa' '$AD/$NK' && test \"\$(ls -l '$AD/$NK' | cut -c1-10)\" = -rw-------"
   check "[$s] adopt: rekey login with the typed key binds the new public key" sh -c "
     a='$WORK/$s adopt.stub/args'
-    grep -qxF '$AK/id_ecdsa' \"\$a\" && grep -qx 'dev_adopt01+install@rh.test.invalid' \"\$a\" &&
-    grep -qx 'HostKeyAlgorithms=ecdsa-sha2-nistp256' \"\$a\" && grep -qx 'rekey' \"\$a\" && grep -qx 'v1' \"\$a\" &&
+    grep -qxF '$AK/id_rsa' \"\$a\" && grep -qx 'dev_adopt01+install@rh.test.invalid' \"\$a\" &&
+    grep -qx 'HostKeyAlgorithms=ssh-rsa' \"\$a\" && grep -qx 'rekey' \"\$a\" && grep -qx 'v1' \"\$a\" &&
     grep -qxF \"\$(awk '{ print \$2 }' '$AD/$NK.pub')\" \"\$a\" && ! grep -q 'PRIVATE' \"\$a\""
   check "[$s] adopt: the rekey comes after stage 4's prompts (nothing can interrupt it before the key is in place)" sh -c "
     awk '/^\[4\/6\]/ { s4 = NR } /The server now knows only this new key/ { rk = NR } /^\[5\/6\]/ { s5 = NR }
          END { exit !(s4 && rk && s5 && s4 < s5 && s5 < rk) }' '$AO'"
-  check "[$s] adopt: device.conf names the new key; the ECDSA pin is kept" sh -c "
+  check "[$s] adopt: device.conf names the new key; the RSA pin is kept" sh -c "
     grep -qx 'RH_DEVICE_ID=dev_adopt01' '$AD/device.conf' && grep -qx 'RH_KEYFILE=$NK' '$AD/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$AD/device.conf' &&
     test \"\$(cat '$AD/known_hosts')\" = '$AKH'"
   SA="$WORK/$s adopt wd"; mkdir -p "$SA"
   env PATH="$STUB:$PATH" RH_TEST_MODE=1 RH_TEST_FAST=1 STUB_OUT="$SA" STUB_MODE=revoke STUB_DEV=dev_adopt01 \
     $(shcmd "$s") "$AD/tunnel.sh" 2>/dev/null & WPID=$!; wait_pid "$WPID" 100
-  check "[$s] adopt watchdog: uses the new key and names the pinned (ECDSA) host key type" sh -c "
-    grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ecdsa-sha2-nistp256' '$SA/args' &&
+  check "[$s] adopt watchdog: uses the new key and names the pinned (RSA) host key type" sh -c "
+    grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ssh-rsa' '$SA/args' &&
     grep -qx 'dev_adopt01@rh.test.invalid' '$SA/args' && grep -qx 'agent' '$SA/args'"
   # denied: the server refuses the rekey -> nothing installed
   runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt1" "$AO.1" rekeyfail
@@ -407,10 +407,10 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     test ! -e '$WORK/$s adopt1/remotehound/device.conf' && ! ls '$WORK/$s adopt1/remotehound/' 2>/dev/null | grep -q '^id_'"
   # denied: no typed key where it should be
   runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt2" "$AO.2" rekey "$WORK/nowhere"
-  check "[$s] adopt: no typed key -> exit 1, says where it looked" sh -c "test $RC = 1 && grep -q 'is not in $WORK/nowhere/.remotehound/rh.test.invalid-2222/id_ecdsa' '$AO.2'"
+  check "[$s] adopt: no typed key -> exit 1, says where it looked" sh -c "test $RC = 1 && grep -q 'is not in $WORK/nowhere/.remotehound/rh.test.invalid-2222/id_rsa' '$AO.2'"
   # denied: hostile or malformed values in the script; nothing is run or installed
   PWN="$WORK/rhpwn-$s"
-  for bad in "id|dev_X;touch $PWN" "fwd|22:localhost:22;touch $PWN" "kh|[rh.test.invalid]:2222 ssh-rsa AAAA" "key|../id_rsa"; do
+  for bad in "id|dev_X;touch $PWN" "fwd|22:localhost:22;touch $PWN" "kh|[rh.test.invalid]:2222 ecdsa-sha2-nistp256 AAAA" "key|../id_rsa"; do
     what=${bad%%|*}; val=${bad#*|}
     case $what in
       id)  mkadopt "$WORK/adopt-bad-$s.sh" "$val" ;;

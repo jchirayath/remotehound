@@ -29,12 +29,13 @@ import (
 type SSHCommands struct {
 	Unix    string `json:"unix"`    // sh/bash/zsh on macOS and Linux
 	Windows string `json:"windows"` // Command Prompt (cmd.exe) syntax
-	// MacLegacy is for any Mac, including OS X 10.9–10.10 (OpenSSH 6.2: no
-	// ed25519): it pins the ECDSA P-256 host key, makes an ECDSA key, keeps
-	// the Mac awake while connected and reports its model. "" when the code
-	// is for another OS or there is no valid ECDSA pin.
+	// MacLegacy is for any Mac, including OS X 10.9–10.10 (Apple's OpenSSH
+	// 6.2 is built without ECC: no ed25519, no ECDSA): it pins the RSA host
+	// key, makes a 3072-bit RSA key, keeps the Mac awake while connected and
+	// reports its model. "" when the code is for another OS or there is no
+	// valid RSA pin.
 	MacLegacy string `json:"mac_legacy,omitempty"`
-	// MacLegacyHostKeyFingerprint is the ECDSA host key MacLegacy pins; the
+	// MacLegacyHostKeyFingerprint is the RSA host key MacLegacy pins; the
 	// MD5 form is what OpenSSH before 6.8 (OS X 10.9/10.10) prints.
 	MacLegacyHostKeyFingerprint    string `json:"mac_legacy_host_key_fingerprint,omitempty"`
 	MacLegacyHostKeyFingerprintMD5 string `json:"mac_legacy_host_key_fingerprint_md5,omitempty"`
@@ -46,7 +47,7 @@ type SSHCommands struct {
 // before it is put in a command: [host]:port or host, then the key in base64.
 var (
 	knownHostsRe       = regexp.MustCompile(`^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) ssh-ed25519 [A-Za-z0-9+/]+=*$`)
-	legacyKnownHostsRe = regexp.MustCompile(`^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) ecdsa-sha2-nistp256 [A-Za-z0-9+/]+=*$`)
+	legacyKnownHostsRe = regexp.MustCompile(`^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) ssh-rsa [A-Za-z0-9+/]+=*$`)
 )
 
 // macFacts are the hello facts only a Mac can expand (tunnel.Facts).
@@ -84,21 +85,22 @@ func serverDir(host string, port int) string { return host + "-" + strconv.Itoa(
 
 // sshOpts are the options every typed command shares. ssh expands ~ itself
 // (also on Windows), so the paths need no quoting. hostKeyAlg is the type of
-// the one host key the command pins: the server offers ed25519 and ECDSA, and
+// the one host key the command pins: the server offers ed25519 and RSA, and
 // OpenSSH prefers the pinned type on its own only when no HostKeyAlgorithms is
 // configured (a "+ssh-rsa" line in the user's ssh config is enough to lose
-// that), so the command names it (ed25519: OpenSSH 6.5+, ECDSA: 5.7+).
+// that), so the command names it (ed25519: OpenSSH 6.5+; ssh-rsa for Apple's
+// OpenSSH 6.2, which has no rsa-sha2-* either).
 // CheckHostIP=no: OpenSSH before 8.5 would otherwise add the server's IP
 // address to the pin file ("Permanently added … for IP address").
 func sshOpts(dir, hostKeyAlg string) string {
 	return "-o HostKeyAlgorithms=" + hostKeyAlg + " -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/" + dir + "/known_hosts -o CheckHostIP=no -o ServerAliveInterval=15"
 }
 
-// keyFile is the typed device's key file for its key type: id_ecdsa for an
-// ECDSA P-256 key (older-Mac command), id_ed25519 otherwise.
+// keyFile is the typed device's key file for its key type: id_rsa for an RSA
+// key (older-Mac command), id_ed25519 otherwise.
 func keyFile(keyType string) string {
-	if keyType == ssh.KeyAlgoECDSA256 {
-		return "id_ecdsa"
+	if keyType == ssh.KeyAlgoRSA {
+		return "id_rsa"
 	}
 	return "id_ed25519"
 }
@@ -108,10 +110,10 @@ func keyOpts(dir, keyType string) string {
 }
 
 // pinnedHostKeyAlg is the host key a typed device with this key type pinned:
-// the older-Mac command (ECDSA key) pins the ECDSA host key, the rest ed25519.
+// the older-Mac command (RSA key) pins the RSA host key, the rest ed25519.
 func pinnedHostKeyAlg(keyType string) string {
-	if keyType == ssh.KeyAlgoECDSA256 {
-		return ssh.KeyAlgoECDSA256
+	if keyType == ssh.KeyAlgoRSA {
+		return ssh.KeyAlgoRSA
 	}
 	return ssh.KeyAlgoED25519
 }
@@ -123,24 +125,26 @@ func macLegacyCommand(dir, legacyKnownHosts, target, dest string, keyed bool) (s
 		return "", nil
 	}
 	hk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(legacyKnownHosts[strings.IndexByte(legacyKnownHosts, ' ')+1:]))
-	if err != nil || hk.Type() != ssh.KeyAlgoECDSA256 {
+	if err != nil || hk.Type() != ssh.KeyAlgoRSA {
 		return "", nil
 	}
 	ud := "~/.remotehound/" + dir
 	c := "mkdir -p " + ud + " && echo '" + legacyKnownHosts + "' > " + ud + "/known_hosts && "
 	ko := ""
 	if keyed {
-		c += "rm -f " + ud + "/id_ecdsa " + ud + "/id_ecdsa.pub && ssh-keygen -q -t ecdsa -b 256 -N '' -C remotehound -f " + ud + "/id_ecdsa && "
-		ko = keyOpts(dir, ssh.KeyAlgoECDSA256)
+		// -m PEM: the key format OpenSSH 6.2 reads (newer ssh-keygen would
+		// otherwise write the OpenSSH format, which 10.9 cannot load).
+		c += "rm -f " + ud + "/id_rsa " + ud + "/id_rsa.pub && ssh-keygen -q -t rsa -b 3072 -m PEM -N '' -C remotehound -f " + ud + "/id_rsa && "
+		ko = keyOpts(dir, ssh.KeyAlgoRSA)
 	}
 	// caffeinate (OS X 10.8+): no idle or system sleep while the window is open.
-	return c + "caffeinate -is ssh " + ko + sshOpts(dir, ssh.KeyAlgoECDSA256) + target + rFlags(forwardsFor("macos")) + dest +
+	return c + "caffeinate -is ssh " + ko + sshOpts(dir, ssh.KeyAlgoRSA) + target + rFlags(forwardsFor("macos")) + dest +
 		` os=macos host="$(hostname)"` + macFacts, hk
 }
 
 // BuildSSHCommands returns the commands for code, or ok=false when any value
 // fails its allow-list: they are pasted into a shell, so this fails closed.
-// legacyKnownHosts is the ECDSA P-256 pin for the older-Mac command; when it
+// legacyKnownHosts is the RSA pin for the older-Mac command; when it
 // is invalid only that command is left out.
 func BuildSSHCommands(host string, port int, knownHosts, legacyKnownHosts, code, mode, expectedOS string) (SSHCommands, bool) {
 	if !validate.HostnameOK(host) || port < 1 || port > 65535 || !ids.ValidCode(code) || !knownHostsRe.MatchString(knownHosts) {
@@ -190,7 +194,7 @@ func BuildSSHCommands(host string, port int, knownHosts, legacyKnownHosts, code,
 // no variables, so the same text works in cmd and in sh. It forwards what the
 // first command forwarded for that OS, plus any service already declared (a
 // client may send its -R requests after hello, so the declared list alone can
-// be short). keyType picks the key file (ECDSA: the older-Mac command); a Mac
+// be short). keyType picks the key file (RSA: the older-Mac command); a Mac
 // also stays awake while connected.
 func reconnectCommand(host string, port int, deviceID, osName, keyType string, services []model.Service) string {
 	if !validate.HostnameOK(host) || port < 1 || port > 65535 {

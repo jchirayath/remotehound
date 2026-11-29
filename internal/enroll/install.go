@@ -70,11 +70,11 @@ type adoptValues struct {
 // (they land inside single-quoted sh literals), failing closed.
 func renderInstallScript(v adoptValues) (string, bool) {
 	kh := knownHostsRe
-	if v.KeyFile == "id_ecdsa" {
+	if v.KeyFile == "id_rsa" {
 		kh = legacyKnownHostsRe
 	}
 	if !scriptURLRe.MatchString(v.BaseURL) || !deviceIDRe.MatchString(v.DeviceID) || !validate.HostnameOK(v.Host) ||
-		v.Port < 1 || v.Port > 65535 || !kh.MatchString(v.KnownHosts) || (v.KeyFile != "id_ecdsa" && v.KeyFile != "id_ed25519") || len(v.Forwards) == 0 {
+		v.Port < 1 || v.Port > 65535 || !kh.MatchString(v.KnownHosts) || (v.KeyFile != "id_rsa" && v.KeyFile != "id_ed25519") || len(v.Forwards) == 0 {
 		return "", false
 	}
 	fw := make([]string, 0, len(v.Forwards))
@@ -118,7 +118,7 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	}
 	kt := keyType(d.PublicKey)
 	kh := s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort)
-	if kt == ssh.KeyAlgoECDSA256 {
+	if kt == ssh.KeyAlgoRSA {
 		kh = s.Tunnel.LegacyKnownHostsLine(st.SSHPublicHost, st.SSHPublicPort)
 	}
 	ports := forwardsFor(d.OS)

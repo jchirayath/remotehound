@@ -73,7 +73,7 @@ RH_ADOPT_KH='__RH_ADOPT_KH__'
 RH_ADOPT_FWD='__RH_ADOPT_FWD__'
 RH_ADOPT_KEY='__RH_ADOPT_KEY__'
 # -----------------------------------------------------------------------------
-RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_ecdsa (older Macs)
+RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_CLIENT_VERSION=1
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
@@ -407,18 +407,20 @@ stage2_adopt() {
   RH_TYPEDKEY="$rh_home/.remotehound/$RH_ADOPT_HOST-$RH_ADOPT_PORT/$RH_ADOPT_KEY"
   [ -f "$RH_TYPEDKEY" ] \
     || die "The key from the typed ssh command is not in $RH_TYPEDKEY. Run this as the user who ran that command (with sudo)."
-  # ed25519 where this ssh has it (OpenSSH 6.5+), else ECDSA P-256 (OS X 10.9/10.10).
-  for rh_t in ed25519 ecdsa; do
+  # ed25519 where this ssh has it (OpenSSH 6.5+), else RSA: Apple's OpenSSH 6.2
+  # (OS X 10.9/10.10) is built without ECC, so it has no ECDSA either.
+  for rh_t in ed25519 rsa; do
     RH_KEYFILE=id_$rh_t; RH_NEWKEY="$RH_DIR/$RH_KEYFILE.new"
     rm -f "$RH_NEWKEY" "$RH_NEWKEY.pub"
-    if [ "$rh_t" = ed25519 ]; then rh_kg="-t ed25519"; else rh_kg="-t ecdsa -b 256"; fi
-    # $rh_kg is deliberately unquoted: two or four words.
+    # -m PEM: the format OpenSSH 6.2 reads (6.2's own ssh-keygen writes PEM anyway).
+    if [ "$rh_t" = ed25519 ]; then rh_kg="-t ed25519"; else rh_kg="-t rsa -b 3072 -m PEM"; fi
+    # $rh_kg is deliberately unquoted: two or six words.
     ssh-keygen -q $rh_kg -N '' -C remotehound -f "$RH_NEWKEY" </dev/null >/dev/null 2>&1 && break
     RH_NEWKEY=""
   done
   [ -n "$RH_NEWKEY" ] || die "ssh-keygen could not create a key in $RH_DIR"
   RH_PUBKEY=$(cat "$RH_NEWKEY.pub")
-  rh_match '^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+=*( [A-Za-z0-9@._-]*)?$' "$RH_PUBKEY" || die "ssh-keygen wrote an unexpected public key"
+  rh_match '^(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*( [A-Za-z0-9@._-]*)?$' "$RH_PUBKEY" || die "ssh-keygen wrote an unexpected public key"
   # OpenSSH before 6.8 prints MD5 fingerprints: shown, never compared.
   RH_FPR=$(rh_clean "$(ssh-keygen -l -f "$RH_NEWKEY.pub" 2>/dev/null | awk '{ print $2 }')" 'A-Za-z0-9+/=:' 120)
   ok "New ${rh_t} key${RH_FPR:+ $RH_FPR} (the private key stays on this computer)"
@@ -507,7 +509,7 @@ stage3_adopt() {
     rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "This script carries an invalid port forward; stopping."
     RH_FORWARDS="${RH_FORWARDS:+$RH_FORWARDS }$rh_f"
   done
-  rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+=*$' "$RH_KNOWN_HOSTS" \
+  rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*$' "$RH_KNOWN_HOSTS" \
     || die "This script carries an invalid host key line; stopping."
   RH_DEVICE_NAME=$RH_DEVICE_ID
   ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding $RH_FORWARDS"
@@ -529,7 +531,7 @@ rh_adopt_rekey() {
     rh_e=$(head -n 1 "$RH_TMP/rekey.err" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-300)
     die "The server did not take this device's new key${rh_e:+: $rh_e}. Nothing was installed."
   fi
-  rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_ecdsa" "$RH_DIR/id_ecdsa.pub"
+  rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_rsa" "$RH_DIR/id_rsa.pub"
   mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE" && mv -f "$RH_NEWKEY.pub" "$RH_DIR/$RH_KEYFILE.pub"
   RH_NEWKEY=""
   # A session that came in through the typed tunnel may drop now: finish anyway,
@@ -592,7 +594,7 @@ stage5() {
   rh_stop_existing
   rh_retire_user_install
   if [ -n "$RH_NEWKEY" ]; then
-    rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_ecdsa" "$RH_DIR/id_ecdsa.pub"   # one key per install
+    rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_rsa" "$RH_DIR/id_rsa.pub"   # one key per install
     mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE"
     mv -f "$RH_NEWKEY.pub" "$RH_DIR/$RH_KEYFILE.pub"
     RH_NEWKEY=""
@@ -814,11 +816,11 @@ load_conf() {
   for s in $SERVICES; do valid '^(ssh|rdp|vnc):[0-9]{1,5}$' "$s" || return 1; done
   valid '^[A-Za-z0-9._-]{1,32}$' "$CLIENT_VERSION" || CLIENT_VERSION=1
   case $OS in linux|macos) ;; *) case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac ;; esac
-  case $KEYFILE in id_ed25519|id_ecdsa) ;; *) return 1 ;; esac
-  # Name the pinned host key's type: the server has two (ed25519, and ECDSA
-  # for OpenSSH 6.2), and an old ssh may not prefer the pinned one by itself.
+  case $KEYFILE in id_ed25519|id_rsa) ;; *) return 1 ;; esac
+  # Name the pinned host key's type: the server has two (ed25519, and RSA
+  # for Apple's OpenSSH 6.2), and an old ssh may not prefer the pinned one by itself.
   HOSTKEYALG=$(awk 'NR == 1 { print $2 }' "$DIR/known_hosts" 2>/dev/null)
-  case $HOSTKEYALG in ssh-ed25519|ecdsa-sha2-nistp256) ;; *) return 1 ;; esac
+  case $HOSTKEYALG in ssh-ed25519|ssh-rsa) ;; *) return 1 ;; esac
   [ -r "$DIR/$KEYFILE" ] && [ -r "$DIR/known_hosts" ]
 }
 
@@ -1066,7 +1068,7 @@ main() {
   case $RH_ADOPT_ID$RH_ADOPT_HOST$RH_ADOPT_PORT$RH_ADOPT_KH$RH_ADOPT_FWD$RH_ADOPT_KEY in *__RH_*) ;; *) RH_ADOPT=1 ;; esac
   if [ "$RH_ADOPT" = 1 ]; then
     case $RH_BASE_URL in *__RH_*) die "This script has to come from your RemoteHound server (its settings are not filled in)." ;; esac
-    case $RH_ADOPT_KEY in id_ed25519|id_ecdsa) ;; *) die "The key name in this script looks wrong." ;; esac
+    case $RH_ADOPT_KEY in id_ed25519|id_rsa) ;; *) die "The key name in this script looks wrong." ;; esac
     rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_ADOPT_HOST" && rh_match '^[0-9]{1,5}$' "$RH_ADOPT_PORT" \
       || die "The tunnel address in this script looks wrong."
   else

@@ -141,7 +141,7 @@ No script is downloaded or run: the person types one command that uses the syste
 (Windows 10 1809+ / 11 / Server 2019+, macOS, Linux). The enrolment code is the SSH username.
 
 **Code modes** (`POST /api/v1/enrollments` → `mode`):
-- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key (ECDSA P-256 for the
+- `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key (RSA for the
   older-Mac command) → device transport `ssh-manual`.
 - `attended`: ssh with **no key** → device transport `ssh-attended`; one session, never logs in again.
   `GET /e/{code}` answers a script that explains and exits 1; `POST /api/v1/enroll` answers
@@ -167,27 +167,32 @@ Persistent keys: `rm -f` then `ssh-keygen -q -t ed25519 -N '' -C remotehound -f 
 Forwards by machine type: Windows 3389 + 22, macOS 22 + 5900, Linux 22 + 3389, any 22 + 3389 + 5900.
 
 **Older Macs** (`EnrollmentCreated.ssh.mac_legacy`; for codes with machine type Any or macOS). OS X
-10.9 and 10.10 ship OpenSSH 6.2, without ed25519 (added in 6.5), and their curl
-cannot reach a modern TLS server, so neither the scripts nor the commands above work there. The
-server therefore also has an **ECDSA P-256 host key** (`ssh_host_ecdsa_key` next to the ed25519 one,
-made on first start) and offers both; OpenSSH prefers the type already pinned in `known_hosts`, so
-existing devices are unaffected. The older-Mac command is the unix command with: the ECDSA pin instead
-of the ed25519 one, `-o HostKeyAlgorithms=ecdsa-sha2-nistp256`, an ECDSA key (`-t ecdsa -b 256`, file
-`id_ecdsa`) for persistent codes, `caffeinate -is` in front of `ssh` (attended: only while the window is open), and
+10.9 and 10.10 ship OpenSSH 6.2, which Apple builds **without ECC**: no ed25519 (added in 6.5 anyway),
+no ECDSA, no ECDH or curve25519 key exchange, and (being older than 7.2) no `rsa-sha2-*` signatures.
+Any command naming an ECC type fails before connecting ("Bad protocol 2 host key algorithms"). Their
+curl cannot negotiate the console's TLS either, so neither the scripts nor the commands above work
+there. The server therefore also has an **RSA host key** (3072-bit `ssh_host_rsa_key` next to the
+ed25519 one, made on first start) and offers both; OpenSSH prefers the type already pinned in
+`known_hosts`, so existing devices are unaffected. The older-Mac command is the unix command with: the
+RSA pin instead of the ed25519 one, `-o HostKeyAlgorithms=ssh-rsa`, an RSA key
+(`-t rsa -b 3072 -m PEM`, file `id_rsa`; PEM because 6.2 cannot read the newer key format) for
+persistent codes, `caffeinate -is` in front of `ssh` (attended: only while the window is open), and
 `os=macos host="$(hostname)" model=$(sysctl -n hw.model) user=$(stat -f%Su /dev/console) osver=$(sw_vers -productVersion)`.
-It negotiates `ecdh-sha2-nistp256`, `aes128-ctr`/`aes128-gcm` and `hmac-sha2-256(-etm)`: no SHA-1. A
-device enrolled with an ECDSA key gets a reconnect command with `id_ecdsa` and the same host key option;
+It negotiates `diffie-hellman-group-exchange-sha256`, `aes128-ctr` and `hmac-sha2-256(-etm)`, with
+the RSA host key and the device's key both signing as `ssh-rsa` (SHA-1: the only RSA signature 6.2
+has; see THREAT_MODEL S4b). No SHA-1 key exchange or MAC. A device enrolled with an RSA key gets a
+reconnect command with `id_rsa` and the same host key option;
 every Mac reconnect command starts with `caffeinate -is`. Every typed command and reconnect command names
-the one host key type it pins (`-o HostKeyAlgorithms=ssh-ed25519` or `ecdsa-sha2-nistp256`): OpenSSH
+the one host key type it pins (`-o HostKeyAlgorithms=ssh-ed25519` or `ssh-rsa`): OpenSSH
 prefers the pinned type by itself only when no `HostKeyAlgorithms` is configured, and these commands read
-the user's ssh config. `ssh.mac_legacy_host_key_fingerprint` is the ECDSA key's SHA256 fingerprint
+the user's ssh config. `ssh.mac_legacy_host_key_fingerprint` is the RSA key's SHA256 fingerprint
 (OpenSSH 6.2 itself prints MD5 fingerprints). Reconnect commands printed before this option existed do
 not have it; a machine whose ssh config sets `HostKeyAlgorithms` runs the full command again.
 
 **Authentication.** Username = code (case-insensitive, `^[a-hjkmnp-z2-9]{6}$`). Attended: SSH `none`.
-Persistent: `publickey`, ed25519 or ECDSA P-256 only, signature verified. Every code lookup counts against
-the same wrong-code limiter as `/e/{code}` (§1); any other key type (RSA, other curves) is refused before
-any lookup. The script redeem (`POST /api/v1/enroll`) still takes ed25519 only. At most 3 code
+Persistent: `publickey`, ed25519 or RSA of at least 2048 bits only, signature verified. Every code
+lookup counts against the same wrong-code limiter as `/e/{code}` (§1); any other key type (ECDSA, DSA,
+shorter RSA) is refused before any lookup. The script redeem (`POST /api/v1/enroll`) still takes ed25519 only. At most 3 code
 lookups per TCP connection, and at most 2 logins per code (64 in total) may wait for hello at once.
 `none` is refused for any other username.
 
@@ -227,7 +232,7 @@ refused. `ssh-attended` devices are refused at authentication. Nothing restarts 
 For an `ssh-manual` device on macOS or Linux, the hello text after enrolment and the device page
 (`install_command`) show:
 ```sh
-ssh -i ~/.remotehound/<host>-<port>/<id_ecdsa|id_ed25519> -o IdentitiesOnly=yes -o HostKeyAlgorithms=<pinned type> \
+ssh -i ~/.remotehound/<host>-<port>/<id_rsa|id_ed25519> -o IdentitiesOnly=yes -o HostKeyAlgorithms=<pinned type> \
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.remotehound/<host>-<port>/known_hosts … \
   -p <port> <device_id>+install@<host> install v1 | sudo sh
 ```
@@ -235,7 +240,7 @@ ssh -i ~/.remotehound/<host>-<port>/<id_ecdsa|id_ed25519> -o IdentitiesOnly=yes 
 login). It is never registered as the device's tunnel, so a live typed tunnel stays up; one per device
 at a time. Allowed: one session channel running ONE command:
 - `install v1` → stdout: the install script, exit status 0. Recorded on the device (`install_fetched_at`).
-- `rekey v1 <ssh-ed25519|ecdsa-sha2-nistp256> <base64>` → stdout `ok`, exit 0: the key replaces the
+- `rekey v1 <ssh-ed25519|ssh-rsa> <base64>` → stdout `ok`, exit 0: the key replaces the
   device's key (only within an hour after `install v1`; not a key already in use, this device's
   included). Recorded (`install_rekeyed_at`). The typed key stops working at once; a tunnel it opened
   earlier is closed after 10 minutes unless the watchdog has replaced it. `install_command` is no
@@ -248,7 +253,7 @@ Refused: every global request (`tcpip-forward`, …), any other channel, shell, 
 **The script** is `bootstrap.sh` in *adopt mode*: the server fills `RH_BASE_URL` and the `RH_ADOPT_*`
 values (device ID, SSH host and port, the known_hosts line for the device's key type, the forwards, the
 typed key's file name); `RH_CODE` stays a placeholder. Stages: 1 as usual; 2 makes a **fresh** key in
-the install folder (ed25519, or ECDSA P-256 where ssh-keygen has no ed25519) and finds the typed key in
+the install folder (ed25519, or 3072-bit RSA in PEM where ssh-keygen has no ed25519) and finds the typed key in
 `~/.remotehound/<host>-<port>/` of the user who ran the typed command (under sudo, `$SUDO_USER`'s home);
 3 takes the registration from the script (validated like a stage 3 answer; no HTTP); 4 as usual; 5 first
 logs in once more as `<device_id>+install` **with the typed key** and runs `rekey v1 <new public key>` —
@@ -266,5 +271,5 @@ device (`ssh-r`) and stays one
 came in through it drops once. Afterwards the typed reconnect command is refused (wrong transport) and
 `+install` serves nothing more.
 
-**Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_ecdsa`) picks the key,
+**Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_rsa`) picks the key,
 and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host key type.

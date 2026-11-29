@@ -18,9 +18,9 @@
 // Script-free enrolment (ADR-0005), enforced here too:
 //   - A username that is an enrolment code logs in through the Enroller (the
 //     same wrong-code limiter as HTTP): attended codes with "none" only,
-//     persistent codes with an ed25519 or ECDSA P-256 "publickey" only (P-256
-//     for OpenSSH < 6.5, e.g. OS X 10.9–10.10). "none" is refused for every
-//     other username.
+//     persistent codes with an ed25519 or RSA (≥ 2048-bit) "publickey" only
+//     (RSA for OS X 10.9–10.10, whose OpenSSH 6.2 is built without ECC). "none"
+//     is refused for every other username.
 //   - A code login is no device until it sends `hello v1 …` (or a bare shell
 //     request) within helloTimeout; every global request is held
 //     (at most maxHeldForwards) and answered in order once the device exists.
@@ -37,7 +37,7 @@
 //     tunnel, so it cannot replace a live one; one per device at a time. It
 //     may open ONE session and run ONE command: `install v1` (the install
 //     script from the Enroller, which refuses all but ssh-manual macOS/Linux
-//     devices) or `rekey v1 <ed25519|ecdsa-sha2-nistp256 key>` (the Enroller
+//     devices) or `rekey v1 <ssh-ed25519|ssh-rsa key>` (the Enroller
 //     binds the script's fresh root-owned key in place of the typed one, only
 //     after the fetch). Every global request, other channel and other command
 //     is refused; the connection ends after the answer or installTimeout.
@@ -49,10 +49,9 @@ import (
 	"bufio"
 	"container/list"
 	"context"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/pem"
 	"errors"
@@ -166,20 +165,20 @@ type Config struct {
 	ListenAddr  string
 	BindHost    string // where tunnel listeners bind (internal network)
 	HostKeyPath string // ed25519
-	// ECDSAHostKeyPath is the ECDSA P-256 host key for clients without
-	// ed25519 (OpenSSH < 6.5). Default: ssh_host_ecdsa_key next to HostKeyPath.
-	ECDSAHostKeyPath string
-	Keepalive        time.Duration // default 30s
-	Hooks            Hooks
+	// RSAHostKeyPath is the RSA host key for clients without ed25519 or ECC
+	// (OS X 10.9–10.10's OpenSSH 6.2). Default: ssh_host_rsa_key next to HostKeyPath.
+	RSAHostKeyPath string
+	Keepalive      time.Duration // default 30s
+	Hooks          Hooks
 }
 
 // Server is the tunnel endpoint.
 type Server struct {
 	cfg      Config
 	sshCfg   *ssh.ServerConfig
-	hostKey  ssh.Signer                   // ed25519
-	ecdsaKey ssh.Signer                   // ECDSA P-256, for OpenSSH < 6.5
-	ln       atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
+	hostKey ssh.Signer                   // ed25519
+	rsaKey  ssh.Signer                   // RSA, for OpenSSH without ed25519/ECC (OS X 10.9–10.10)
+	ln      atomic.Pointer[net.Listener] // set by Serve, read by Addr from other goroutines
 
 	mu    sync.RWMutex
 	conns map[string]*deviceConn // deviceID -> live connection
@@ -228,35 +227,41 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Keepalive == 0 {
 		cfg.Keepalive = 30 * time.Second
 	}
-	if cfg.ECDSAHostKeyPath == "" {
-		cfg.ECDSAHostKeyPath = filepath.Join(filepath.Dir(cfg.HostKeyPath), "ssh_host_ecdsa_key")
+	if cfg.RSAHostKeyPath == "" {
+		cfg.RSAHostKeyPath = filepath.Join(filepath.Dir(cfg.HostKeyPath), "ssh_host_rsa_key")
 	}
 	signer, err := loadOrCreateHostKey(cfg.HostKeyPath, ssh.KeyAlgoED25519, newEd25519)
 	if err != nil {
 		return nil, err
 	}
-	legacy, err := loadOrCreateHostKey(cfg.ECDSAHostKeyPath, ssh.KeyAlgoECDSA256, newECDSAP256)
+	legacy, err := loadOrCreateHostKey(cfg.RSAHostKeyPath, ssh.KeyAlgoRSA, newRSA)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hostKey: signer, ecdsaKey: legacy, conns: map[string]*deviceConn{},
+	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
-		// AES-GCM / chacha20 / hmac-sha2-*-etm; OpenSSH 6.2 (OS X 10.9) gets
-		// ecdh-sha2-nistp256, aes-ctr/gcm and hmac-sha2-256(-etm). Ciphers stay
-		// at the x/crypto defaults (no CBC/RC4); strict-kex is added by x/crypto
-		// regardless.
+		// AES-GCM / chacha20 / hmac-sha2-*-etm. Apple's OpenSSH 6.2 (OS X
+		// 10.9–10.10) has no ECC, so it gets diffie-hellman-group-exchange-sha256,
+		// aes128-ctr (its first choice) and hmac-sha2-256(-etm), with the RSA host
+		// key signed as ssh-rsa (SHA-1, the only RSA signature it knows; see
+		// THREAT_MODEL S4b). Ciphers stay at the x/crypto defaults (no CBC/RC4);
+		// strict-kex is added by x/crypto regardless.
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeCurve25519, ssh.KeyExchangeECDHP256,
-				ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521, ssh.KeyExchangeDH14SHA256},
+				ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521, ssh.KeyExchangeDH14SHA256, ssh.KeyExchangeDHGEXSHA256},
 			MACs: []string{ssh.HMACSHA256ETM, ssh.HMACSHA512ETM, ssh.HMACSHA256, ssh.HMACSHA512},
 		},
-		ServerVersion:     "SSH-2.0-RemoteHound",
-		MaxAuthTries:      2,
+		// Only what DeviceKeyAllowed can admit, so server-sig-algs advertises
+		// nothing the policy refuses. ssh-rsa (SHA-1) is for Apple's OpenSSH 6.2,
+		// which has no rsa-sha2-*; x/crypto only takes it for RSA keys.
+		PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
+		ServerVersion:           "SSH-2.0-RemoteHound",
+		MaxAuthTries:            2,
 		PublicKeyCallback: s.authenticate,
 		// "none" only for attended enrolment codes (authNone refuses the rest).
 		// No password or keyboard-interactive: unset callbacks are refused.
@@ -271,17 +276,17 @@ func New(cfg Config) (*Server, error) {
 // HostKey returns the ed25519 host key (pinned by bootstrap scripts).
 func (s *Server) HostKey() ssh.PublicKey { return s.hostKey.PublicKey() }
 
-// LegacyHostKey returns the ECDSA P-256 host key (pinned by the older-Mac command).
-func (s *Server) LegacyHostKey() ssh.PublicKey { return s.ecdsaKey.PublicKey() }
+// LegacyHostKey returns the RSA host key (pinned by the older-Mac command).
+func (s *Server) LegacyHostKey() ssh.PublicKey { return s.rsaKey.PublicKey() }
 
 // KnownHostsLine renders the ed25519 line a client pins for host:port.
 func (s *Server) KnownHostsLine(host string, port int) string {
 	return knownHostsLine(host, port, s.hostKey.PublicKey())
 }
 
-// LegacyKnownHostsLine renders the ECDSA P-256 line for clients without ed25519.
+// LegacyKnownHostsLine renders the RSA line for clients without ed25519 or ECC.
 func (s *Server) LegacyKnownHostsLine(host string, port int) string {
-	return knownHostsLine(host, port, s.ecdsaKey.PublicKey())
+	return knownHostsLine(host, port, s.rsaKey.PublicKey())
 }
 
 func knownHostsLine(host string, port int, key ssh.PublicKey) string {
@@ -297,18 +302,38 @@ func newEd25519() (any, error) {
 	return priv, err
 }
 
-func newECDSAP256() (any, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }
+func newRSA() (any, error) { return rsa.GenerateKey(rand.Reader, 3072) }
 
-// DeviceKeyAllowed is the device key policy: ed25519, or ECDSA P-256 for
-// OpenSSH < 6.5 (OS X 10.9–10.10). No RSA, no other curves.
+// minDeviceRSABits / maxDeviceRSABits bound RSA device keys (the older-Mac
+// command makes 3072-bit keys); minHostRSABits is the smallest RSA host key
+// served (one made here is 3072-bit; a restored or hand-placed one is checked).
+const (
+	minDeviceRSABits = 2048
+	maxDeviceRSABits = 8192
+	minHostRSABits   = 3072
+)
+
+// DeviceKeyAllowed is the device key policy: ed25519, or RSA of at least
+// minDeviceRSABits for OS X 10.9–10.10, whose OpenSSH 6.2 has neither ed25519
+// nor ECDSA (Apple builds it without ECC). Nothing else: no ECDSA, no DSA.
 func DeviceKeyAllowed(key ssh.PublicKey) bool {
-	t := key.Type()
-	return t == ssh.KeyAlgoED25519 || t == ssh.KeyAlgoECDSA256
+	switch key.Type() {
+	case ssh.KeyAlgoED25519:
+		return true
+	case ssh.KeyAlgoRSA:
+		ck, ok := key.(ssh.CryptoPublicKey)
+		if !ok {
+			return false
+		}
+		pk, ok := ck.CryptoPublicKey().(*rsa.PublicKey)
+		return ok && pk.N.BitLen() >= minDeviceRSABits && pk.N.BitLen() <= maxDeviceRSABits
+	}
+	return false
 }
 
 // loadOrCreateHostKey reads the host key at path, or makes one with gen. A
-// stored key of another type is refused: an RSA key here would bring ssh-rsa
-// (SHA-1) host signatures with it.
+// stored key of another type is refused (an ed25519 path holding an RSA key
+// would be a configuration mistake, not a choice).
 func loadOrCreateHostKey(path, wantType string, gen func() (any, error)) (ssh.Signer, error) {
 	if b, err := os.ReadFile(path); err == nil { // #nosec G304 -- fixed path under the data dir
 		k, err := ssh.ParsePrivateKey(b)
@@ -317,6 +342,11 @@ func loadOrCreateHostKey(path, wantType string, gen func() (any, error)) (ssh.Si
 		}
 		if k.PublicKey().Type() != wantType {
 			return nil, fmt.Errorf("host key %s is %s, want %s", filepath.Base(path), k.PublicKey().Type(), wantType)
+		}
+		if ck, ok := k.PublicKey().(ssh.CryptoPublicKey); ok {
+			if pk, ok := ck.CryptoPublicKey().(*rsa.PublicKey); ok && pk.N.BitLen() < minHostRSABits {
+				return nil, fmt.Errorf("host key %s is %d-bit RSA, want at least %d", filepath.Base(path), pk.N.BitLen(), minHostRSABits)
+			}
 		}
 		return k, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -381,8 +411,8 @@ func (s *Server) authNone(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
 	return &ssh.Permissions{Extensions: map[string]string{"enrollment_id": ci.EnrollmentID}}, nil
 }
 
-// authCodeKey admits a persistent enrolment code with an ed25519 or ECDSA
-// P-256 key (DeviceKeyAllowed). x/crypto
+// authCodeKey admits a persistent enrolment code with an ed25519 or RSA key
+// (DeviceKeyAllowed). x/crypto
 // verifies the signature before the login succeeds, so the key bound later is
 // one the client holds.
 func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -391,7 +421,7 @@ func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicK
 		return authFail(meta, "code logins disabled")
 	}
 	if !DeviceKeyAllowed(key) {
-		return authFail(meta, "enrolment key is not ed25519 or ecdsa-sha2-nistp256")
+		return authFail(meta, "enrolment key is not ed25519 or RSA (2048+ bits)")
 	}
 	if !s.allowCodeCheck(meta) {
 		return authFail(meta, "too many code checks on one connection")
@@ -521,6 +551,18 @@ const (
 	preauthTimeout          = 5 * time.Second
 )
 
+// Handshake start rate per client (token bucket). The caps above bound how
+// many handshakes run at once, not how many start per second, and one costs
+// the server real CPU before any authentication: up to ~30 ms for a 4096-bit
+// diffie-hellman-group-exchange (which a client may demand) plus an RSA-3072
+// host signature. A device starts one per reconnect; a NAT with many devices
+// spends its burst after an outage and then reconnects at the refill rate.
+const (
+	handshakeBurst     = 20
+	handshakeRefillPer = 500 * time.Millisecond // 2 per second
+	maxRateBuckets     = 16384                  // idle buckets are pruned beyond this
+)
+
 // pending tracks unauthenticated handshakes per client, oldest first.
 type pending struct {
 	mu        sync.Mutex
@@ -532,6 +574,39 @@ type pending struct {
 	byClient  map[string]int // pending per client key (mirrors len(lists[key]))
 	byNet     map[string]int // pending per IPv6 /48
 	lists     map[string]*list.List
+	rate      map[string]*rateBucket // handshake starts per client key
+	now       func() time.Time       // tests move the clock
+}
+
+type rateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// takeLocked spends one handshake start for key, or reports that the client
+// is over its rate. Buckets refill continuously up to handshakeBurst; when the
+// map is large, buckets that have refilled completely (idle clients) go.
+func (p *pending) takeLocked(key string) bool {
+	now := p.now()
+	b := p.rate[key]
+	if b == nil {
+		if len(p.rate) >= maxRateBuckets {
+			for k, o := range p.rate {
+				if o.tokens+float64(now.Sub(o.last))/float64(handshakeRefillPer) >= handshakeBurst {
+					delete(p.rate, k)
+				}
+			}
+		}
+		b = &rateBucket{tokens: handshakeBurst, last: now}
+		p.rate[key] = b
+	}
+	b.tokens = min(handshakeBurst, b.tokens+float64(now.Sub(b.last))/float64(handshakeRefillPer))
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 type pendingConn struct {
@@ -543,11 +618,12 @@ type pendingConn struct {
 
 func newPending(perClient, perNet, total int) *pending {
 	return &pending{perClient: perClient, perNet: perNet, total: total,
-		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{}}
+		byClient: map[string]int{}, byNet: map[string]int{}, lists: map[string]*list.List{},
+		rate: map[string]*rateBucket{}, now: time.Now}
 }
 
 // admit registers a handshake from ip. It refuses when that client (or its
-// IPv6 /48) is at its cap; when the table is full it closes the oldest pending
+// IPv6 /48) is at its cap or over its start rate; when the table is full it closes the oldest pending
 // handshake of the client holding the most (ties: the oldest overall) instead
 // of refusing the new one.
 func (p *pending) admit(ip string, c net.Conn) (*pendingConn, bool) {
@@ -556,6 +632,11 @@ func (p *pending) admit(ip string, c net.Conn) (*pendingConn, bool) {
 	if p.byClient[key] >= p.perClient || (nk != "" && p.byNet[nk] >= p.perNet) {
 		p.mu.Unlock()
 		metrics.Default.Inc("remotehound_tunnel_preauth_refused_total", "Unauthenticated SSH handshakes refused at the per-client or per-/48 cap.")
+		return nil, false
+	}
+	if !p.takeLocked(key) {
+		p.mu.Unlock()
+		metrics.Default.Inc("remotehound_tunnel_preauth_rate_limited_total", "Unauthenticated SSH handshakes refused because the client started too many per second.")
 		return nil, false
 	}
 	var evicted net.Conn

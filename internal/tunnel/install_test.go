@@ -96,10 +96,10 @@ func TestRekeyRetiresTheTypedKey(t *testing.T) {
 	if _, err := runInstall(t, srv, "dev_test01+install", typedKey, "install v1"); err != nil {
 		t.Fatal(err)
 	}
-	// Only ed25519 / ECDSA P-256 keys, well formed.
-	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
-	for name, k := range map[string]any{"ecdsa-p384": p384, "rsa": rk} {
+	// Only ed25519 / RSA 2048+ keys, well formed.
+	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rk, _ := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- the weak key under test
+	for name, k := range map[string]any{"ecdsa-p256": p256, "rsa-1024": rk} {
 		s, _ := ssh.NewSignerFromKey(k)
 		if _, err := runInstall(t, srv, "dev_test01+install", typedKey, rekeyCmd(s)); err == nil {
 			t.Errorf("rekey to a %s key accepted", name)

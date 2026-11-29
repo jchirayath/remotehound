@@ -8,13 +8,13 @@ import (
 )
 
 func TestInstallCommand(t *testing.T) {
-	ec := installCommand("rh.example.com", 2222, "dev_abc123", "ecdsa-sha2-nistp256")
+	ec := installCommand("rh.example.com", 2222, "dev_abc123", "ssh-rsa")
 	for _, want := range []string{
-		"ssh -i ~/.remotehound/rh.example.com-2222/id_ecdsa -o IdentitiesOnly=yes -o HostKeyAlgorithms=ecdsa-sha2-nistp256 ",
+		"ssh -i ~/.remotehound/rh.example.com-2222/id_rsa -o IdentitiesOnly=yes -o HostKeyAlgorithms=ssh-rsa ",
 		"-p 2222 dev_abc123+install@rh.example.com install v1 | sudo sh",
 	} {
 		if !strings.Contains(ec, want) {
-			t.Errorf("ecdsa install command lacks %q: %s", want, ec)
+			t.Errorf("rsa install command lacks %q: %s", want, ec)
 		}
 	}
 	if ed := installCommand("rh.example.com", 2222, "dev_abc123", "ssh-ed25519"); !strings.Contains(ed, "/id_ed25519 ") || !strings.Contains(ed, "HostKeyAlgorithms=ssh-ed25519 ") {
@@ -32,14 +32,14 @@ func TestInstallCommand(t *testing.T) {
 // filled from allow-listed input, the code placeholder left as is.
 func TestRenderInstallScript(t *testing.T) {
 	in := adoptValues{BaseURL: "https://rh.example.com", DeviceID: "dev_abc123", Host: "rh.example.com", Port: 2222,
-		KnownHosts: khLegacy, Forwards: []int{22, 5900}, KeyFile: "id_ecdsa"}
+		KnownHosts: khLegacy, Forwards: []int{22, 5900}, KeyFile: "id_rsa"}
 	s, ok := renderInstallScript(in)
 	if !ok {
 		t.Fatal("valid input refused")
 	}
 	for _, want := range []string{
 		"RH_ADOPT_ID='dev_abc123'", "RH_ADOPT_HOST='rh.example.com'", "RH_ADOPT_PORT='2222'",
-		"RH_ADOPT_KH='" + khLegacy + "'", "RH_ADOPT_FWD='22:localhost:22 5900:localhost:5900'", "RH_ADOPT_KEY='id_ecdsa'",
+		"RH_ADOPT_KH='" + khLegacy + "'", "RH_ADOPT_FWD='22:localhost:22 5900:localhost:5900'", "RH_ADOPT_KEY='id_rsa'",
 		"RH_BASE_URL='https://rh.example.com'", "RH_CODE='__RH_CODE__'",
 	} {
 		if !strings.Contains(s, want) {

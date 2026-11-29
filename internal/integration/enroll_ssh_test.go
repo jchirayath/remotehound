@@ -9,10 +9,9 @@ package integration
 
 import (
 	"bufio"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"net"
 	"strings"
 	"testing"
@@ -265,10 +264,29 @@ func TestPersistentCodeOverSSHBindsKeyAndReconnects(t *testing.T) {
 	}
 }
 
-// OS X 10.9–10.10 (OpenSSH 6.2) has neither ed25519 keys nor an ed25519 host
-// key: the older-Mac command pins the ECDSA P-256 host key and makes an ECDSA
-// key. The device keeps it, reports its Mac facts and reconnects with it.
-func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
+// oldMacSigner is an RSA key that signs only with ssh-rsa (SHA-1), as Apple's
+// OpenSSH 6.2 does (it predates rsa-sha2-*).
+func oldMacSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := ssh.NewSignerFromKey(k)
+	ms, err := ssh.NewSignerWithAlgorithms(s.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+// oldMacConfig is what Apple's OpenSSH 6.2 (built without ECC) can negotiate.
+var oldMacConfig = ssh.Config{KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}}
+
+// OS X 10.9–10.10 (Apple's OpenSSH 6.2, no ECC) has no ed25519 and no ECDSA:
+// the older-Mac command pins the RSA host key and makes an RSA key. The device
+// keeps it, reports its Mac facts and reconnects with it.
+func TestOlderMacEnrolsWithRSAOverSSH(t *testing.T) {
 	h := start(t)
 	sshReady(t, h)
 	var r struct {
@@ -282,15 +300,14 @@ func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
 	}
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "ada-old-mbp", "expected_os": "macos"}, 201, &r)
 	legacyLine := h.app.Tunnel.LegacyKnownHostsLine("127.0.0.1", h.app.Tunnel.Addr().(*net.TCPAddr).Port)
-	if m := r.Data.SSH.MacLegacy; !strings.Contains(m, "echo '"+legacyLine+"'") || !strings.Contains(m, "-t ecdsa -b 256") || !strings.Contains(m, "caffeinate -is ssh") {
+	if m := r.Data.SSH.MacLegacy; !strings.Contains(m, "echo '"+legacyLine+"'") || !strings.Contains(m, "-t rsa -b 3072 -m PEM") || !strings.Contains(m, "caffeinate -is ssh") {
 		t.Fatalf("older-Mac command: %q", m)
 	}
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(k)
+	signer := oldMacSigner(t)
 	dialLegacy := func(user string) (*ssh.Client, error) {
 		return ssh.Dial("tcp", h.app.Tunnel.Addr().String(), &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-			Config:            ssh.Config{KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}},
-			HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.LegacyHostKey()), Timeout: 3 * time.Second})
+			Config:            oldMacConfig,
+			HostKeyAlgorithms: []string{ssh.KeyAlgoRSA}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.LegacyHostKey()), Timeout: 3 * time.Second})
 	}
 	c, err := dialLegacy(r.Data.Code)
 	if err != nil {
@@ -315,8 +332,8 @@ func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
 	if view.Data.Model != "MacBookPro11,1" || view.Data.ConsoleUser != "ada" || view.Data.OSVersion != "10.9.5" {
 		t.Fatalf("API view: %+v", view.Data)
 	}
-	if !strings.Contains(text, "caffeinate -is ssh -i ~/.remotehound/127.0.0.1-") || !strings.Contains(text, "/id_ecdsa ") ||
-		!strings.Contains(text, "HostKeyAlgorithms=ecdsa-sha2-nistp256") {
+	if !strings.Contains(text, "caffeinate -is ssh -i ~/.remotehound/127.0.0.1-") || !strings.Contains(text, "/id_rsa ") ||
+		!strings.Contains(text, "HostKeyAlgorithms=ssh-rsa ") {
 		t.Fatalf("reconnect command: %q", text)
 	}
 	for i := 0; i < 100 && h.app.Tunnel.Online(devID); i++ {
@@ -324,7 +341,7 @@ func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
 	}
 	c2, err := dialLegacy(devID)
 	if err != nil {
-		t.Fatalf("ECDSA device reconnect refused: %v", err)
+		t.Fatalf("RSA device reconnect refused: %v", err)
 	}
 	defer c2.Close()
 	if text := sayHello(t, c2, "hello v1 user=root", "22"); !strings.Contains(text, "Keep this window open") {
@@ -339,13 +356,12 @@ func TestOlderMacEnrolsWithECDSAOverSSH(t *testing.T) {
 }
 
 // Denied: the scripts always make ed25519 keys, so the HTTP redeem keeps
-// refusing ECDSA — only a typed login (which proves the key) may bring one.
-func TestScriptEnrolStillRefusesECDSA(t *testing.T) {
+// refusing RSA — only a typed login (which proves the key) may bring one.
+func TestScriptEnrolStillRefusesRSA(t *testing.T) {
 	h := start(t)
 	var r struct{ Data sshEnrol }
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "x"}, 201, &r)
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	pub, _ := ssh.NewPublicKey(&k.PublicKey)
+	pub := oldMacSigner(t).PublicKey()
 	var prob struct {
 		Code string `json:"code"`
 	}

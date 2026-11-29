@@ -32,8 +32,19 @@ var shellFacts = strings.NewReplacer(
 	"osver=$(sw_vers -productVersion)", "osver=10.9.5",
 )
 
+// appleOpenSSH62 limits a modern ssh to what OS X 10.9–10.10's OpenSSH 6.2
+// offers: Apple builds it without ECC (no ECDH, curve25519, ECDSA or
+// ed25519), it predates rsa-sha2-* (RSA signs as ssh-rsa, SHA-1), and its
+// aes-gcm is broken. The command's own HostKeyAlgorithms (ssh-rsa) stays.
+var appleOpenSSH62 = []string{
+	"-o", "KexAlgorithms=diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
+	"-o", "Ciphers=aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc",
+	"-o", "MACs=hmac-sha2-256,hmac-sha2-256-etm@openssh.com,hmac-sha1",
+	"-o", "PubkeyAcceptedAlgorithms=ssh-rsa",
+}
+
 var (
-	keygenRe = regexp.MustCompile(`ssh-keygen -q -t (ed25519|ecdsa -b 256) -N '' -C remotehound -f (\S+)`)
+	keygenRe = regexp.MustCompile(`ssh-keygen -q -t (ed25519|rsa -b 3072 -m PEM) -N '' -C remotehound -f (\S+)`)
 	pinRe    = regexp.MustCompile(`echo '([^']+)' > (\S+)`)
 )
 
@@ -106,9 +117,8 @@ func TestTypedCommandsWithRealOpenSSH(t *testing.T) {
 		extra           []string
 	}{
 		{"unix command (ed25519 pin, server offers both host keys)", "", "unix", nil},
-		{"older-Mac command (ECDSA pin and key)", "macos", "mac_legacy", nil},
-		{"older-Mac command, OpenSSH 6.2's algorithms only", "macos", "mac_legacy",
-			[]string{"-o", "KexAlgorithms=ecdh-sha2-nistp256,diffie-hellman-group14-sha1", "-o", "Ciphers=aes128-ctr,aes256-ctr,aes128-cbc", "-o", "MACs=hmac-sha2-256,hmac-sha1"}},
+		{"older-Mac command (RSA pin and key)", "macos", "mac_legacy", nil},
+		{"older-Mac command, Apple's OpenSSH 6.2 algorithms only", "macos", "mac_legacy", appleOpenSSH62},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r struct {
@@ -124,7 +134,7 @@ func TestTypedCommandsWithRealOpenSSH(t *testing.T) {
 			}
 			if tc.field == "mac_legacy" {
 				d := deviceOf(t, h, getCode(t, h, r.Data.ID).Device)
-				if !strings.HasPrefix(d.PublicKey, "ecdsa-sha2-nistp256 ") || d.Model != "MacBookPro11,1" || d.OSVersion != "10.9.5" {
+				if !strings.HasPrefix(d.PublicKey, "ssh-rsa ") || d.Model != "MacBookPro11,1" || d.OSVersion != "10.9.5" {
 					t.Fatalf("device %+v", d)
 				}
 			}
@@ -145,7 +155,7 @@ func TestInstallCommandWithRealOpenSSH(t *testing.T) {
 	}
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "real-install", "expected_os": "macos"}, 201, &r)
 	home := t.TempDir()
-	if out := runTyped(t, home, r.Data.SSH["mac_legacy"]); !strings.Contains(out, "connected as") {
+	if out := runTyped(t, home, r.Data.SSH["mac_legacy"], appleOpenSSH62...); !strings.Contains(out, "connected as") {
 		t.Fatalf("typed enrolment: %s", out)
 	}
 	devID := getCode(t, h, r.Data.ID).Device
@@ -162,7 +172,8 @@ func TestInstallCommandWithRealOpenSSH(t *testing.T) {
 	fields := strings.Fields(strings.ReplaceAll(cmd, "~/.remotehound", filepath.Join(home, ".remotehound")))
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "ssh", append([]string{"-F", "/dev/null", "-o", "BatchMode=yes"}, fields[1:]...)...)
+	args := append(append([]string{"-F", "/dev/null", "-o", "BatchMode=yes"}, appleOpenSSH62...), fields[1:]...)
+	c := exec.CommandContext(ctx, "ssh", args...)
 	c.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
 	out, err := c.Output()
 	if err != nil || !strings.HasPrefix(string(out), "#!/bin/sh") || !strings.Contains(string(out), "RH_ADOPT_ID='"+devID+"'") {

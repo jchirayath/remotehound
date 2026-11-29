@@ -255,30 +255,30 @@ func TestPersistentCodeBindsTheProvenKey(t *testing.T) {
 	}
 }
 
-// OpenSSH before 6.5 (OS X 10.9–10.10) cannot make ed25519 keys, so a
-// persistent code also takes ECDSA P-256 — and nothing weaker or rarer.
-func TestPersistentCodeAcceptsECDSAP256(t *testing.T) {
+// Apple's OpenSSH 6.2 (OS X 10.9–10.10) has neither ed25519 nor ECDSA, so a
+// persistent code also takes RSA of 2048+ bits, signed as ssh-rsa — and
+// nothing weaker or rarer.
+func TestPersistentCodeAcceptsRSA(t *testing.T) {
 	srv, _, e := setupEnrol(t)
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	s, _ := ssh.NewSignerFromKey(k)
-	c, err := dial(t, srv, "p3rsst", s)
+	c, err := dial(t, srv, "p3rsst", oldMacSigner(t, 3072))
 	if err != nil {
-		t.Fatalf("persistent code with ecdsa-sha2-nistp256 key refused: %v", err)
+		t.Fatalf("persistent code with an ssh-rsa key refused: %v", err)
 	}
 	defer c.Close()
 	hello(t, c, "hello v1 os=Darwin host=old-mbp")
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(e.redeems) != 1 || !strings.HasPrefix(e.redeems[0].PublicKey, "ecdsa-sha2-nistp256 ") {
+	if len(e.redeems) != 1 || !strings.HasPrefix(e.redeems[0].PublicKey, "ssh-rsa ") {
 		t.Fatalf("redeem = %+v", e.redeems)
 	}
 }
 
 func TestPersistentCodeRefusesOtherKeyTypes(t *testing.T) {
 	srv, _, _ := setupEnrol(t)
+	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
-	for name, k := range map[string]any{"ecdsa-p384": p384, "rsa": rk} {
+	rk, _ := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- the weak key under test
+	for name, k := range map[string]any{"ecdsa-p256": p256, "ecdsa-p384": p384, "rsa-1024": rk} {
 		s, _ := ssh.NewSignerFromKey(k)
 		if c, err := dial(t, srv, "p3rsst", s); err == nil {
 			c.Close()

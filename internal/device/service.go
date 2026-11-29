@@ -806,13 +806,17 @@ func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, not
 	return s.create(name, groupID, pubKey, osName, notes, enrollmentID, false)
 }
 
-// create makes a keyed device. legacyKey also admits ECDSA P-256
-// (tunnel.DeviceKeyAllowed): only typed enrolment, whose login already proved
+// create makes a keyed device. legacyKey also admits RSA of 2048+ bits
+// (tunnel.DeviceKeyAllowed, for OS X 10.9–10.10): only typed enrolment, whose login already proved
 // the key, can bring one — the scripts always make ed25519 keys.
 func (s *Service) create(name, groupID, pubKey, osName, notes, enrollmentID string, legacyKey bool) (*model.Device, error) {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
 	if err != nil || !(key.Type() == ssh.KeyAlgoED25519 || legacyKey && tunnel.DeviceKeyAllowed(key)) {
-		return nil, apierr.BadRequest(apierr.CodeEnrollKeyInvalid, "The public key must be an ssh-ed25519 key in authorized_keys format.")
+		msg := "The public key must be an ssh-ed25519 key in authorized_keys format."
+		if legacyKey {
+			msg = "The public key must be an ssh-ed25519 key, or an RSA key of 2048 to 8192 bits, in authorized_keys format."
+		}
+		return nil, apierr.BadRequest(apierr.CodeEnrollKeyInvalid, msg)
 	}
 	now := time.Now().UTC()
 	d := &model.Device{
@@ -828,7 +832,7 @@ func (s *Service) create(name, groupID, pubKey, osName, notes, enrollmentID stri
 }
 
 // CreateTyped makes a script-free device (ADR-0005): ssh-manual with an
-// ed25519 or ECDSA P-256 key, ssh-attended without one (no key: it never logs
+// ed25519 or RSA key, ssh-attended without one (no key: it never logs
 // in again).
 func (s *Service) CreateTyped(ctx context.Context, name, groupID, pubKey, osName, enrollmentID string) (*model.Device, error) {
 	if pubKey != "" {

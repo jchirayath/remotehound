@@ -1,16 +1,14 @@
 package integration
 
 // Making a typed device permanent without HTTPS, end to end through the real
-// app: typed ECDSA enrolment (older Mac) → `<id>+install` fetches the install
+// app: typed RSA enrolment (older Mac) → `<id>+install` fetches the install
 // script over SSH → the watchdog's `agent v1` makes it a script device.
 //
 // @kind:integration
 // @feature:enroll @feature:devices
 
 import (
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
 	"io"
 	"strings"
@@ -26,11 +24,10 @@ func TestTypedOlderMacBecomesPermanentOverSSH(t *testing.T) {
 	h := start(t)
 	sshReady(t, h)
 	enr := createCode(t, h, map[string]any{"name": "ada-old-mbp", "expected_os": "macos"})
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(k)
+	signer := oldMacSigner(t)
 	dial := func(user string) (*ssh.Client, error) {
 		return ssh.Dial("tcp", h.app.Tunnel.Addr().String(), &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-			HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.LegacyHostKey()), Timeout: 3 * time.Second})
+			Config: oldMacConfig, HostKeyAlgorithms: []string{ssh.KeyAlgoRSA}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.LegacyHostKey()), Timeout: 3 * time.Second})
 	}
 	c, err := dial(enr.Code)
 	if err != nil {
@@ -49,7 +46,7 @@ func TestTypedOlderMacBecomesPermanentOverSSH(t *testing.T) {
 		}
 	}
 	h.do("GET", "/api/v1/devices/"+devID, nil, 200, &view)
-	if !strings.Contains(view.Data.InstallCommand, "/id_ecdsa ") || !strings.Contains(view.Data.InstallCommand, devID+"+install@") {
+	if !strings.Contains(view.Data.InstallCommand, "/id_rsa ") || !strings.Contains(view.Data.InstallCommand, devID+"+install@") {
 		t.Fatalf("device page install command: %q", view.Data.InstallCommand)
 	}
 
@@ -93,7 +90,7 @@ func TestTypedOlderMacBecomesPermanentOverSSH(t *testing.T) {
 	ic.Close()
 	legacy := h.app.Tunnel.LegacyKnownHostsLine("127.0.0.1", 0)
 	legacyKey := legacy[strings.IndexByte(legacy, ' ')+1:]
-	for _, want := range []string{"#!/bin/sh", "RH_ADOPT_ID='" + devID + "'", "RH_ADOPT_KEY='id_ecdsa'", legacyKey, "RH_ADOPT_FWD='22:localhost:22 5900:localhost:5900'"} {
+	for _, want := range []string{"#!/bin/sh", "RH_ADOPT_ID='" + devID + "'", "RH_ADOPT_KEY='id_rsa'", legacyKey, "RH_ADOPT_FWD='22:localhost:22 5900:localhost:5900'"} {
 		if !strings.Contains(string(script), want) {
 			t.Errorf("install script lacks %q", want)
 		}
@@ -107,8 +104,7 @@ func TestTypedOlderMacBecomesPermanentOverSSH(t *testing.T) {
 
 	// The script binds its fresh root-owned key with the typed key; the typed
 	// key (it lives in the user's home) stops working.
-	fresh, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	rootKey, _ := ssh.NewSignerFromKey(fresh)
+	rootKey := oldMacSigner(t)
 	if out, err := installCmd(h, devID, signer, "rekey v1 "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(rootKey.PublicKey())))); err != nil || strings.TrimSpace(out) != "ok" {
 		t.Fatalf("rekey: %q %v", out, err)
 	}

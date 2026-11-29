@@ -2,8 +2,9 @@
 
 package integration
 
-// A real pre-6.5 OpenSSH client — no ed25519, like OS X 10.9/10.10's 6.2 —
-// runs the older-Mac command and the install command against this server.
+// A real pre-6.5 OpenSSH client — no ed25519 and (by its ssh_config) no ECDH
+// or aes-gcm, like OS X 10.9/10.10's 6.2 — runs the older-Mac command and the
+// install command against this server.
 // Built only with `-tags oldssh` (ci.yml job "oldssh"), after
 // `docker build -t rh-oldssh:6.0 client/test/oldssh`. The command runs as
 // the person would paste it, in a throwaway container: that text is what is
@@ -68,7 +69,7 @@ func TestOlderMacCommandsWithOpenSSH60(t *testing.T) {
 	if !strings.Contains(out, "connected as") || strings.Contains(out, "Permanently added") {
 		t.Fatalf("older-Mac command with OpenSSH 6.0:\n%s", out)
 	}
-	if d := deviceOf(t, h, getCode(t, h, r.Data.ID).Device); !strings.HasPrefix(d.PublicKey, "ecdsa-sha2-nistp256 ") {
+	if d := deviceOf(t, h, getCode(t, h, r.Data.ID).Device); !strings.HasPrefix(d.PublicKey, "ssh-rsa ") {
 		t.Fatalf("device key: %s", d.PublicKey)
 	}
 	var install string
@@ -79,16 +80,18 @@ func TestOlderMacCommandsWithOpenSSH60(t *testing.T) {
 	}
 	// The install command, through the real script in test mode (no service
 	// manager in a container): it fetches the script, makes its own key —
-	// ECDSA, as this ssh-keygen has no ed25519 — and binds it over SSH.
+	// RSA, as this ssh-keygen has no ed25519 — and binds it over SSH. Its
+	// folder has a space in it, as "/Library/Application Support" does: ssh
+	// splits an unquoted UserKnownHostsFile value there.
 	devID := getCode(t, h, r.Data.ID).Device
 	typedFpr := deviceOf(t, h, devID).KeyFingerprint
 	got := inOldSSH(t, netArgs, mount, strings.Replace(install, "| sudo sh",
-		"| env RH_TEST_MODE=1 RH_TEST_DIR=/tmp/rh RH_TEST_ADOPT_HOME=/root sh", 1))
+		"| env RH_TEST_MODE=1 RH_TEST_DIR='/tmp/rh support' RH_TEST_ADOPT_HOME=/root sh", 1))
 	// (This image has neither curl nor wget: adopt mode must not need them.)
-	if !strings.Contains(got, "New ecdsa key") || !strings.Contains(got, "The server now knows only this new key") {
+	if !strings.Contains(got, "New rsa key") || !strings.Contains(got, "The server now knows only this new key") {
 		t.Fatalf("install with OpenSSH 6.0:\n%s", got)
 	}
-	if d := deviceOf(t, h, devID); d.InstallRekeyedAt == nil || d.KeyFingerprint == typedFpr || !strings.HasPrefix(d.PublicKey, "ecdsa-sha2-nistp256 ") {
+	if d := deviceOf(t, h, devID); d.InstallRekeyedAt == nil || d.KeyFingerprint == typedFpr || !strings.HasPrefix(d.PublicKey, "ssh-rsa ") {
 		t.Fatalf("after the install: %+v", d)
 	}
 	// Why the older-Mac command exists: the regular one cannot work here.

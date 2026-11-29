@@ -5,10 +5,9 @@ package tunnel
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -297,7 +296,7 @@ func TestKnownHostsLine(t *testing.T) {
 	if l := srv.KnownHostsLine("rh.example.com", 22); !strings.HasPrefix(l, "rh.example.com ssh-ed25519 ") {
 		t.Fatal(l)
 	}
-	if l := srv.LegacyKnownHostsLine("rh.example.com", 2222); !strings.HasPrefix(l, "[rh.example.com]:2222 ecdsa-sha2-nistp256 ") {
+	if l := srv.LegacyKnownHostsLine("rh.example.com", 2222); !strings.HasPrefix(l, "[rh.example.com]:2222 ssh-rsa ") {
 		t.Fatal(l)
 	}
 }
@@ -317,8 +316,8 @@ func TestHostKeysPersist(t *testing.T) {
 	if a.KnownHostsLine("h", 22) != b.KnownHostsLine("h", 22) || a.LegacyKnownHostsLine("h", 22) != b.LegacyKnownHostsLine("h", 22) {
 		t.Fatal("host keys changed across restarts")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "ssh_host_ecdsa_key")); err != nil {
-		t.Fatalf("ecdsa host key not stored next to the ed25519 one: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "ssh_host_rsa_key")); err != nil {
+		t.Fatalf("rsa host key not stored next to the ed25519 one: %v", err)
 	}
 }
 
@@ -326,48 +325,77 @@ func TestHostKeysPersist(t *testing.T) {
 func TestHostKeyOfWrongTypeIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	ed := filepath.Join(dir, "ssh_host_ed25519_key")
-	if _, err := New(Config{ListenAddr: "127.0.0.1:0", HostKeyPath: ed, ECDSAHostKeyPath: ed, Hooks: &fakeHooks{}}); err == nil {
-		t.Fatal("an ed25519 key was accepted as the ECDSA host key")
+	if _, err := New(Config{ListenAddr: "127.0.0.1:0", HostKeyPath: ed, RSAHostKeyPath: ed, Hooks: &fakeHooks{}}); err == nil {
+		t.Fatal("an ed25519 key was accepted as the RSA host key")
 	}
 }
 
 // Why every typed command names its pinned host key type: a client that
-// lists ECDSA first (OpenSSH < 8.5 with any HostKeyAlgorithms line in its
-// config) gets the ECDSA host key and fails an ed25519-only pin.
-func TestClientPreferringECDSAFailsAnEd25519Pin(t *testing.T) {
+// lists RSA first (OpenSSH < 8.5 with any HostKeyAlgorithms line in its
+// config) gets the RSA host key and fails an ed25519-only pin.
+func TestClientPreferringRSAFailsAnEd25519Pin(t *testing.T) {
 	srv, signer, _ := setup(t)
 	c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: "dev_test01", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519},
+		HostKeyAlgorithms: []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoED25519},
 		HostKeyCallback:   ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
 	if err == nil {
 		c.Close()
-		t.Fatal("expected a host key mismatch: the server should have offered ECDSA first")
+		t.Fatal("expected a host key mismatch: the server should have offered RSA first")
 	}
 }
 
-// OS X 10.9 ships OpenSSH 6.2: no ed25519, no curve25519, no chacha20. Its
-// offer (ecdsa host key, ecdh-sha2-nistp256, aes-ctr/gcm, hmac-sha2-256)
-// must still negotiate with an ECDSA device key, without SHA-1 anywhere.
+// oldMacSigner is an RSA device key that signs only with ssh-rsa (SHA-1), as
+// Apple's OpenSSH 6.2 does: it predates rsa-sha2-256/512.
+func oldMacSigner(t *testing.T, bits int) ssh.Signer {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := ssh.NewSignerFromKey(k)
+	ms, err := ssh.NewSignerWithAlgorithms(s.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+// OS X 10.9–10.10 ship OpenSSH 6.2 built without ECC: no ed25519, no ECDSA,
+// no ECDH or curve25519, no rsa-sha2-*. Its offer (diffie-hellman-group-
+// exchange-sha256, aes-ctr, hmac-sha2-256(-etm), ssh-rsa host key and
+// signatures) must still negotiate with an RSA device key, with no SHA-1 key
+// exchange or MAC.
 func TestOpenSSH62ProfileNegotiates(t *testing.T) {
 	srv, _, h := setup(t)
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(k)
+	signer := oldMacSigner(t, 3072)
 	h.mu.Lock()
 	h.dev.PublicKey = string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
 	h.mu.Unlock()
-	for name, cfg := range map[string]ssh.Config{
-		"ecdh-p256+ctr+sha256":    {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}},
-		"ecdh-p256+gcm":           {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES128GCM}},
-		"ecdh-p256+ctr+sha256etm": {KeyExchanges: []string{ssh.KeyExchangeECDHP256}, Ciphers: []string{ssh.CipherAES256CTR}, MACs: []string{ssh.HMACSHA256ETM}},
-	} {
+	dial := func(cfg ssh.Config) error {
 		c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{Config: cfg, User: "dev_test01",
-			Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoECDSA256},
+			Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoRSA},
 			HostKeyCallback: ssh.FixedHostKey(srv.LegacyHostKey()), Timeout: 3 * time.Second})
-		if err != nil {
-			t.Errorf("%s refused: %v", name, err)
-			continue
+		if err == nil {
+			c.Close()
 		}
-		c.Close()
+		return err
+	}
+	for name, cfg := range map[string]ssh.Config{
+		"dhgex256+ctr+sha256":    {KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}},
+		"dhgex256+ctr+sha256etm": {KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}, Ciphers: []string{ssh.CipherAES256CTR}, MACs: []string{ssh.HMACSHA256ETM}},
+	} {
+		if err := dial(cfg); err != nil {
+			t.Errorf("%s refused: %v", name, err)
+		}
+	}
+	// SHA-1 key exchange or MAC stays off, even for this client.
+	for name, cfg := range map[string]ssh.Config{
+		"dh14-sha1": {KeyExchanges: []string{ssh.InsecureKeyExchangeDH14SHA1}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA256}},
+		"hmac-sha1": {KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}, Ciphers: []string{ssh.CipherAES128CTR}, MACs: []string{ssh.HMACSHA1}},
+	} {
+		if dial(cfg) == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }
 

@@ -517,8 +517,8 @@ components:
               properties:
                 unix: { type: string, description: "sh syntax: pins the host key in ~/.remotehound/known_hosts, then ssh with the code as username" }
                 windows: { type: string, description: "cmd.exe syntax" }
-                mac_legacy: { type: string, description: "sh syntax, any Mac incl. OS X 10.9–10.10 (OpenSSH 6.2, no ed25519): pins the ECDSA P-256 host key, ECDSA device key, caffeinate, Mac facts. Absent for a code made for another OS." }
-                mac_legacy_host_key_fingerprint: { type: string, description: "SHA256 fingerprint of the ECDSA host key mac_legacy pins" }
+                mac_legacy: { type: string, description: "sh syntax, any Mac incl. OS X 10.9–10.10 (Apple's OpenSSH 6.2, no ECC): pins the RSA host key, 3072-bit RSA device key (PEM), caffeinate, Mac facts. Absent for a code made for another OS." }
+                mac_legacy_host_key_fingerprint: { type: string, description: "SHA256 fingerprint of the RSA host key mac_legacy pins" }
                 mac_legacy_host_key_fingerprint_md5: { type: string, description: "the same key's MD5 fingerprint (aa:bb:…), the form OpenSSH before 6.8 prints" }
                 host_key_fingerprint: { type: string, description: "SHA256 fingerprint of the pinned (ed25519) host key" }
     EnrollmentList: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Enrollment" } }, meta: { $ref: "#/components/schemas/Meta" } } }

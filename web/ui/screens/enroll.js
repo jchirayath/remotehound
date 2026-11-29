@@ -148,7 +148,7 @@ export default function render(ctx) {
         h('h3', { class: 'cmd-choice' }, unix ? 'macOS / Linux: paste into Terminal' : 'Windows: paste into Command Prompt'),
         h('p', { class: 'muted' }, fieldHelp(unix ? 'enroll.ssh_unix' : 'enroll.ssh_windows')),
         codeBlock((unix ? ssh.unix : ssh.windows) || '', { label: 'Copy command' }),
-        // OS X 10.9–10.10 has no ed25519: the server sends a Mac-only command that pins its ECDSA key.
+        // OS X 10.9–10.10 has no ed25519 or ECDSA: the server sends a Mac-only command that pins its RSA key.
         unix && ssh.mac_legacy ? [
           h('h3', { class: 'cmd-choice' }, 'Older Mac (OS X 10.9 Mavericks or 10.10 Yosemite): paste into Terminal'),
           h('p', { class: 'muted' }, fieldHelp('enroll.ssh_mac_legacy')),
