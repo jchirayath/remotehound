@@ -329,6 +329,9 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 		detail["identity_warnings"] = warnings
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
+	if s.OnEnrolled != nil {
+		s.OnEnrolled(ctx, dev.ID, r.IP)
+	}
 	return out, nil
 }
 

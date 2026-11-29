@@ -91,6 +91,14 @@ func New(cfg *config.Config) (*App, error) {
 	if from := st.RecoveredFrom(); from != "" {
 		logx.L().Error("State recovered from backup", logx.Event("store.recovered"), slog.String("app.file", from))
 	}
+	// Settings added since this state file was created get their defaults.
+	fill := false
+	st.View(func(s *model.State) { cp := s.Settings; fill = cp.FillDefaults() })
+	if fill {
+		if err := st.Update(func(s *model.State) error { s.Settings.FillDefaults(); return nil }); err != nil {
+			return nil, fmt.Errorf("store: %w", err)
+		}
+	}
 	var runtimeLevel string
 	st.View(func(s *model.State) { runtimeLevel = s.Settings.LogLevel })
 	if runtimeLevel != "" {
@@ -156,6 +164,7 @@ func New(cfg *config.Config) (*App, error) {
 		fw.Client = firewall.NewClient(u, tok.Bytes())
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
+	enr.OnEnrolled = fw.AllowEnrolment // optional: allowlist the enrolment address (Settings)
 	nt, err := newNotifier(cfg, st, fw)
 	if err != nil {
 		return nil, err

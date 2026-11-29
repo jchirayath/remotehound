@@ -46,6 +46,10 @@ type Service struct {
 	// AllowHTTP permits an http public_url (development only), as the
 	// settings validator does.
 	AllowHTTP bool
+	// OnEnrolled runs after a device enrolled (script or ssh), outside any
+	// store transaction, with the address it enrolled from (the firewall's
+	// optional enrolment-address entry). nil = nothing.
+	OnEnrolled func(ctx context.Context, deviceID, ip string)
 
 	misses missLimiter
 }
@@ -752,6 +756,9 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		detail["identity_warnings"] = warnings // e.g. NAME_OS_MISMATCH: run on the wrong machine?
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
+	if s.OnEnrolled != nil {
+		s.OnEnrolled(ctx, dev.ID, ip)
+	}
 	return res, nil
 }
 

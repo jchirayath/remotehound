@@ -376,7 +376,8 @@
         "Change values in any section. A bar at the bottom shows how many changes are unsaved.",
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
-        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**."
+        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
+        "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -556,7 +557,8 @@
         "The firewall never replaces sign-in: an allowed address still needs the device's key (or the service's own password) to get in.",
         "Ranges broader than /16 (IPv4) or /48 (IPv6) are refused, so one entry can never open a port to a large part of the internet.",
         "Addresses on the server's always-allowed (break-glass) list cannot be removed here.",
-        "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one."
+        "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one.",
+        "Settings → Host firewall can allow the address each new device enrols from (an entry named \"enrolment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces."
       ],
       "troubleshooting": [
         {
@@ -679,7 +681,10 @@
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
     "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
-    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address."
+    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address.",
+    "settings.firewall_auto_allow_enrolment": "When a device enrols, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
+    "settings.firewall_auto_allow_days": "How long an enrolment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
+    "settings.firewall_auto_allow_profile": "The protected port profile an enrolment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing."
   },
   "empty": {
     "filtered": {

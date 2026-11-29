@@ -31,6 +31,14 @@ Listeners, secrets and the identity provider are configured with environment var
 - **Collect device client logs** stores the log lines devices send.
 - **Keep audit events for** and **Keep session history for** set retention in days.
 
+## Host firewall
+
+Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper (see [Firewall](firewall.md)); without it they do nothing.
+
+- **Allow the address a device enrols from** (off by default): each new device gets an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port when the firewall enforces.
+- **Enrolment address stays allowed for**: 1–365 days (default 30). The entry then expires; edit it on the device's Firewall tab to keep it.
+- **Port profile for enrolment addresses**: which protected ports the entry opens (default `tunnel`).
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.

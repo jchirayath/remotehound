@@ -103,6 +103,23 @@ Constraints:
   key, admin SSH its key, mail its password. It exists to shrink who can reach the port.
 - Inbound mail (25) cannot be knock-gated (senders cannot knock); the profile list refuses it.
 
+### Enrolment address (added 2026-11-29)
+- Setting `firewall_auto_allow_enrolment` (default **off**): after a successful enrolment (script
+  redeem or typed ssh), RemoteHound adds an allowlist entry for the address the device enrolled from
+  (`client_ip`: the API's one client-address rule, `X-Forwarded-For` only from `RH_TRUSTED_PROXIES`;
+  the tunnel's peer address for ssh). The entry is a single address (`ParseEntryPrefix`; loopback,
+  link-local and the like are skipped), owned by the device (deleted with it, not applied while it is
+  disabled), labelled `enrolment address`, created by `system`, on `firewall_auto_allow_profile`
+  (default `tunnel`; a profile the helper does not report adds nothing) and expires after
+  `firewall_auto_allow_days` (default 30, 1–365). Audited as an ordinary `firewall.entry_create`
+  with `by: system`, `reason: enrolment`; the push runs in the background so enrolment never waits
+  for the helper.
+- **Why:** without it, a device enrolled after the switch to enforce redeems its code over HTTPS (not
+  protected) and then cannot open its tunnel. With it, the address that just proved a valid code is
+  on the tunnel profile before the device dials, so enforce mode does not need an admin watching for
+  new devices. It grants nothing new: a code holder already gets a device key; the entry only lets
+  their own single address *try* that key, for a bounded time.
+
 ## Consequences
 + The tunnel port is reachable only from known or knocked addresses; strangers cost no handshake CPU.
 + No cloud credentials anywhere; changes apply in milliseconds; entries expire in the kernel.

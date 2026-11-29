@@ -168,7 +168,8 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
 		n.queueLocked(e.Resource, CatFirewall, fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
 			"An address was "+verb+" on the host firewall's allowlist.\n\n"+field("Address", e.Attrs["cidr"])+field("Ports", e.Attrs["profiles"])+
-				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
+				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+field("Added by", e.Attrs["by"])+
+				field("Reason", e.Attrs["reason"])+field("Expires", e.Attrs["expires_at"])+"\n"+urlRef("/firewall"))
 	case "firewall.knock_create":
 		n.queueLocked(e.Resource, CatFirewall, "Knock command created",
 			"A knock command was created: whoever holds it can open their own address on the protected ports for a while.\n\n"+

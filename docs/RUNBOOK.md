@@ -106,8 +106,10 @@ filters only the ports in `RH_FIREWALL_PROFILES`.
    one per credential per minute). A credential that was deleted is silently ignored. Right after a
    RemoteHound restart the first knock may be skipped (backlog guard); knock again.
 
-**Enforce:** after several days in monitor with every expected address allowed (nothing unexpected under
-*Would be blocked*), set `RH_FIREWALL_MODE=enforce` and `docker compose --profile firewall up -d rh-firewall`.
+**Enforce:** first turn on Settings → Host firewall → **Allow the address a device enrols from**, so
+devices enrolled after the switch can open their tunnel (each gets a 30-day entry for its enrolment
+address; `firewall.entry_create` by system in Audit). Then, after several days in monitor with every
+expected address allowed (nothing unexpected under *Would be blocked*), set `RH_FIREWALL_MODE=enforce` and `docker compose --profile firewall up -d rh-firewall`.
 The mode change rebuilds the table and carries the allowlist and knocked addresses into it in the same
 transaction. **Existing connections stay up** (`ct state established` is accepted): a device that is not
 allowed keeps its current tunnel and goes dark at its next reconnect, possibly days later. So before

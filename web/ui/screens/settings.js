@@ -40,6 +40,11 @@ export const SECTIONS = [
     { k: 'audit_retention_days', label: 'Keep audit events for', type: 'number', min: 1, suffix: 'days' },
     { k: 'session_retention_days', label: 'Keep session history for', type: 'number', min: 1, suffix: 'days' },
   ]],
+  ['Host firewall', 'Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper.', [
+    { k: 'firewall_auto_allow_enrolment', label: 'Allow the address a device enrols from', type: 'checkbox' },
+    { k: 'firewall_auto_allow_days', label: 'Enrolment address stays allowed for', type: 'number', min: 1, max: 365, suffix: 'days' },
+    { k: 'firewall_auto_allow_profile', label: 'Port profile for enrolment addresses', mono: true, placeholder: 'tunnel' },
+  ]],
 ]
 
 export default function render(ctx) {

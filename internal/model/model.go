@@ -357,11 +357,32 @@ type Settings struct {
 	ClientLogsEnabled      bool              `json:"client_logs_enabled"`
 	AuditRetentionDays     int               `json:"audit_retention_days"`
 	SessionRetentionDays   int               `json:"session_retention_days"`
+
+	// Host firewall automation (ADR-0006). Off by default.
+	// FirewallAutoAllowEnrolment: a device that enrols gets an allowlist entry
+	// for the address it enrolled from, on FirewallAutoAllowProfile, expiring
+	// after FirewallAutoAllowDays.
+	FirewallAutoAllowEnrolment bool   `json:"firewall_auto_allow_enrolment"`
+	FirewallAutoAllowDays      int    `json:"firewall_auto_allow_days"`
+	FirewallAutoAllowProfile   string `json:"firewall_auto_allow_profile"`
+}
+
+// FillDefaults sets settings added after a state file was created (zero in
+// it) to their defaults. Reports whether anything changed.
+func (s *Settings) FillDefaults() bool {
+	changed := false
+	if s.FirewallAutoAllowDays == 0 {
+		s.FirewallAutoAllowDays, changed = 30, true
+	}
+	if s.FirewallAutoAllowProfile == "" {
+		s.FirewallAutoAllowProfile, changed = "tunnel", true
+	}
+	return changed
 }
 
 // DefaultSettings are applied on first boot; every value is editable in the UI.
 func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
-	return Settings{
+	st := Settings{
 		Meta:                   Meta{ID: "settings", Version: 1},
 		PublicURL:              publicURL,
 		SSHPublicHost:          sshHost,
@@ -380,6 +401,8 @@ func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
 		AuditRetentionDays:     365,
 		SessionRetentionDays:   90,
 	}
+	st.FillDefaults()
+	return st
 }
 
 // State is the whole persisted document (see core/store).
