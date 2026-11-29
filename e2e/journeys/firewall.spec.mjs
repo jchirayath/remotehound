@@ -47,6 +47,7 @@ test('@feature:firewall allow an address, see it applied, edit and remove it', a
 })
 
 test('@feature:firewall a too-broad range is refused next to the field', async ({ page }) => {
+  page.allowedErrors = [/status of 400/] // the refused save
   await open(page, '/firewall')
   await page.getByRole('button', { name: 'Allow an address' }).first().click()
   const d = page.getByRole('dialog', { name: 'Allow an address' })
