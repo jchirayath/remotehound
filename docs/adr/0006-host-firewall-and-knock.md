@@ -144,7 +144,14 @@ Constraints:
   the tenth. We rejected "knock bans only on the knock path" (the knock listener already ignores a
   throttled source's bad datagrams, which is that ban), and "ban on knocks above a high threshold"
   (any threshold is free to reach with forged packets). `firewall_ban_ignore_knocks` removes the
-  knock contribution entirely.
+  knock contribution entirely (knock signals are then dropped as they arrive).
+- **Forged knocks cannot evict real counters.** TCP-verified failures and knock flags are kept in
+  separate tables (8192 each). A knock signal never creates a failure-table entry; it only sets a
+  flag in its own table, and when that table is full of live flags a new knock-only source is
+  refused (fail closed for the spoofable signal). The failure table holds only real sources; when
+  full it evicts an entry whose window has passed, else the one with the fewest failures. So a
+  flood of forged-source knocks cannot reset or evict a real attacker's count (found in review;
+  tested).
 - **Never banned:** the break-glass list (RemoteHound skips it; the helper also leaves such bans out,
   and its rule order — always-allow accepted in `prerouting` before any profile chain — makes a ban of
   it harmless anyway); `RH_TRUSTED_PROXIES` (a misattributed failure must not ban the proxy);
@@ -155,8 +162,7 @@ Constraints:
 - **State:** one record per address in `state.json` `firewall_bans` (reason, counts, offences,
   start, expiry), so bans survive restarts; expired records are kept 7 days for escalation, then
   pruned; at most 2000 (the one expiring first is dropped). The decision runs in job `firewall-bans`
-  every 5 s (signals only update an in-memory, bounded table: 8192 sources); a new ban is pushed at
-  once.
+  every 5 s (signals only update the in-memory, bounded tables above); a new ban is pushed at once.
 - **Helper:** per profile `bn_<p>_v4/v6` (`flags timeout`, the kernel lifts a ban at expiry) and
   counter `bc_<p>`; each profile chain starts `ip saddr @bn_<p>_v4 counter name "bc_<p>" drop`, before
   the allowlist and knock sets. Bans drop in **both modes**: monitor mode is about the allowlist

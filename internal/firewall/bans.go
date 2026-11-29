@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/audit"
@@ -56,15 +57,21 @@ const (
 	SignalKnock
 )
 
+// banSource counts TCP-verified failures only. Knock flags (spoofable) live
+// in their own bounded map, so a flood of forged knock sources can never
+// evict or reset a source with real failures.
 type banSource struct {
 	since         time.Time // window start
 	tunnel, codes int
-	knockAt       time.Time // last knock flag (zero: none)
 }
 
 type banState struct {
-	mu  sync.Mutex
-	src map[netip.Addr]*banSource
+	mu    sync.Mutex
+	src   map[netip.Addr]*banSource // TCP-verified failures
+	knock map[netip.Addr]time.Time  // last knock flag per source (spoofable)
+	// ignoreKnocks mirrors Settings (updated by the firewall-bans job):
+	// knock signals are then dropped at once.
+	ignoreKnocks atomic.Bool
 }
 
 // Signal records one failure from ip. Safe for concurrent use; cheap; never
@@ -81,22 +88,38 @@ func (s *Service) Signal(kind SignalKind, ip string) {
 	if !BannableAddr(a) {
 		return
 	}
+	if kind == SignalKnock && s.bans.ignoreKnocks.Load() {
+		return
+	}
 	now := s.now()
 	s.bans.mu.Lock()
 	defer s.bans.mu.Unlock()
+	if kind == SignalKnock {
+		if s.bans.knock == nil {
+			s.bans.knock = map[netip.Addr]time.Time{}
+		}
+		if _, ok := s.bans.knock[a]; !ok && len(s.bans.knock) >= maxBanSources {
+			for k, t := range s.bans.knock { // drop expired flags
+				if now.Sub(t) >= BanWindow {
+					delete(s.bans.knock, k)
+				}
+			}
+			if len(s.bans.knock) >= maxBanSources {
+				return // full of live flags: refuse (fail closed for a spoofable signal)
+			}
+		}
+		s.bans.knock[a] = now
+		return
+	}
 	if s.bans.src == nil {
 		s.bans.src = map[netip.Addr]*banSource{}
 	}
 	b := s.bans.src[a]
 	if b == nil || now.Sub(b.since) >= BanWindow {
 		if b == nil && len(s.bans.src) >= maxBanSources {
-			s.evictOldestSourceLocked()
+			s.evictSourceLocked(now)
 		}
-		knock := time.Time{}
-		if b != nil && now.Sub(b.knockAt) < BanWindow {
-			knock = b.knockAt
-		}
-		b = &banSource{since: now, knockAt: knock}
+		b = &banSource{since: now}
 		s.bans.src[a] = b
 	}
 	switch kind {
@@ -104,20 +127,26 @@ func (s *Service) Signal(kind SignalKind, ip string) {
 		b.tunnel++
 	case SignalWrongCode:
 		b.codes++
-	case SignalKnock:
-		b.knockAt = now
 	}
 }
 
-func (s *Service) evictOldestSourceLocked() {
-	var oldest netip.Addr
-	var t time.Time
+// evictSourceLocked makes room in the TCP table: a source whose window has
+// passed if there is one, else the one with the fewest failures (only real,
+// TCP-verified sources are in this table, so evicting needs that many real
+// addresses).
+func (s *Service) evictSourceLocked(now time.Time) {
+	var victim netip.Addr
+	best := -1
 	for k, v := range s.bans.src {
-		if t.IsZero() || v.since.Before(t) {
-			oldest, t = k, v.since
+		if now.Sub(v.since) >= BanWindow {
+			delete(s.bans.src, k)
+			return
+		}
+		if n := v.tunnel + v.codes; best < 0 || n < best {
+			victim, best = k, n
 		}
 	}
-	delete(s.bans.src, oldest)
+	delete(s.bans.src, victim)
 }
 
 // BanPolicy is the part of Settings the decision needs.
@@ -157,15 +186,21 @@ type banCandidate struct {
 // candidates takes the sources that crossed a threshold (their counters are
 // reset) and drops sources whose window has passed.
 func (s *Service) candidates(p BanPolicy, now time.Time) []banCandidate {
+	s.bans.ignoreKnocks.Store(p.IgnoreKnocks)
 	s.bans.mu.Lock()
 	defer s.bans.mu.Unlock()
+	for a, t := range s.bans.knock {
+		if now.Sub(t) >= BanWindow || p.IgnoreKnocks {
+			delete(s.bans.knock, a)
+		}
+	}
 	var out []banCandidate
 	for a, b := range s.bans.src {
-		if now.Sub(b.since) >= BanWindow && now.Sub(b.knockAt) >= BanWindow {
+		if now.Sub(b.since) >= BanWindow {
 			delete(s.bans.src, a)
 			continue
 		}
-		knocked := !b.knockAt.IsZero() && now.Sub(b.knockAt) < BanWindow && !p.IgnoreKnocks
+		_, knocked := s.bans.knock[a]
 		var c *banCandidate
 		switch {
 		case b.tunnel >= p.TunnelFailures:
@@ -178,6 +213,7 @@ func (s *Service) candidates(p BanPolicy, now time.Time) []banCandidate {
 		if c != nil {
 			out = append(out, *c)
 			delete(s.bans.src, a)
+			delete(s.bans.knock, a)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].addr.Less(out[j].addr) })

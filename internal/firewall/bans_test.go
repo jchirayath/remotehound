@@ -112,6 +112,42 @@ func TestSignalTableIsBounded(t *testing.T) {
 	}
 }
 
+// A flood of forged knock sources (more than the table holds) must not evict
+// or reset a source with real, TCP-verified failures.
+func TestSpoofedKnockFloodCannotEvictRealFailures(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := banSvc(&now)
+	attacker := "203.0.113.200"
+	for i := 0; i < 9; i++ {
+		s.Signal(SignalTunnelAuth, attacker)
+	}
+	for i := 0; i < 2*maxBanSources; i++ {
+		s.Signal(SignalKnock, netip.AddrFrom4([4]byte{198, byte(i >> 16), byte(i >> 8), byte(i)}).String())
+	}
+	if n := len(s.bans.knock); n > maxBanSources {
+		t.Fatalf("%d knock flags tracked, want at most %d", n, maxBanSources)
+	}
+	if b := s.bans.src[netip.MustParseAddr(attacker)]; b == nil || b.tunnel != 9 {
+		t.Fatalf("the real source's failures were evicted or reset: %+v", b)
+	}
+	if len(s.bans.src) != 1 {
+		t.Fatalf("knock-only sources entered the failure table: %d entries", len(s.bans.src))
+	}
+	s.Signal(SignalTunnelAuth, attacker)
+	c := s.candidates(defaultPolicy, now)
+	if len(c) != 1 || c[0].addr.String() != attacker || c[0].reason != model.BanTunnelAuth {
+		t.Fatalf("the real source was not banned at its threshold: %+v", c)
+	}
+	// Knock signals are dropped at once while they are ignored.
+	p := defaultPolicy
+	p.IgnoreKnocks = true
+	s.candidates(p, now)
+	s.Signal(SignalKnock, "192.0.2.1")
+	if len(s.bans.knock) != 0 {
+		t.Fatalf("knock flags kept while ignored: %d", len(s.bans.knock))
+	}
+}
+
 func TestBanExemptions(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s := banSvc(&now)
