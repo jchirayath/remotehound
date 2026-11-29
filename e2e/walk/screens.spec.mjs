@@ -3,13 +3,13 @@
 // (zero serious), screenshot light + dark; then the denied path as an operator.
 // @kind:walkthrough
 // @feature:overview @feature:devices @feature:enroll @feature:sessions @feature:groups @feature:users
-// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services
+// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall
 import { test, expect, open, a11y, OPERATOR } from '../fixtures.mjs'
 
 const SCREENS = [
   ['overview', '/'], ['devices', '/devices'], ['enroll', '/enroll'], ['sessions', '/sessions'],
   ['groups', '/groups'], ['users', '/users'], ['integration', '/integration'], ['logs', '/logs'],
-  ['debug', '/debug'], ['settings', '/settings'], ['audit', '/audit'], ['help', '/profile'], ['services', '/services'],
+  ['debug', '/debug'], ['settings', '/settings'], ['audit', '/audit'], ['help', '/profile'], ['services', '/services'], ['firewall', '/firewall'],
 ]
 
 for (const [feature, path] of SCREENS) {

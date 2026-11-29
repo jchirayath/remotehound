@@ -3,11 +3,11 @@
 // desktop and the phone layout. A radio or checkbox counts through its label, which is the target.
 // @kind:walkthrough
 // @feature:overview @feature:devices @feature:enroll @feature:sessions @feature:groups @feature:users
-// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services
+// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall
 import { test, expect, open } from '../fixtures.mjs'
 
 const SCREENS = ['/', '/devices', '/enroll', '/sessions', '/groups', '/users', '/integration', '/logs',
-  '/debug', '/settings', '/audit', '/profile', '/services']
+  '/debug', '/settings', '/audit', '/profile', '/services', '/firewall']
 const MIN = 44
 
 /** Visible interactive elements smaller than MIN px, described for the failure message. */

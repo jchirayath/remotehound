@@ -159,6 +159,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.kickFirewall(r) // its allowlist entries went with it
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -231,6 +232,7 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request, status string
 		s.fail(w, r, err)
 		return
 	}
+	s.kickFirewall(r) // a disabled device's allowlist entries stop applying now, not in a minute
 	writeJSON(w, http.StatusOK, out, nil)
 }
 

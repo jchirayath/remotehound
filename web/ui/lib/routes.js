@@ -18,6 +18,7 @@ export const ROUTES = [
   { path: '/sessions', help: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', section: 'Operate', perm: 'session.read', screen: 'sessions' },
   { path: '/groups', help: 'groups', label: 'Groups', icon: 'domain.nav.groups', section: 'Organise', perm: 'group.read', screen: 'groups' },
   { path: '/users', help: 'users', label: 'Users', icon: 'object.users', section: 'Organise', perm: 'user.read', screen: 'users' },
+  { path: '/firewall', help: 'firewall', label: 'Firewall', icon: 'object.lock', section: 'Organise', perm: 'firewall.read', screen: 'firewall' },
   { path: '/services', help: 'services', label: 'Services', icon: 'domain.nav.services', section: 'Observe', perm: 'services.read', screen: 'services' },
   { path: '/integration', help: 'integration', label: 'Integration', icon: 'domain.nav.integration', section: 'Observe', perm: 'integration.read', screen: 'integration' },
   { path: '/logs', help: 'logs', label: 'Logs', icon: 'domain.nav.logs', section: 'Observe', perm: 'logs.read', screen: 'logs' },

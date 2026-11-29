@@ -32,6 +32,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/enroll"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/services"
@@ -48,17 +49,18 @@ var (
 
 // App is the assembled process.
 type App struct {
-	Cfg     *config.Config
-	Store   *store.FileStore
-	Audit   *audit.Log
-	Secrets *secrets.Set
-	Tunnel  *tunnel.Server
-	Devices *device.Service
-	Enroll  *enroll.Service
-	Guac    *guac.Checker
-	Jobs    *jobs.Registry
-	API     *api.Server
-	Handler http.Handler
+	Cfg      *config.Config
+	Store    *store.FileStore
+	Audit    *audit.Log
+	Secrets  *secrets.Set
+	Tunnel   *tunnel.Server
+	Devices  *device.Service
+	Enroll   *enroll.Service
+	Guac     *guac.Checker
+	Jobs     *jobs.Registry
+	Firewall *firewall.Service
+	API      *api.Server
+	Handler  http.Handler
 }
 
 // New builds the app from cfg without starting listeners.
@@ -141,7 +143,18 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	reg := jobs.New()
-	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg}
+	fw := &firewall.Service{Store: st}
+	if cfg.FirewallURL != "" {
+		// Same shared-token loader as rh-control's (value or file, checked).
+		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("RH_FIREWALL_TOKEN: %w", err)
+		}
+		u, _ := url.Parse(cfg.FirewallURL) // validated by config.Load
+		fw.Client = firewall.NewClient(u, tok.Bytes())
+		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
+	}
+	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw}
 	a.registerJobs()
 
 	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -164,6 +177,7 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	publicURL, sshPort := setting(func(s model.Settings) any { return s.PublicURL }), setting(func(s model.Settings) any { return s.SSHPublicPort })
 	srv.Control = ctl
+	srv.Firewall = fw
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,

@@ -38,14 +38,24 @@ its key) · viewer / operator / admin · someone on the Docker host · a malicio
    allowlist lives in rh-control); a compromise of the proxy itself is a host compromise.
 7. RemoteHound → rh-firewall → host packet filter (optional `firewall` profile; ADR-0006). rh-firewall
    runs in the host network namespace with only `NET_ADMIN`, owns one nftables table (`inet
-   remotehound`) and nothing else, listens for its API only on the edge network's gateway address
-   (shared token, as TB-6) and for knocks on a UDP range (never replies). Controls: protected ports and
-   the always-allow (break-glass) CIDRs are static helper configuration the console cannot change;
-   entries broader than /16 (IPv4) or /32 (IPv6) are refused; inbound mail ports cannot be profiles;
-   every entry change and knock opening is audited. Residual: a compromise of rh-firewall can rewrite
-   the host's packet filter (open or close any port) but not read files or run code elsewhere; without
-   the boot-time template the protected ports are open after a reboot until the helper starts.
-   *Status: in progress.*
+   remotehound`) and nothing else, filters only traffic addressed to the host (`fib daddr type local`)
+   on its protected ports, listens for its API only on the edge network's gateway address — answering
+   only `RH_FIREWALL_ALLOW_FROM` (RemoteHound) and local addresses, with a shared token as TB-6 — and,
+   once knocking ships, for knocks on a UDP range (never replies). Controls: protected ports and the
+   always-allow (break-glass) CIDRs are static helper configuration the console cannot change;
+   object names cannot collide (per-kind prefixes); entries broader than /16 (IPv4) or /48 (IPv6),
+   loopback and link-local are refused, in RemoteHound and again in the helper; tcp/25 and tcp/80
+   cannot be profiles; pushes are ordered (an older generation is refused); a rebuild carries the
+   allowlist over; `/healthz` fails while the table is missing; every entry change is audited.
+   Residual: a compromise of rh-firewall can rewrite the host's packet filter and, with NET_ADMIN in
+   the host namespace, change routes/addresses/tc (enough to intercept other containers' traffic) and
+   reach host-loopback services — but not read files or run code elsewhere. A compromised RemoteHound
+   can push any allowlist or an empty one (enforcing devices go offline) but cannot touch unprotected
+   ports or the break-glass list. The token sits in the helper's environment, which `docker inspect`
+   (and so a compromised rh-control) can read — prefer `RH_FIREWALL_TOKEN_FILE` with a compose secret.
+   Established connections survive a revocation until they reconnect. Without the boot table
+   (`remotehound firewall-render`) the protected ports are open after a reboot until the helper starts.
+   *Status: allowlist implemented; knocking in progress.*
 
 ## Abuse cases and controls (STRIDE)
 

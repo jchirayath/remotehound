@@ -16,12 +16,20 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/jobs"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
 // registerJobs declares every background job (CORE-10). Each one is
 // idempotent and safe to "Run now" from the Debug screen.
 func (a *App) registerJobs() {
+	if a.Firewall.Configured() {
+		a.Jobs.Register(jobs.Job{
+			Name: firewall.JobName, Description: "Pushes the firewall allowlist to the rh-firewall helper and reads back what the host applied (also runs after every change).",
+			Interval: time.Minute, Timeout: 30 * time.Second, Quiet: true,
+			Run: a.Firewall.Sync,
+		})
+	}
 	a.Jobs.Register(jobs.Job{
 		Name: "guac-health", Description: "Validates the Guacamole integration (reachability, guacd handshake, JSON auth round-trip, clocks).",
 		Interval: 30 * time.Second, Timeout: 20 * time.Second, Quiet: true,

@@ -66,6 +66,15 @@ var Keys = []Key{
 	{Name: "RH_CONTROL_TOKEN_FILE", Help: "File holding RH_CONTROL_TOKEN."},
 	{Name: "RH_CONTROL_LISTEN", Default: ":9091", Help: "rh-control only: listen address. Put it on a network only remotehound can reach; never publish it."},
 	{Name: "RH_CONTROL_DOCKER_SOCKET", Default: "/var/run/docker.sock", Help: "rh-control only: path of the Docker Engine socket mounted into the helper."},
+	{Name: "RH_FIREWALL_URL", Default: "", Help: "Optional: URL of the rh-firewall helper (e.g. http://172.29.0.1:9092, the edge network's gateway where the helper listens). Enables the Firewall screen: per-device IP allowlist applied to the host's packet filter (ADR-0006). Empty = feature off."},
+	{Name: "RH_FIREWALL_TOKEN", Secret: true, Help: "Shared token between remotehound and rh-firewall (64 hex chars; remotehound gen-secret prints one). Or RH_FIREWALL_TOKEN_FILE."},
+	{Name: "RH_FIREWALL_TOKEN_FILE", Help: "File holding RH_FIREWALL_TOKEN."},
+	{Name: "RH_FIREWALL_LISTEN", Default: "172.29.0.1:9092", Help: "rh-firewall only: API listen address. The helper runs in the host network, so this must be a specific internal address (the bundle's edge-network gateway), never 0.0.0.0/::."},
+	{Name: "RH_FIREWALL_ALLOW_FROM", Default: "172.29.0.10", Help: "rh-firewall only: comma-separated client addresses its API answers (RemoteHound's own address; the bundle pins 172.29.0.10). Every other container on the host is refused, token or not."},
+	{Name: "RH_FIREWALL_PROFILES", Default: "tunnel=tcp/2222", Help: "rh-firewall only: protected ports, as name=proto/port[,proto/port];… e.g. tunnel=tcp/2222;admin-ssh=tcp/22. Only these ports are filtered; inbound mail (tcp/25) is refused."},
+	{Name: "RH_FIREWALL_ALWAYS_ALLOW", Default: "", Help: "rh-firewall only: comma-separated addresses/CIDRs always allowed on every protected port (break-glass, e.g. your admin address). The console cannot remove them."},
+	{Name: "RH_FIREWALL_MODE", Default: "monitor", Help: "rh-firewall only: monitor (count and list would-be-blocked addresses, block nothing) | enforce (drop protected-port traffic from addresses not allowed). Start in monitor."},
+	{Name: "RH_FIREWALL_NFT", Default: "/usr/sbin/nft", Help: "rh-firewall only: path of the nft binary in the helper image."},
 	{Name: "RH_BOOTSTRAP_ADMIN", Default: "", Help: "Email that becomes admin on first sign-in while no admin exists."},
 	{Name: "RH_SECRET_KEY", Secret: true, Help: "64 hex chars (32 bytes): master key for session signing and credential sealing. Or RH_SECRET_KEY_FILE."},
 	{Name: "RH_SECRET_KEY_FILE", Help: "File holding RH_SECRET_KEY."},
@@ -170,6 +179,9 @@ type Config struct {
 	ControlURL          string
 	ControlToken        string
 	ControlTokenFile    string
+	FirewallURL         string
+	FirewallToken       string
+	FirewallTokenFile   string
 	BootstrapAdmin      string
 	SecretKey           string
 	SecretKeyFile       string
@@ -236,6 +248,9 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		ControlURL:          get("RH_CONTROL_URL"),
 		ControlToken:        get("RH_CONTROL_TOKEN"),
 		ControlTokenFile:    get("RH_CONTROL_TOKEN_FILE"),
+		FirewallURL:         get("RH_FIREWALL_URL"),
+		FirewallToken:       get("RH_FIREWALL_TOKEN"),
+		FirewallTokenFile:   get("RH_FIREWALL_TOKEN_FILE"),
 		BootstrapAdmin:      strings.ToLower(get("RH_BOOTSTRAP_ADMIN")),
 		SecretKey:           get("RH_SECRET_KEY"),
 		SecretKeyFile:       get("RH_SECRET_KEY_FILE"),
@@ -317,6 +332,16 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 			bad("RH_CONTROL_URL", err.Error())
 		} else if u.Path != "" && u.Path != "/" {
 			bad("RH_CONTROL_URL", "must be a base URL with no path, e.g. http://rh-control:9091")
+		}
+	}
+	if c.FirewallURL != "" {
+		if u, err := parseHTTPURL(c.FirewallURL, true); err != nil {
+			bad("RH_FIREWALL_URL", err.Error())
+		} else if u.Path != "" && u.Path != "/" {
+			bad("RH_FIREWALL_URL", "must be a base URL with no path, e.g. http://172.29.0.1:9092")
+		}
+		if c.FirewallToken == "" && c.FirewallTokenFile == "" {
+			bad("RH_FIREWALL_TOKEN", "required when RH_FIREWALL_URL is set (or RH_FIREWALL_TOKEN_FILE)")
 		}
 	}
 	if !strings.HasPrefix(c.GuacPublicPath, "/") || c.GuacPublicPath == "/" {
@@ -471,6 +496,86 @@ func LoadControl(lookup func(string) (string, bool)) (*ControlConfig, error) {
 		return nil, errors.New("invalid configuration:\n  " + strings.Join(errs, "\n  "))
 	}
 	return c, nil
+}
+
+// FirewallConfig is the rh-firewall helper's configuration (`remotehound
+// firewall`, ADR-0006). Like rh-control it reads only its own keys. Profiles
+// and the always-allow list stay as strings here; internal/firewall parses
+// and validates them (config must not import feature packages).
+type FirewallConfig struct {
+	Env         string
+	Listen      string
+	AllowFrom   string
+	Profiles    string
+	AlwaysAllow string
+	Mode        string
+	NFT         string
+	Token       string
+	TokenFile   string
+	LogLevel    string
+}
+
+// LoadFirewall reads and validates the helper's environment.
+func LoadFirewall(lookup func(string) (string, bool)) (*FirewallConfig, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	get := func(name string) string {
+		if v, ok := lookup(name); ok {
+			return strings.TrimSpace(v)
+		}
+		for _, k := range Keys {
+			if k.Name == name {
+				return k.Default
+			}
+		}
+		return ""
+	}
+	c := &FirewallConfig{Env: get("RH_ENV"), Listen: get("RH_FIREWALL_LISTEN"), AllowFrom: get("RH_FIREWALL_ALLOW_FROM"), Profiles: get("RH_FIREWALL_PROFILES"),
+		AlwaysAllow: get("RH_FIREWALL_ALWAYS_ALLOW"), Mode: get("RH_FIREWALL_MODE"), NFT: get("RH_FIREWALL_NFT"),
+		Token: get("RH_FIREWALL_TOKEN"), TokenFile: get("RH_FIREWALL_TOKEN_FILE"), LogLevel: strings.ToUpper(get("RH_LOG_LEVEL"))}
+	var errs []string
+	// The helper shares the host's network namespace: a wildcard listener
+	// would put its API on every host interface, including the public one.
+	if host, _, err := net.SplitHostPort(c.Listen); err != nil {
+		errs = append(errs, "RH_FIREWALL_LISTEN: must be ip:port")
+	} else if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || !(ip.IsPrivate() || ip.IsLoopback()) {
+		errs = append(errs, "RH_FIREWALL_LISTEN: must be a specific private or loopback IP address (e.g. 172.29.0.1:9092), never 0.0.0.0, ::, a public address or a host name")
+	}
+	for _, f := range strings.Split(c.AllowFrom, ",") {
+		if f = strings.TrimSpace(f); f != "" && net.ParseIP(f) == nil {
+			errs = append(errs, "RH_FIREWALL_ALLOW_FROM: "+f+" is not an IP address")
+		}
+	}
+	if c.Mode != "monitor" && c.Mode != "enforce" {
+		errs = append(errs, "RH_FIREWALL_MODE: must be monitor or enforce")
+	}
+	if !strings.HasPrefix(c.NFT, "/") {
+		errs = append(errs, "RH_FIREWALL_NFT: must be an absolute path")
+	}
+	if c.Token == "" && c.TokenFile == "" {
+		errs = append(errs, "RH_FIREWALL_TOKEN: required (or RH_FIREWALL_TOKEN_FILE) — the helper refuses to run unauthenticated")
+	}
+	switch c.LogLevel {
+	case "DEBUG", "INFO", "WARN", "ERROR":
+	default:
+		errs = append(errs, "RH_LOG_LEVEL: must be DEBUG, INFO, WARN or ERROR")
+	}
+	if len(errs) > 0 {
+		return nil, errors.New("invalid configuration:\n  " + strings.Join(errs, "\n  "))
+	}
+	return c, nil
+}
+
+// LoadFirewallRender reads the helper's environment for `firewall-render`,
+// which only prints the boot table and so needs no token.
+func LoadFirewallRender() (*FirewallConfig, error) {
+	return LoadFirewall(func(k string) (string, bool) {
+		if k == "RH_FIREWALL_TOKEN" {
+			return "render-needs-no-token", true
+		}
+		return os.LookupEnv(k)
+	})
 }
 
 func parseHTTPURL(raw string, allowHTTP bool) (*url.URL, error) {

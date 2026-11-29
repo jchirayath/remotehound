@@ -219,6 +219,42 @@ services:
       retries: 3
     logging: *logging
 
+  # rh-firewall (ADR-0006): the host packet filter for the Firewall screen.
+  # Host network (it must see real client addresses and filter before
+  # Docker's DNAT) with NET_ADMIN only; it owns the nftables table
+  # "inet remotehound" and nothing else. Its API listens on the edge network's
+  # gateway (172.29.0.1), reachable from remotehound, never from outside;
+  # RH_FIREWALL_LISTEN refuses 0.0.0.0. Protected ports and the break-glass
+  # list are set HERE (static config), not in the console. Starts in monitor
+  # mode: read docs/RUNBOOK.md "Host firewall" before setting enforce.
+  rh-firewall:
+    profiles: [firewall]
+    image: ghcr.io/jchirayath/remotehound-firewall:${REMOTEHOUND_VERSION:-latest}
+    build:
+      context: ..
+      target: firewall
+      args:
+        VERSION: ${REMOTEHOUND_VERSION:-0.1.0-dev}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      RH_FIREWALL_LISTEN: "172.29.0.1:9092"
+      RH_FIREWALL_ALLOW_FROM: "172.29.0.10"      # remotehound's pinned edge address; every other container is refused
+      RH_FIREWALL_TOKEN: ${RH_FIREWALL_TOKEN:-}   # the helper refuses to start without it
+      RH_FIREWALL_PROFILES: ${RH_FIREWALL_PROFILES:-tunnel=tcp/2222}
+      RH_FIREWALL_ALWAYS_ALLOW: ${RH_FIREWALL_ALWAYS_ALLOW:-}
+      RH_FIREWALL_MODE: ${RH_FIREWALL_MODE:-monitor}
+    # nft needs root inside the container; every capability but NET_ADMIN is
+    # dropped and the root filesystem is read-only.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 64
+    depends_on: [remotehound]   # the edge network (and its gateway address) must exist first
+    logging: *logging
+
   vector:
     profiles: [logs]
     image: timberio/vector:0.51.1-alpine@sha256:2d16ae87ec395508366f3c064899d374fbe04de6e64c3a613ed64aedbee034b4

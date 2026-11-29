@@ -130,6 +130,9 @@ func ensureMaps(s *model.State) {
 	if s.Credentials == nil {
 		s.Credentials = map[string]*model.Credential{}
 	}
+	if s.FirewallEntries == nil {
+		s.FirewallEntries = map[string]*model.FirewallEntry{}
+	}
 	if s.Settings.RolesMap == nil {
 		s.Settings.RolesMap = map[string]string{}
 	}

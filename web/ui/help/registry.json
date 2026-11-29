@@ -513,6 +513,47 @@
         "**Shared JSON secret DOES NOT match**: set the same value in RH_GUAC_JSON_SECRET and Guacamole's JSON_SECRET_KEY, then restart both."
       ],
       "doc": "/docs/services"
+    },
+    "firewall": {
+      "title": "Firewall",
+      "purpose": "Decide which internet addresses may reach protected ports on the RemoteHound host, such as the port devices dial for their tunnel. Addresses not on the list are blocked once the firewall enforces.",
+      "how_to": [
+        "Check **Status** first: in **Monitoring only** nothing is blocked, and the addresses that would be blocked are listed for each port profile.",
+        "Select **Allow an address**, enter an address or range, choose the port profiles it may reach, name it and select **Add to allowlist**.",
+        "To allow a device from wherever it last connected, open the device, go to its **Firewall** tab and select **Allow** with its address.",
+        "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
+        "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error."
+      ],
+      "columns": {
+        "label": "The entry's name, e.g. the person or place it is for.",
+        "cidr": "The address or range allowed. A single address is shown with /32 (IPv4) or /128 (IPv6).",
+        "profiles": "The protected port profiles this address may reach. Profiles are set by whoever runs the server.",
+        "owner": "Who the entry belongs to: a device (removed with the device, not applied while it is disabled), a group, or a named entry (admins only).",
+        "state": "active: applied. expired: past its expiry, no longer applied. inactive: its device was disabled or deleted.",
+        "expires_at": "When the entry stops being applied. Never = until someone removes it."
+      },
+      "fields": {},
+      "roles": "Admins add, edit and remove entries and see every detail. Operators see the entries of devices and groups in their own groups. Viewers have no access.",
+      "tips": [
+        "The firewall never replaces sign-in: an allowed address still needs the device's key (or the service's own password) to get in.",
+        "Ranges broader than /16 (IPv4) or /48 (IPv6) are refused, so one entry can never open a port to a large part of the internet.",
+        "Addresses on the server's always-allowed (break-glass) list cannot be removed here."
+      ],
+      "troubleshooting": [
+        {
+          "problem": "The status says the helper is not answering",
+          "fix": "The rh-firewall container is stopped or cannot be reached. An admin checks it with docker compose --profile firewall ps and its logs."
+        },
+        {
+          "problem": "A device cannot connect after the firewall started enforcing",
+          "fix": "Open the device's Firewall tab and allow the address it last connected from, or check Would be blocked for its new address."
+        },
+        {
+          "problem": "My address is refused as too broad",
+          "fix": "Use a narrower range: at most /16 for IPv4 or /48 for IPv6."
+        }
+      ],
+      "doc": "/docs/firewall"
     }
   },
   "fields": {
@@ -605,7 +646,12 @@
     "enroll.mode": "Install: the script sets up a tunnel that stays connected, or someone types ssh with a key and can reconnect later. One-time: they type one ssh command; nothing is installed, and the session ends when they close the window. One-time codes cannot run the script.",
     "enroll.ssh_unix": "Paste into Terminal. No script runs and nothing needs sudo: it saves this server's key in ~/.remotehound, then connects with ssh. SSH or Screen Sharing must already be turned on.",
     "enroll.ssh_mac_legacy": "Only for a Mac too old for the command above: OS X 10.9 Mavericks and 10.10 Yosemite, whose ssh has neither ed25519 nor ECDSA. Newer Macs should use the command above (this one relies on older RSA signatures). It pins this server's RSA key, makes an RSA key in ~/.remotehound, keeps the Mac awake while the window is open, and reports the Mac's model, macOS version and who is signed in at the screen.",
-    "enroll.ssh_windows": "Paste into Command Prompt (in PowerShell, type cmd and press Enter first). Uses the ssh built into Windows 10 1809+, 11 and Server 2019+. Remote Desktop must already be turned on."
+    "enroll.ssh_windows": "Paste into Command Prompt (in PowerShell, type cmd and press Enter first). Uses the ssh built into Windows 10 1809+, 11 and Server 2019+. Remote Desktop must already be turned on.",
+    "firewall.cidr": "One address (203.0.113.7) or a range (203.0.113.0/24, 2001:db8::/48). Ranges may be at most /16 for IPv4 or /48 for IPv6.",
+    "firewall.profiles": "Which protected ports this address may reach. The list comes from the server's firewall configuration.",
+    "firewall.label": "A name you will recognise later, e.g. Ada home or Office. Up to 80 characters.",
+    "firewall.note": "Optional: why this address is allowed. Up to 500 characters.",
+    "firewall.expires_at": "Optional: the entry stops being applied at this time (your time zone). Leave empty to keep it until removed."
   },
   "empty": {
     "filtered": {
@@ -814,6 +860,21 @@
       },
       "icon": "domain.nav.devices",
       "mascot": "waiting"
+    },
+    "firewall": {
+      "title": "No addresses allowed yet",
+      "body": "While the firewall is monitoring, nothing is blocked. Before it enforces, allow the addresses your devices and people connect from.",
+      "icon": "object.lock"
+    },
+    "firewall.off": {
+      "title": "The host firewall is not set up",
+      "body": "This server runs without the rh-firewall helper, so every address can reach the tunnel port (only device keys stop strangers). An admin can enable it: see the help for this screen.",
+      "icon": "object.lock"
+    },
+    "device.firewall": {
+      "title": "No firewall entries for this device",
+      "body": "When the firewall enforces, this device can connect only from an allowed address (or after knocking). Allow the address it connects from.",
+      "icon": "object.lock"
     }
   },
   "errors": {
@@ -1006,6 +1067,16 @@
       "title": "This code is for a one-time session",
       "fix": "Use the ssh command shown with the code instead of the script. The code was not used up.",
       "doc": "/docs/enroll"
+    },
+    "FIREWALL_UNAVAILABLE": {
+      "title": "The host firewall is not available",
+      "fix": "The rh-firewall helper is not set up or not answering. Entries cannot be changed until it is; an admin checks the helper container.",
+      "doc": "/docs/errors"
+    },
+    "FIREWALL_ENTRY_NOT_FOUND": {
+      "title": "That firewall entry does not exist",
+      "fix": "It was removed, or it belongs to a device or group you cannot see. Reload the list.",
+      "doc": "/docs/errors"
     }
   }
 }

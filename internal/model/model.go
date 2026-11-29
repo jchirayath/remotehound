@@ -272,6 +272,26 @@ func CredentialKey(userID, deviceID, service string) string {
 	return userID + "|" + deviceID + "|" + service
 }
 
+// FirewallEntry is one allowlisted address or range on the host firewall
+// (ADR-0006). Its owner is a device (DeviceID), a group (GroupID), or neither
+// (a named entry, admins only). Profiles name the helper's protected ports.
+type FirewallEntry struct {
+	Meta
+	CIDR      string     `json:"cidr"` // canonical: "203.0.113.7/32", "2001:db8::/48"
+	Profiles  []string   `json:"profiles"`
+	DeviceID  string     `json:"device_id,omitempty"`
+	GroupID   string     `json:"group_id,omitempty"`
+	Label     string     `json:"label"`
+	Note      string     `json:"note,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	CreatedBy string     `json:"created_by"`
+}
+
+// Expired reports whether the entry has passed its expiry.
+func (e *FirewallEntry) Expired(now time.Time) bool {
+	return e.ExpiresAt != nil && !now.Before(*e.ExpiresAt)
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -326,7 +346,11 @@ type State struct {
 	Users         map[string]*User       `json:"users"`
 	Sessions      map[string]*Session    `json:"sessions"`
 	Credentials   map[string]*Credential `json:"credentials"`
-	Settings      Settings               `json:"settings"`
+	// FirewallEntries: the host firewall allowlist (ADR-0006). Added without a
+	// schema bump: older binaries start fine, but their next write drops this
+	// field, so a rollback past this version loses the allowlist (RUNBOOK).
+	FirewallEntries map[string]*FirewallEntry `json:"firewall_entries"`
+	Settings        Settings                  `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -335,12 +359,13 @@ const CurrentSchemaVersion = 2
 // NewState returns an empty state with initialised maps.
 func NewState() *State {
 	return &State{
-		SchemaVersion: CurrentSchemaVersion,
-		Devices:       map[string]*Device{},
-		Enrollments:   map[string]*Enrollment{},
-		Groups:        map[string]*Group{},
-		Users:         map[string]*User{},
-		Sessions:      map[string]*Session{},
-		Credentials:   map[string]*Credential{},
+		SchemaVersion:   CurrentSchemaVersion,
+		Devices:         map[string]*Device{},
+		Enrollments:     map[string]*Enrollment{},
+		Groups:          map[string]*Group{},
+		Users:           map[string]*User{},
+		Sessions:        map[string]*Session{},
+		Credentials:     map[string]*Credential{},
+		FirewallEntries: map[string]*FirewallEntry{},
 	}
 }

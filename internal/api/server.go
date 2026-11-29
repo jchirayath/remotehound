@@ -12,6 +12,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/enroll"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/tunnel"
@@ -41,6 +42,7 @@ type Server struct {
 	OnLogLevel     func(level string)
 	Services       *services.Sources // the Services screen's report builder
 	Control        *control.Client   // nil when rh-control is not configured
+	Firewall       *firewall.Service // never nil; Configured() is false without rh-firewall
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -147,6 +149,14 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/services/{id}/actions/{action}", s.requireAuth(s.limit(newLimiter(30, 10), http.HandlerFunc(s.serviceAction))))
 
 	// Observability and debugging.
+	mux.Handle("GET /api/v1/firewall", priv(s.firewallStatus))
+	mux.Handle("POST /api/v1/firewall/sync", s.requireAuth(s.limit(newLimiter(30, 10), http.HandlerFunc(s.firewallSync))))
+	mux.Handle("GET /api/v1/firewall/entries", priv(s.listFirewallEntries))
+	mux.Handle("POST /api/v1/firewall/entries", priv(s.createFirewallEntry))
+	mux.Handle("GET /api/v1/firewall/entries/{id}", priv(s.getFirewallEntry))
+	mux.Handle("PATCH /api/v1/firewall/entries/{id}", priv(s.patchFirewallEntry))
+	mux.Handle("DELETE /api/v1/firewall/entries/{id}", priv(s.deleteFirewallEntry))
+
 	mux.Handle("GET /api/v1/audit", priv(s.listAudit))
 	mux.Handle("GET /api/v1/logs", priv(s.queryLogs))
 	mux.Handle("GET /api/v1/logs/stream", s.requireAuth(http.HandlerFunc(s.streamLogs)))

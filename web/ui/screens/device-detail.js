@@ -4,7 +4,8 @@
  *
  * Data: GET /api/v1/devices/{id}; PATCH with If-Match (412 → conflict banner + reload);
  * PUT/DELETE /devices/{id}/services/{kind}; POST connect | probe | reconnect | disable | enable;
- * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=.
+ * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
+ * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -18,6 +19,8 @@ import {
 import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
 import { openSession } from '../lib/connect.js'
+import { openEntryForm, deleteEntry } from './firewall-form.js'
+import { stateTone } from '../lib/firewall-data.js'
 import { openCredentialForm } from './credential-form.js'
 
 const KINDS = ['ssh', 'rdp', 'vnc']
@@ -187,6 +190,7 @@ export default function render(ctx) {
         { id: 'services', label: 'Services', icon: 'domain.object.tunnel', render: servicesTab },
         can('session.read') ? { id: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', render: sessionsTab } : null,
         { id: 'logs', label: 'Client logs', icon: 'domain.nav.logs', render: logsTab },
+        can('firewall.read') ? { id: 'firewall', label: 'Firewall', icon: 'object.lock', render: firewallTab } : null,
         { id: 'diagnostics', label: 'Diagnostics', icon: 'domain.action.probe', render: diagnosticsTab },
       ].filter(Boolean),
     })
@@ -441,6 +445,43 @@ export default function render(ctx) {
       ],
     })
     append(panel, g.el)
+  }
+
+  /* ── firewall tab (ADR-0006): this device's allowlist entries ── */
+
+  function firewallTab(panel) {
+    const writable = can('firewall.write')
+    let profiles = []
+    const intro = h('div')
+    const g = grid({
+      label: `Firewall entries for ${device.name}`,
+      helpScreen: 'firewall',
+      emptyKey: 'device.firewall',
+      initialSort: { id: 'label', dir: 'asc' },
+      onRowClick: writable ? (e) => openEntryForm({ entry: e, profiles, onSaved: () => g.reload() }) : null,
+      load: ({ signal }) => api.get('/api/v1/firewall/entries', { device_id: device.id }, { signal }),
+      columns: [
+        { id: 'label', label: 'Name', primary: true },
+        { id: 'cidr', label: 'Address', render: (e) => h('span', { class: 'mono' }, e.cidr) },
+        { id: 'profiles', label: 'Ports', value: (e) => e.profiles.join(', ') },
+        { id: 'state', label: 'State', render: (e) => badge(e.state, stateTone(e.state)) },
+        { id: 'expires_at', label: 'Expires', render: (e) => e.expires_at ? relTime(e.expires_at) : 'Never' },
+        writable ? { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (e) => h('span', { class: 'btn-row btn-row--tight' },
+          iconButton({ icon: 'action.edit', label: `Edit ${e.label}`, size: 'sm', onClick: () => openEntryForm({ entry: e, profiles, onSaved: () => g.reload() }) }),
+          iconButton({ icon: 'action.delete', label: `Remove ${e.label}`, size: 'sm', onClick: () => deleteEntry(e, () => g.reload()) })) } : null,
+      ].filter(Boolean),
+    })
+    append(panel, intro, g.el)
+    api.get('/api/v1/firewall', null, { signal: ctx.signal }).then(r => {
+      const st = r.data
+      profiles = (st.profiles || []).map(x => x.name)
+      if (!st.configured) { replace(intro, banner('info', 'The host firewall is not set up', 'Entries here take effect once an admin enables the rh-firewall helper.')); return }
+      const add = (cidr) => openEntryForm({ profiles, deviceId: device.id, deviceName: device.name, prefillCidr: cidr, prefillLabel: device.name, onSaved: () => g.reload() })
+      replace(intro, h('div', { class: 'btn-row' },
+        device.last_ip ? h('span', null, 'Last connected from ', h('span', { class: 'mono' }, device.last_ip)) : null,
+        writable && device.last_ip ? button({ label: `Allow ${device.last_ip}`, icon: 'action.add', variant: 'primary', size: 'sm', onClick: () => add(device.last_ip) }) : null,
+        writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null))
+    }).catch(err => { if (err?.name !== 'AbortError') replace(intro, formError(err)) })
   }
 
   /* ── client logs tab ── */

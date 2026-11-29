@@ -29,6 +29,7 @@ tags:
   - name: sessions
   - name: settings
   - name: integration
+  - name: firewall
   - name: observability
 security:
   - session: []
@@ -305,6 +306,21 @@ paths:
   /api/v1/services/{id}/actions/{action}:
     post: { tags: [integration], summary: "Start, stop or restart a labelled container through rh-control (admin, audited). RemoteHound may only restart itself (answers 202).", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart] } } ], responses: { "200": { description: new container state }, "202": { description: self-restart accepted }, "403": { description: CONTROL_ACTION_NOT_ALLOWED }, "404": { description: CONTROL_TARGET_NOT_FOUND }, "503": { description: CONTROL_UNAVAILABLE } } }
 
+  # Host firewall allowlist (ADR-0006). firewall.read: operators (entries of their groups' devices
+  # and groups only; other entries are 404) and admins. firewall.write: admins. Every write is
+  # applied to the rh-firewall helper before the response and audited (firewall.entry_*).
+  /api/v1/firewall:
+    get: { tags: [firewall], summary: "Firewall status: configured, helper reachable, mode (monitor | enforce), per-profile counts; admins also get the helper address, always-allowed list and blocked sources", responses: { "200": { description: status, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/FirewallStatus" } } } } } }, "403": { description: AUTH_FORBIDDEN } } }
+  /api/v1/firewall/sync:
+    post: { tags: [firewall], summary: "Push the whole allowlist to the helper now and return the fresh status (admin, audited firewall.sync)", responses: { "200": { description: status }, "403": { description: AUTH_FORBIDDEN }, "502": { description: FIREWALL_UNAVAILABLE (push failed) }, "503": { description: FIREWALL_UNAVAILABLE (not configured) } } }
+  /api/v1/firewall/entries:
+    get: { tags: [firewall], summary: "Allowlist entries you can see", parameters: [ { name: device_id, in: query, schema: { type: string } }, { name: group_id, in: query, schema: { type: string } } ], responses: { "200": { description: entries, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/FirewallEntry" } } } } } } }, "403": { description: AUTH_FORBIDDEN } } }
+    post: { tags: [firewall], summary: "Add an entry (admin). cidr: one address or a range no broader than /16 (IPv4) or /48 (IPv6); profiles: names the helper reports; owner: device_id, group_id or neither (named entry)", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FirewallEntryInput" } } } }, responses: { "201": { description: created }, "400": { description: VALIDATION_FAILED (field errors, incl. DUPLICATE and UNKNOWN profile) }, "403": { description: AUTH_FORBIDDEN }, "503": { description: FIREWALL_UNAVAILABLE } } }
+  /api/v1/firewall/entries/{id}:
+    get: { tags: [firewall], summary: One entry, parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "200": { description: entry (ETag header) }, "404": { description: FIREWALL_ENTRY_NOT_FOUND } } }
+    patch: { tags: [firewall], summary: "Change cidr, profiles, label, note or expiry (admin; If-Match). The owner cannot change. no_expiry:true clears expires_at.", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: If-Match, in: header, required: true, schema: { type: string } } ], requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FirewallEntryInput" } } } }, responses: { "200": { description: updated }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: FIREWALL_ENTRY_NOT_FOUND }, "412": { description: PRECONDITION_FAILED }, "428": { description: PRECONDITION_REQUIRED } } }
+    delete: { tags: [firewall], summary: "Remove an entry (admin, audited)", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: removed }, "403": { description: AUTH_FORBIDDEN }, "404": { description: FIREWALL_ENTRY_NOT_FOUND } } }
+
   /api/v1/audit:
     get:
       tags: [observability]
@@ -579,6 +595,9 @@ components:
       type: object
       properties: { id: { type: string }, timestamp: { type: string }, event: { type: string }, outcome: { type: string }, user_id: { type: string }, user_email: { type: string }, user_roles: { type: array, items: { type: string } }, client_address: { type: string }, resource: { type: string }, attrs: { type: object }, request_id: { type: string }, hash: { type: string } }
     AuditList: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }, meta: { $ref: "#/components/schemas/Meta" } } }
+    FirewallEntry: { type: object, properties: { id: { type: string }, cidr: { type: string, example: "203.0.113.0/24" }, profiles: { type: array, items: { type: string } }, device_id: { type: string }, device_name: { type: string }, group_id: { type: string }, group_name: { type: string }, label: { type: string }, note: { type: string }, expires_at: { type: string, nullable: true }, state: { type: string, enum: [active, expired, inactive] }, created_by: { type: string }, created_at: { type: string }, updated_at: { type: string }, etag: { type: string }, applied: { type: boolean, description: "create/update answers only: false = saved but not yet applied on the host" } } }
+    FirewallEntryInput: { type: object, properties: { cidr: { type: string }, profiles: { type: array, items: { type: string }, minItems: 1, maxItems: 16 }, device_id: { type: string, description: "create only" }, group_id: { type: string, description: "create only" }, label: { type: string, maxLength: 80 }, note: { type: string, maxLength: 500 }, expires_at: { type: string, format: date-time }, no_expiry: { type: boolean, description: "PATCH: clear expires_at" } } }
+    FirewallStatus: { type: object, properties: { configured: { type: boolean }, address: { type: string, description: admins only }, reachable: { type: boolean }, error: { type: string }, mode: { type: string, enum: [monitor, enforce] }, table_current: { type: boolean }, always_allow: { type: array, items: { type: string }, description: admins only }, profiles: { type: array, items: { type: object, properties: { name: { type: string }, ports: { type: array, items: { type: string } }, entries: { type: integer }, temporary: { type: integer }, blocked_packets: { type: integer }, blocked_sources: { type: array, items: { type: string }, description: admins only } } } }, checked_at: { type: string, nullable: true }, last_push: { type: object, nullable: true, properties: { at: { type: string }, generation: { type: integer }, error: { type: string }, rebuilt: { type: boolean } } } } }
     LogRecord:
       type: object
       description: OTel log data model (LOG-1), dotted keys

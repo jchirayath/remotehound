@@ -54,6 +54,8 @@ const (
 	CodeControlTarget     = "CONTROL_TARGET_NOT_FOUND"
 	CodeCredsRequired     = "CREDENTIALS_REQUIRED"
 	CodePublicURLInvalid  = "SETTINGS_PUBLIC_URL_INVALID"
+	CodeFirewallOff       = "FIREWALL_UNAVAILABLE"
+	CodeFirewallEntry     = "FIREWALL_ENTRY_NOT_FOUND"
 )
 
 // FieldError points at one invalid input field (JSON Pointer).

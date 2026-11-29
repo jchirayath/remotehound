@@ -1,0 +1,65 @@
+# Firewall
+
+The Firewall screen decides which internet addresses may reach **protected ports** on the RemoteHound host. The most important one is the tunnel port that devices dial. Once the firewall **enforces**, a device or person can reach a protected port only from:
+
+- an address on the allowlist (this screen, or a device's **Firewall** tab);
+- an address that recently **knocked**, which lets a device whose address changed back in (coming with device knocking);
+- the server's **always-allowed** list, a break-glass list set by whoever runs the server, which this screen cannot change.
+
+The firewall never replaces sign-in. An allowed address still needs the device's key, or the service's own password, to get in. It only shrinks who can *try*.
+
+## Monitoring first
+
+A new firewall starts in **Monitoring only** mode, where nothing is blocked. For each port profile, **Status** shows the addresses that *would* have been blocked in the last day.
+
+1. Leave it monitoring for a few days.
+2. For each address you expect (your devices, your own computers), select **Allow…** next to it.
+3. When nothing unexpected is left, an admin switches the helper to enforce (see *For admins* below).
+
+## Allow an address
+
+1. Select **Allow an address**.
+2. Enter one **address** (`203.0.113.7`) or a **range** (`203.0.113.0/24`, `2001:db8::/48`). Ranges may be at most /16 for IPv4 or /48 for IPv6.
+3. Tick the **protected ports** it may reach, for example `tunnel` for the device tunnel port.
+4. Give it a **Name** and, if you like, a **Note** and an **Expiry**.
+5. Select **Add to allowlist**. The change is applied to the host immediately for new connections; a connection that is already open stays open until it reconnects.
+
+## Allow a device
+
+Open the device and go to its **Firewall** tab. It shows the address the device last connected from; select **Allow** with that address. A device's entries:
+
+- are removed when the device is deleted;
+- are not applied while the device is disabled.
+
+## Entry states
+
+| State | Meaning |
+|---|---|
+| active | Applied on the host. |
+| expired | Past its expiry; no longer applied. Edit it to extend it, or remove it. |
+| inactive | Its device is disabled or was deleted. |
+
+## Who can do what
+
+- **Admins** add, edit and remove entries and see everything, including blocked addresses and the always-allowed list.
+- **Operators** see the entries of devices and groups in their own groups.
+- **Viewers** have no access.
+
+## For admins: enabling the firewall
+
+The firewall is an optional helper container, **rh-firewall**. It runs in the host's network with permission to change the packet filter (and nothing else), and it manages only its own nftables table (`inet remotehound`).
+
+1. Generate a token with `remotehound gen-secret`. Put the same `RH_FIREWALL_TOKEN` in `.env` for both remotehound and the helper, and set `RH_FIREWALL_URL=http://172.29.0.1:9092`.
+2. Set the protected ports with `RH_FIREWALL_PROFILES`, e.g. `tunnel=tcp/2222;admin-ssh=tcp/22`. Inbound mail (port 25) cannot be protected.
+3. Put your own admin address in `RH_FIREWALL_ALWAYS_ALLOW`, so you can never lock yourself out.
+4. Start it with `docker compose --profile firewall up -d --build`. It starts in monitor mode. Use `RH_FIREWALL_TOKEN_FILE` (a compose secret) rather than the plain variable where you can.
+5. If the host also has a cloud firewall (Azure NSG, AWS security group), that firewall must let the protected ports reach the host. The host's own firewall (ufw) must let the remotehound container reach `172.29.0.1:9092`.
+6. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
+
+After a host reboot, the protected ports are open until the helper starts, unless the boot table (`remotehound firewall-render`, see the runbook) is loaded at boot.
+
+## Troubleshooting
+
+- **The helper is not answering.** Check `docker compose --profile firewall ps` and the helper's logs. Changes you make are saved, and they are applied when it is back.
+- **A device stopped connecting after enforcing.** Its address probably changed. Look under **Would be blocked** / **Blocked in the last day**, or on its Firewall tab, and allow the new address.
+- **An address is refused as too broad.** Use a narrower range.

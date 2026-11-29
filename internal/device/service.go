@@ -785,6 +785,13 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 				delete(st.Credentials, k)
 			}
 		}
+		// The device's firewall allowlist entries go with it (ADR-0006); the
+		// next firewall sync removes them from the host.
+		for k, e := range st.FirewallEntries {
+			if e.DeviceID == id {
+				delete(st.FirewallEntries, k)
+			}
+		}
 		return nil
 	})
 	if err != nil {

@@ -46,6 +46,8 @@ const (
 	JobRun           = "job.run"
 	ServicesRead     = "services.read"    // the Services screen: status, ports, problems, container logs
 	ServicesControl  = "services.control" // start / stop / restart bundle containers (via rh-control)
+	FirewallRead     = "firewall.read"    // allowlist entries of devices/groups you can see (ADR-0006)
+	FirewallWrite    = "firewall.write"   // add / change / delete entries, push to the host firewall
 )
 
 // grants per role. Group scoping is applied on top for non-admins.
@@ -55,13 +57,14 @@ var grants = map[string][]string{
 	},
 	model.RoleOperator: {
 		DeviceRead, DeviceUpdate, DeviceConnect, GroupRead, SessionRead, SessionShare, SessionTerminate,
-		EnrollmentRead, EnrollmentCreate, EnrollmentDelete, IntegrationRead, IntegrationTest,
+		EnrollmentRead, EnrollmentCreate, EnrollmentDelete, IntegrationRead, IntegrationTest, FirewallRead,
 	},
 	model.RoleAdmin: {
 		DeviceRead, DeviceCreate, DeviceUpdate, DeviceDelete, DeviceConnect,
 		EnrollmentRead, EnrollmentCreate, EnrollmentDelete, GroupRead, GroupWrite, UserRead, UserWrite,
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
+		FirewallRead, FirewallWrite,
 	},
 }
 

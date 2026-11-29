@@ -337,6 +337,12 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		for _, u := range st.Users {
 			u.GroupIDs = removeString(u.GroupIDs, id)
 		}
+		// The group's firewall allowlist entries end with it (ADR-0006).
+		for k, e := range st.FirewallEntries {
+			if e.GroupID == id {
+				delete(st.FirewallEntries, k)
+			}
+		}
 		if st.Settings.DefaultGroupID == id {
 			st.Settings.DefaultGroupID = ""
 		}
@@ -347,6 +353,7 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Audit.Record(r.Context(), "group.delete", audit.Success, "group:"+id, nil)
+	s.kickFirewall(r) // the group's allowlist entries went with it
 	w.WriteHeader(http.StatusNoContent)
 }
 

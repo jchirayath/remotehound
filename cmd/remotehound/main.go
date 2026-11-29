@@ -4,7 +4,10 @@
 //	remotehound healthcheck   exit 0 if the local server answers /healthz (container HEALTHCHECK)
 //	remotehound control       run the optional rh-control helper (Docker-socket side; see internal/control)
 //	remotehound control-healthcheck   HEALTHCHECK for the helper
-//	remotehound gen-secret    print fresh RH_SECRET_KEY, RH_GUAC_JSON_SECRET and RH_CONTROL_TOKEN values
+//	remotehound firewall      run the optional rh-firewall helper (host packet filter; see internal/firewall)
+//	remotehound firewall-healthcheck  HEALTHCHECK for that helper
+//	remotehound firewall-render       print the fail-closed boot table (enforce, break-glass list only)
+//	remotehound gen-secret    print fresh RH_SECRET_KEY, RH_GUAC_JSON_SECRET, RH_CONTROL_TOKEN and RH_FIREWALL_TOKEN values
 //	remotehound config-doc    print every environment variable as a Markdown table
 //	remotehound version       print the version
 //
@@ -23,6 +26,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/control"
 	"github.com/jchirayath/remotehound/internal/core/config"
 	"github.com/jchirayath/remotehound/internal/core/secrets"
+	"github.com/jchirayath/remotehound/internal/firewall"
 )
 
 func main() {
@@ -53,24 +57,68 @@ func main() {
 			fmt.Fprintln(os.Stderr, "unhealthy:", err)
 			os.Exit(1)
 		}
+	case "firewall":
+		os.Exit(runFirewall())
+	case "firewall-healthcheck":
+		listen := "172.29.0.1:9092"
+		if cfg, err := config.LoadFirewall(nil); err == nil {
+			listen = cfg.Listen
+		}
+		if err := firewall.Healthcheck(listen); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+	case "firewall-render":
+		// Boot-time table (enforce, always-allow only) for the host to load
+		// before Docker starts: fail-closed reboots. Needs no token.
+		cfg, err := config.LoadFirewallRender()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		s, err := firewall.BootScript(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Print(s)
 	case "gen-secret":
 		k, err1 := secrets.GenerateHex(32)
 		g, err2 := secrets.GenerateHex(16)
 		c, err3 := secrets.GenerateHex(32)
-		if err1 != nil || err2 != nil || err3 != nil {
+		f, err4 := secrets.GenerateHex(32)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 			fmt.Fprintln(os.Stderr, "no entropy available")
 			os.Exit(1)
 		}
 		fmt.Printf("RH_SECRET_KEY=%s\nRH_GUAC_JSON_SECRET=%s\n# give the same value to guacamole as JSON_SECRET_KEY\n"+
-			"RH_CONTROL_TOKEN=%s\n# only if you run rh-control: the same value goes to both remotehound and rh-control\n", k, g, c)
+			"RH_CONTROL_TOKEN=%s\n# only if you run rh-control: the same value goes to both remotehound and rh-control\n"+
+			"RH_FIREWALL_TOKEN=%s\n# only if you run rh-firewall: the same value goes to both remotehound and rh-firewall\n", k, g, c, f)
 	case "config-doc":
 		fmt.Print(config.Markdown())
 	case "version":
 		fmt.Printf("remotehound %s (%s)\n", app.Version, app.Commit)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | gen-secret | config-doc | version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | firewall | firewall-healthcheck | gen-secret | config-doc | version)\n", cmd)
 		os.Exit(2)
 	}
+}
+
+// runFirewall runs the rh-firewall helper (see internal/firewall): host
+// network, NET_ADMIN, its own nftables table only.
+func runFirewall() int {
+	cfg, err := config.LoadFirewall(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := firewall.Run(ctx, cfg, app.Version); err != nil {
+		fmt.Fprintln(os.Stderr, "rh-firewall:", err)
+		return 1
+	}
+	return 0
 }
 
 // runControl runs the rh-control helper (see internal/control). Same image,
