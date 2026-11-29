@@ -39,6 +39,18 @@ Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall
 - **Enrolment address stays allowed for**: 1–365 days (default 30). The entry then expires; edit it on the device's Firewall tab to keep it.
 - **Port profile for enrolment addresses**: which protected ports the entry opens (default `tunnel`).
 
+## Automatic bans
+
+Temporarily block, on every protected port, source addresses that keep failing (needs the rh-firewall helper; see [Firewall](firewall.md#automatic-bans-admins)).
+
+- **Ban sources that keep failing** (off by default).
+- **Failed tunnel logins before a ban** and **Wrong enrolment codes before a ban**: per address, in 10 minutes (3–1000, default 10 each).
+- **First ban lasts**: 5–1440 minutes (default 60). **Repeat offenders are banned for**: 60–10080 minutes (default 1440 = 24 hours), for an address banned in the last 7 days; it cannot be shorter than the first ban.
+- **Also ban allowlisted and knocked addresses** (off by default): leave it off so your own devices can never be banned.
+- **Ignore knock sprays** (off by default): knock sprays never ban on their own anyway (their source can be forged); when this is off, an address that sprays knocks is banned after 3 failed logins or codes instead of the full count.
+
+The break-glass list and trusted proxies are never banned.
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.

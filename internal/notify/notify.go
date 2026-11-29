@@ -121,6 +121,7 @@ var securityKinds = map[string]string{
 	"authz.denied|denied":             "Requests refused for lack of permission",
 	"session.guacamole_denied|denied": "Desktop session links used by the wrong person",
 	"auth.csrf|denied":                "Requests refused by the CSRF check",
+	"firewall.ban|success":            "Addresses banned automatically on the protected ports",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
@@ -319,7 +320,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 	for _, k := range kinds {
 		lines = append(lines, fmt.Sprintf("- %s: %d%s", k, dg.counts[k], topSources(dg.sources[k])))
 		switch {
-		case strings.HasPrefix(k, "Refused knocks"):
+		case strings.HasPrefix(k, "Refused knocks"), strings.HasPrefix(k, "Addresses banned"):
 			alarm = true
 		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
 			alarm = true

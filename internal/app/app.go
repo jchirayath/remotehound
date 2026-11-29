@@ -109,15 +109,20 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 
+	// The firewall service exists (unconfigured) before the tunnel, which
+	// reports refused logins to its automatic bans.
+	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud, NeverBan: cfg.TrustedProxies}
 	devs := &device.Service{Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
-		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs})
+		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,
+		OnAuthFailure: func(ip string) { fw.Signal(firewall.SignalTunnelAuth, ip) }})
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}
 	devs.Tunnel = tun
 	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development()}
+	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
 	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
 
 	internalHTTP := httpx.New(httpx.Options{Timeout: 8 * time.Second, AllowPrivate: []string{cfg.GuacURL.Hostname()}})
@@ -153,7 +158,6 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	reg := jobs.New()
-	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud}
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)

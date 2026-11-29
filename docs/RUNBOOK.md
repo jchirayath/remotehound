@@ -81,6 +81,7 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
 | Suspected compromise | Disable affected users (sessions end immediately), disable devices, rotate `RH_GUAC_JSON_SECRET` and `RH_SECRET_KEY`, export the audit CSV. |
 | "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enrol it after checking the machine. |
+| `firewall.ban` in Audit / bans in the digest | Firewall → **Banned now**: the reason and counts. A device or person of yours: **Unban**, allowlist the address, fix the failing key or code. Otherwise nothing to do; it lifts by itself. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
 ## Host firewall (ADR-0006)
@@ -135,6 +136,16 @@ allowlist). Re-render it whenever `RH_FIREWALL_PROFILES` or `RH_FIREWALL_ALWAYS_
 
 **Rolling back RemoteHound** past the version that added the firewall drops the stored allowlist on its
 next write (the field is unknown to it). Export the entries (Firewall → JSON) first.
+
+**Automatic bans** (Settings → Automatic bans, off by default): sources with too many failed tunnel
+logins or wrong enrolment codes in 10 minutes (or a knock spray plus 3 such failures) are dropped on
+every protected port for 1 h, 24 h if banned again within 7 days. Firewall → **Banned now** lists them
+(`firewall.ban` in Audit, a line in the security digest); **Unban** lifts one at once. The break-glass
+list is never banned, so an admin on it cannot be locked out. Someone else locked out: unban them,
+then allowlist their address (allowlisted addresses are exempt unless Settings say otherwise). On the
+host, `nft list set inet remotehound bn_tunnel_v4` shows the bans; a stuck ban can be removed with
+`nft delete element inet remotehound bn_tunnel_v4 { <addr> }` (RemoteHound re-pushes its own list
+within a minute, so unban in the console too). Bans live in `state.json` and survive restarts.
 
 **Token:** prefer `RH_FIREWALL_TOKEN_FILE` with a compose secret over the env var: a container's
 environment is visible to `docker inspect` (and so to anything that can inspect containers).

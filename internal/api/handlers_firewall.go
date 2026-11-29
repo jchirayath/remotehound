@@ -97,6 +97,8 @@ type firewallProfileView struct {
 	Ports          []string `json:"ports"`
 	Entries        int      `json:"entries"` // applied static addresses/ranges
 	Temporary      int      `json:"temporary"`
+	Banned         int      `json:"banned"`         // addresses banned on this profile now
+	BannedPackets  int64    `json:"banned_packets"` // packets dropped by bans
 	BlockedPackets int64    `json:"blocked_packets"`
 	BlockedSources []string `json:"blocked_sources,omitempty"` // admins only
 }
@@ -114,6 +116,7 @@ type firewallStatusView struct {
 	LastPush     *firewall.ApplyResult `json:"last_push"`
 	Knocking     bool                  `json:"knocking"`              // the helper listens for knocks
 	KnockPorts   string                `json:"knock_ports,omitempty"` // e.g. "udp/40000-41023"
+	AutoBan      bool                  `json:"auto_ban"`              // Settings: automatic bans on
 }
 
 func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +129,7 @@ func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin := authz.ActorFrom(r.Context()).IsAdmin()
+	s.Store.View(func(st *model.State) { out.AutoBan = st.Settings.FirewallAutoBan })
 	snap := s.Firewall.Snapshot()
 	if snap.StatusAt.IsZero() {
 		s.Firewall.Profiles(r.Context()) // first look: fetch once
@@ -156,7 +160,8 @@ func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
 			out.AlwaysAllow = nonNil(snap.Status.AlwaysAllow)
 		}
 		for _, p := range snap.Status.Profiles {
-			pv := firewallProfileView{Name: p.Name, Ports: nonNil(p.Ports), Entries: len(p.Static), Temporary: len(p.Temporary), BlockedPackets: p.Blocked}
+			pv := firewallProfileView{Name: p.Name, Ports: nonNil(p.Ports), Entries: len(p.Static), Temporary: len(p.Temporary),
+				Banned: len(p.Banned), BannedPackets: p.BannedPkts, BlockedPackets: p.Blocked}
 			if admin {
 				pv.BlockedSources = nonNil(p.BlockedFor)
 			}

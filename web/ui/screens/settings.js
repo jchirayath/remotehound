@@ -45,6 +45,15 @@ export const SECTIONS = [
     { k: 'firewall_auto_allow_days', label: 'Enrolment address stays allowed for', type: 'number', min: 1, max: 365, suffix: 'days' },
     { k: 'firewall_auto_allow_profile', label: 'Port profile for enrolment addresses', mono: true, placeholder: 'tunnel' },
   ]],
+  ['Automatic bans', 'Temporarily block sources that keep failing, on every protected port (fail2ban-like). Always-allowed addresses are never banned.', [
+    { k: 'firewall_auto_ban', label: 'Ban sources that keep failing', type: 'checkbox' },
+    { k: 'firewall_ban_tunnel_failures', label: 'Failed tunnel logins before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
+    { k: 'firewall_ban_wrong_codes', label: 'Wrong enrolment codes before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
+    { k: 'firewall_ban_minutes', label: 'First ban lasts', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
+    { k: 'firewall_ban_repeat_minutes', label: 'Repeat offenders are banned for', type: 'number', min: 60, max: 10080, suffix: 'minutes' },
+    { k: 'firewall_ban_allowlisted', label: 'Also ban allowlisted and knocked addresses', type: 'checkbox' },
+    { k: 'firewall_ban_ignore_knocks', label: 'Ignore knock sprays', type: 'checkbox' },
+  ]],
 ]
 
 export default function render(ctx) {

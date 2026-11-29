@@ -337,6 +337,30 @@ type KnockOpening struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// Ban reasons (FirewallBan.Reason).
+const (
+	BanTunnelAuth = "tunnel_auth"   // repeated failed tunnel logins (wrong key / unknown device / bad code)
+	BanWrongCodes = "wrong_codes"   // repeated wrong enrolment codes
+	BanKnockTCP   = "knock_and_tcp" // knock junk/throttling plus TCP-verified failures from the same address
+)
+
+// FirewallBan is one address banned on every protected port by the
+// automatic bans (ADR-0006), until ExpiresAt. One record per address: a
+// repeat offender's record is reused (Offences counts the bans), and an
+// expired record is kept for BanMemory so the next ban escalates.
+type FirewallBan struct {
+	ID        string    `json:"id"`
+	Addr      string    `json:"addr"`
+	Reason    string    `json:"reason"`
+	Counts    string    `json:"counts"` // what tripped it, e.g. "12 failed tunnel logins in 10 min"
+	Offences  int       `json:"offences"`
+	CreatedAt time.Time `json:"created_at"` // this ban
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Active reports whether the ban applies at now.
+func (b *FirewallBan) Active(now time.Time) bool { return now.Before(b.ExpiresAt) }
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -365,6 +389,17 @@ type Settings struct {
 	FirewallAutoAllowEnrolment bool   `json:"firewall_auto_allow_enrolment"`
 	FirewallAutoAllowDays      int    `json:"firewall_auto_allow_days"`
 	FirewallAutoAllowProfile   string `json:"firewall_auto_allow_profile"`
+	// Automatic bans (fail2ban-like). Thresholds count per source address
+	// in 10 minutes. FirewallBanAllowlisted: also ban addresses that are on
+	// the allowlist or opened by a knock (off: they are never banned).
+	// FirewallBanIgnoreKnocks: knock signals never contribute.
+	FirewallAutoBan           bool `json:"firewall_auto_ban"`
+	FirewallBanTunnelFailures int  `json:"firewall_ban_tunnel_failures"`
+	FirewallBanWrongCodes     int  `json:"firewall_ban_wrong_codes"`
+	FirewallBanMinutes        int  `json:"firewall_ban_minutes"`
+	FirewallBanRepeatMinutes  int  `json:"firewall_ban_repeat_minutes"`
+	FirewallBanAllowlisted    bool `json:"firewall_ban_allowlisted"`
+	FirewallBanIgnoreKnocks   bool `json:"firewall_ban_ignore_knocks"`
 }
 
 // FillDefaults sets settings added after a state file was created (zero in
@@ -376,6 +411,14 @@ func (s *Settings) FillDefaults() bool {
 	}
 	if s.FirewallAutoAllowProfile == "" {
 		s.FirewallAutoAllowProfile, changed = "tunnel", true
+	}
+	for _, f := range []struct {
+		p *int
+		v int
+	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440}} {
+		if *f.p == 0 {
+			*f.p, changed = f.v, true
+		}
 	}
 	return changed
 }
@@ -420,6 +463,7 @@ type State struct {
 	FirewallEntries map[string]*FirewallEntry   `json:"firewall_entries"`
 	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
 	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
+	FirewallBans    map[string]*FirewallBan     `json:"firewall_bans"`
 	Settings        Settings                    `json:"settings"`
 }
 
@@ -439,5 +483,6 @@ func NewState() *State {
 		FirewallEntries: map[string]*FirewallEntry{},
 		KnockCreds:      map[string]*KnockCredential{},
 		KnockOpenings:   map[string]*KnockOpening{},
+		FirewallBans:    map[string]*FirewallBan{},
 	}
 }

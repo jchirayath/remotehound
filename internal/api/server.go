@@ -166,6 +166,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/v1/firewall/knocks/{id}", priv(s.deleteKnock))
 	mux.Handle("GET /api/v1/firewall/openings", priv(s.listOpenings))
 	mux.Handle("DELETE /api/v1/firewall/openings/{id}", priv(s.closeOpening))
+	mux.Handle("GET /api/v1/firewall/bans", priv(s.listBans))
+	mux.Handle("DELETE /api/v1/firewall/bans/{id}", priv(s.unban))
 
 	mux.Handle("GET /api/v1/audit", priv(s.listAudit))
 	mux.Handle("GET /api/v1/logs", priv(s.queryLogs))

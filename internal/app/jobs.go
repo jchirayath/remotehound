@@ -45,6 +45,11 @@ func (a *App) registerJobs() {
 			Interval: 2 * time.Second, Timeout: 15 * time.Second, Quiet: true,
 			Run: a.Firewall.PollKnocks,
 		})
+		a.Jobs.Register(jobs.Job{
+			Name: firewall.BanJobName, Description: "Bans sources that keep failing (tunnel logins, enrolment codes, knock sprays with TCP evidence) on every protected port for a while, when Settings turn automatic bans on; forgets old bans.",
+			Interval: 5 * time.Second, Timeout: 30 * time.Second, Quiet: true,
+			Run: a.Firewall.ProcessBans,
+		})
 	}
 	a.Jobs.Register(jobs.Job{
 		Name: "guac-health", Description: "Validates the Guacamole integration (reachability, guacd handshake, JSON auth round-trip, clocks).",

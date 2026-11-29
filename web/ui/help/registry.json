@@ -377,7 +377,8 @@
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
         "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
-        "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect."
+        "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
+        "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -536,7 +537,8 @@
         "To allow a device from wherever it last connected, open the device, go to its **Firewall** tab and select **Allow** with its address.",
         "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
         "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error.",
-        "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose."
+        "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose.",
+        "Admins: **Banned now** lists sources that kept failing and are blocked on every protected port for a while (when **Settings → Automatic bans** is on). Select **Unban** to lift a ban at once."
       ],
       "columns": {
         "label": "The entry's name, e.g. the person or place it is for.",
@@ -549,7 +551,12 @@
         "last_used_at": "When the command last opened an address, and which address.",
         "openings": "Addresses this command has open right now.",
         "addr": "The address a knock opened.",
-        "opened_at": "When the knock arrived."
+        "opened_at": "When the knock arrived.",
+        "ban_addr": "The banned source address. It cannot reach any protected port until the ban lifts or an admin unbans it.",
+        "ban_reason": "What tripped the ban: failed tunnel logins, wrong enrolment codes, or a knock spray together with failed logins from the same address, with the counts.",
+        "ban_offences": "How many times this address was banned in the last 7 days. A repeat offender is banned for longer.",
+        "ban_created_at": "When the ban started.",
+        "ban_expires_at": "When the ban lifts by itself."
       },
       "fields": {},
       "roles": "Admins add, edit and remove entries and see every detail. Operators see the entries of devices and groups in their own groups. Viewers have no access.",
@@ -558,7 +565,8 @@
         "Ranges broader than /16 (IPv4) or /48 (IPv6) are refused, so one entry can never open a port to a large part of the internet.",
         "Addresses on the server's always-allowed (break-glass) list cannot be removed here.",
         "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one.",
-        "Settings → Host firewall can allow the address each new device enrols from (an entry named \"enrolment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces."
+        "Settings → Host firewall can allow the address each new device enrols from (an entry named \"enrolment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces.",
+        "A knock spray alone never bans its source: UDP source addresses can be forged, so knock traffic only counts for an address that also fails tunnel logins or enrolment codes over TCP. Always-allowed (break-glass) addresses are never banned, and allowlisted ones only if an admin opts in."
       ],
       "troubleshooting": [
         {
@@ -576,6 +584,10 @@
         {
           "problem": "A knock does nothing",
           "fix": "Check that knocking is on (Knocking section), that the cloud and host firewall let the UDP knock range in, and that the device's clock is right (within a minute). bash and openssl must be installed (macOS and most Linux have both)."
+        },
+        {
+          "problem": "A device or person was banned",
+          "fix": "Admins: in Banned now, select Unban next to the address. To stop it happening, add the address to the allowlist (allowlisted addresses are not banned unless Settings say so), or fix the device key or code that keeps failing."
         }
       ],
       "doc": "/docs/firewall"
@@ -684,7 +696,14 @@
     "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address.",
     "settings.firewall_auto_allow_enrolment": "When a device enrols, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
     "settings.firewall_auto_allow_days": "How long an enrolment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
-    "settings.firewall_auto_allow_profile": "The protected port profile an enrolment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing."
+    "settings.firewall_auto_allow_profile": "The protected port profile an enrolment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing.",
+    "settings.firewall_auto_ban": "Temporarily block, on every protected port, source addresses that keep failing: too many failed tunnel logins or wrong enrolment codes in 10 minutes, or a knock spray together with at least 3 such failures. Off by default. Needs the rh-firewall helper. Always-allowed addresses are never banned.",
+    "settings.firewall_ban_tunnel_failures": "Failed tunnel logins (wrong key, unknown device, refused code) from one address in 10 minutes that ban it (3–1000, default 10). A disabled device with its own key does not count.",
+    "settings.firewall_ban_wrong_codes": "Wrong enrolment codes from one address in 10 minutes that ban it (3–1000, default 10).",
+    "settings.firewall_ban_minutes": "How long a first ban lasts (5–1440 minutes, default 60).",
+    "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
+    "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
+    "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count."
   },
   "empty": {
     "filtered": {
@@ -922,6 +941,11 @@
     "device.seen_addrs": {
       "title": "No addresses yet",
       "body": "The device has not enrolled or connected since addresses started being recorded."
+    },
+    "firewall.bans": {
+      "title": "Nobody is banned",
+      "body": "Sources that keep failing are listed here while their ban lasts (when automatic bans are on in Settings).",
+      "icon": "object.lock"
     }
   },
   "errors": {

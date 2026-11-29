@@ -5,18 +5,19 @@
  *
  * Data: GET /api/v1/firewall (status), POST /api/v1/firewall/sync (push now, admin),
  *       GET /api/v1/firewall/entries + the entry form's POST/PATCH/DELETE (firewall-form.js),
- *       GET /api/v1/firewall/knocks and /openings + knock-form.js (create, delete, close).
+ *       GET /api/v1/firewall/knocks and /openings + knock-form.js (create, delete, close),
+ *       GET /api/v1/firewall/bans + DELETE /api/v1/firewall/bans/{id} (admins: automatic bans, unban).
  * Operators see entries of devices and groups in their own groups, without the admin-only status
  * details (helper address, break-glass list, blocked sources). Viewers have no access.
  */
 import { h, replace, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can } from '../lib/session.js'
-import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, emptyState, banner, kv, toast, toastError } from '../lib/ui.js'
+import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, emptyState, banner, kv, toast, toastError, confirmDialog, linkButton } from '../lib/ui.js'
 import { number } from '../lib/format.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm, deleteKnock, closeOpening } from './knock-form.js'
-import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel } from '../lib/firewall-data.js'
+import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel, banReasonLabel, offenceLabel } from '../lib/firewall-data.js'
 
 export default function render(ctx) {
   const writable = can('firewall.write')
@@ -55,6 +56,7 @@ export default function render(ctx) {
       kv([
         ['Allowlisted', number(pr.entries)],
         ['Knocked (temporary)', number(pr.temporary)],
+        ['Banned now', number(pr.banned || 0)],
         [st.mode === 'enforce' ? 'Packets blocked' : 'Packets that would be blocked', number(pr.blocked_packets)],
       ]),
       pr.blocked_sources?.length ? h('div', null,
@@ -138,13 +140,48 @@ export default function render(ctx) {
     ].filter(Boolean),
   })
 
-  function refresh() { loadStatus(); g.reload(); kg.reload(); og.reload() }
+  // ── automatic bans (admins): sources that kept failing, dropped on every protected port ──
+  const bg = writable ? grid({
+    label: 'Banned now',
+    helpScreen: 'firewall',
+    emptyKey: 'firewall.bans',
+    initialSort: { id: 'ban_expires_at', dir: 'asc' },
+    load: ({ signal }) => api.get('/api/v1/firewall/bans', null, { signal }),
+    columns: [
+      { id: 'ban_addr', label: 'Address', primary: true, value: (b) => b.addr, render: (b) => h('span', { class: 'mono' }, b.addr) },
+      { id: 'ban_reason', label: 'Why', value: (b) => banReasonLabel(b.reason), render: (b) => h('span', { class: 'cell-stack' }, banReasonLabel(b.reason), h('span', { class: 'muted' }, b.counts)) },
+      { id: 'ban_offences', label: 'Offences', value: (b) => offenceLabel(b.offences) },
+      { id: 'ban_created_at', label: 'Banned', render: (b) => relTime(b.created_at) },
+      { id: 'ban_expires_at', label: 'Lifts', render: (b) => relTime(b.expires_at) },
+      { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (b) =>
+        iconButton({ icon: 'action.delete', label: `Unban ${b.addr}`, size: 'sm', onClick: () => unban(b) }) },
+    ],
+  }) : null
+
+  async function unban(b) {
+    const ok = await confirmDialog({ title: `Unban ${b.addr}?`, body: 'It can reach the protected ports again at once (if the allowlist lets it), and its earlier offences are forgotten.', confirmLabel: 'Unban', tone: 'danger' })
+    if (!ok) return
+    try { await api.del(`/api/v1/firewall/bans/${encodeURIComponent(b.id)}`); toast(`${b.addr} unbanned`, { tone: 'success' }); refresh() } catch (err) { toastError(err) }
+  }
+
+  function refresh() { loadStatus(); g.reload(); kg.reload(); og.reload(); bg?.reload() }
 
   const listBox = h('section', { 'aria-label': 'Allowlist' })
   const knockBox = h('section', { class: 'card', 'aria-labelledby': 'fw-knock-h' })
-  append(p.body, statusBox, listBox, knockBox)
+  const banBox = h('section', { class: 'card', 'aria-labelledby': 'fw-ban-h', hidden: !writable })
+  append(p.body, statusBox, listBox, knockBox, banBox)
   loadStatus().then(st => {
-    if (st && !st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; return }
+    if (st && !st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; banBox.hidden = true; return }
+    if (bg) {
+      replace(banBox,
+        h('div', { class: 'card__head' },
+          h('h2', { id: 'fw-ban-h', class: 'card__title' }, 'Banned now'),
+          linkButton({ href: '/settings', label: 'Ban settings', icon: 'action.edit', size: 'sm', variant: 'ghost' })),
+        st?.auto_ban
+          ? h('p', { class: 'muted' }, 'Sources that kept failing (tunnel logins, enrolment codes, knock sprays with failed logins) are dropped on every protected port for a while. Always-allowed addresses are never banned.')
+          : banner('info', 'Automatic bans are off', 'An admin turns them on in Settings → Automatic bans.'),
+        bg.el)
+    }
     append(listBox, g.el)
     replace(knockBox,
       h('div', { class: 'card__head' },

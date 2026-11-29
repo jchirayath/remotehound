@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"sort"
 	"sync"
 	"time"
@@ -29,8 +30,12 @@ type Service struct {
 	Now     func() time.Time
 	Secrets Sealer     // opens knock secrets
 	Audit   *audit.Log // knock openings and refusals
+	// NeverBan: addresses automatic bans never touch besides the break-glass
+	// list (RH_TRUSTED_PROXIES: a misattributed failure must not ban the proxy).
+	NeverBan []netip.Prefix
 
 	knock knockState
+	bans  banState
 
 	syncMu sync.Mutex // one Sync at a time: read-the-store and push are one step
 
@@ -118,6 +123,13 @@ func (s *Service) Desired(known map[string]bool) DesiredState {
 					ps.Temp = append(ps.Temp, TempEntry{Addr: o.Addr, ExpiresAt: o.ExpiresAt})
 					d.Profiles[p] = ps
 				}
+			}
+		}
+		// Bans apply to every protected port.
+		if bans := activeBans(st, now); len(bans) > 0 {
+			for name, ps := range d.Profiles {
+				ps.Bans = bans
+				d.Profiles[name] = ps
 			}
 		}
 	})

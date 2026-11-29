@@ -50,6 +50,10 @@ type Service struct {
 	// store transaction, with the address it enrolled from (the firewall's
 	// optional enrolment-address entry). nil = nothing.
 	OnEnrolled func(ctx context.Context, deviceID, ip string)
+	// OnWrongCode is told the client address of every wrong code (one that
+	// matches no enrolment) — the automatic bans' signal. Throttled callers
+	// are not checked, so they are not reported. nil = nothing.
+	OnWrongCode func(ip string)
 
 	misses missLimiter
 }
@@ -439,6 +443,12 @@ const attendedDetail = "RemoteHound: this code is for a one-time session without
 
 const busyDetail = "RemoteHound is busy: too many wrong codes were tried recently. Your code was not checked; try again in a minute."
 
+func (s *Service) wrongCode(ip string) {
+	if s.OnWrongCode != nil {
+		s.OnWrongCode(ip)
+	}
+}
+
 // Lookup finds the enrolment for code (for script rendering) on behalf of the
 // client at ip, counting a miss against it. It does not consume the code.
 // The state is open | used | expired | invalid | throttled.
@@ -448,6 +458,7 @@ func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
 		return nil, "throttled"
 	}
 	if !ids.ValidCode(code) {
+		s.wrongCode(ip)
 		return nil, "invalid" // the reserved miss stands
 	}
 	h := s.hash(code)
@@ -463,6 +474,7 @@ func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
 		}
 	})
 	if found == nil {
+		s.wrongCode(ip)
 		return nil, "invalid"
 	}
 	s.misses.refund(tok)
@@ -637,6 +649,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	}
 	code := strings.ToLower(strings.TrimSpace(req.Code))
 	if !ids.ValidCode(code) {
+		s.wrongCode(ip)
 		return RedeemResult{}, apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
 	}
 	if !hostRe.MatchString(req.Hostname) {
@@ -742,6 +755,8 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	})
 	if hit {
 		s.misses.refund(tok)
+	} else if err != nil {
+		s.wrongCode(ip)
 	}
 	if err != nil {
 		detail := map[string]any{"reason": apierr.As(err).Code}

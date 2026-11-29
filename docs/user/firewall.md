@@ -58,6 +58,28 @@ How it works: the three ports change every 30 seconds and are derived from the c
 
 Needs bash and openssl on macOS/Linux (both built in on macOS, including 10.9), or PowerShell 5+ on Windows. The device's clock must be within about a minute of the correct time.
 
+## Automatic bans (admins)
+
+With **Settings → Automatic bans** on (off by default), RemoteHound temporarily blocks source addresses that keep failing, on **every** protected port — like fail2ban:
+
+- too many **failed tunnel logins** from one address in 10 minutes (default 10): a wrong device key, an unknown device or a refused enrolment code over SSH;
+- too many **wrong enrolment codes** from one address in 10 minutes (default 10);
+- a **knock spray** from an address that *also* failed at least 3 tunnel logins or enrolment codes in the same 10 minutes.
+
+A ban lasts 1 hour; an address banned again within 7 days is banned for 24 hours (both adjustable). Bans survive a restart and are lifted by the host firewall itself when they run out.
+
+**Banned now** on this screen lists the bans in force with the reason and counts; **Unban** lifts one at once and forgets its earlier bans. Every ban and unban is in the audit log (`firewall.ban`, `firewall.unban`), and bans appear in the security digest e-mail.
+
+What is never banned:
+
+- the server's **always-allowed** (break-glass) list — so you cannot lock yourself out;
+- addresses on the **allowlist** or **opened by a knock**, unless an admin turns on *Also ban allowlisted and knocked addresses*;
+- the server's own trusted proxies.
+
+**Why knock sprays need more:** knock packets are UDP, and the sender of a UDP packet can write any return address on it. Someone could send junk knocks "from" your office's address. So knock traffic alone never bans anyone; it only means that address is banned after 3 real failures (which need a real connection from that address) instead of 10. Turn on *Ignore knock sprays* to leave knocks out completely.
+
+A disabled device that keeps reconnecting with its own key does not count as failing. Devices behind one shared address (an office or mobile network) share a ban if one of them keeps failing — allowlist that address to exempt it.
+
 ## Entry states
 
 | State | Meaning |

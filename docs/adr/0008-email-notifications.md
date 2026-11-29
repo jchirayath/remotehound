@@ -33,7 +33,7 @@ notifications must not slow down or break the request that caused them.
   their `last_ip`. An address dropped from the full history alerts again if it returns.
 - **Security digest** (category `security`): job `notify-digest` every 15 min builds a summary of
   denied/failed audit events (refused knocks, wrong codes, failed/refused sign-ins, authz denials,
-  CSRF, Guacamole link misuse) with counts and top sources, plus junk/miss/throttled knock counters
+  CSRF, Guacamole link misuse, and automatic firewall bans — any ban makes the digest worth sending) with counts and top sources, plus junk/miss/throttled knock counters
   and blocked-packet growth per profile. It is sent **only when a threshold is crossed** (any refused
   knock, wrong-port or throttled knock traffic, ≥ 10 junk knocks, ≥ 5 wrong codes, ≥ 3 failed sign-ins,
   ≥ 500 blocked packets on a profile, ≥ 20 of any kind, or folded instant events). Background noise
