@@ -13,6 +13,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -464,43 +465,128 @@ func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
 	return found, found.State(now)
 }
 
-// failScript is a script that prints msg (a constant without quotes) and exits.
-func failScript(msg string, ps bool) string {
-	if ps {
-		return "Write-Host '" + msg + "' -ForegroundColor Red\n"
+// scriptDiag: the server-side values a script prints in its diagnostics block
+// (CLIENT_PROTOCOL §1). Each is allow-listed, or "", before it gets here.
+type scriptDiag struct {
+	BaseURL string // passed validate.PublicURL; no trailing slash
+	IP      string // scriptIP
+	SSHAddr string // sshAddr
+}
+
+// scriptIP is the caller's address as it may enter a bootstrap script: an IP
+// literal in canonical form (IPv4-mapped addresses unmapped, no IPv6 zone), or
+// "" for anything else. Its only characters are [0-9a-f.:], so it is safe in a
+// single-quoted sh or PowerShell literal. ip comes from api.clientIP, which
+// honours X-Forwarded-For only from RH_TRUSTED_PROXIES. A device cannot learn
+// its own public address, so the server tells it (allowlists, support).
+func scriptIP(ip string) string {
+	a, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ""
 	}
-	return "#!/bin/sh\necho '" + msg + "' >&2\nexit 1\n"
+	return a.Unmap().WithZone("").String()
+}
+
+// sshAddr is "host:port" of the tunnel endpoint in settings, or "" when either
+// fails its allow-list.
+func sshAddr(host string, port int) string {
+	if !validate.HostnameOK(host) || port < 1 || port > 65535 {
+		return ""
+	}
+	return host + ":" + strconv.Itoa(port)
+}
+
+func orText(v, alt string) string {
+	if v == "" {
+		return alt
+	}
+	return v
+}
+
+// failScript is a script that prints msg (a constant without quotes), then the
+// diagnostics block (values pre-validated by the caller), and exits 1.
+func failScript(msg string, ps bool, d scriptDiag) string {
+	lines := []string{
+		"Public IP:   " + orText(d.IP, "not known") + " (as the server sees it)",
+		"Server:      " + orText(d.BaseURL, "not set up correctly"),
+		"SSH tunnel:  " + orText(d.SSHAddr, "not set up"),
+		"Client:      RemoteHound script v1 (it did not start: see the line above)",
+	}
+	var b strings.Builder
+	if ps {
+		b.WriteString("Write-Host '" + msg + "' -ForegroundColor Red\n")
+		b.WriteString("Write-Host ''\nWrite-Host '  Diagnostics (read these out to the person helping you):'\n")
+		b.WriteString("Write-Host ('    Computer:    {0}, Windows {1}' -f ($env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', ''), [Environment]::OSVersion.Version)\n")
+		for _, l := range lines {
+			b.WriteString("Write-Host '    " + l + "'\n")
+		}
+		b.WriteString("$global:LASTEXITCODE = 1\n")
+		return b.String()
+	}
+	b.WriteString("#!/bin/sh\n{\necho '" + msg + "'\necho\necho '  Diagnostics (read these out to the person helping you):'\n")
+	b.WriteString(`printf '    Computer:    %s, %s\n' "$(uname -n 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-64)" "$(uname -sr 2>/dev/null | tr -cd 'A-Za-z0-9._ -' | cut -c1-64)"` + "\n")
+	for _, l := range lines {
+		b.WriteString("echo '    " + l + "'\n")
+	}
+	b.WriteString("} >&2\nexit 1\n")
+	return b.String()
+}
+
+// Messages of the scripts served for a code that cannot be used (no quotes:
+// failScript). POST /api/v1/enroll already tells these states apart
+// (404 / 410 used / 410 expired), so naming them here reveals nothing new.
+const (
+	invalidDetail  = "RemoteHound: checking the code failed: this code is not valid or has expired (mistyped, revoked or too old). Fix: check it letter by letter, or ask for a new code."
+	expiredDetail  = "RemoteHound: checking the code failed: this code has expired. Fix: ask whoever gave you the command for a new code."
+	usedDetail     = "RemoteHound: checking the code failed: this code was already used. Fix: ask whoever gave you the command for a new code."
+	settingsDetail = "RemoteHound: the public address of the server is not set up correctly, so this command cannot run. Fix: ask your RemoteHound admin to correct the Public URL in Settings."
+)
+
+// fillScript substitutes the server's values into a bootstrap template. Every
+// value must already have passed its allow-list: they land inside
+// single-quoted sh / PowerShell literals.
+func fillScript(tpl, base, code string, d scriptDiag) string {
+	return strings.NewReplacer("__RH_BASE_URL__", base, "__RH_CODE__", code,
+		"__RH_SEEN_IP__", d.IP, "__RH_SSH_ADDR__", d.SSHAddr).Replace(tpl)
 }
 
 // Script renders the bootstrap for code for the client at ip (one Lookup, so
 // one miss at most); ps selects PowerShell. It also returns the lookup state.
-// Wrong codes and a paused client get a script that explains and exits non-zero.
+// Wrong codes and a paused client get a script that explains, prints the
+// diagnostics block and exits non-zero.
 func (s *Service) Script(code, ip string, ps bool) (string, string) {
+	var st model.Settings
+	s.Store.View(func(x *model.State) { st = x.Settings })
+	// Re-checked here, failing closed: these values are substituted into the
+	// script inside string literals, and a stored value may predate the current
+	// validator.
+	d := scriptDiag{IP: scriptIP(ip), SSHAddr: sshAddr(st.SSHPublicHost, st.SSHPublicPort)}
+	if validate.PublicURL(st.PublicURL, s.AllowHTTP) {
+		d.BaseURL = strings.TrimRight(st.PublicURL, "/")
+	}
 	e, state := s.Lookup(code, ip)
 	switch state {
 	case "open":
 		if e.Attended() {
-			return failScript(attendedDetail, ps), state
+			return failScript(attendedDetail, ps, d), state
 		}
 	case "throttled":
-		return failScript(busyDetail, ps), state
+		return failScript(busyDetail, ps, d), state
+	case "used":
+		return failScript(usedDetail, ps, d), state
+	case "expired":
+		return failScript(expiredDetail, ps, d), state
 	default:
-		return failScript("RemoteHound: this code is not valid or has expired. Ask for a new one.", ps), state
+		return failScript(invalidDetail, ps, d), state
 	}
-	var base string
-	s.Store.View(func(x *model.State) { base = x.Settings.PublicURL })
-	// Re-checked here, failing closed: these are the only two values substituted
-	// into the script, inside string literals, and a stored value may predate
-	// the current validator.
-	if !validate.PublicURL(base, s.AllowHTTP) || !ids.ValidCode(code) {
-		return failScript("RemoteHound: the server's public address is not set up correctly, so this command cannot run. Ask your admin to fix the Public URL in Settings.", ps), state
+	if d.BaseURL == "" || !ids.ValidCode(code) {
+		return failScript(settingsDetail, ps, d), state
 	}
-	base = strings.TrimRight(base, "/")
 	tpl := client.BootstrapSH
 	if ps {
 		tpl = client.BootstrapPS1
 	}
-	return strings.NewReplacer("__RH_BASE_URL__", base, "__RH_CODE__", code).Replace(tpl), state
+	return fillScript(tpl, d.BaseURL, code, d), state
 }
 
 // RedeemRequest is the POST /api/v1/enroll body.
@@ -528,6 +614,9 @@ type RedeemResult struct {
 	KnownHostsLine string   `json:"known_hosts_line"`
 	Forwards       []string `json:"forwards"`
 	Fingerprint    string   `json:"fingerprint"`
+	// ClientIP: the address this request came from as the server sees it
+	// (scriptIP; "" if unknown), shown in the script's diagnostics.
+	ClientIP string `json:"client_ip"`
 }
 
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -640,7 +729,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 
 		st := x.Settings
 		res = RedeemResult{DeviceID: d.ID, DeviceName: d.Name, SSHHost: st.SSHPublicHost, SSHPort: st.SSHPublicPort,
-			KnownHostsLine: s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), Fingerprint: d.KeyFingerprint}
+			KnownHostsLine: s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), Fingerprint: d.KeyFingerprint, ClientIP: scriptIP(ip)}
 		for _, sv := range services {
 			res.Forwards = append(res.Forwards, itoa(sv.RemotePort)+":localhost:"+itoa(sv.RemotePort))
 		}

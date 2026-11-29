@@ -49,7 +49,16 @@
 #  working connection is left untouched.
 #
 #  Exit status: 0 connected, 1 error, 2 enrolled but not online within 60 s
-#  (the watchdog keeps retrying in the background).
+#  (the watchdog keeps retrying in the background), 3 connected but nothing to
+#  reach (a Mac with Screen Sharing and Remote Login both off).
+#
+#  WHAT YOU SEE
+#   After step 1 a short "Diagnostics" block: this computer's name and OS, its
+#   public IP address as the server saw it, the server and SSH tunnel address,
+#   the script and ssh versions and the install type. If anything fails, one
+#   line says which step failed, why and what to do ("Fix: ..."), followed by
+#   the same block, so whoever helps you can read it off your screen. It never
+#   shows the code or any key.
 # =============================================================================
 
 # Everything lives in functions and runs from the last line, so a download
@@ -62,6 +71,11 @@ LC_ALL=C; export LC_ALL        # predictable tr/sed/awk/grep behaviour
 # ---- filled in by the server when it hands out this script -----------------
 RH_BASE_URL='__RH_BASE_URL__'
 RH_CODE='__RH_CODE__'
+# For the diagnostics block only (checked below, never used in a command): the
+# address this computer fetched the script from, as the server saw it, and the
+# server's SSH tunnel address from its settings. Empty if the server did not know.
+RH_SEEN_IP='__RH_SEEN_IP__'
+RH_SSH_ADDR='__RH_SSH_ADDR__'
 # ---- filled in only for the install script a typed device fetches over SSH --
 # (`ssh … <device>+install@<server> install v1 | sudo sh`, protocol section 10).
 # Adopt mode: no code and no HTTPS; it reuses the key and the server key pin
@@ -80,15 +94,58 @@ RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
 RH_TMP=""; RH_NEWKEY=""; RH_ENABLE=""; RH_NOTES=""; RH_SERVICES=""
 RH_MAC_MAJOR=99; RH_SHARING="System Settings > General > Sharing"   # older Macs: set in stage 1
+# Diagnostics: each is set once it is known (and validated), "" until then.
+RH_STAGE=0; RH_STAGE_NAME="starting"; RH_HOSTNAME=""; RH_OS_LABEL=""; RH_ROOT=""; RH_SSH_VER=""
+RH_DIAG_URL=""; RH_DIAG_IP=""; RH_DIAG_SSH=""; RH_WHY=""; RH_FIX=""
 
 # ---- output -----------------------------------------------------------------
-step() { printf '\n[%s/6] %s\n' "$1" "$2"; }
+step() {
+  RH_STAGE=$1
+  case $1 in
+    1) RH_STAGE_NAME="checking this computer" ;;   2) RH_STAGE_NAME="creating the key" ;;
+    3) RH_STAGE_NAME="registering" ;;              4) RH_STAGE_NAME="turning on services" ;;
+    5) RH_STAGE_NAME="installing the tunnel" ;;    *) RH_STAGE_NAME="connecting the tunnel" ;;
+  esac
+  printf '\n[%s/6] %s\n' "$1" "$2"
+}
 ok()   { printf '  \342\234\223 %s\n' "$*"; }          # ✓
 warn() { printf '  ! %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
-die()  { printf '  \342\234\227 %s\n' "$*" >&2; exit 1; }   # ✗
 note() { RH_NOTES="$RH_NOTES$*
 "; }                                                     # shown in step 4
+
+# rh_diag: the diagnostics block (protocol section 1a). Printed after stage 1
+# and again after every failure, so whoever helps can see what happened.
+# Every value in it was validated or charset-limited; no code, no key.
+rh_diag() {
+  case $RH_ROOT in
+    1) rh_inst="system-wide (running as root)" ;;
+    0) rh_inst="this user only (not root; '| sudo sh' installs system-wide)" ;;
+    *) rh_inst="not checked yet" ;;
+  esac
+  if [ -n "$RH_DIAG_IP" ]; then rh_ipt="$RH_DIAG_IP (as the server sees it)"
+  elif [ "$RH_ADOPT" = 1 ]; then rh_ipt="not known (installing over SSH)"
+  else rh_ipt="not known"; fi
+  printf '\n  Diagnostics (read these out to the person helping you):\n'
+  printf '    Computer:    %s\n' "${RH_HOSTNAME:-not checked yet}${RH_OS_LABEL:+, $RH_OS_LABEL}"
+  printf '    Public IP:   %s\n' "$rh_ipt"
+  printf '    Server:      %s\n' "${RH_DIAG_URL:-not set (this script did not come from a RemoteHound server)}"
+  printf '    SSH tunnel:  %s\n' "${RH_DIAG_SSH:-not known yet}"
+  printf '    Client:      RemoteHound script v%s%s\n' "$RH_CLIENT_VERSION" "${RH_SSH_VER:+, $RH_SSH_VER}"
+  printf '    Install:     %s\n' "$rh_inst"
+}
+
+# rh_fail STATUS MESSAGE: one line saying which step failed, why and the fix,
+# then the diagnostics block; exits STATUS.
+rh_fail() {
+  rh_st=$1; shift
+  if [ "$RH_STAGE" -ge 1 ]; then rh_where="Step $RH_STAGE of 6 ($RH_STAGE_NAME) failed: "
+  else rh_where="Could not start: "; fi
+  printf '\n  \342\234\227 %s\n' "$rh_where$*" >&2      # ✗
+  rh_diag >&2
+  exit "$rh_st"
+}
+die() { rh_fail 1 "$*"; }
 
 # ---- small helpers ----------------------------------------------------------
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -98,6 +155,12 @@ rh_match() {
   case $2 in *'
 '*) return 1 ;; esac
   printf '%s\n' "$2" | grep -Eq "$1"
+}
+
+# rh_valid_ip VALUE: an IPv4 or IPv6 literal's characters only (the server sends
+# a canonical address; this is the allow-list before it is printed).
+rh_valid_ip() {
+  rh_match '^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]{2,45})$' "$1" && case $1 in *:*|*.*) true ;; *) false ;; esac
 }
 
 # rh_clean VALUE ALLOWED_CHARS MAXLEN: drop every character not in the set.
@@ -249,12 +312,14 @@ stage1() {
     *) die "This script is for Linux and macOS. On Windows use the PowerShell command instead." ;;
   esac
   for rh_tool in ssh ssh-keygen; do
-    have "$rh_tool" || die "'$rh_tool' was not found. Install the OpenSSH client (e.g. 'sudo apt install openssh-client' or 'sudo dnf install openssh-clients') and run the command again."
+    have "$rh_tool" || die "'$rh_tool' was not found. Fix: install the OpenSSH client (e.g. 'sudo apt install openssh-client' or 'sudo dnf install openssh-clients') and run the command again."
   done
+  # e.g. "OpenSSH_9.6p1" (OS X 10.9: "OpenSSH_6.2p2"), for the diagnostics block
+  RH_SSH_VER=$(rh_clean "$(ssh -V 2>&1 </dev/null | head -n 1 | cut -d, -f1)" 'A-Za-z0-9._ -' 40)
   if [ "$RH_ADOPT" = 1 ]; then RH_HTTP=none                              # adopt mode makes no web request
   elif have curl && [ "${RH_TEST_NO_CURL:-0}" != 1 ]; then RH_HTTP=curl     # (the override is for tests)
   elif have wget; then RH_HTTP=wget
-  else die "Neither curl nor wget was found. Install curl and run the command again."; fi
+  else die "Neither curl nor wget was found. Fix: install curl and run the command again."; fi
   if [ "$(id -u)" -eq 0 ]; then RH_ROOT=1; else RH_ROOT=0; fi
 
   # Hostname: only [A-Za-z0-9._-], at most 64 characters.
@@ -275,6 +340,7 @@ stage1() {
     rh_pretty="Linux $rh_v"
   fi
   RH_OS_VERSION=$(rh_clean "$rh_v" 'A-Za-z0-9._ -' 128)
+  if [ "$RH_OS" = macos ]; then RH_OS_LABEL="macOS $RH_OS_VERSION"; else RH_OS_LABEL="Linux $RH_OS_VERSION"; fi
   ok "$rh_pretty, hostname $RH_HOSTNAME"
 
   # Where to install, and which service manager keeps the tunnel running.
@@ -368,7 +434,7 @@ stage1() {
 stage2() {
   if [ "$RH_ADOPT" = 1 ]; then stage2_adopt; return; fi
   step 2 "Creating this device's key"
-  mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR"
+  mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR. Fix: run the command again with '| sudo sh' (an administrator's password), or free some disk space."
   RH_NEWKEY="$RH_DIR/id_ed25519.new"
   rm -f "$RH_NEWKEY" "$RH_NEWKEY.pub"
   ssh-keygen -q -t ed25519 -N '' -C remotehound -f "$RH_NEWKEY" </dev/null >/dev/null 2>&1 \
@@ -398,7 +464,7 @@ rh_user_home() {
 # place (`rekey v1`), and the server stops accepting it.
 stage2_adopt() {
   step 2 "Creating this device's own key"
-  mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR"
+  mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR. Fix: run the command again with '| sudo sh' (an administrator's password), or free some disk space."
   rh_home=${HOME:-}
   if [ "$RH_TEST" = 1 ]; then rh_home=${RH_TEST_ADOPT_HOME:-$rh_home}
   elif [ "$RH_ROOT" = 1 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
@@ -451,37 +517,50 @@ stage3() {
   rh_json_flatten <"$RH_TMP/response.json" >"$RH_KV" 2>/dev/null || :
   case $RH_STATUS in
     201) ;;
-    000) die "Could not reach $RH_BASE_URL (network, proxy or TLS problem). Check the connection and run the command again." ;;
+    000) die "Could not reach the server at $RH_BASE_URL (no answer: network, proxy, firewall or TLS problem). Fix: check that this computer is online and can open $RH_BASE_URL in a browser, then run the command again." ;;
     *)
       rh_detail=$(rh_jget detail | cut -c1-300)
       [ -n "$rh_detail" ] || rh_detail=$(rh_jget title | cut -c1-300)
       [ -n "$rh_detail" ] || rh_detail="HTTP $RH_STATUS"
+      rh_detail=${rh_detail%.}
       rh_ecode=$(rh_clean "$(rh_jget code)" 'A-Z_' 40)
       case $rh_ecode in
-        ENROLL_CODE_*) rh_hint=" Ask whoever gave you the command for a new code." ;;
-        RATE_LIMITED)  rh_hint=" Wait a minute, then try again." ;;
-        *)             rh_hint="" ;;
+        ENROLL_CODE_*)       rh_hint="ask whoever gave you the command for a new code." ;;
+        RATE_LIMITED)        rh_hint="wait a minute, then run the same command again." ;;
+        ENROLL_WRONG_OS)     rh_hint="run it on the machine it was made for, or ask for a code for this kind of machine." ;;
+        ENROLL_WRONG_METHOD) rh_hint="use the ssh command shown with the code instead." ;;
+        *) case $RH_STATUS in
+             5*) rh_hint="the server has a problem; tell the person helping you, then try again later." ;;
+             *)  rh_hint="tell the person helping you what this says." ;;
+           esac ;;
       esac
-      die "The server refused the enrolment: $rh_detail${rh_ecode:+ ($rh_ecode)}.$rh_hint" ;;
+      die "The server refused the enrolment: $rh_detail${rh_ecode:+ ($rh_ecode)}. Fix: $rh_hint" ;;
   esac
+  # The address this request came from, as the server saw it (may differ from
+  # the one that fetched the script, e.g. a script saved and run elsewhere).
+  rh_ip=$(rh_jget data.client_ip)
+  if rh_valid_ip "$rh_ip" && [ "$rh_ip" != "$RH_DIAG_IP" ]; then
+    [ -z "$RH_DIAG_IP" ] || info "Public IP as the server sees it now: $rh_ip (the script was fetched from $RH_DIAG_IP)"
+    RH_DIAG_IP=$rh_ip
+  fi
 
   RH_DEVICE_ID=$(rh_jget data.device_id)
-  rh_match '^dev_[a-z0-9]{6,40}$' "$RH_DEVICE_ID" || die "The server sent an invalid device id; stopping."
+  rh_match '^dev_[a-z0-9]{6,40}$' "$RH_DEVICE_ID" || die "The server sent an invalid device id; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_SSH_HOST=$(rh_jget data.ssh_host)
-  rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_SSH_HOST" || die "The server sent an invalid tunnel host; stopping."
+  rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_SSH_HOST" || die "The server sent an invalid tunnel host; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_SSH_PORT=$(rh_jget data.ssh_port)
   rh_match '^[0-9]{1,5}$' "$RH_SSH_PORT" && [ "$RH_SSH_PORT" -ge 1 ] && [ "$RH_SSH_PORT" -le 65535 ] \
-    || die "The server sent an invalid tunnel port; stopping."
+    || die "The server sent an invalid tunnel port; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_FORWARDS=""; rh_i=0
   while [ "$rh_i" -lt 16 ]; do
     rh_f=$(rh_jget "data.forwards.$rh_i"); [ -n "$rh_f" ] || break
-    rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "The server sent an invalid port forward; stopping."
+    rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "The server sent an invalid port forward; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
     RH_FORWARDS="${RH_FORWARDS:+$RH_FORWARDS }$rh_f"; rh_i=$((rh_i + 1))
   done
   [ -n "$RH_FORWARDS" ] || warn "The server allowed no port forwards yet; the operator can add services later"
   RH_KNOWN_HOSTS=$(rh_jget data.known_hosts_line)
   rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|rsa-sha2-(256|512)|ssh-rsa) [A-Za-z0-9+/]+=*$' \
-    "$RH_KNOWN_HOSTS" || die "The server sent an invalid host key line; stopping."
+    "$RH_KNOWN_HOSTS" || die "The server sent an invalid host key line; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   if [ "$RH_SSH_PORT" = 22 ]; then rh_kh=$RH_SSH_HOST; else rh_kh="[$RH_SSH_HOST]:$RH_SSH_PORT"; fi
   case $RH_KNOWN_HOSTS in "$rh_kh "*) ;; *) warn "The pinned host key is not for $rh_kh; the tunnel may fail to connect" ;; esac
   rh_sfpr=$(rh_jget data.fingerprint)
@@ -490,6 +569,7 @@ stage3() {
   fi
   RH_DEVICE_NAME=$(rh_jget data.device_name | cut -c1-64)
   [ -n "$RH_DEVICE_NAME" ] || RH_DEVICE_NAME=$RH_HOSTNAME
+  RH_DIAG_SSH="$RH_SSH_HOST:$RH_SSH_PORT"     # what the tunnel really dials
   ok "Registered as $RH_DEVICE_NAME ($RH_DEVICE_ID)"
   ok "Tunnel endpoint $RH_SSH_HOST:$RH_SSH_PORT, forwarding ${RH_FORWARDS:-nothing yet}"
 }
@@ -500,18 +580,18 @@ stage3() {
 stage3_adopt() {
   step 3 "Using this device's registration"
   RH_DEVICE_ID=$RH_ADOPT_ID; RH_SSH_HOST=$RH_ADOPT_HOST; RH_SSH_PORT=$RH_ADOPT_PORT; RH_KNOWN_HOSTS=$RH_ADOPT_KH
-  rh_match '^dev_[a-z0-9]{6,40}$' "$RH_DEVICE_ID" || die "This script carries an invalid device id; stopping."
-  rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_SSH_HOST" || die "This script carries an invalid tunnel host; stopping."
+  rh_match '^dev_[a-z0-9]{6,40}$' "$RH_DEVICE_ID" || die "This script carries an invalid device id; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
+  rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_SSH_HOST" || die "This script carries an invalid tunnel host; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   rh_match '^[0-9]{1,5}$' "$RH_SSH_PORT" && [ "$RH_SSH_PORT" -ge 1 ] && [ "$RH_SSH_PORT" -le 65535 ] \
-    || die "This script carries an invalid tunnel port; stopping."
+    || die "This script carries an invalid tunnel port; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_FORWARDS=""
   for rh_f in $RH_ADOPT_FWD; do
-    rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "This script carries an invalid port forward; stopping."
+    rh_match '^[0-9]{1,5}:localhost:[0-9]{1,5}$' "$rh_f" || die "This script carries an invalid port forward; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
     RH_FORWARDS="${RH_FORWARDS:+$RH_FORWARDS }$rh_f"
   done
   rh_match '^(\[[A-Za-z0-9.-]+\]:[0-9]{1,5}|[A-Za-z0-9.-]+) (ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*$' "$RH_KNOWN_HOSTS" \
-    || die "This script carries an invalid host key line; stopping."
-  RH_DEVICE_NAME=$RH_DEVICE_ID
+    || die "This script carries an invalid host key line; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
+  RH_DEVICE_NAME=$RH_DEVICE_ID; RH_DIAG_SSH="$RH_SSH_HOST:$RH_SSH_PORT"
   ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding $RH_FORWARDS"
 }
 
@@ -529,7 +609,7 @@ rh_adopt_rekey() {
     "$RH_DEVICE_ID+install@$RH_SSH_HOST" rekey v1 $rh_pk </dev/null 2>"$RH_TMP/rekey.err") || :
   if [ "$rh_out" != ok ]; then
     rh_e=$(head -n 1 "$RH_TMP/rekey.err" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-300)
-    die "The server did not take this device's new key${rh_e:+: $rh_e}. Nothing was installed."
+    die "The server did not take this device's new key${rh_e:+: $rh_e}. Nothing was installed. Fix: run the install command again; if it fails again, tell the person helping you."
   fi
   rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_rsa" "$RH_DIR/id_rsa.pub"
   mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE" && mv -f "$RH_NEWKEY.pub" "$RH_DIR/$RH_KEYFILE.pub"
@@ -589,7 +669,7 @@ stage4() {
 # =============================================================================
 stage5() {
   step 5 "Installing the tunnel"
-  RH_LOGSTART=$(wc -l <"$RH_DIR/tunnel.log" 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
+  RH_LOGSTART=$({ wc -l <"$RH_DIR/tunnel.log"; } 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
   if [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
   rh_stop_existing
   rh_retire_user_install
@@ -623,7 +703,14 @@ stage5() {
   rh_tunnel="$RH_DIR/tunnel.sh"
   case $RH_SUP in
     test)
-      info "(test mode) would install a $RH_SUP-style service entry running: /bin/sh '$rh_tunnel'" ;;
+      info "(test mode) would install a $RH_SUP-style service entry running: /bin/sh '$rh_tunnel'"
+      # Tests only: log what the watchdog logs when ssh fails twice (stage 6 reads it).
+      if [ -n "${RH_TEST_SSH_ERR:-}" ]; then
+        rh_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        for rh_n in 1 2; do
+          printf '%s WARN ssh: %s\n%s INFO ssh exited rc=255\n' "$rh_now" "$RH_TEST_SSH_ERR" "$rh_now" >>"$RH_DIR/tunnel.log"
+        done
+      fi ;;
     systemd-system|systemd-user)
       if [ "$RH_SUP" = systemd-system ]; then
         rh_unitdir=/etc/systemd/system; rh_sc="systemctl"; rh_want=multi-user.target
@@ -1028,15 +1115,88 @@ stage6() {
       fi
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+      rh_sharing_check
       return 0
     fi
+    # ssh failed twice with an error we recognise: say so now, not after 60 s.
+    rh_newlog
+    rh_n=$(grep -c ' INFO ssh exited rc=' "$RH_TMP/newlog" 2>/dev/null || :)
+    case $rh_n in ''|*[!0-9]*) rh_n=0 ;; esac
+    if [ "$rh_n" -ge 2 ] && rh_ssh_diagnose "$RH_TMP/newlog"; then break; fi
     sleep 2; rh_i=$((rh_i + 1))
   done
-  warn "The server has not seen the tunnel yet. It keeps retrying in the background."
+  rh_newlog
+  [ -n "$RH_WHY" ] || rh_ssh_diagnose "$RH_TMP/newlog" || :
   info "Last lines of $RH_DIR/tunnel.log:"
-  tail -n 10 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $rh_l"; done
-  info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
-  exit 2
+  tail -n 6 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $(rh_clean "$rh_l" '[:print:]' 200)"; done
+  info "The device is registered and keeps retrying in the background: once the"
+  info "problem is fixed it connects by itself. To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+  rh_fail 2 "${RH_WHY:-the server has not seen the tunnel within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you; they also appear on the device page in RemoteHound once it connects}."
+}
+
+# rh_newlog: the lines tunnel.log gained since stage 5, in $RH_TMP/newlog.
+rh_newlog() { tail -n "+$((${RH_LOGSTART:-0} + 1))" "$RH_DIR/tunnel.log" >"$RH_TMP/newlog" 2>/dev/null || : >"$RH_TMP/newlog"; }
+
+# rh_ssh_diagnose FILE: turns ssh's own errors, as the watchdog logs them
+# ("WARN ssh: ..."), into RH_WHY (what failed) and RH_FIX (what to do).
+# Returns 1 if none is recognised.
+rh_ssh_diagnose() {
+  # Only the watchdog's own "WARN ssh:" lines (server lines are "INFO server: ...").
+  rh_e=$(grep -E '^[^ ]+ WARN ssh: ' "$1" 2>/dev/null | tail -n 5 || :)
+  rh_p=${RH_SSH_PORT:-2222}; rh_a="$RH_SSH_HOST:$rh_p"
+  case $rh_e in
+    *'Host key verification failed'*|*'IDENTIFICATION HAS CHANGED'*|*'host key is known'*)
+      RH_WHY="the server at $rh_a answered with a different SSH host key than the one pinned when this device registered (host key mismatch)"
+      RH_FIX="do not work around this. Something on this network may be intercepting the connection, or the server's key changed; tell the person helping you" ;;
+    *'remote port forwarding failed'*)
+      rh_fp=$(printf '%s\n' "$rh_e" | sed -n 's/.*remote port forwarding failed for listen port \([0-9]*\).*/\1/p' | head -n 1)
+      RH_WHY="the server refused to forward port ${rh_fp:-?} from this computer (forward refused)"
+      RH_FIX="the person helping you adds that service to this device in RemoteHound (or removes it); the tunnel then connects by itself" ;;
+    *'Connection refused'*)
+      RH_WHY="the server's SSH port $rh_a refused the connection"
+      RH_FIX="the RemoteHound SSH service is down, or the SSH port in its Settings is wrong; tell the person helping you" ;;
+    *'timed out'*|*'No route to host'*|*'Network is unreachable'*|*'Operation not permitted'*)
+      RH_WHY="could not reach the server's SSH port $rh_a (timed out or blocked)"
+      RH_FIX="a firewall on this network probably blocks outgoing TCP port $rh_p. Try another network (for example a phone hotspot) or ask the network's admin to allow it" ;;
+    *'Could not resolve hostname'*|*'not known'*|*'nodename nor servname'*)
+      RH_WHY="could not look up the SSH host $RH_SSH_HOST (DNS)"
+      RH_FIX="check this computer's internet connection and DNS settings" ;;
+    *'Permission denied'*)
+      RH_WHY="the server refused this device's key"
+      RH_FIX="the device may have been deleted or disabled in RemoteHound; ask for a new code and run the command again" ;;
+    *'Unable to negotiate'*|*'no matching'*)
+      RH_WHY="this computer's ssh and the server found no encryption method in common"
+      RH_FIX="update the OpenSSH client; on OS X 10.9 or 10.10 use the Older Mac command from the Enroll page instead" ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# rh_sharing_check: after "Connected" on a Mac, is there anything the person
+# helping can use? Screen Sharing cannot be switched on by a script, so stage 4
+# opened the Sharing pane; give the person a minute to flip it. Nothing at all
+# (no Screen Sharing, no Remote Login) is a failure: exit 3.
+rh_sharing_check() {
+  if [ "$RH_TEST" = 1 ]; then          # tests: RH_TEST_SHARING=off | ssh (unset: skip)
+    case ${RH_TEST_SHARING:-} in off) rh_vnc=1; rh_ssh=1 ;; ssh) rh_vnc=1; rh_ssh=0 ;; *) return 0 ;; esac
+  else
+    [ "$RH_OS" = macos ] || return 0
+    rh_vnc=0; rh_port_open 5900 || rh_vnc=$?
+    if [ "$rh_vnc" = 1 ]; then case " $RH_ENABLE " in *" mac-screen "*)
+      info ""
+      info "Waiting up to a minute for Screen Sharing to be switched on ($RH_SHARING)..."
+      rh_w=0
+      while [ "$rh_w" -lt 30 ] && [ "$rh_vnc" = 1 ]; do sleep 2; rh_w=$((rh_w + 1)); rh_vnc=0; rh_port_open 5900 || rh_vnc=$?; done ;;
+    esac; fi
+    rh_ssh=0; rh_port_open 22 || rh_ssh=$?
+  fi
+  [ "$rh_vnc" = 1 ] || { [ "$rh_vnc" = 0 ] && ok "Screen Sharing is on"; return 0; }   # 2 = cannot tell: say nothing
+  RH_STAGE_NAME="checking Screen Sharing"
+  if [ "$rh_ssh" = 1 ]; then
+    rh_fail 3 "connected, but Screen Sharing and Remote Login are both off, so the person helping you cannot reach this Mac. Fix: turn on Screen Sharing in $RH_SHARING; it works at once, without running this again."
+  fi
+  warn "Screen Sharing is off: the person helping you gets a terminal only. To share"
+  info "the screen, turn on Screen Sharing in $RH_SHARING (no need to run this again)."
 }
 
 # Adopt mode: no HTTPS to ask, so wait for the watchdog's own "ok" in its log
@@ -1052,14 +1212,17 @@ stage6_adopt() {
       printf '\n  Connected as %s \342\234\223 (it now reconnects by itself, also after a restart)\n\n' "$RH_DEVICE_ID"
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+      rh_sharing_check
       return 0
     fi
     sleep 2; rh_i=$((rh_i + 1))
   done
-  warn "The tunnel has not connected yet. It keeps retrying in the background."
-  tail -n 10 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $rh_l"; done
-  info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
-  exit 2
+  rh_newlog
+  rh_ssh_diagnose "$RH_TMP/newlog" || :
+  info "Last lines of $RH_DIR/tunnel.log:"
+  tail -n 6 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $(rh_clean "$rh_l" '[:print:]' 200)"; done
+  info "It keeps retrying in the background. To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
+  rh_fail 2 "${RH_WHY:-the tunnel has not connected within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you}."
 }
 
 main() {
@@ -1078,11 +1241,17 @@ main() {
   fi
   RH_BASE_URL=${RH_BASE_URL%/}
   rh_match '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "$RH_BASE_URL" || die "The server address in this script looks wrong."
+  RH_DIAG_URL=$RH_BASE_URL
   [ "$RH_ADOPT" = 1 ] || rh_match '^[a-hjkmnp-z2-9]{6}$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
-  RH_TMP=$(mktemp -d 2>/dev/null || mktemp -d -t remotehound) || die "Could not create a temporary folder"
+  # Diagnostics only: anything but an IP literal / host:port is ignored.
+  if rh_valid_ip "$RH_SEEN_IP"; then RH_DIAG_IP=$RH_SEEN_IP; fi
+  if [ "$RH_ADOPT" = 1 ]; then :           # adopt mode: set by stage3_adopt once checked
+  elif rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}$' "$RH_SSH_ADDR"; then RH_DIAG_SSH=$RH_SSH_ADDR; fi
+  RH_TMP=$(mktemp -d 2>/dev/null || mktemp -d -t remotehound) || die "Could not create a temporary folder. Fix: free some disk space in /tmp and run the command again."
   trap rh_cleanup EXIT
   trap 'exit 130' INT TERM HUP
   stage1
+  rh_diag
   stage2
   stage3
   stage4
