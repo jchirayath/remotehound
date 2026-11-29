@@ -11,6 +11,12 @@
 Behind an existing proxy (no Caddy): delete the `caddy` service, publish remotehound `8080` to your proxy,
 set `RH_TRUSTED_PROXIES` to its address, and proxy WebSockets with no read timeout.
 
+## Release
+
+No version is tagged until `e2e/azure/run.sh` (the full end-to-end suite on real Windows,
+Linux and macOS clients) has passed on the commit being tagged, and its results folder is
+attached to the release. The steps are in [RELEASE.md](RELEASE.md).
+
 ## Upgrade / roll back
 
 ```bash

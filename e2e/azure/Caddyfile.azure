@@ -1,0 +1,53 @@
+# TEST ONLY (e2e/azure/run.sh, throwaway VM). The two loopback sites are
+# deploy/test/Caddyfile.e2e unchanged: they stamp a fixed identity on every
+# request and are reachable only through the suite's SSH tunnel. The third
+# site is what a device needs to enrol with a script, and nothing else.
+{
+	local_certs
+	# Devices dial the enrolment listener by IP address, so they send no SNI.
+	default_sni 10.42.0.10
+}
+localhost {
+	reverse_proxy remotehound:8080 {
+		header_up X-Forwarded-Email admin@example.com
+		header_up X-Forwarded-User "E2E Admin"
+		header_up X-RemoteHound-Proxy-Secret e2e-test-proxy-value-not-a-secret
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+		flush_interval -1
+	}
+}
+
+localhost:8444 {
+	reverse_proxy remotehound:8080 {
+		header_up X-Forwarded-Email op@example.com
+		header_up X-Forwarded-User "E2E Operator"
+		header_up X-RemoteHound-Proxy-Secret e2e-test-proxy-value-not-a-secret
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+		flush_interval -1
+	}
+}
+
+# Enrolment only: the install script and its redeem/status calls. No identity
+# headers are added, and any a client sends are removed, so nothing here can
+# act as a signed-in user. Everything else is 404. The certificate is made per
+# run by run.sh (its own throwaway CA) for the server's private and public IP.
+https://:8445 {
+	tls /etc/caddy/enrol-tls/cert.pem /etc/caddy/enrol-tls/key.pem
+	@enrol path /e/* /api/v1/enroll /api/v1/enroll/*
+	handle @enrol {
+		reverse_proxy remotehound:8080 {
+			header_up -X-Forwarded-Email
+			header_up -X-Forwarded-User
+			header_up -X-RemoteHound-Proxy-Secret
+		}
+	}
+	handle {
+		respond "not found" 404
+	}
+}

@@ -66,3 +66,13 @@ test('@feature:services services route is admin-gated and documented; signed-out
     assert.ok(registry.errors[code], `${code} has error help`)
   }
 })
+
+test('@feature:services the "Show N more" problems toggle is a full-size target', () => {
+  // It appears only with more than three recent problems, which the walkthrough's bundle
+  // rarely has; the Azure e2e run found it 21 px tall (UX-5: at least 44 px).
+  const css = readFileSync(join(here, '..', 'app.css'), 'utf8')
+  const rule = css.match(/\.svc-problems summary\s*\{([^}]*)\}/)
+  assert.ok(rule, 'a rule for .svc-problems summary')
+  assert.match(rule[1], /min-height:\s*var\(--touch\)/)
+  assert.match(rule[1], /line-height:\s*var\(--touch\)/)
+})

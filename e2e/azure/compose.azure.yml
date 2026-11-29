@@ -1,0 +1,55 @@
+# TEST ONLY — e2e/azure/run.sh layers this over deploy/compose.yml and
+# deploy/test/compose.e2e.yml on a throwaway Azure VM that it deletes afterwards.
+# Never use it anywhere else: the e2e overlay signs every UI request in as admin.
+#
+# What it adds to the e2e overlay:
+# - rh-firewall with real protected ports (tunnel 2222 and the server's own
+#   SSH on 22), knocking, a break-glass list holding the caller's address (so
+#   the suite cannot lock itself out of its own SSH), and RH_FIREWALL_MODE
+#   taken from the environment: the suite recreates the helper in enforce mode.
+# - An enrolment-only HTTPS listener on 8445 (Caddyfile.azure): /e/* and
+#   /api/v1/enroll* only, no identity headers, the run's own test certificate.
+#   The admin UI stays on the loopback listeners, reached through SSH.
+# - mailpit, an SMTP sink for the notifications stage (no published ports;
+#   the suite reads its API from the server over the edge network).
+#
+# Variables (set by run.sh on the server's compose command line):
+#   RH_E2E_URL           the tunnel URL the suite uses (https://localhost:<port>)
+#   RH_E2E_ALWAYS_ALLOW  the caller's public address (/32)
+#   RH_FIREWALL_MODE     monitor (default) | enforce
+services:
+  remotehound:
+    environment:
+      RH_PUBLIC_URL: ${RH_E2E_URL:?}
+      # Read only by builds that send e-mail (RH_SMTP_*); others ignore them.
+      RH_SMTP_HOST: mailpit
+      RH_SMTP_PORT: "1025"
+      RH_SMTP_FROM: remotehound@example.com
+      RH_SMTP_TO: admin@example.com
+  rh-firewall:
+    environment:
+      RH_FIREWALL_MODE: ${RH_FIREWALL_MODE:-monitor}
+      RH_FIREWALL_PROFILES: tunnel=tcp/2222;admin-ssh=tcp/22
+      RH_FIREWALL_ALWAYS_ALLOW: ${RH_E2E_ALWAYS_ALLOW:?}
+      RH_FIREWALL_KNOCK_PORTS: 40000-40063
+  caddy:
+    ports: !override
+      - "127.0.0.1:8443:443"
+      - "127.0.0.1:8444:8444"
+      - "8445:8445"            # enrolment only; the NSG passes it from the VNet and the caller
+    volumes: !override
+      - ./test/Caddyfile.azure:/etc/caddy/Caddyfile:ro
+      - ./test/enrol-tls:/etc/caddy/enrol-tls:ro
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    restart: unless-stopped
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    networks:
+      edge:
+        ipv4_address: 172.29.0.25
+    read_only: true
+    tmpfs: ["/tmp", "/data"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
