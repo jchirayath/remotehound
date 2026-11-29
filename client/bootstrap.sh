@@ -1478,6 +1478,29 @@ check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
 }
 pv() { kvget "$D/params.ok" "$1"; }
 
+# consent DIR ID TASK: re-reads tasks.conf right before anything runs (a first
+# run, or an idempotent run again after a crash or restart). Level off, paused,
+# or below what TASK needs -> the run is finished as refused and 1 returned.
+consent() {
+  read_level
+  if [ "$LEVEL" = off ]; then
+    finish "$1" "$2" refused -1 "refused: device tasks are off on this computer (level off). Someone at the computer can turn them on as root: remotehound-tasks enable catalog"
+    return 1
+  fi
+  if [ "$PAUSED" = 1 ]; then
+    finish "$1" "$2" refused -1 "refused: device tasks are paused on this computer (as root: remotehound-tasks resume)"
+    return 1
+  fi
+  case $3 in
+    client.update|script)
+      if [ "$LEVEL" != custom ]; then
+        finish "$1" "$2" refused -1 "refused: $3 needs task level custom; this computer is at level $LEVEL"
+        return 1
+      fi ;;
+  esac
+  return 0
+}
+
 idempotent() {   # DIR TASK
   case $2 in
     os.patch|software.update|power.set) return 0 ;;
@@ -1525,6 +1548,10 @@ precheck() {   # TASK: prints a reason to skip, or nothing
         if [ -n "$cu" ] && [ "$cu" != root ]; then echo "someone is signed in ($cu); force=true restarts anyway"; fi
       fi ;;
     user.add)
+      # macOS has no unattended way to set a password from stdin: sysadminctl
+      # and dscl take it on the command line (visible in the process list) or
+      # prompt on a terminal. Rather than expose it, macOS skips user.add.
+      if [ "$OS" = macos ]; then echo "macOS: the password cannot be set without exposing it on the command line, so user.add does not run on Macs"; return; fi
       if id "$(pv username)" >/dev/null 2>&1; then echo "the user $(pv username) already exists"; fi ;;
   esac
 }
@@ -1556,10 +1583,10 @@ run_task() {   # DIR ID STATE
   GROUPED=0
   if have setsid || have perl; then GROUPED=1; fi
   if [ "$TEST" = 1 ] && [ "${RH_TEST_NOGROUP:-0}" = 1 ]; then GROUPED=0; fi
-  RH_TASK_SECRET=$SECRET_B64; export RH_TASK_SECRET
-  group_exec /bin/sh "$SELF" _exec "$2" </dev/null >"$D/out.fifo" 2>&1 &
+  # The user.add password reaches the task on its stdin (printf is a shell
+  # builtin): never in an argument, the environment or a file. $! is the task.
+  printf '%s' "$SECRET_B64" | group_exec /bin/sh "$SELF" _exec "$2" >"$D/out.fifo" 2>&1 &
   TPID=$!
-  RH_TASK_SECRET=""; unset RH_TASK_SECRET
   printf '%s\n' "$TPID" >"$D/pid"
   log INFO "run $2: started (pid $TPID, timeout ${to}s)"
   (
@@ -1601,15 +1628,7 @@ process_run() {
   set_state "$D" received
   boot_id >"$D/boot"
   echo "$id" >"$LOCK/run" 2>/dev/null
-  read_level
-  if [ "$LEVEL" = off ]; then
-    finish "$D" "$id" refused -1 "refused: device tasks are off on this computer (level off). Someone at the computer can turn them on as root: remotehound-tasks enable catalog"
-    return 0
-  fi
-  if [ "$PAUSED" = 1 ]; then
-    finish "$D" "$id" refused -1 "refused: device tasks are paused on this computer (as root: remotehound-tasks resume)"
-    return 0
-  fi
+  consent "$D" "$id" "" || return 0          # off or paused: refused without fetching
   rc=0; ssh_task task-fetch v1 "$id" </dev/null >"$D/payload.raw" 2>"$D/fetch.err" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q 'not-found' "$D/fetch.err" 2>/dev/null; then
@@ -1644,9 +1663,7 @@ process_run() {
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
   esac
   log INFO "run $id: task $TASK"
-  if [ "$need" = custom ] && [ "$LEVEL" != custom ]; then
-    finish "$D" "$id" refused -1 "refused: $TASK needs task level custom; this computer is at level $LEVEL"; return 0
-  fi
+  consent "$D" "$id" "$TASK" || { SECRET_B64=""; return 0; }
   if ! check_params "$D" "$TASK"; then
     SECRET_B64=""; finish "$D" "$id" refused -1 "refused: $P_ERR"; return 0
   fi
@@ -1690,6 +1707,7 @@ process_run() {
     why=$(precheck "$TASK")
     if [ -n "$why" ]; then SECRET_B64=""; finish "$D" "$id" skipped -1 "skipped: $why"; return 0; fi
   fi
+  consent "$D" "$id" "$TASK" || { SECRET_B64=""; return 0; }   # again, right before it runs
   run_task "$D" "$id" "$(start_state "$D" "$TASK")"
   SECRET_B64=""
 }
@@ -1727,6 +1745,7 @@ recover() {
         if [ "$st" = reboot_pending ] && [ -f "$D/restarting" ]; then continue; fi   # restart still to come
         KV="$D/payload.kv"; TASK=$(kvget "$KV" task); dl=$(kvget "$KV" deadline_unix)
         if idempotent "$D" "$TASK" && valid '^[0-9]{1,12}$' "${dl:-x}" && [ "$(now)" -le "$dl" ]; then
+          consent "$D" "$id" "$TASK" || continue   # the level may have been lowered meanwhile
           printf '%s\n' "--- interrupted; $TASK is idempotent, so it runs again ---" >>"$D/output.log"
           log INFO "run $id: interrupted; running the idempotent task $TASK again"
           SECRET_B64=""; run_task "$D" "$id" "$(start_state "$D" "$TASK")"
@@ -1868,18 +1887,12 @@ t_software_update() {
 }
 t_user_add() {
   un=$(pv username); fn=$(pv full_name); adm=$(pv admin)
-  pw=$(printf '%s' "${RH_TASK_SECRET:-}" | b64dec 2>/dev/null)
-  RH_TASK_SECRET=""; unset RH_TASK_SECRET
+  pw=$(printf '%s' "$SECRET_IN" | b64dec 2>/dev/null)
+  SECRET_IN=""
   [ -n "$pw" ] || { echo "No password was delivered."; return 1; }
-  if [ "$OS" = macos ]; then
-    # sysadminctl takes the password on its command line (no stdin option for
-    # an unattended add), so other local processes could see it in the
-    # process list for the moment it runs. It is never logged or echoed here.
-    printf '+ sysadminctl -addUser %s -fullName %s -password (hidden)%s\n' "$un" "'$fn'" "$([ "$adm" = true ] && echo ' -admin')"
-    if [ "$adm" = true ]; then sysadminctl -addUser "$un" -fullName "$fn" -password "$pw" -admin
-    else sysadminctl -addUser "$un" -fullName "$fn" -password "$pw"; fi
-    urc=$?; pw=""; return "$urc"
-  fi
+  # The password never goes on a command line: useradd without -p, then
+  # chpasswd reads "user:password" on stdin. (macOS is skipped in precheck.)
+  [ "$OS" = linux ] || { pw=""; echo "user.add runs on Linux only."; return 1; }
   run_cmd useradd -m -c "$fn" "$un" || { pw=""; return 1; }
   echo "+ chpasswd (the password goes on stdin)"
   printf '%s:%s\n' "$un" "$pw" | chpasswd || { pw=""; return 1; }
@@ -1938,6 +1951,8 @@ exec_task() {
   valid "$RUN_RE" "$1" || exit 1
   load_conf || exit 1
   D="$RUNS/$1"; KV="$D/payload.kv"
+  SECRET_IN=$(head -c 512 | tr -cd 'A-Za-z0-9+/=')   # the password (user.add only), base64, from stdin
+  exec </dev/null
   cd "$D/work" 2>/dev/null || exit 1
   case $(kvget "$KV" task) in
     os.patch) t_os_patch ;;

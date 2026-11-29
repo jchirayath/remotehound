@@ -445,8 +445,12 @@ other command is refused (the session ends). The connection is closed after 60 s
   that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
   `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, every other task 30 min) →
   `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
-  is kept); exit code and duration are recorded. A `user.add` password reaches the task only in its
-  environment (readable by root alone).
+  is kept); exit code and duration are recorded. A `user.add` password reaches the task only on its
+  stdin (written by the shell's builtin `printf`): never in an argument, the environment or a file.
+- **Consent is read again right before anything runs**: the level and pause in `tasks.conf` are
+  checked before the fetch, again just before the task starts, and again before an idempotent run is
+  run a second time after a crash or restart. Off, paused, or below what the task needs → `refused`
+  (queued and reported; the task does not run).
 - **Reporting is at-least-once, execution at-most-once**: a result is queued in `tasks/outbox/<run-id>`
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
@@ -472,7 +476,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 |---|---|---|---|---|---|
 | `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -ia` (+ `--restart`) | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
 | `software.update` | catalog | yes | — | `brew upgrade` as the console user if brew is present; `mas upgrade` if present | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
-| `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 bytes) | `sysadminctl -addUser` (`-admin`) | `useradd -m` + `chpasswd` (stdin); admin → group `sudo` or `wheel` |
+| `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode) | `sh` of the hash-checked script | same |
@@ -481,8 +485,10 @@ other command is refused (the session ends). The connection is closed after 60 s
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
 `allow_battery=true`; `system.restart` needs nobody signed in (macOS: the console user is `root`, i.e.
 the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user.
-On macOS, `sysadminctl` takes the password on its command line (it has no stdin option), so local
-processes could see it in the process list while it runs; it is never logged or echoed.
+On macOS `user.add` is always `skipped` ("macOS: the password cannot be set without exposing it on the
+command line"): `sysadminctl -addUser … -password` and `dscl -passwd` take it as an argument (visible
+in the process list) and their `-` / no-argument forms prompt on a terminal, so there is no unattended
+stdin path. The password is never put in any argument on any OS.
 
 **Update mode** (`client.update`). The server renders `bootstrap.sh` with `__RH_BASE_URL__` and
 `__RH_UPDATE__` = `1` (every other placeholder stays as it is) and sends it as `script_b64` with its

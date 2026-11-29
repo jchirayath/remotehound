@@ -259,6 +259,17 @@ tasks_suite() {
   tcheck "[$s] runner crash: an idempotent run (power.set) runs again and reports done" sh -c "
     grep -qx 'result run_crshidm1 done 0' '$TO/calls' && grep -qx 'IdleActionSec=7min' '$TR/logind/remotehound-power.conf' &&
     grep -q 'runs again' '$TO/result-run_crshidm1.out'"
+  # consent is read again before a re-run: lowered to off, or paused, meanwhile -> refused, not run
+  for cs in "off|0|run_crshoff1|level off" "catalog|1|run_crshpau1|paused"; do
+    clv=${cs%%|*}; r1=${cs#*|}; cpz=${r1%%|*}; r2=${r1#*|}; cid=${r2%%|*}; cwhy=${r2#*|}
+    lvl "$clv" "$cpz"; : >"$TO/os.log"; rm -f "$TR/logind/remotehound-power.conf"
+    mkcrash "$cid" power.set 'on=ac\nsleep_minutes=9\n'
+    TR_BOOT=boot3; export TR_BOOT; trun flush; unset TR_BOOT
+    tcheck "[$s] runner crash + restart, tasks now $cwhy: the idempotent run is refused, not run again" sh -c "
+      grep -qx 'result $cid refused -1' '$TO/calls' && grep -q '$cwhy' '$TO/result-$cid.out' &&
+      test ! -e '$TR/logind/remotehound-power.conf' && test ! -s '$TO/os.log'"
+  done
+  lvl catalog
 
   # -- a task that restarts the computer: reported after the reboot ------------------------
   : >"$TO/os.log"
@@ -330,8 +341,17 @@ tasks_suite() {
   tcheck "[$s] runner user.add (Linux): useradd, chpasswd on stdin, sudo group" sh -c "
     grep -qx 'result run_usradd1 done 0' '$TO/calls' && grep -qx 'useradd -m -c Ada Lovelace ada' '$TO/os.log' &&
     test \"\$(cat '$TO/chpasswd.in')\" = 'ada:S3cret-Ada-pw' && grep -qx 'usermod -aG sudo ada' '$TO/os.log'"
-  tcheck "[$s] runner user.add: the password is in no log, result, payload or run file" sh -c "
-    ! grep -rqF 'S3cret-Ada-pw' '$R/tasks' && ! grep -rqF '$SECRET' '$R/tasks' && ! grep -qF 'S3cret-Ada-pw' '$TO/result-run_usradd1.out'"
+  tcheck "[$s] runner user.add: useradd never gets -p" sh -c "! grep -q '^useradd .*-p' '$TO/os.log'"
+  tcheck "[$s] runner user.add: the password is in no argv (recorded by every stub), log, result, payload or file under the install folder" sh -c "
+    ! grep -qF 'S3cret-Ada-pw' '$TO/os.log' && ! grep -qF 'S3cret-Ada-pw' '$TO/args' &&
+    ! grep -rqF 'S3cret-Ada-pw' '$R' && ! grep -rqF '$SECRET' '$R' && ! grep -qF 'S3cret-Ada-pw' '$TO/result-run_usradd1.out'"
+  TR_OS=macos; export TR_OS; : >"$TO/os.log"
+  mkpay run_usrmac1 user.add '"username":"ada","admin":"true"' 2000 60 "$SECRET"
+  trun run run_usrmac1
+  unset TR_OS
+  tcheck "[$s] runner user.add (macOS): skipped, never passes the password to sysadminctl" sh -c "
+    grep -qx 'result run_usrmac1 skipped -1' '$TO/calls' && grep -q 'macOS: the password cannot be set without exposing it' '$TO/result-run_usrmac1.out' &&
+    test ! -s '$TO/os.log' && ! grep -rqF 'S3cret-Ada-pw' '$R'"
   TS_USERS=ada; export TS_USERS
   mkpay run_usrexs1 user.add '"username":"ada"' 2000 60 "$SECRET"
   trun run run_usrexs1
