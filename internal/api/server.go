@@ -35,24 +35,24 @@ type Server struct {
 	TrustedProxies []netip.Prefix
 	// UserRatePerMinute: the per-user API limit (0 = 600; burst a fifth).
 	UserRatePerMinute int
-	RecordingsDir  string
-	Version        string
-	Commit         string
-	StartedAt      time.Time
-	SSHListen      string
-	Static         http.Handler   // the SPA (index.html fallback)
-	Docs           http.Handler   // /docs/{page}.md
-	GuacProxy      http.Handler   // <GuacPath>/*
-	GuacPath       string         // e.g. /guacamole
-	GuacSessions   *guac.Sessions // binds Guacamole tokens and connect blobs to users (nil: no binding)
-	OnLogLevel     func(level string)
-	Services       *services.Sources // the Services screen's report builder
-	Control        *control.Client   // nil when rh-control is not configured
-	Firewall       *firewall.Service // never nil; Configured() is false without rh-firewall
-	Notifier       *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
-	StepUp         *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
-	Tasks          *tasks.Service    // device tasks (ADR-0007); nil answers 503
-	Health         *health.Service   // device health (ADR-0010); nil answers 503
+	RecordingsDir     string
+	Version           string
+	Commit            string
+	StartedAt         time.Time
+	SSHListen         string
+	Static            http.Handler   // the SPA (index.html fallback)
+	Docs              http.Handler   // /docs/{page}.md
+	GuacProxy         http.Handler   // <GuacPath>/*
+	GuacPath          string         // e.g. /guacamole
+	GuacSessions      *guac.Sessions // binds Guacamole tokens and connect blobs to users (nil: no binding)
+	OnLogLevel        func(level string)
+	Services          *services.Sources // the Services screen's report builder
+	Control           *control.Client   // nil when rh-control is not configured
+	Firewall          *firewall.Service // never nil; Configured() is false without rh-firewall
+	Notifier          *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
+	StepUp            *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
+	Tasks             *tasks.Service    // device tasks (ADR-0007); nil answers 503
+	Health            *health.Service   // device health (ADR-0010); nil answers 503
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -71,14 +71,14 @@ func (s *Server) Routes() http.Handler {
 	if s.GuacPath != "" {
 		guacPrefix = s.GuacPath + "/"
 	}
-	public := newLimiter(30, 10)   // script fetch / redeem / status poll per IP
-	login := newLimiter(20, 10)    // login starts and callbacks per IP
+	public := newLimiter(30, 10) // script fetch / redeem / status poll per IP
+	login := newLimiter(20, 10)  // login starts and callbacks per IP
 	perUser := s.UserRatePerMinute
 	if perUser <= 0 {
 		perUser = 600
 	}
 	authed := newLimiter(perUser, perUser/5) // per user (RH_RATE_LIMIT_USER_PER_MINUTE)
-	connect := newLimiter(60, 20)  // connect mints per user
+	connect := newLimiter(60, 20)            // connect mints per user
 
 	pub := func(h http.HandlerFunc) http.Handler { return s.limit(public, h) }
 	priv := func(h http.HandlerFunc) http.Handler { return s.requireAuth(s.limit(authed, h)) }

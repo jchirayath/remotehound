@@ -1810,7 +1810,7 @@ run_task() {   # DIR ID STATE
   elif [ "$rc" -eq 0 ] && [ -f "$D/restarting" ]; then
     printf '0\n' >"$D/exit"; set_state "$D" reboot_pending
     log INFO "run $2: the computer restarts; the result is sent after the restart"
-  elif [ "$rc" -eq 0 ]; then finish "$D" "$2" done 0
+  elif [ "$rc" -eq 0 ]; then finish "$D" "$2" "done" 0
   else finish "$D" "$2" failed "$rc"; fi
 }
 
@@ -1945,7 +1945,7 @@ recover() {
         ex=$(cat "$D/exit" 2>/dev/null || :); valid '^-?[0-9]{1,3}$' "${ex:-x}" || ex=-1
         if [ "$st" = reboot_pending ] && [ "$cur" != "$old" ]; then
           [ -f "$D/restarting" ] || ex=0
-          finish "$D" "$id" done "$ex" "the computer restarted as the task allowed; finished after the restart"
+          finish "$D" "$id" "done" "$ex" "the computer restarted as the task allowed; finished after the restart"
           continue
         fi
         if [ "$st" = reboot_pending ] && [ -f "$D/restarting" ]; then continue; fi   # restart still to come
