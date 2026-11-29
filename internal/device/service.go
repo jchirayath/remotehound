@@ -129,11 +129,17 @@ func (s *Service) AllocatePort(deviceID, kind string, avoid []int) (int, error) 
 // Connected implements tunnel.Hooks.
 func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	now := time.Now().UTC()
+	var newAddr bool
+	var prevIP string
+	var known int
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
 			return errors.New("device gone")
 		}
+		prevIP = d.LastIP
+		newAddr = NoteAddress(d, remoteIP, now, false)
+		known = len(d.SeenAddrs)
 		d.LastSeenAt, d.LastIP = now, remoteIP
 		if f.ClientVersion != "" {
 			d.ClientVersion = f.ClientVersion
@@ -169,6 +175,12 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		logx.L().Warn("Could not update presence", logx.Event("device.presence"), logx.Err(err))
 	}
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if err == nil && newAddr {
+		// Once per device and address (it is in the history from now on); the
+		// notifier mails it under the hourly cap.
+		s.Audit.Record(ctx, "device.new_address", audit.Success, "device:"+deviceID,
+			map[string]any{"client_ip": remoteIP, "previous_ip": prevIP, "known_addresses": known})
+	}
 	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion})
 }
 
@@ -381,7 +393,10 @@ type View struct {
 	InstallCommand string     `json:"install_command,omitempty"`
 	LastSeenAt     *time.Time `json:"last_seen_at"`
 	LastIP         string     `json:"last_ip"`
-	ConnectedSince *time.Time `json:"connected_since"`
+	// SeenAddrs: where the device enrolled and connected from, newest first
+	// (at most model.MaxSeenAddrs).
+	SeenAddrs      []model.SeenAddr `json:"seen_addrs"`
+	ConnectedSince *time.Time       `json:"connected_since"`
 	// ConnectionCode: the 4 characters a typed (script-free) tunnel showed the
 	// person at the device, while it is live (ADR-0005); "" otherwise.
 	ConnectionCode string    `json:"connection_code"`
@@ -449,7 +464,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 	}
 	v := View{ID: d.ID, Name: d.Name, GroupID: d.GroupID, OS: d.OS, OSVersion: d.OSVersion, Hostname: d.Hostname,
 		Status: d.Status, Online: online, Transport: d.Transport, KeyFingerprint: d.KeyFingerprint,
-		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, ConnectedSince: timePtr(since), ConnectionCode: code,
+		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, SeenAddrs: seenView(d), ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag()}
 	if v.Tags == nil {
 		v.Tags = []string{}

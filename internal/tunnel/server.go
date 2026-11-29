@@ -170,6 +170,18 @@ type Config struct {
 	RSAHostKeyPath string
 	Keepalive      time.Duration // default 30s
 	Hooks          Hooks
+	// OnAuthFailure, when set, is told the source address of every handshake
+	// that ended without a login after a credential was refused (wrong key,
+	// unknown device, refused enrolment code): the automatic bans' tunnel
+	// signal. It only observes — it changes nothing about what a login may
+	// do — and is not called for policy refusals of a correct key (disabled
+	// or attended devices), timeouts, scans or a later successful key.
+	// retryKey is non-empty only for the one benign shape a retry loop has —
+	// exactly one refused attempt in the handshake, for the username of an
+	// existing device (a watchdog with a stale key) — so the receiver may
+	// count repeats of it once; every other failure has retryKey "" and must
+	// always count.
+	OnAuthFailure func(ip, retryKey string)
 }
 
 // Server is the tunnel endpoint.
@@ -191,7 +203,8 @@ type Server struct {
 	codeMu     sync.Mutex
 	codeLogins map[string]int // enrollment ID -> code logins waiting for hello
 	codeTotal  int
-	codeChecks map[string]int // remote addr -> code lookups during its handshake
+	codeChecks map[string]int       // remote addr -> code lookups during its handshake
+	denied     map[string]*refusals // remote addr -> credentials refused during its handshake
 
 	installTimeout time.Duration   // an install login's budget (tests shorten it)
 	rekeyGrace     time.Duration   // how long an old-key tunnel may outlive an install rekey
@@ -240,7 +253,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
-		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{},
+		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
@@ -267,6 +280,8 @@ func New(cfg Config) (*Server, error) {
 		// No password or keyboard-interactive: unset callbacks are refused.
 		NoClientAuth:         true,
 		NoClientAuthCallback: s.authNone,
+		// Observes refusals for OnAuthFailure; decides nothing.
+		AuthLogCallback: s.authLog,
 	}
 	s.sshCfg.AddHostKey(signer)
 	s.sshCfg.AddHostKey(legacy)
@@ -369,11 +384,77 @@ func loadOrCreateHostKey(path, wantType string, gen func() (any, error)) (ssh.Si
 	return ssh.NewSignerFromKey(priv)
 }
 
+// errDenied: a refused credential (counts towards OnAuthFailure);
+// errRefused: a correct key refused by policy (a disabled or attended
+// device), which does not.
+var (
+	errDenied  = errors.New("denied")
+	errRefused = errors.New("refused")
+)
+
 func authFail(meta ssh.ConnMetadata, reason string) (*ssh.Permissions, error) {
+	logRefusal(meta, reason)
+	return nil, errDenied
+}
+
+// authRefuse refuses a login whose key is right but whose device may not log
+// in (disabled, attended): the same answer, but not a failure signal.
+func authRefuse(meta ssh.ConnMetadata, reason string) (*ssh.Permissions, error) {
+	logRefusal(meta, reason)
+	return nil, errRefused
+}
+
+func logRefusal(meta ssh.ConnMetadata, reason string) {
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "denied")
 	logx.L().Warn("Tunnel login refused", logx.Event("tunnel.auth"), slog.String("app.outcome", "denied"),
 		slog.String("app.reason", reason), slog.String("app.device.id", safeID(meta.User())), slog.String("client.address", hostOnly(meta.RemoteAddr())))
-	return nil, errors.New("denied")
+}
+
+// authLog records that a handshake had a credential refused (errDenied), for
+// OnAuthFailure. It never changes an authentication decision.
+func (s *Server) authLog(meta ssh.ConnMetadata, _ string, err error) {
+	if !errors.Is(err, errDenied) || s.cfg.OnAuthFailure == nil {
+		return
+	}
+	s.codeMu.Lock()
+	k := meta.RemoteAddr().String()
+	r := s.denied[k]
+	if r == nil && len(s.denied) < maxHandshakesTotal*2 { // bounded; live handshakes are capped below this
+		r = &refusals{user: meta.User()}
+		s.denied[k] = r
+	}
+	if r != nil { // an existing record is always updated, so it never keeps a stale n==1
+		r.n++
+		if meta.User() != r.user {
+			r.mixed = true
+		}
+	}
+	s.codeMu.Unlock()
+}
+
+// refusals counts one handshake's refused credentials.
+type refusals struct {
+	n     int
+	user  string // the first refused username
+	mixed bool   // more than one username was refused
+}
+
+// takeDenied forgets addr's refusals and returns them (nil: none).
+func (s *Server) takeDenied(addr string) *refusals {
+	s.codeMu.Lock()
+	defer s.codeMu.Unlock()
+	r := s.denied[addr]
+	delete(s.denied, addr)
+	return r
+}
+
+// retryKey is the device ID when r is a single refused login for an
+// existing device (the benign retry-loop shape), else "".
+func (s *Server) retryKey(r *refusals) string {
+	if r.n != 1 || r.mixed || !idRe.MatchString(r.user) || s.cfg.Hooks.Device(r.user) == nil {
+		return ""
+	}
+	return r.user
 }
 
 // codeUser returns the enrolment code a username spells, or "".
@@ -455,11 +536,19 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if d == nil {
 		return fail("unknown device")
 	}
-	if d.Status != model.DeviceActive {
-		return fail("device " + d.Status)
-	}
-	if d.Transport == model.TransportAttended {
-		return fail("attended device: one session only")
+	if d.Status != model.DeviceActive || d.Transport == model.TransportAttended {
+		// The stored public key is compared first: a matching public key gets
+		// the policy refusal (not a failure signal); any other key is a
+		// failure as usual. (This runs on the unsigned query, so it shows the
+		// key matches, not that the client holds the private key.)
+		stored, _, _, _, err := ssh.ParseAuthorizedKey([]byte(d.PublicKey))
+		if err != nil || subtle.ConstantTimeCompare(stored.Marshal(), key.Marshal()) != 1 {
+			return fail("key mismatch")
+		}
+		if d.Status != model.DeviceActive {
+			return authRefuse(meta, "device "+d.Status)
+		}
+		return authRefuse(meta, "attended device: one session only")
 	}
 	stored, _, _, _, err := ssh.ParseAuthorizedKey([]byte(d.PublicKey))
 	if err != nil {
@@ -771,6 +860,9 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(s.preauthTimeout))
 	sconn, chans, reqs, err := ssh.NewServerConn(c, s.sshCfg)
 	s.forgetCodeChecks(c.RemoteAddr().String())
+	if r := s.takeDenied(c.RemoteAddr().String()); r != nil && err != nil && s.cfg.OnAuthFailure != nil {
+		s.cfg.OnAuthFailure(ip, s.retryKey(r))
+	}
 	owned := s.pending.done(pc)
 	if err == nil && !owned {
 		// Evicted just as authentication completed: the conn is already closed,

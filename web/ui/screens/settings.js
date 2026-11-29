@@ -8,6 +8,7 @@
  * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
  * member lists admins without a passkey (shown before switching to required) and any recovery.
  * Saving auth-related fields may ask for a passkey; lib/api.js runs that prompt and retries.
+ * Notification channels (ntfy, webhooks): channel-form.js.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -17,6 +18,7 @@ import { fieldHelp } from '../lib/help.js'
 import { page, field, button, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { relativeTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
+import { channelsCard } from './channel-form.js'
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
 export const SECTIONS = [
@@ -44,6 +46,20 @@ export const SECTIONS = [
     { k: 'client_logs_enabled', label: 'Collect device client logs', type: 'checkbox' },
     { k: 'audit_retention_days', label: 'Keep audit events for', type: 'number', min: 1, suffix: 'days' },
     { k: 'session_retention_days', label: 'Keep session history for', type: 'number', min: 1, suffix: 'days' },
+  ]],
+  ['Host firewall', 'Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper.', [
+    { k: 'firewall_auto_allow_enrolment', label: 'Allow the address a device enrols from', type: 'checkbox' },
+    { k: 'firewall_auto_allow_days', label: 'Enrolment address stays allowed for', type: 'number', min: 1, max: 365, suffix: 'days' },
+    { k: 'firewall_auto_allow_profile', label: 'Port profile for enrolment addresses', mono: true, placeholder: 'tunnel' },
+  ]],
+  ['Automatic bans', 'Temporarily block sources that keep failing, on every protected port (fail2ban-like). Always-allowed addresses are never banned.', [
+    { k: 'firewall_auto_ban', label: 'Ban sources that keep failing', type: 'checkbox' },
+    { k: 'firewall_ban_tunnel_failures', label: 'Failed tunnel logins before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
+    { k: 'firewall_ban_wrong_codes', label: 'Wrong enrolment codes before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
+    { k: 'firewall_ban_minutes', label: 'First ban lasts', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
+    { k: 'firewall_ban_repeat_minutes', label: 'Repeat offenders are banned for', type: 'number', min: 60, max: 10080, suffix: 'minutes' },
+    { k: 'firewall_ban_allowlisted', label: 'Also ban allowlisted and knocked addresses', type: 'checkbox' },
+    { k: 'firewall_ban_ignore_knocks', label: 'Ignore knock sprays', type: 'checkbox' },
   ]],
 ]
 
@@ -147,6 +163,7 @@ export default function render(ctx) {
       h('div', { class: 'settings__fields' }, rf.el, roles.el)))
     sections.push(stepUpSection())
     sections.push(notifySection())
+    sections.push(channelsCard({ writable, signal: ctx.signal }))
 
     replace(bar,
       h('span', { class: 'savebar__count' }),

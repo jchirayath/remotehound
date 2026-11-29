@@ -347,7 +347,7 @@ func (s *Server) meFor(r *http.Request) meView {
 	if v.Notifications.Off == nil {
 		v.Notifications.Off = []string{}
 	}
-	v.Notifications.Configured = s.Notifier.Configured()
+	v.Notifications.Configured = s.Notifier.EmailConfigured()
 	v.Notifications.Categories = notify.Categories
 	v.StepUp = s.stepUpFor(r, a)
 	v.Providers = s.Auth.Providers.List()

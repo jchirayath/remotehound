@@ -105,6 +105,9 @@ func (s *Service) PollKnocks(ctx context.Context) error {
 	}
 	now := s.now()
 	results := v.Feed(page.Datagrams, s.lookupKnock, now)
+	for _, src := range v.TakeFlagged() {
+		s.Signal(SignalKnock, src.String())
+	}
 	opened := false
 	for _, r := range results {
 		if !r.OK {

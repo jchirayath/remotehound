@@ -134,6 +134,18 @@ type Verifier struct {
 	// Counters for the security digest (traffic deliberately not audited).
 	junk, missCount, throttled int64
 	topJunk                    map[string]int64 // since the last TakeStats: source → junk datagrams
+	flagged                    []netip.Addr     // sources that reached the throttle since TakeFlagged
+}
+
+// TakeFlagged returns the sources that reached the bad-datagram throttle
+// since the last call (automatic bans: a spoofable signal, never enough on
+// its own).
+func (v *Verifier) TakeFlagged() []netip.Addr {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := v.flagged
+	v.flagged = nil
+	return out
 }
 
 // KnockStats is the verifier's cumulative counters plus the junk sources
@@ -330,6 +342,9 @@ func (v *Verifier) strike(src netip.Addr, now time.Time) {
 		v.bad[src] = b
 	}
 	b.n++
+	if b.n == badKnockLimit && len(v.flagged) < 1024 {
+		v.flagged = append(v.flagged, src)
+	}
 }
 
 func (v *Verifier) evictOldest() {

@@ -20,6 +20,8 @@ const (
 	MaxSetElements = 4096
 	// MaxKnockTTL bounds a temporary (knocked) opening.
 	MaxKnockTTL = 24 * time.Hour
+	// MaxBanTTL bounds a temporary ban (repeat offenders get up to this).
+	MaxBanTTL = 7 * 24 * time.Hour
 	// seenTimeout is how long a would-be-dropped address is remembered.
 	seenTimeout = "1d"
 )
@@ -35,7 +37,9 @@ func setBase(profile string) string { return strings.ReplaceAll(profile, "-", "_
 func staticSet(p, fam string) string { return "st_" + setBase(p) + "_" + fam }
 func knockSet(p, fam string) string  { return "kn_" + setBase(p) + "_" + fam }
 func seenSet(p, fam string) string   { return "sn_" + setBase(p) + "_" + fam }
+func banSet(p, fam string) string    { return "bn_" + setBase(p) + "_" + fam }
 func dropCounter(p string) string    { return "ct_" + setBase(p) }
+func banCounter(p string) string     { return "bc_" + setBase(p) }
 func profileChain(p string) string   { return "p_" + setBase(p) }
 
 // TableSpec is the static part of the table: everything but the allowlist.
@@ -53,6 +57,7 @@ func (t TableSpec) renderBody() string {
 	b.WriteString("\tset always_v6 { type ipv6_addr; flags interval; auto-merge;" + elements(v6) + " }\n")
 	for _, p := range t.Profiles {
 		fmt.Fprintf(&b, "\tcounter %s { }\n", dropCounter(p.Name))
+		fmt.Fprintf(&b, "\tcounter %s { }\n", banCounter(p.Name))
 		for _, fam := range []string{"v4", "v6"} {
 			typ := "ipv4_addr"
 			if fam == "v6" {
@@ -61,6 +66,7 @@ func (t TableSpec) renderBody() string {
 			fmt.Fprintf(&b, "\tset %s { type %s; flags interval; auto-merge; }\n", staticSet(p.Name, fam), typ)
 			fmt.Fprintf(&b, "\tset %s { type %s; flags timeout; }\n", knockSet(p.Name, fam), typ)
 			fmt.Fprintf(&b, "\tset %s { type %s; size %d; flags dynamic,timeout; timeout %s; }\n", seenSet(p.Name, fam), typ, MaxSetElements, seenTimeout)
+			fmt.Fprintf(&b, "\tset %s { type %s; flags timeout; }\n", banSet(p.Name, fam), typ)
 		}
 	}
 	b.WriteString("\tchain prerouting {\n")
@@ -95,6 +101,12 @@ func (t TableSpec) renderBody() string {
 	}
 	for _, p := range t.Profiles {
 		fmt.Fprintf(&b, "\tchain %s {\n", profileChain(p.Name))
+		// Bans first (before the allowlist and knocks), in both modes: a ban
+		// is an explicit decision. The break-glass list was accepted in
+		// prerouting before this chain is reached, so a ban can never lock
+		// out an always-allowed (admin) address.
+		fmt.Fprintf(&b, "\t\tip saddr @%s counter name \"%s\" drop\n", banSet(p.Name, "v4"), banCounter(p.Name))
+		fmt.Fprintf(&b, "\t\tip6 saddr @%s counter name \"%s\" drop\n", banSet(p.Name, "v6"), banCounter(p.Name))
 		fmt.Fprintf(&b, "\t\tip saddr @%s accept\n", staticSet(p.Name, "v4"))
 		fmt.Fprintf(&b, "\t\tip saddr @%s accept\n", knockSet(p.Name, "v4"))
 		fmt.Fprintf(&b, "\t\tip6 saddr @%s accept\n", staticSet(p.Name, "v6"))
@@ -156,6 +168,7 @@ func (t TableSpec) carrySets() map[string]bool {
 		for _, fam := range []string{"v4", "v6"} {
 			out[staticSet(p.Name, fam)] = true
 			out[knockSet(p.Name, fam)] = true
+			out[banSet(p.Name, fam)] = true
 		}
 	}
 	return out
@@ -171,6 +184,10 @@ type TempEntry struct {
 type ProfileState struct {
 	Static []string    `json:"static"`
 	Temp   []TempEntry `json:"temp"`
+	// Bans: single addresses dropped on this profile until ExpiresAt, before
+	// the allowlist (never before the break-glass list). Omitted when empty,
+	// so a helper from before bans still accepts the state.
+	Bans []TempEntry `json:"bans,omitempty"`
 }
 
 // DesiredState is what RemoteHound pushes: the complete contents of every
@@ -184,6 +201,9 @@ type DesiredState struct {
 type compiled struct {
 	static map[string][2][]netip.Prefix // profile → v4, v6
 	temp   map[string][2][]tempElem
+	bans   map[string][2][]tempElem
+	// skipped: bans left out because the address is always allowed.
+	skipped int
 }
 
 type tempElem struct {
@@ -199,12 +219,12 @@ func (t TableSpec) Compile(d DesiredState, now time.Time) (*compiled, error) {
 	for _, p := range t.Profiles {
 		known[p.Name] = true
 	}
-	c := &compiled{static: map[string][2][]netip.Prefix{}, temp: map[string][2][]tempElem{}}
+	c := &compiled{static: map[string][2][]netip.Prefix{}, temp: map[string][2][]tempElem{}, bans: map[string][2][]tempElem{}}
 	for name, ps := range d.Profiles {
 		if !known[name] {
 			return nil, fmt.Errorf("unknown profile %q", name)
 		}
-		if len(ps.Static) > MaxSetElements || len(ps.Temp) > MaxSetElements {
+		if len(ps.Static) > MaxSetElements || len(ps.Temp) > MaxSetElements || len(ps.Bans) > MaxSetElements {
 			return nil, fmt.Errorf("profile %s: more than %d entries", name, MaxSetElements)
 		}
 		var pfx []netip.Prefix
@@ -240,8 +260,68 @@ func (t TableSpec) Compile(d DesiredState, now time.Time) (*compiled, error) {
 			}
 		}
 		c.temp[name] = [2][]tempElem{t4, t6}
+		b4, b6, skipped, err := t.compileBans(name, ps.Bans, now)
+		if err != nil {
+			return nil, err
+		}
+		c.bans[name] = [2][]tempElem{b4, b6}
+		c.skipped += skipped
 	}
 	return c, nil
+}
+
+// compileBans validates a profile's bans: single client addresses (never
+// loopback, link-local, multicast or unspecified), at most MaxBanTTL. A ban
+// of an always-allowed address is left out (the rule order already makes it
+// harmless; this keeps it out of the table and out of the status).
+func (t TableSpec) compileBans(name string, bans []TempEntry, now time.Time) (v4, v6 []tempElem, skipped int, err error) {
+	seen := map[netip.Addr]bool{}
+	for _, te := range bans {
+		a, perr := netip.ParseAddr(te.Addr)
+		if perr != nil || a.Zone() != "" {
+			return nil, nil, 0, fmt.Errorf("profile %s: ban %q is not a single address", name, te.Addr)
+		}
+		a = a.Unmap()
+		if !BannableAddr(a) {
+			return nil, nil, 0, fmt.Errorf("profile %s: ban %s: that address is never a remote client", name, a)
+		}
+		ttl := te.ExpiresAt.Sub(now).Truncate(time.Second)
+		if ttl < time.Second || seen[a] {
+			continue
+		}
+		if ttl > MaxBanTTL {
+			return nil, nil, 0, fmt.Errorf("profile %s: ban %s lasts longer than %s", name, a, MaxBanTTL)
+		}
+		if t.alwaysAllowed(a) {
+			skipped++
+			continue
+		}
+		seen[a] = true
+		if a.Is4() {
+			v4 = append(v4, tempElem{a, ttl})
+		} else {
+			v6 = append(v6, tempElem{a, ttl})
+		}
+	}
+	return v4, v6, skipped, nil
+}
+
+// alwaysAllowed reports whether a is on the break-glass list.
+func (t TableSpec) alwaysAllowed(a netip.Addr) bool {
+	for _, p := range t.AlwaysAllow {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// BannableAddr reports whether a may ever be banned: a unicast address that
+// can be a remote client.
+func BannableAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsValid() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast() && !a.IsLinkLocalUnicast() &&
+		!a.IsLinkLocalMulticast() && !a.IsInterfaceLocalMulticast()
 }
 
 // ApplyScript replaces every profile's address sets in one transaction.
@@ -250,22 +330,32 @@ func (t TableSpec) ApplyScript(c *compiled) string {
 	for _, p := range t.Profiles {
 		st := c.static[p.Name]
 		tm := c.temp[p.Name]
+		bn := c.bans[p.Name]
 		for i, fam := range []string{"v4", "v6"} {
+			fmt.Fprintf(&b, "flush set %s %s\n", tableRef, banSet(p.Name, fam))
+			if len(bn[i]) > 0 {
+				fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, banSet(p.Name, fam), timeoutList(bn[i]))
+			}
 			fmt.Fprintf(&b, "flush set %s %s\n", tableRef, staticSet(p.Name, fam))
 			if len(st[i]) > 0 {
 				fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, staticSet(p.Name, fam), elemList(st[i]))
 			}
 			fmt.Fprintf(&b, "flush set %s %s\n", tableRef, knockSet(p.Name, fam))
 			if len(tm[i]) > 0 {
-				parts := make([]string, len(tm[i]))
-				for j, e := range tm[i] {
-					parts[j] = e.addr.String() + " timeout " + strconv.Itoa(int(e.ttl/time.Second)) + "s"
-				}
-				fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, knockSet(p.Name, fam), strings.Join(parts, ", "))
+				fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, knockSet(p.Name, fam), timeoutList(tm[i]))
 			}
 		}
 	}
 	return b.String()
+}
+
+// timeoutList renders "a timeout 60s, b timeout 30s".
+func timeoutList(es []tempElem) string {
+	parts := make([]string, len(es))
+	for j, e := range es {
+		parts[j] = e.addr.String() + " timeout " + strconv.Itoa(int(e.ttl/time.Second)) + "s"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // elements renders " elements = { a, b/24 }" or "" for an empty list.

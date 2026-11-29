@@ -131,6 +131,88 @@ Constraints:
   key, admin SSH its key, mail its password. It exists to shrink who can reach the port.
 - Inbound mail (25) cannot be knock-gated (senders cannot knock); the profile list refuses it.
 
+### Enrolment address (added 2026-11-29)
+- Setting `firewall_auto_allow_enrolment` (default **off**): after a successful enrolment (script
+  redeem or typed ssh), RemoteHound adds an allowlist entry for the address the device enrolled from
+  (`client_ip`: the API's one client-address rule, `X-Forwarded-For` only from `RH_TRUSTED_PROXIES`;
+  the tunnel's peer address for ssh). The entry is a single address (`ParseEntryPrefix`; loopback,
+  link-local and the like are skipped), owned by the device (deleted with it, not applied while it is
+  disabled), labelled `enrolment address`, created by `system`, on `firewall_auto_allow_profile`
+  (default `tunnel`; a profile the helper does not report adds nothing) and expires after
+  `firewall_auto_allow_days` (default 30, 1–365). Audited as an ordinary `firewall.entry_create`
+  with `by: system`, `reason: enrolment`; the push runs in the background so enrolment never waits
+  for the helper.
+- **Why:** without it, a device enrolled after the switch to enforce redeems its code over HTTPS (not
+  protected) and then cannot open its tunnel. With it, the address that just proved a valid code is
+  on the tunnel profile before the device dials, so enforce mode does not need an admin watching for
+  new devices. It grants nothing new: a code holder already gets a device key; the entry only lets
+  their own single address *try* that key, for a bounded time.
+
+### Automatic bans (added 2026-11-29)
+- Setting `firewall_auto_ban` (default **off**). A source address that keeps failing gets a temporary
+  **deny on every protected port**. Signals, per address, over 10 minutes:
+  - **tunnel auth failure**: a tunnel handshake that ended without a login after a credential was
+    refused (wrong key, unknown device, refused enrolment code). Reported by `internal/tunnel`
+    through `Config.OnAuthFailure`, fed by x/crypto's `AuthLogCallback`: it observes, never decides,
+    and fires once per failed handshake (an agent that offers a wrong key, then the right one, logs in
+    and is not counted). A *correct* key refused by policy (disabled or attended device) is not
+    counted, so a disabled device's watchdog cannot get its NAT banned. Each failed handshake counts
+    once, with one exception: a handshake with **exactly one** refused attempt, for the username of
+    an **existing device** (a watchdog holding a stale key, retrying forever), carries that device ID
+    as a retry key and counts once per window per (address, device), so a fleet cannot ban its own
+    NAT. Any other failure — unknown device IDs, enrolment codes, several attempts or usernames in one
+    handshake — has no key and always counts; the key is never a free client choice. Threshold
+    `firewall_ban_tunnel_failures` (default 10, 3–1000).
+  - **wrong enrolment code**: a code that matches no enrolment, over HTTPS or as an SSH username
+    (`enroll.Service.OnWrongCode`), one signal per lookup — an SSH connection can try 3 codes and
+    counts 3, plus one tunnel failure for the handshake; paused callers are not checked and not
+    counted. Threshold `firewall_ban_wrong_codes` (default 10).
+  - **knock spray**: the verifier throttled the source (20 junk/forged datagrams in 10 min).
+- **Spoofing.** The tunnel and code signals arrive over TCP after a completed handshake (and TLS or
+  an SSH key exchange), and the code path's address comes from the one client-address rule
+  (`X-Forwarded-For` only from `RH_TRUSTED_PROXIES`): an off-path attacker cannot make them carry a
+  victim's address. **Knock datagrams are UDP and their source can be forged**, so a flood "from" a
+  victim is free. Therefore **knock signals alone never ban.** A knock flag only lowers the bar for
+  *that* address to 3 TCP-verified failures (tunnel + codes) within the window — so the most a
+  spoofer achieves is that the victim's own third real failure in 10 minutes bans them, instead of
+  the tenth. We rejected "knock bans only on the knock path" (the knock listener already ignores a
+  throttled source's bad datagrams, which is that ban), and "ban on knocks above a high threshold"
+  (any threshold is free to reach with forged packets). `firewall_ban_ignore_knocks` removes the
+  knock contribution entirely (knock signals are then dropped as they arrive).
+- **Forged knocks cannot evict real counters.** TCP-verified failures and knock flags are kept in
+  separate tables (8192 each). A knock signal never creates a failure-table entry; it only sets a
+  flag in its own table, and when that table is full of live flags a new knock-only source is
+  refused (fail closed for the spoofable signal). The failure table holds only real sources; when
+  full it evicts an entry whose window has passed, else the one with the fewest failures. So a
+  flood of forged-source knocks cannot reset or evict a real attacker's count (found in review;
+  tested).
+- **Never banned:** the break-glass list (RemoteHound skips it; the helper also leaves such bans out,
+  and its rule order — always-allow accepted in `prerouting` before any profile chain — makes a ban of
+  it harmless anyway); `RH_TRUSTED_PROXIES` (a misattributed failure must not ban the proxy);
+  loopback, link-local, multicast and unspecified addresses (both sides). Addresses on the allowlist
+  (an active entry) or open by a knock are not banned unless `firewall_ban_allowlisted` is on.
+- **Durations:** `firewall_ban_minutes` (default 60) for a first ban; an address banned within the
+  last 7 days gets `firewall_ban_repeat_minutes` (default 1440, at most 7 days = `MaxBanTTL`).
+- **State:** one record per address in `state.json` `firewall_bans` (reason, counts, offences,
+  start, expiry), so bans survive restarts; expired records are kept 7 days for escalation, then
+  pruned; at most 2000 (the one expiring first is dropped). The decision runs in job `firewall-bans`
+  every 5 s (signals only update the in-memory, bounded tables above); a new ban is pushed at once.
+- **Helper:** per profile `bn_<p>_v4/v6` (`flags timeout`, the kernel lifts a ban at expiry) and
+  counter `bc_<p>`; each profile chain starts `ip saddr @bn_<p>_v4 counter name "bc_<p>" drop`, before
+  the allowlist and knock sets. Bans drop in **both modes**: monitor mode is about the allowlist
+  rollout; a ban is an explicit decision. Desired state gains `profiles.<p>.bans` (single addresses
+  with expiry; omitted when empty, and only sent when the helper's status shows ban sets, so an
+  older helper — which refuses unknown fields — keeps taking allowlist and knock changes; TTLs are
+  sent at most an hour under `MaxBanTTL`, so a helper clock running behind cannot make it refuse the
+  whole state); the helper validates them
+  (single client address, ≤ `MaxBanTTL`, ≤ 4096 per set) and carries ban sets across a rebuild.
+- **Admin:** Firewall → **Banned now** (admins; `GET /api/v1/firewall/bans`), **Unban**
+  (`DELETE /api/v1/firewall/bans/{id}`, which also forgets the offences). Audited `firewall.ban`
+  (system; addr, reason, counts, offences, minutes, expires_at) and `firewall.unban`; bans are a line in
+  the security digest (always worth an e-mail), never an instant e-mail.
+- IPv6: a ban is one address, not the /64; an attacker rotating inside its /64 is slowed only by the
+  existing per-/64 limits. Accepted for now.
+
 ## Consequences
 + The tunnel port is reachable only from known or knocked addresses; strangers cost no handshake CPU.
 + No cloud credentials anywhere; changes apply in milliseconds; entries expire in the kernel.

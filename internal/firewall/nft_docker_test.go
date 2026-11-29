@@ -9,13 +9,16 @@ package firewall
 // It checks that every generated script is accepted by nft, that a restart
 // keeps a matching table, and — with packets — that enforce mode drops a
 // protected port for an unlisted address, lets an allowlisted or knocked
-// address through, and that monitor mode only records the source.
+// address through, that a banned source is dropped even when allowlisted
+// while a break-glass address passes despite a ban, and that monitor mode
+// only records the source.
 //
 // @feature:firewall
 
 import (
 	"bytes"
 	"context"
+	"net/netip"
 	"os/exec"
 	"strings"
 	"testing"
@@ -132,6 +135,56 @@ func TestRealNFT(t *testing.T) {
 	}
 	if !canConnect(t, cli, srvIP) {
 		t.Fatal("enforce: knocked client dropped")
+	}
+
+	// Banned: dropped even while allowlisted AND knocked (bans come first).
+	if err := h.Apply(ctx, DesiredState{Generation: 41, Profiles: map[string]ProfileState{
+		"tunnel": {Static: []string{cliIP}, Temp: []TempEntry{{Addr: cliIP, ExpiresAt: time.Now().Add(time.Hour)}},
+			Bans: []TempEntry{{Addr: cliIP, ExpiresAt: time.Now().Add(time.Hour)}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if canConnect(t, cli, srvIP) {
+		t.Fatal("enforce: a banned client got through because it is allowlisted")
+	}
+	if st, _ := h.Status(ctx); len(st.Profiles[0].Banned) != 1 || st.Profiles[0].BannedPkts == 0 {
+		t.Fatalf("ban status: %+v", st.Profiles[0])
+	}
+	// Ban lifted: the allowlist applies again.
+	if err := h.Apply(ctx, DesiredState{Generation: 42, Profiles: map[string]ProfileState{"tunnel": {Static: []string{cliIP}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !canConnect(t, cli, srvIP) {
+		t.Fatal("enforce: client still dropped after the ban was lifted")
+	}
+	// Break-glass beats a ban. The helper leaves bans of always-allowed
+	// addresses out of the table, so put one in the kernel set by hand to
+	// prove the rule order too: the client is on the always-allow list.
+	bg := &Helper{Spec: TableSpec{Profiles: ps, AlwaysAllow: append(aa, netip.PrefixFrom(netip.MustParseAddr(cliIP), 32)), Mode: ModeEnforce}, NFT: nft}
+	if err := bg.Apply(ctx, DesiredState{Generation: 43, Profiles: map[string]ProfileState{
+		"tunnel": {Bans: []TempEntry{{Addr: cliIP, ExpiresAt: time.Now().Add(time.Hour)}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := bg.Status(ctx); len(st.Profiles[0].Banned) != 0 {
+		t.Fatalf("a break-glass address was put in the ban set: %+v", st.Profiles[0])
+	}
+	if out, err := exec.Command("docker", "exec", srv, "nft", "add", "element", "inet", "remotehound", "bn_tunnel_v4", "{ "+cliIP+" timeout 1h }").CombinedOutput(); err != nil {
+		t.Fatalf("add ban by hand: %v %s", err, out)
+	}
+	if !canConnect(t, cli, srvIP) {
+		t.Fatal("a ban locked out a break-glass address")
+	}
+	// Back to the original spec (rebuild) for the rest of the test.
+	if err := h.Apply(ctx, DesiredState{Generation: 44, Profiles: map[string]ProfileState{
+		"tunnel": {Temp: []TempEntry{{Addr: cliIP, ExpiresAt: time.Now().Add(time.Hour)}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	// The hand-made ban was carried into the rebuilt table: clear it.
+	if err := h.Apply(ctx, DesiredState{Generation: 45, Profiles: map[string]ProfileState{
+		"tunnel": {Temp: []TempEntry{{Addr: cliIP, ExpiresAt: time.Now().Add(time.Hour)}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !canConnect(t, cli, srvIP) {
+		t.Fatal("enforce: knocked client dropped after the ban checks")
 	}
 
 	// A restarted helper with the same spec keeps the live table and its sets.

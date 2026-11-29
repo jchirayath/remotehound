@@ -24,9 +24,11 @@ import (
 // registerJobs declares every background job (CORE-10). Each one is
 // idempotent and safe to "Run now" from the Debug screen.
 func (a *App) registerJobs() {
-	if a.Notifier.Configured() {
+	// Always registered: push/chat channels can be added at runtime (the
+	// jobs do nothing while neither e-mail nor a channel is set up).
+	{
 		a.Jobs.Register(jobs.Job{
-			Name: notify.SendJob, Description: "Sends queued notification e-mails to admins (new devices, firewall changes).",
+			Name: notify.SendJob, Description: "Sends queued notifications to admins' e-mail and to push/chat channels (new devices, new device addresses, firewall changes).",
 			Interval: 10 * time.Second, Timeout: 2 * time.Minute, Quiet: true, Run: a.Notifier.SendQueued,
 		})
 		a.Jobs.Register(jobs.Job{
@@ -44,6 +46,11 @@ func (a *App) registerJobs() {
 			Name: firewall.KnockJobName, Description: "Fetches knock datagrams from rh-firewall, verifies them and opens the knocking device's address (does nothing when knocking is off on the helper).",
 			Interval: 2 * time.Second, Timeout: 15 * time.Second, Quiet: true,
 			Run: a.Firewall.PollKnocks,
+		})
+		a.Jobs.Register(jobs.Job{
+			Name: firewall.BanJobName, Description: "Bans sources that keep failing (tunnel logins, enrolment codes, knock sprays with TCP evidence) on every protected port for a while, when Settings turn automatic bans on; forgets old bans.",
+			Interval: 5 * time.Second, Timeout: 30 * time.Second, Quiet: true,
+			Run: a.Firewall.ProcessBans,
 		})
 	}
 	a.Jobs.Register(jobs.Job{

@@ -142,6 +142,12 @@ func ensureMaps(s *model.State) {
 	if s.Passkeys == nil {
 		s.Passkeys = map[string]*model.Passkey{}
 	}
+	if s.NotifyChannels == nil {
+		s.NotifyChannels = map[string]*model.NotifyChannel{}
+	}
+	if s.FirewallBans == nil {
+		s.FirewallBans = map[string]*model.FirewallBan{}
+	}
 	if s.Settings.RolesMap == nil {
 		s.Settings.RolesMap = map[string]string{}
 	}

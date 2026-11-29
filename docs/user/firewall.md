@@ -31,6 +31,18 @@ Open the device and go to its **Firewall** tab. It shows the address the device 
 - are removed when the device is deleted;
 - are not applied while the device is disabled.
 
+## Allow new devices automatically (enrolment address)
+
+In **Settings → Host firewall**, an admin can turn on **Allow the address a device enrols from** (off by default). Each device that enrols from then on gets an allowlist entry for the address it enrolled from:
+
+- named **enrolment address**, owned by the device (removed with it, not applied while it is disabled), added by *system*;
+- on the port profile set in **Port profile for enrolment addresses** (default `tunnel`, the device tunnel port);
+- expiring after **Enrolment address stays allowed for** (default 30 days). Edit the entry to keep it longer, or give the device a knock command for when its address changes.
+
+It is recorded in the audit log as an ordinary `firewall.entry_create` with `by: system`, and admins get the usual *Firewall changes* e-mail. Addresses that are never a remote client (loopback, link-local) are skipped, as are profiles the helper does not have.
+
+**Why it makes enforcing safe:** without it, a machine enrolled after you switch to enforce redeems its code over HTTPS (not a protected port) and then cannot open its tunnel, because its address is on no list. With it on, the address that just proved a valid enrolment code is allowed on the tunnel port before the device dials it, so new enrolments keep working in enforce mode without anyone watching the Firewall screen. The address comes from the server's one client-address rule (`X-Forwarded-For` only from `RH_TRUSTED_PROXIES`), so a caller cannot choose it; it is one address, not a range, and only someone with a valid code can add it.
+
 ## Knocking: let a device open its own new address
 
 A device on a home connection or travelling gets a new address now and then. Rather than editing the allowlist each time, let it knock.
@@ -61,6 +73,28 @@ How it works: the three ports change every 30 seconds and are derived from the c
 
 Needs bash and openssl on macOS/Linux (both built in on macOS, including 10.9), or PowerShell 5+ on Windows. The device's clock must be within about a minute of the correct time.
 
+## Automatic bans (admins)
+
+With **Settings → Automatic bans** on (off by default), RemoteHound temporarily blocks source addresses that keep failing, on **every** protected port — like fail2ban:
+
+- too many **failed tunnel logins** from one address in 10 minutes (default 10): a wrong device key, an unknown device or a refused enrolment code over SSH;
+- too many **wrong enrolment codes** from one address in 10 minutes (default 10);
+- a **knock spray** from an address that *also* failed at least 3 tunnel logins or enrolment codes in the same 10 minutes.
+
+A ban lasts 1 hour; an address banned again within 7 days is banned for 24 hours (both adjustable). Bans survive a restart and are lifted by the host firewall itself when they run out.
+
+**Banned now** on this screen lists the bans in force with the reason and counts; **Unban** lifts one at once and forgets its earlier bans. Every ban and unban is in the audit log (`firewall.ban`, `firewall.unban`), and bans appear in the security digest e-mail.
+
+What is never banned:
+
+- the server's **always-allowed** (break-glass) list — so you cannot lock yourself out;
+- addresses on the **allowlist** or **opened by a knock**, unless an admin turns on *Also ban allowlisted and knocked addresses*;
+- the server's own trusted proxies.
+
+**Why knock sprays need more:** knock packets are UDP, and the sender of a UDP packet can write any return address on it. Someone could send junk knocks "from" your office's address. So knock traffic alone never bans anyone; it only means that address is banned after 3 real failures (which need a real connection from that address) instead of 10. Turn on *Ignore knock sprays* to leave knocks out completely.
+
+A disabled device that keeps reconnecting with its own key does not count as failing. Devices behind one shared address (an office or mobile network) share a ban if one of them keeps failing — allowlist that address to exempt it.
+
 ## Entry states
 
 | State | Meaning |
@@ -85,7 +119,8 @@ The firewall is an optional helper container, **rh-firewall**. It runs in the ho
 4. Start it with `docker compose --profile firewall up -d --build`. It starts in monitor mode. Use `RH_FIREWALL_TOKEN_FILE` (a compose secret) rather than the plain variable where you can.
 5. If the host also has a cloud firewall (Azure NSG, AWS security group), that firewall must let the protected ports reach the host. The host's own firewall (ufw) must let the remotehound container reach `172.29.0.1:9092`.
 6. For knocking, set `RH_FIREWALL_KNOCK_PORTS` (e.g. `40000-41023`) and let that UDP range through the cloud firewall and the host firewall (ufw).
-7. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
+7. Turn on **Settings → Host firewall → Allow the address a device enrols from**, so devices enrolled later can connect once you enforce.
+8. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
 
 After a host reboot, the protected ports are open until the helper starts, unless the boot table (`remotehound firewall-render`, see the runbook) is loaded at boot.
 

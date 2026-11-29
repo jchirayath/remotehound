@@ -92,6 +92,14 @@ func New(cfg *config.Config) (*App, error) {
 	if from := st.RecoveredFrom(); from != "" {
 		logx.L().Error("State recovered from backup", logx.Event("store.recovered"), slog.String("app.file", from))
 	}
+	// Settings added since this state file was created get their defaults.
+	fill := false
+	st.View(func(s *model.State) { cp := s.Settings; fill = cp.FillDefaults() })
+	if fill {
+		if err := st.Update(func(s *model.State) error { s.Settings.FillDefaults(); return nil }); err != nil {
+			return nil, fmt.Errorf("store: %w", err)
+		}
+	}
 	var runtimeLevel string
 	st.View(func(s *model.State) { runtimeLevel = s.Settings.LogLevel })
 	if runtimeLevel != "" {
@@ -102,15 +110,20 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 
+	// The firewall service exists (unconfigured) before the tunnel, which
+	// reports refused logins to its automatic bans.
+	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud, NeverBan: cfg.TrustedProxies}
 	devs := &device.Service{Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
-		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs})
+		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,
+		OnAuthFailure: func(ip, retryKey string) { fw.SignalTunnelFailure(ip, retryKey) }})
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}
 	devs.Tunnel = tun
 	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development()}
+	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
 	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
 
 	internalHTTP := httpx.New(httpx.Options{Timeout: 8 * time.Second, AllowPrivate: []string{cfg.GuacURL.Hostname()}})
@@ -146,7 +159,6 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	reg := jobs.New()
-	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud}
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)
@@ -157,8 +169,9 @@ func New(cfg *config.Config) (*App, error) {
 		fw.Client = firewall.NewClient(u, tok.Bytes())
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
-	enr.Firewall = fw // the device's own knock credential at enrolment (ADR-0006 auto-knock)
-	nt, err := newNotifier(cfg, st, fw)
+	enr.Firewall = fw                  // the device's own knock credential at enrolment (ADR-0006 auto-knock)
+	enr.OnEnrolled = fw.AllowEnrolment // optional: allowlist the enrolment address (Settings)
+	nt, err := newNotifier(cfg, st, fw, sec)
 	if err != nil {
 		return nil, err
 	}

@@ -94,8 +94,22 @@ func TestCreateScriptShape(t *testing.T) {
 			t.Errorf("create script lacks %q\n%s", want, s)
 		}
 	}
-	if m := spec(ModeMonitor).CreateScript(nil); !strings.Contains(m, "counter name \"ct_tunnel\" accept") || strings.Contains(m, " drop\n") {
-		t.Errorf("monitor mode must count and accept, never drop:\n%s", m)
+	// Monitor mode counts and accepts; the only drops are bans (an explicit
+	// decision, applied in both modes).
+	if m := spec(ModeMonitor).CreateScript(nil); !strings.Contains(m, "counter name \"ct_tunnel\" accept") || dropsOtherThanBans(m) {
+		t.Errorf("monitor mode must count and accept, never drop (except bans):\n%s", m)
+	}
+	for _, want := range []string{
+		"set bn_tunnel_v4 { type ipv4_addr; flags timeout; }",
+		"chain p_tunnel {\n\t\tip saddr @bn_tunnel_v4 counter name \"bc_tunnel\" drop\n\t\tip6 saddr @bn_tunnel_v6 counter name \"bc_tunnel\" drop\n\t\tip saddr @st_tunnel_v4 accept",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("bans must come first in the profile chain: lacks %q", want)
+		}
+	}
+	// The break-glass list is accepted in prerouting before any profile chain (and so before any ban).
+	if strings.Index(s, "ip saddr @always_v4 accept") > strings.Index(s, "jump p_tunnel") {
+		t.Error("break-glass must be accepted before the profile chains")
 	}
 	if spec(ModeMonitor).Signature() == spec(ModeEnforce).Signature() {
 		t.Error("mode must change the signature (a mode switch recreates the table)")

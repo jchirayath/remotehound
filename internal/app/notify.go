@@ -15,8 +15,10 @@ import (
 
 // newNotifier builds the e-mail notifier (ADR-0008). Without RH_SMTP_HOST it
 // is a no-op notifier (Configured() false).
-func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service) (*notify.Notifier, error) {
+func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec notify.Sealer) (*notify.Notifier, error) {
 	n := &notify.Notifier{
+		Secrets: sec,
+		HTTP:    notify.NewChannelHTTP(),
 		// All admins with an address, minus those who opted out of the category.
 		Recipients: func(category string) []string {
 			var out []string
@@ -72,6 +74,20 @@ func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service) (*not
 				TopKnockSources: k.TopJunk, BlockedPackets: fw.BlockedPackets()}
 		}
 	}
+	// Push/chat channels admins added in Settings (sealed in state.json).
+	var stored map[string]*model.NotifyChannel
+	st.View(func(s *model.State) {
+		stored = map[string]*model.NotifyChannel{}
+		for k, v := range s.NotifyChannels {
+			cp := *v
+			stored[k] = &cp
+		}
+	})
+	chs, errs := notify.OpenChannels(stored, sec)
+	for _, err := range errs {
+		logx.L().Error("Notification channel could not be opened", logx.Event("notify.channel"), logx.Err(err))
+	}
+	n.SetChannels(chs)
 	if cfg.SMTPHost == "" {
 		return n, nil
 	}

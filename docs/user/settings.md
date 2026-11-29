@@ -31,6 +31,26 @@ Listeners, secrets and the identity provider are configured with environment var
 - **Collect device client logs** stores the log lines devices send.
 - **Keep audit events for** and **Keep session history for** set retention in days.
 
+## Host firewall
+
+Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper (see [Firewall](firewall.md)); without it they do nothing.
+
+- **Allow the address a device enrols from** (off by default): each new device gets an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port when the firewall enforces.
+- **Enrolment address stays allowed for**: 1–365 days (default 30). The entry then expires; edit it on the device's Firewall tab to keep it.
+- **Port profile for enrolment addresses**: which protected ports the entry opens (default `tunnel`).
+
+## Automatic bans
+
+Temporarily block, on every protected port, source addresses that keep failing (needs the rh-firewall helper; see [Firewall](firewall.md#automatic-bans-admins)).
+
+- **Ban sources that keep failing** (off by default).
+- **Failed tunnel logins before a ban** and **Wrong enrolment codes before a ban**: per address, in 10 minutes (3–1000, default 10 each).
+- **First ban lasts**: 5–1440 minutes (default 60). **Repeat offenders are banned for**: 60–10080 minutes (default 1440 = 24 hours), for an address banned in the last 7 days; it cannot be shorter than the first ban.
+- **Also ban allowlisted and knocked addresses** (off by default): leave it off so your own devices can never be banned.
+- **Ignore knock sprays** (off by default): knock sprays never ban on their own anyway (their source can be forged); when this is off, an address that sprays knocks is banned after 3 failed logins or codes instead of the full count.
+
+The break-glass list and trusted proxies are never banned.
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.
@@ -58,5 +78,15 @@ Only Admins can change settings.
 ## E-mail notifications
 
 This card shows whether e-mail is set up, how many admins receive notifications, and how many e-mails were sent or failed, with the last error. **Send me a test e-mail** sends one to your own address.
+
+## Push and chat notifications
+
+Send the same notifications to **ntfy** (push to your phone) or to a **Slack**, **Microsoft Teams** or **Discord** channel, as well as — or instead of — e-mail. They get the same events under the same limits: at most 20 single messages an hour (the rest are counted in the digest) and the security digest at most every 15 minutes.
+
+1. Select **Add channel** and choose the kind.
+2. Paste the **URL** from the service: the ntfy topic URL (`https://ntfy.sh/your-topic`), or the *incoming webhook* URL from Slack, Teams or Discord. For a protected ntfy topic, add its **access token**.
+3. Choose which notifications it gets, and select **Add channel**. Then select **Test**.
+
+The URL and token are secrets (anyone with a webhook URL can post to your channel). They are stored encrypted and never shown again — the list shows only the host. To change one, remove the channel and add it again. Only public `https://` services can be reached: private, loopback and cloud metadata addresses are refused, also when a host name resolves to one. Adding, removing and testing a channel is recorded in the audit log.
 
 E-mail is set up on the server, not here: `RH_SMTP_HOST`, `RH_SMTP_PORT` (587 with STARTTLS, or 465), `RH_SMTP_USER`, the password (`RH_SMTP_PASSWORD_FILE`) and `RH_SMTP_FROM`. RemoteHound always requires TLS to the mail server. Each admin chooses which notifications they get on their Profile.

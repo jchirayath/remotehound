@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/audit"
@@ -15,7 +16,7 @@ import (
 
 // Categories a recipient can opt out of (Profile → Notifications).
 const (
-	CatDevices  = "devices"  // a new device joined or was created
+	CatDevices  = "devices"  // a new device joined or was created, or connected from a new address
 	CatFirewall = "firewall" // allowlist entries, knock commands, addresses opened by knock
 	CatSecurity = "security" // the 15-minute security digest
 )
@@ -55,8 +56,16 @@ type Notifier struct {
 	Describe   func(resource string) string // "device:dev_x" → "Ada laptop (macOS, group Ops)"
 	Counters   func() Counters              // nil when the firewall is off
 	Now        func() time.Time
+	// HTTP posts to push/chat channels (NewChannelHTTP: SSRF guard on, URL
+	// never logged); Secrets opens their sealed credentials.
+	HTTP    Doer
+	Secrets Sealer
+
+	nChannels atomic.Int32 // len(channels), readable without the lock
 
 	mu        sync.Mutex
+	channels  []Channel
+	chStats   map[string]ChannelStat
 	queue     []instant
 	sentTimes []time.Time
 	knockSeen map[string]time.Time
@@ -109,8 +118,73 @@ func (n *Notifier) now() time.Time {
 	return time.Now()
 }
 
-// Configured reports whether e-mail is set up.
-func (n *Notifier) Configured() bool { return n != nil && n.Mailer != nil }
+// Configured reports whether anything can be delivered (e-mail or a channel).
+func (n *Notifier) Configured() bool {
+	return n != nil && (n.Mailer != nil || n.nChannels.Load() > 0)
+}
+
+// EmailConfigured reports whether e-mail (SMTP) is set up.
+func (n *Notifier) EmailConfigured() bool { return n != nil && n.Mailer != nil }
+
+// SetChannels replaces the opened push/chat channels (at start and after an
+// admin changes them).
+func (n *Notifier) SetChannels(cs []Channel) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.channels = append([]Channel(nil), cs...)
+	n.nChannels.Store(int32(len(cs)))
+}
+
+// ChannelStats returns a channel's delivery health.
+func (n *Notifier) ChannelStats(id string) ChannelStat {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.chStats[id]
+}
+
+func (n *Notifier) http() Doer {
+	if n.HTTP != nil {
+		return n.HTTP
+	}
+	return NewChannelHTTP()
+}
+
+// sendChannel delivers one message to one channel and records the outcome.
+func (n *Notifier) sendChannel(ctx context.Context, c Channel, subject, body string) error {
+	err := c.send(ctx, n.http(), subject, body)
+	n.mu.Lock()
+	if n.chStats == nil {
+		n.chStats = map[string]ChannelStat{}
+	}
+	st := n.chStats[c.ID]
+	st.LastAt = n.now()
+	if err != nil {
+		st.Failed++
+		st.LastError = err.Error()
+		n.stats.Failed++
+		n.stats.LastError = c.Label + ": " + err.Error()
+	} else {
+		st.Sent++
+		st.LastError = ""
+		n.stats.Sent++
+		n.stats.LastSentAt = n.now()
+	}
+	n.chStats[c.ID] = st
+	n.mu.Unlock()
+	if err != nil {
+		logx.L().WarnContext(ctx, "Notification not delivered to a channel", logx.Event("notify.failed"), slog.String("app.channel", c.ID),
+			slog.String("app.channel_kind", c.Kind), logx.Err(err))
+	} else {
+		logx.L().InfoContext(ctx, "Notification delivered to a channel", logx.Event("notify.sent"), slog.String("app.channel", c.ID), slog.String("app.channel_kind", c.Kind))
+	}
+	return err
+}
+
+// TestChannel sends a test message to one channel (Settings → Test).
+func (n *Notifier) TestChannel(ctx context.Context, c Channel) error {
+	return n.sendChannel(ctx, c, "[RemoteHound] Test message",
+		"This is a test from RemoteHound. If you can read it, notifications can reach this channel.\n"+n.link("/settings"))
+}
 
 // Security digest kinds: audit event (+ outcome) → a line in the digest.
 var securityKinds = map[string]string{
@@ -128,6 +202,7 @@ var securityKinds = map[string]string{
 	"passkey.register|success": "Passkeys added",
 	"passkey.delete|success":   "Passkeys removed",
 	"stepup.recovery|success":  "Step-up turned off by RH_STEPUP_RECOVERY",
+	"firewall.ban|success":     "Addresses banned automatically on the protected ports",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
@@ -163,11 +238,20 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.queueLocked(e.Resource, CatDevices, "Device created: "+"{{DEVICE}}",
 			"A device was created by hand.\n\nDevice: "+"{{DEVICE}}"+"\n"+field("By", e.UserEmail)+
 				"\n"+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+	case "device.new_address":
+		// Raised once per device and address (the device's history), never for
+		// the first login after enrolment; folded into the digest over the cap.
+		n.queueLocked(e.Resource, CatDevices, fmt.Sprintf("Device connected from a new address: {{DEVICE}} from %v", e.Attrs["client_ip"]),
+			"A device's tunnel connected from an address it has not used before.\n\n"+
+				"Device: "+"{{DEVICE}}"+"\n"+field("New address", e.Attrs["client_ip"])+field("Previous address", e.Attrs["previous_ip"])+
+				"\nThis is normal when a laptop travels or a home connection gets a new address. If it is not expected, "+
+				"disable the device: "+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
 		n.queueLocked(e.Resource, CatFirewall, fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
 			"An address was "+verb+" on the host firewall's allowlist.\n\n"+field("Address", e.Attrs["cidr"])+field("Ports", e.Attrs["profiles"])+
-				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
+				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+field("Added by", e.Attrs["by"])+
+				field("Reason", e.Attrs["reason"])+field("Expires", e.Attrs["expires_at"])+"\n"+urlRef("/firewall"))
 	case "firewall.knock_create":
 		if auto, _ := e.Attrs["auto"].(bool); auto {
 			// A device's own credential, made at enrolment (auto-knock): the
@@ -323,7 +407,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 	for _, k := range kinds {
 		lines = append(lines, fmt.Sprintf("- %s: %d%s", k, dg.counts[k], topSources(dg.sources[k])))
 		switch {
-		case strings.HasPrefix(k, "Refused knocks"):
+		case strings.HasPrefix(k, "Refused knocks"), strings.HasPrefix(k, "Addresses banned"):
 			alarm = true
 		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
 			alarm = true
@@ -416,17 +500,29 @@ func topSources64(m map[string]int64) string {
 	return " (top: " + strings.Join(parts, ", ") + more + ")"
 }
 
-// deliver sends one message to every recipient of category.
+// deliver sends one message to every recipient of category: each admin's
+// e-mail (when SMTP is set up) and each channel that takes the category.
 func (n *Notifier) deliver(ctx context.Context, category, subject, body string) error {
+	n.mu.Lock()
+	chs := append([]Channel(nil), n.channels...)
+	n.mu.Unlock()
+	var firstErr error
+	for _, c := range chs {
+		if !c.wants(category) {
+			continue
+		}
+		if err := n.sendChannel(ctx, c, subject, body); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	var to []string
-	if n.Recipients != nil {
+	if n.Recipients != nil && n.Mailer != nil {
 		to = n.Recipients(category)
 	}
 	if len(to) == 0 {
-		return nil
+		return firstErr
 	}
 	body += "\n--\nYou get this because you are a RemoteHound admin. Choose which notifications you get on your Profile: " + n.link("/profile") + "\n"
-	var firstErr error
 	for _, addr := range to {
 		err := n.Mailer.Send(ctx, addr, subject, body)
 		n.mu.Lock()
@@ -452,7 +548,7 @@ func (n *Notifier) deliver(ctx context.Context, category, subject, body string) 
 
 // Test sends a test e-mail to one address (Settings → Send test e-mail).
 func (n *Notifier) Test(ctx context.Context, to string) error {
-	if !n.Configured() {
+	if !n.EmailConfigured() {
 		return fmt.Errorf("e-mail is not configured (RH_SMTP_HOST is empty)")
 	}
 	err := n.Mailer.Send(ctx, to, "[RemoteHound] Test e-mail",

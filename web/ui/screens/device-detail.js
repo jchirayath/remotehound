@@ -6,6 +6,7 @@
  * PUT/DELETE /devices/{id}/services/{kind}; POST connect | probe | reconnect | disable | enable;
  * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
+ * Overview's "Seen from" table is the device's seen_addrs (no extra request).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -22,6 +23,7 @@ import { openSession } from '../lib/connect.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm } from './knock-form.js'
 import { stateTone } from '../lib/firewall-data.js'
+import { seenRows, seenNote } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
 
 const KINDS = ['ssh', 'rdp', 'vnc']
@@ -226,7 +228,29 @@ export default function render(ctx) {
         ['Enrolled', absoluteTime(device.created_at)],
         ['Updated', relTime(device.updated_at)],
       ]))
-    append(panel, h('div', { class: 'split' }, facts, editCard()), installCard(), dangerZone())
+    append(panel, h('div', { class: 'split' }, facts, editCard()), installCard(), seenCard(), dangerZone())
+  }
+
+  /** Where the device enrolled and connected from (newest first); a new one raises an alert. */
+  function seenCard() {
+    const g = grid({
+      label: `Addresses ${device.name} was seen from`,
+      helpScreen: 'device',
+      emptyKey: 'device.seen_addrs',
+      initialSort: { id: 'last_seen', dir: 'desc' },
+      load: async () => ({ data: seenRows(device) }),
+      columns: [
+        { id: 'addr', label: 'Address', primary: true, render: (s) => h('span', { class: 'mono' }, s.addr) },
+        { id: 'first_seen', label: 'First seen', render: (s) => relTime(s.first_seen) },
+        { id: 'last_seen', label: 'Last seen', render: (s) => relTime(s.last_seen) },
+        { id: 'connects', label: 'Connections', align: 'end', value: (s) => s.connects },
+        { id: 'seen_note', label: 'Note', value: (s) => seenNote(s, device) },
+      ],
+    })
+    return h('section', { class: 'card', 'aria-labelledby': 'seen-h' },
+      h('h2', { id: 'seen-h', class: 'card__title' }, 'Seen from'),
+      h('p', { class: 'muted' }, fieldHelp('device.seen_addrs')),
+      g.el)
   }
 
   // A typed (ssh-manual) Mac or Linux device can be made permanent over SSH: no HTTPS needed,

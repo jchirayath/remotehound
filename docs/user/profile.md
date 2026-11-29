@@ -49,8 +49,10 @@ Saved logins need permission to connect to devices (Operator or Admin role).
 
 Admins receive e-mail from RemoteHound (when an admin has set up e-mail on the server). On your Profile, turn each kind on or off:
 
-- **New devices**: one e-mail each time a device joins or is created, with its name, system, group and the address it enrolled from. If you did not expect it, disable the device from the link in the e-mail.
+- **New devices**: one e-mail each time a device joins or is created, with its name, system, group and the address it enrolled from. If you did not expect it, disable the device from the link in the e-mail. Also one e-mail when a device's tunnel connects from an address it has not used before (once per address, never for its first connection after enrolment; see [Devices](devices.md#seen-from)).
 - **Firewall changes**: one e-mail when an allowlist entry is added or changed, a knock command is created (not the Auto credential a device gets at enrolment: the new-device e-mail covers it), or a knock opens an address (once per address; a repeat knock that only extends the opening sends nothing).
 - **Security digest**: at most one e-mail every 15 minutes, and only when something worth a look happened. It covers refused or forged knocks, port sprays against knock commands, wrong enrolment codes, failed sign-ins, and jumps in blocked traffic, with the counts and the top source addresses.
+
+Admins can also send these notifications to ntfy or a Slack, Teams or Discord channel (Settings → Push and chat notifications); the choices on your Profile apply to your e-mail only.
 
 No more than 20 single e-mails are sent per hour. Anything beyond that is counted in the next digest, so a burst or an attack never floods your inbox. The full detail is always on the **Audit** screen.

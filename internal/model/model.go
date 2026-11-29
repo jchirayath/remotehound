@@ -108,10 +108,27 @@ type Device struct {
 	InstallRekeyedAt *time.Time `json:"install_rekeyed_at,omitempty"`
 	LastSeenAt       time.Time  `json:"last_seen_at"`
 	LastIP           string     `json:"last_ip"`
-	Notes            string     `json:"notes"`
-	Tags             []string   `json:"tags"`
-	Debug            bool       `json:"debug"`
-	EnrollmentID     string     `json:"enrollment_id"`
+	// SeenAddrs: the addresses this device enrolled and connected from, at
+	// most MaxSeenAddrs (least recently seen dropped first). A tunnel login
+	// from an address not in it raises device.new_address.
+	SeenAddrs    []SeenAddr `json:"seen_addrs,omitempty"`
+	Notes        string     `json:"notes"`
+	Tags         []string   `json:"tags"`
+	Debug        bool       `json:"debug"`
+	EnrollmentID string     `json:"enrollment_id"`
+}
+
+// MaxSeenAddrs bounds Device.SeenAddrs.
+const MaxSeenAddrs = 20
+
+// SeenAddr is one address a device came from. IPv6 addresses are matched by
+// their /64 (privacy addresses rotate inside it); Addr is the latest one.
+type SeenAddr struct {
+	Addr      string    `json:"addr"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Connects  int       `json:"connects"`        // tunnel logins from it
+	Enrol     bool      `json:"enrol,omitempty"` // the device enrolled from it
 }
 
 // Service returns a pointer to the device's service of the given kind, or nil.
@@ -323,6 +340,57 @@ type KnockOpening struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// Ban reasons (FirewallBan.Reason).
+const (
+	BanTunnelAuth = "tunnel_auth"   // repeated failed tunnel logins (wrong key / unknown device / bad code)
+	BanWrongCodes = "wrong_codes"   // repeated wrong enrolment codes
+	BanKnockTCP   = "knock_and_tcp" // knock junk/throttling plus TCP-verified failures from the same address
+)
+
+// FirewallBan is one address banned on every protected port by the
+// automatic bans (ADR-0006), until ExpiresAt. One record per address: a
+// repeat offender's record is reused (Offences counts the bans), and an
+// expired record is kept for BanMemory so the next ban escalates.
+type FirewallBan struct {
+	ID        string    `json:"id"`
+	Addr      string    `json:"addr"`
+	Reason    string    `json:"reason"`
+	Counts    string    `json:"counts"` // what tripped it, e.g. "12 failed tunnel logins in 10 min"
+	Offences  int       `json:"offences"`
+	CreatedAt time.Time `json:"created_at"` // this ban
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Active reports whether the ban applies at now.
+func (b *FirewallBan) Active(now time.Time) bool { return now.Before(b.ExpiresAt) }
+
+// Notification channel kinds and webhook formats (ADR-0008).
+const (
+	ChannelNtfy    = "ntfy"
+	ChannelWebhook = "webhook"
+	FormatSlack    = "slack"   // {"text": ...}
+	FormatTeams    = "teams"   // MessageCard {"@type","summary","title","text"}
+	FormatDiscord  = "discord" // {"content": ...}
+)
+
+// NotifyChannel is a push or chat channel admins added in Settings: ntfy (a
+// topic URL and optional access token) or an incoming webhook (Slack, Teams,
+// Discord). The URL and token are credentials: sealed (AAD
+// "notify/<id>/url", "notify/<id>/token") and never returned by the API.
+type NotifyChannel struct {
+	Meta
+	Kind        string     `json:"kind"`
+	Format      string     `json:"format,omitempty"` // webhook only
+	Label       string     `json:"label"`
+	URLHost     string     `json:"url_host"` // for display: the host only
+	URLSealed   string     `json:"url_sealed"`
+	TokenSealed string     `json:"token_sealed,omitempty"`
+	Categories  []string   `json:"categories,omitempty"` // empty = all
+	CreatedBy   string     `json:"created_by"`
+	LastTestAt  *time.Time `json:"last_test_at,omitempty"`
+	LastTestOK  bool       `json:"last_test_ok,omitempty"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -346,6 +414,25 @@ type Settings struct {
 	// StepUpPolicy (ADR-0009): when dangerous actions need a fresh passkey
 	// assertion. "" (installs from before the feature) reads as "off".
 	StepUpPolicy string `json:"step_up_policy"`
+
+	// Host firewall automation (ADR-0006). Off by default.
+	// FirewallAutoAllowEnrolment: a device that enrols gets an allowlist entry
+	// for the address it enrolled from, on FirewallAutoAllowProfile, expiring
+	// after FirewallAutoAllowDays.
+	FirewallAutoAllowEnrolment bool   `json:"firewall_auto_allow_enrolment"`
+	FirewallAutoAllowDays      int    `json:"firewall_auto_allow_days"`
+	FirewallAutoAllowProfile   string `json:"firewall_auto_allow_profile"`
+	// Automatic bans (fail2ban-like). Thresholds count per source address
+	// in 10 minutes. FirewallBanAllowlisted: also ban addresses that are on
+	// the allowlist or opened by a knock (off: they are never banned).
+	// FirewallBanIgnoreKnocks: knock signals never contribute.
+	FirewallAutoBan           bool `json:"firewall_auto_ban"`
+	FirewallBanTunnelFailures int  `json:"firewall_ban_tunnel_failures"`
+	FirewallBanWrongCodes     int  `json:"firewall_ban_wrong_codes"`
+	FirewallBanMinutes        int  `json:"firewall_ban_minutes"`
+	FirewallBanRepeatMinutes  int  `json:"firewall_ban_repeat_minutes"`
+	FirewallBanAllowlisted    bool `json:"firewall_ban_allowlisted"`
+	FirewallBanIgnoreKnocks   bool `json:"firewall_ban_ignore_knocks"`
 }
 
 // Step-up policies (ADR-0009).
@@ -364,9 +451,30 @@ func (s Settings) StepUp() string {
 	return StepUpOff
 }
 
+// FillDefaults sets settings added after a state file was created (zero in
+// it) to their defaults. Reports whether anything changed.
+func (s *Settings) FillDefaults() bool {
+	changed := false
+	if s.FirewallAutoAllowDays == 0 {
+		s.FirewallAutoAllowDays, changed = 30, true
+	}
+	if s.FirewallAutoAllowProfile == "" {
+		s.FirewallAutoAllowProfile, changed = "tunnel", true
+	}
+	for _, f := range []struct {
+		p *int
+		v int
+	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440}} {
+		if *f.p == 0 {
+			*f.p, changed = f.v, true
+		}
+	}
+	return changed
+}
+
 // DefaultSettings are applied on first boot; every value is editable in the UI.
 func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
-	return Settings{
+	st := Settings{
 		Meta:                   Meta{ID: "settings", Version: 1},
 		PublicURL:              publicURL,
 		SSHPublicHost:          sshHost,
@@ -386,6 +494,8 @@ func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
 		SessionRetentionDays:   90,
 		StepUpPolicy:           StepUpAdmins, // new installs; existing ones stay off until an admin opts in
 	}
+	st.FillDefaults()
+	return st
 }
 
 // Passkey is one WebAuthn credential a user registered (ADR-0009). Only the
@@ -426,8 +536,10 @@ type State struct {
 	Passkeys map[string]*Passkey `json:"passkeys"`
 	// StepUpRecoveries: SHA-256 (hex) of each RH_STEPUP_RECOVERY value already
 	// used, so one value turns step-up off for one start only.
-	StepUpRecoveries []string `json:"step_up_recoveries,omitempty"`
-	Settings         Settings `json:"settings"`
+	StepUpRecoveries []string                  `json:"step_up_recoveries,omitempty"`
+	FirewallBans     map[string]*FirewallBan   `json:"firewall_bans"`
+	NotifyChannels   map[string]*NotifyChannel `json:"notify_channels"`
+	Settings         Settings                  `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -447,5 +559,7 @@ func NewState() *State {
 		KnockCreds:      map[string]*KnockCredential{},
 		KnockOpenings:   map[string]*KnockOpening{},
 		Passkeys:        map[string]*Passkey{},
+		FirewallBans:    map[string]*FirewallBan{},
+		NotifyChannels:  map[string]*NotifyChannel{},
 	}
 }

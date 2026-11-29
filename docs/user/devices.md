@@ -31,6 +31,12 @@ Below each Connect button, **Use my own login** opens a form for your personal u
 
 In the **Overview** tab, change the **Name**, **Group**, **Tags** and **Notes**, then select **Save changes**. If someone else saved a change after you opened the page, you are asked to **Reload** first, so nobody's edit is silently overwritten.
 
+## Seen from
+
+The **Overview** tab's **Seen from** table lists the last 20 addresses the device enrolled and connected from: first and last time, how many tunnel connections came from each, and which one it enrolled from. IPv6 addresses count once per /64, because devices change the rest of the address by themselves.
+
+When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** e-mail (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrolment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These e-mails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
+
 ## Services
 
 A service is a remote-access port on the device that the tunnel forwards:

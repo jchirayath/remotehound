@@ -14,6 +14,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
@@ -745,6 +746,17 @@ type settingsPatch struct {
 	AuditRetentionDays     *int                `json:"audit_retention_days"`
 	SessionRetentionDays   *int                `json:"session_retention_days"`
 	StepUpPolicy           *string             `json:"step_up_policy"`
+	// Host firewall automation (ADR-0006).
+	FirewallAutoAllowEnrolment *bool   `json:"firewall_auto_allow_enrolment"`
+	FirewallAutoAllowDays      *int    `json:"firewall_auto_allow_days"`
+	FirewallAutoAllowProfile   *string `json:"firewall_auto_allow_profile"`
+	FirewallAutoBan            *bool   `json:"firewall_auto_ban"`
+	FirewallBanTunnelFailures  *int    `json:"firewall_ban_tunnel_failures"`
+	FirewallBanWrongCodes      *int    `json:"firewall_ban_wrong_codes"`
+	FirewallBanMinutes         *int    `json:"firewall_ban_minutes"`
+	FirewallBanRepeatMinutes   *int    `json:"firewall_ban_repeat_minutes"`
+	FirewallBanAllowlisted     *bool   `json:"firewall_ban_allowlisted"`
+	FirewallBanIgnoreKnocks    *bool   `json:"firewall_ban_ignore_knocks"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	StepUp    *json.RawMessage `json:"step_up"`
 	ID        *string          `json:"id"`
@@ -776,6 +788,14 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/session_absolute_hours", p.SessionAbsoluteHours, 1, 168)
 	rng("/audit_retention_days", p.AuditRetentionDays, 30, 3650)
 	rng("/session_retention_days", p.SessionRetentionDays, 7, 3650)
+	rng("/firewall_auto_allow_days", p.FirewallAutoAllowDays, 1, firewall.MaxAutoAllowDays)
+	rng("/firewall_ban_tunnel_failures", p.FirewallBanTunnelFailures, 3, 1000)
+	rng("/firewall_ban_wrong_codes", p.FirewallBanWrongCodes, 3, 1000)
+	rng("/firewall_ban_minutes", p.FirewallBanMinutes, 5, 1440)
+	rng("/firewall_ban_repeat_minutes", p.FirewallBanRepeatMinutes, 60, int(firewall.MaxBanTTL/time.Minute))
+	if p.FirewallAutoAllowProfile != nil && !firewall.ValidProfileName(*p.FirewallAutoAllowProfile) {
+		v.Add("/firewall_auto_allow_profile", "INVALID", "A profile name as the firewall helper reports it, e.g. tunnel.")
+	}
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -904,6 +924,39 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.StepUpPolicy != nil {
 			set("step_up_policy", func() { x.StepUpPolicy = *p.StepUpPolicy })
+		}
+		if p.FirewallAutoAllowEnrolment != nil {
+			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrolment = *p.FirewallAutoAllowEnrolment })
+		}
+		if p.FirewallAutoAllowDays != nil {
+			set("firewall_auto_allow_days", func() { x.FirewallAutoAllowDays = *p.FirewallAutoAllowDays })
+		}
+		if p.FirewallAutoAllowProfile != nil {
+			set("firewall_auto_allow_profile", func() { x.FirewallAutoAllowProfile = *p.FirewallAutoAllowProfile })
+		}
+		if p.FirewallAutoBan != nil {
+			set("firewall_auto_ban", func() { x.FirewallAutoBan = *p.FirewallAutoBan })
+		}
+		if p.FirewallBanTunnelFailures != nil {
+			set("firewall_ban_tunnel_failures", func() { x.FirewallBanTunnelFailures = *p.FirewallBanTunnelFailures })
+		}
+		if p.FirewallBanWrongCodes != nil {
+			set("firewall_ban_wrong_codes", func() { x.FirewallBanWrongCodes = *p.FirewallBanWrongCodes })
+		}
+		if p.FirewallBanMinutes != nil {
+			set("firewall_ban_minutes", func() { x.FirewallBanMinutes = *p.FirewallBanMinutes })
+		}
+		if p.FirewallBanRepeatMinutes != nil {
+			set("firewall_ban_repeat_minutes", func() { x.FirewallBanRepeatMinutes = *p.FirewallBanRepeatMinutes })
+		}
+		if p.FirewallBanAllowlisted != nil {
+			set("firewall_ban_allowlisted", func() { x.FirewallBanAllowlisted = *p.FirewallBanAllowlisted })
+		}
+		if p.FirewallBanIgnoreKnocks != nil {
+			set("firewall_ban_ignore_knocks", func() { x.FirewallBanIgnoreKnocks = *p.FirewallBanIgnoreKnocks })
+		}
+		if x.FirewallBanRepeatMinutes < x.FirewallBanMinutes {
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/firewall_ban_repeat_minutes", Code: "RANGE", Detail: "A repeat offender's ban cannot be shorter than a first ban."}})
 		}
 		x.Touch(time.Now().UTC())
 		out = *x

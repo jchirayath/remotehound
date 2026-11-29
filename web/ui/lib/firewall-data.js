@@ -43,6 +43,22 @@ export function statusHeadline(st) {
   return { tone: 'info', title: 'Monitoring only', body: 'Nothing is blocked yet. Addresses that would be blocked are listed below; allow the ones you expect, then an admin switches the helper to enforce.' }
 }
 
+/** Display text for a ban reason (model.Ban*). */
+export function banReasonLabel(reason) {
+  return {
+    tunnel_auth: 'Failed tunnel logins',
+    wrong_codes: 'Wrong enrolment codes',
+    knock_and_tcp: 'Knock spray and failed logins',
+  }[reason] || reason || '—'
+}
+
+/** "First ban" / "3rd ban" for an offence count. */
+export function offenceLabel(n) {
+  if (!n || n <= 1) return 'First ban'
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')
+  return `${n}${suffix} ban`
+}
+
 /** "Open for" choices for knock commands (5 min – 24 h, the server's limits). */
 export const OPEN_CHOICES = [
   { seconds: 1800, label: '30 minutes' },

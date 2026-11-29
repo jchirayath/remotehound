@@ -200,6 +200,9 @@ func (h *Helper) applyLocked(ctx context.Context, d DesiredState, rebuilt bool) 
 	if d.Generation > h.lastGen {
 		h.lastGen = d.Generation
 	}
+	if c.skipped > 0 {
+		logx.L().Warn("Bans of always-allowed addresses left out", logx.Event("firewall.apply"), slog.Int("app.skipped", c.skipped))
+	}
 	logx.L().Info("Firewall state applied", logx.Event("firewall.apply"), slog.Int64("app.generation", d.Generation))
 	return nil
 }
@@ -212,6 +215,8 @@ type ProfileStatus struct {
 	Temporary  []string `json:"temporary"`
 	Blocked    int64    `json:"blocked_packets"` // would-be-dropped in monitor mode
 	BlockedFor []string `json:"blocked_sources"` // addresses seen in the last day, not allowed
+	Banned     []string `json:"banned"`          // banned addresses (with time left)
+	BannedPkts int64    `json:"banned_packets"`  // packets dropped by bans
 }
 
 // Status is what GET /v1/status returns.
@@ -249,7 +254,7 @@ func (h *Helper) Status(ctx context.Context) (Status, error) {
 		st.TableCurrent = live.comment == h.Spec.Signature() && live.rules == h.Spec.RuleCount()
 	}
 	for _, p := range h.Spec.Profiles {
-		ps := ProfileStatus{Name: p.Name, Static: []string{}, Temporary: []string{}, BlockedFor: []string{}}
+		ps := ProfileStatus{Name: p.Name, Static: []string{}, Temporary: []string{}, BlockedFor: []string{}, Banned: []string{}}
 		for _, pt := range p.Ports {
 			ps.Ports = append(ps.Ports, pt.String())
 		}
@@ -257,8 +262,10 @@ func (h *Helper) Status(ctx context.Context) (Status, error) {
 			ps.Static = append(ps.Static, live.sets[staticSet(p.Name, fam)]...)
 			ps.Temporary = append(ps.Temporary, live.sets[knockSet(p.Name, fam)]...)
 			ps.BlockedFor = append(ps.BlockedFor, live.sets[seenSet(p.Name, fam)]...)
+			ps.Banned = append(ps.Banned, live.sets[banSet(p.Name, fam)]...)
 		}
 		ps.Blocked = live.counters[dropCounter(p.Name)]
+		ps.BannedPkts = live.counters[banCounter(p.Name)]
 		st.Profiles = append(st.Profiles, ps)
 	}
 	return st, nil
@@ -427,8 +434,8 @@ func elemNFT(raw json.RawMessage) (string, bool) {
 		}
 		if obj.Elem.Expires > 0 {
 			ttl := obj.Elem.Expires
-			if ttl > int64(MaxKnockTTL/time.Second) {
-				ttl = int64(MaxKnockTTL / time.Second)
+			if ttl > int64(MaxBanTTL/time.Second) {
+				ttl = int64(MaxBanTTL / time.Second)
 			}
 			return v + " timeout " + strconv.FormatInt(ttl, 10) + "s", true
 		}

@@ -697,3 +697,57 @@ func TestServerKexInitOffersNoSHA1AndKeepsStrictKex(t *testing.T) {
 		t.Fatalf("kex list %s", kex)
 	}
 }
+
+// The failure signal for automatic bans only observes: wrong codes over SSH
+// are still refused and still each looked up (S5 limiter: one lookup per
+// attempt, at most 3 per connection), and only a single refused login for an
+// existing device carries a retry key; codes, unknown IDs and several
+// attempts in one handshake never do.
+func TestAuthFailureSignalForCodesAndRetries(t *testing.T) {
+	srv, h, e := setupEnrol(t)
+	fl := &failLog{}
+	srv.cfg.OnAuthFailure = fl.add // before any login: no handshake runs yet
+
+	// Three wrong codes in one connection: none + two publickey queries.
+	k1, k2 := newSigner(t), newSigner(t)
+	_, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: "zzzzzz", Auth: []ssh.AuthMethod{ssh.PublicKeys(k1, k2)},
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+	if err == nil {
+		t.Fatal("a wrong code logged in")
+	}
+	if got := waitN(fl, 1); got != 1 || fl.users[0] != "" {
+		t.Fatalf("signals for wrong codes: %v %v (want one, without a retry key)", fl.ips, fl.users)
+	}
+	e.mu.Lock()
+	lookups := e.logins
+	e.mu.Unlock()
+	if lookups != 3 {
+		t.Fatalf("code lookups in one connection = %d, want 3 (each counts in the wrong-code limiter)", lookups)
+	}
+
+	// Two wrong keys for an existing device in one handshake: no retry key.
+	_, err = ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: "dev_test01", Auth: []ssh.AuthMethod{ssh.PublicKeys(k1, k2)},
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+	if err == nil {
+		t.Fatal("wrong keys accepted")
+	}
+	if got := waitN(fl, 2); got != 2 || fl.users[1] != "" {
+		t.Fatalf("two refusals in one handshake carried a retry key: %v", fl.users)
+	}
+
+	// One wrong key for an existing device (a stale watchdog): retry key = the device ID.
+	if _, err := dial(t, srv, "dev_test01", k1); err == nil {
+		t.Fatal("wrong key accepted")
+	}
+	if got := waitN(fl, 3); got != 3 || fl.users[2] != "dev_test01" {
+		t.Fatalf("stale-key login: %v", fl.users)
+	}
+	// One wrong key for a device ID that does not exist: no retry key.
+	if _, err := dial(t, srv, "dev_gone0001", k1); err == nil {
+		t.Fatal("unknown device accepted")
+	}
+	if got := waitN(fl, 4); got != 4 || fl.users[3] != "" {
+		t.Fatalf("unknown device carried a retry key: %v", fl.users)
+	}
+	_ = h
+}

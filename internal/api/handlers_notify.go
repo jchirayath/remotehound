@@ -18,6 +18,7 @@ import (
 type notifyStatusView struct {
 	notify.Stats
 	Recipients int      `json:"recipients"` // admins with an address
+	Channels   int      `json:"channels"`   // push/chat channels
 	Categories []string `json:"categories"`
 }
 
@@ -28,6 +29,7 @@ func (s *Server) notificationStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out := notifyStatusView{Stats: s.Notifier.Snapshot(), Categories: notify.Categories}
 	s.Store.View(func(st *model.State) {
+		out.Channels = len(st.NotifyChannels)
 		for _, u := range st.Users {
 			if u.Role == model.RoleAdmin && !u.Disabled && u.Email != "" {
 				out.Recipients++
@@ -43,7 +45,7 @@ func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.SettingsWrite) {
 		return
 	}
-	if !s.Notifier.Configured() {
+	if !s.Notifier.EmailConfigured() {
 		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeNotifyOff, "E-mail is not set up (RH_SMTP_HOST is empty)."))
 		return
 	}

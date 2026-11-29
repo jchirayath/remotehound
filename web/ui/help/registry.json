@@ -74,7 +74,8 @@
         "In **Overview**, change the name, group, tags or notes and select **Save changes**.",
         "In **Services**, add or edit the port on the device, a username and an optional stored password.",
         "If connecting fails, open **Diagnostics** and select **Run probe** to test each service through the tunnel.",
-        "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**)."
+        "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
+        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before."
       ],
       "fields": {
         "transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
@@ -85,7 +86,12 @@
         "ok": "Whether a TCP connection through the tunnel succeeded and the service answered.",
         "banner": "The first bytes the service sent, for example SSH-2.0 or RFB 003.008. Confirms the right program is listening.",
         "latency_ms": "Round-trip time through the tunnel to the service.",
-        "hint": "What the probe found and what to try next."
+        "hint": "What the probe found and what to try next.",
+        "addr": "An address the device enrolled or connected from. IPv6 addresses count as one per /64, because devices change the rest of the address by themselves.",
+        "first_seen": "When the device first came from this address.",
+        "last_seen": "When the device last came from this address.",
+        "connects": "How many tunnel logins came from this address.",
+        "seen_note": "Enrolled from here: the address the device enrolled from. Connected now / Last address: its current or latest address."
       },
       "roles": "Viewers can see this page but not connect. Operators can connect, edit, probe and reconnect. Deleting a device needs the Admin role.",
       "tips": [
@@ -371,7 +377,10 @@
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
         "Under **Step-up confirmation**, choose when dangerous actions need a passkey: **Off**, **Admins with a passkey**, or **Required for everyone**. Before Required, check the list of admins who have no passkey yet.",
-        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**."
+        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
+        "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
+        "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
+        "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -549,7 +558,8 @@
         "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
         "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error.",
         "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose.",
-        "Devices installed with the enrolment command while knocking is on need no command: they get their own knock credential, marked **Auto**, and knock by themselves when they cannot connect. Deleting an **Auto** credential stops that until the device is enrolled again."
+        "Devices installed with the enrolment command while knocking is on need no command: they get their own knock credential, marked **Auto**, and knock by themselves when they cannot connect. Deleting an **Auto** credential stops that until the device is enrolled again.",
+        "Admins: **Banned now** lists sources that kept failing and are blocked on every protected port for a while (when **Settings → Automatic bans** is on). Select **Unban** to lift a ban at once."
       ],
       "columns": {
         "label": "The entry's name, e.g. the person or place it is for.",
@@ -562,7 +572,12 @@
         "last_used_at": "When the command last opened an address, and which address.",
         "openings": "Addresses this command has open right now.",
         "addr": "The address a knock opened.",
-        "opened_at": "When the knock arrived."
+        "opened_at": "When the knock arrived.",
+        "ban_addr": "The banned source address. It cannot reach any protected port until the ban lifts or an admin unbans it.",
+        "ban_reason": "What tripped the ban: failed tunnel logins, wrong enrolment codes, or a knock spray together with failed logins from the same address, with the counts.",
+        "ban_offences": "How many times this address was banned in the last 7 days. A repeat offender is banned for longer.",
+        "ban_created_at": "When the ban started.",
+        "ban_expires_at": "When the ban lifts by itself."
       },
       "fields": {},
       "roles": "Admins add, edit and remove entries and see every detail. Operators see the entries of devices and groups in their own groups. Viewers have no access.",
@@ -571,7 +586,9 @@
         "Ranges broader than /16 (IPv4) or /48 (IPv6) are refused, so one entry can never open a port to a large part of the internet.",
         "Addresses on the server's always-allowed (break-glass) list cannot be removed here.",
         "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one.",
-        "An **Auto** credential's secret is stored only on its device, as privately as the device's key. Someone who copies it can only open their own address to the tunnel port; they still need the device's key to connect."
+        "An **Auto** credential's secret is stored only on its device, as privately as the device's key. Someone who copies it can only open their own address to the tunnel port; they still need the device's key to connect.",
+        "Settings → Host firewall can allow the address each new device enrols from (an entry named \"enrolment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces.",
+        "A knock spray alone never bans its source: UDP source addresses can be forged, so knock traffic only counts for an address that also fails tunnel logins or enrolment codes over TCP. Always-allowed (break-glass) addresses are never banned, and allowlisted ones only if an admin opts in."
       ],
       "troubleshooting": [
         {
@@ -593,6 +610,10 @@
         {
           "problem": "A device does not knock by itself",
           "fix": "It needs an Auto credential, made only when it was enrolled (or installed over SSH) while knocking was on, by a current enrolment command. Re-run the enrolment command on the device. Its tunnel.log shows a \"knocked\" line each time it knocks."
+        },
+        {
+          "problem": "A device or person was banned",
+          "fix": "Admins: in Banned now, select Unban next to the address. To stop it happening, add the address to the allowlist (allowlisted addresses are not banned unless Settings say so), or fix the device key or code that keeps failing."
         }
       ],
       "doc": "/docs/firewall"
@@ -710,7 +731,23 @@
     "profile.passkey_added": "Dangerous actions now ask you to confirm with a passkey when the server's policy covers you.",
     "settings.step_up_policy": "Off: never ask. Admins with a passkey: admins who have one confirm with it, admins without one are reminded. Required: everyone doing a dangerous action needs a passkey.",
     "settings.step_up_missing": "With Required, these admins cannot do dangerous actions until they add a passkey on their Profile. They can still add one, so nobody is locked out.",
-    "settings.step_up_need_own": "Add a passkey on your Profile before switching to Required. Saving asks you to confirm with it, so you cannot switch on a rule you could not meet yourself."
+    "settings.step_up_need_own": "Add a passkey on your Profile before switching to Required. Saving asks you to confirm with it, so you cannot switch on a rule you could not meet yourself.",
+    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address.",
+    "settings.firewall_auto_allow_enrolment": "When a device enrols, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
+    "settings.firewall_auto_allow_days": "How long an enrolment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
+    "settings.firewall_auto_allow_profile": "The protected port profile an enrolment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing.",
+    "settings.firewall_auto_ban": "Temporarily block, on every protected port, source addresses that keep failing: too many failed tunnel logins or wrong enrolment codes in 10 minutes, or a knock spray together with at least 3 such failures. Off by default. Needs the rh-firewall helper. Always-allowed addresses are never banned.",
+    "settings.firewall_ban_tunnel_failures": "Failed tunnel logins (wrong key, unknown device, refused code) from one address in 10 minutes that ban it (3–1000, default 10). A disabled device with its own key does not count.",
+    "settings.firewall_ban_wrong_codes": "Wrong enrolment codes from one address in 10 minutes that ban it (3–1000, default 10).",
+    "settings.firewall_ban_minutes": "How long a first ban lasts (5–1440 minutes, default 60).",
+    "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
+    "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
+    "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count.",
+    "settings.channel_kind": "ntfy push (a topic on ntfy.sh or your own public ntfy server), or an incoming webhook for Slack, Microsoft Teams or Discord.",
+    "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
+    "settings.channel_url": "The https URL the service gives you: the ntfy topic URL (https://ntfy.sh/your-topic) or the incoming webhook URL. It is a secret: stored encrypted and never shown again. Only public addresses can be reached.",
+    "settings.channel_token": "ntfy only, optional: an access token for a protected topic (sent as a bearer token). Stored encrypted and never shown again.",
+    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the e-mails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes)."
   },
   "empty": {
     "filtered": {
@@ -949,6 +986,19 @@
       "title": "No passkeys yet",
       "body": "Add a passkey to confirm dangerous actions with Touch ID, Windows Hello, your phone or a security key.",
       "icon": "object.lock"
+    },
+    "device.seen_addrs": {
+      "title": "No addresses yet",
+      "body": "The device has not enrolled or connected since addresses started being recorded."
+    },
+    "firewall.bans": {
+      "title": "Nobody is banned",
+      "body": "Sources that keep failing are listed here while their ban lasts (when automatic bans are on in Settings).",
+      "icon": "object.lock"
+    },
+    "settings.channels": {
+      "title": "No push or chat channels",
+      "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
     }
   },
   "errors": {
