@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,6 +71,20 @@ func startWithKnocks(t *testing.T) (*harness, *firewalltest.NFT, int) {
 	return h, nft, base
 }
 
+// psVarClash returns "$a/$A" when a PowerShell command spells one variable
+// two ways (PowerShell treats them as the same variable), else "".
+func psVarClash(cmd string) string {
+	seen := map[string]string{}
+	for _, m := range regexp.MustCompile(`\$([A-Za-z][A-Za-z0-9]*)`).FindAllStringSubmatch(cmd, -1) {
+		low := strings.ToLower(m[1])
+		if prev, ok := seen[low]; ok && prev != m[1] {
+			return "$" + prev + "/$" + m[1]
+		}
+		seen[low] = m[1]
+	}
+	return ""
+}
+
 type knockCreated struct {
 	Data struct {
 		ID       string
@@ -93,6 +108,12 @@ func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
 	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}, "open_seconds": 3600}, 201, &kc)
 	if kc.Data.Commands == nil || !strings.Contains(kc.Data.Commands.Unix, "openssl dgst -sha256 -hmac") || !strings.Contains(kc.Data.Commands.Windows, "HMACSHA256") {
 		t.Fatalf("commands: %+v", kc.Data.Commands)
+	}
+	// PowerShell variable names are case-insensitive: $h and $H are one variable.
+	// The hash once overwrote the host, so the knock went to a "host" made of
+	// the hash bytes (found by e2e/azure on Windows 11).
+	if clash := psVarClash(kc.Data.Commands.Windows); clash != "" {
+		t.Fatalf("PowerShell command reuses a variable under another case: %s", clash)
 	}
 	// The secret is never returned again.
 	var list struct {

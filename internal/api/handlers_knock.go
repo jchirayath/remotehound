@@ -120,6 +120,8 @@ var hostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$
 
 // knockCommandsFor renders the one-liners. Every value is allow-listed
 // (hex secret, ID by regex, host by regex, integers) and single-quoted.
+// PowerShell variable names are case-insensitive: no two may differ only in
+// case ($h for the hash once overwrote $H, the host).
 func knockCommandsFor(secret, id, host string, base, rng int) *knockCommands {
 	if !hostRe.MatchString(host) || !firewall.ValidKnockID(id) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(secret) || rng <= 0 {
 		return nil
@@ -132,8 +134,8 @@ func knockCommandsFor(secret, id, host string, base, rng int) *knockCommands {
 	win := `$S='` + secret + `';$I='` + id + `';$H='` + host + `';$B=` + b + `;$R=` + rg + `;` +
 		`$w=[math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()/30);` +
 		`$m=[System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($S));` +
-		`$h=$m.ComputeHash([Text.Encoding]::ASCII.GetBytes("rh-knock-v1|$I|$w"));$u=[Net.Sockets.UdpClient]::new();` +
-		`0..2|%{$p=$B+((($h[2*$_] -shl 8) -bor $h[2*$_+1]) % $R);$d=[Text.Encoding]::ASCII.GetBytes("rh1 $I $_");[void]$u.Send($d,$d.Length,$H,$p);Start-Sleep -m 300};"knocked $H"`
+		`$g=$m.ComputeHash([Text.Encoding]::ASCII.GetBytes("rh-knock-v1|$I|$w"));$u=[Net.Sockets.UdpClient]::new();` +
+		`0..2|%{$p=$B+((($g[2*$_] -shl 8) -bor $g[2*$_+1]) % $R);$d=[Text.Encoding]::ASCII.GetBytes("rh1 $I $_");[void]$u.Send($d,$d.Length,$H,$p);Start-Sleep -m 300};"knocked $H"`
 	return &knockCommands{Unix: unix, Windows: win}
 }
 
