@@ -11,6 +11,16 @@ opened on the device.
 | `bootstrap.sh` | Linux and macOS. POSIX `sh`: runs under dash, bash, zsh-as-sh and macOS `/bin/sh`. |
 | `bootstrap.ps1` | Windows. Windows PowerShell 5.1 and PowerShell 7. Pure ASCII, safe for `irm \| iex`. |
 | `test/run.sh` | Test harness (syntax, PowerShell parse, functional run against `test/fake_server.py`, watchdog tests). |
+| `test/tasks.sh` | Device task runner tests (sourced by `run.sh`): the `remotehound-tasks` state machine against a stub `ssh` and stub OS commands. |
+
+### Device tasks (Linux and macOS, system installs only)
+
+`bootstrap.sh` also writes `remotehound-tasks`, the device task runner (ADR-0007, protocol §11), and
+`tasks.conf`, which holds this computer's task level: `off` (default), `catalog` (the built-in
+maintenance tasks) or `custom` (also admin-written scripts). Only root on the device sets it — at
+enrolment by passing `-s -- --tasks=catalog` to the `sudo sh` that runs the script, or later with
+`sudo sh "<folder>/remotehound-tasks" enable catalog|custom`, `disable`, `pause`, `resume`. The server
+can never raise it. `status` and `history` show what ran.
 | `embed.go` | Embeds the scripts into the server binary (owned by the server, not described here). |
 
 The server serves these files at `GET /e/{code}`. It replaces exactly two placeholders: the base URL

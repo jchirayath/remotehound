@@ -98,7 +98,8 @@ Directory contents: `id_ed25519` (+ `.pub`; private key mode 600 / Windows ACL o
 OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `device.conf` (KEY=VALUE:
 `RH_BASE_URL`, `RH_DEVICE_ID`, `RH_SSH_HOST`, `RH_SSH_PORT`, `RH_FORWARDS` space-separated,
 `RH_CLIENT_VERSION`), `tunnel.sh`|`tunnel.ps1` (the watchdog), `tunnel.log` (rotated at 1 MB, keep 1),
-`uninstall.sh`|`uninstall.ps1`.
+`uninstall.sh`|`uninstall.ps1`. Linux/macOS also: `remotehound-tasks` (the device task runner, §11),
+`tasks.conf` (the task level, §11.1; `off` unless root chose otherwise) and, once tasks run, `tasks/`.
 
 ## 4. The tunnel connection
 
@@ -107,9 +108,11 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
   -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=<dir>/known_hosts \
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
   -p <RH_SSH_PORT> -R 22:localhost:22 -R 3389:localhost:3389 … \
-  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v1 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
-  [model=<hw.model> user=<console user> osver=<macOS version>]          ← macOS only
+  <RH_DEVICE_ID>@<RH_SSH_HOST> agent v2 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
+  tasks=<off|catalog|custom> [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
 ```
+(`agent v2` = the v1 facts plus `tasks=`, §11.2. Older watchdogs send `agent v1 …` without it; the
+server accepts both. Windows still sends `agent v1`.)
 - Username = device id. Auth = public key only.
 - Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
   `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
@@ -127,11 +130,16 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
   - `reconnect` — server asks the client to reconnect (session will be closed by the server).
   - `revoked` — the device was disabled or deleted. The watchdog must **stop** (exit 0 and not restart):
     it writes `revoked` into `<dir>/state` and the supervisor sees it and stays down.
+  - `task <run-id>` — (`agent v2`, level not `off`) a device task waits: a root watchdog starts
+    `remotehound-tasks run <run-id>`, which fetches and checks it itself (§11.3). After `ok` a root
+    watchdog also starts `remotehound-tasks flush`. The runner is started outside the tunnel's service
+    (a transient `systemd-run` unit, else a new process group), so stopping the tunnel never kills a task.
 - The requested remote bind port is the **service identity**, not the server port. The server binds its
   own internal port. Allowed: the ports in the device's `services`. Anything else is refused (and with
   `ExitOnForwardFailure=yes` ssh exits — the watchdog logs it and retries with backoff).
-- Exec of anything other than `agent v1 …`, shell, pty, X11, agent forwarding and `direct-tcpip`
-  (local forwards) are rejected. (Typed tunnels use `hello v1` instead: §9.)
+- Exec of anything other than `agent v1|v2 …`, shell, pty, X11, agent forwarding and `direct-tcpip`
+  (local forwards) are rejected. (Typed tunnels use `hello v1` instead: §9. The separate
+  `<device_id>+task` login runs only `task-fetch v1` / `task-result v1`: §11.4.)
 
 ## 5. Watchdog behaviour (self-healing)
 
@@ -196,8 +204,9 @@ log that ssh error twice, as the watchdog would; `RH_TEST_SHARING=off|ssh` simul
 
 ## 8. Uninstall
 
-`uninstall.sh|ps1` in the directory: stop + remove the supervisor entry, delete the directory. It does
-not disable sshd/RDP (the person may rely on them) but says so.
+`uninstall.sh|ps1` in the directory: stop + remove the supervisor entry, delete the directory (with
+the task runner, `tasks.conf` and every run folder). It does not disable sshd/RDP (the person may rely
+on them) but says so. Changes a task made (updates, a user, power settings) stay.
 
 ## 9. Script-free enrolment over SSH (ADR-0005)
 
@@ -416,27 +425,43 @@ other command is refused (the session ends). The connection is closed after 60 s
 - **One run at a time**: a lock directory `tasks/lock` holding `pid`; a lock whose PID is gone (or is
   not a `remotehound-tasks` process) is stale and taken over. A run ID that arrives while busy waits in
   `tasks/inbox/<run-id>` and is processed afterwards.
-- **Per run** `tasks/runs/<run-id>/`: `payload.json`, `state`, `output.log`, `exit`, `started`, `boot`.
-  `state` is written (temp file + rename) **before** each step: `received` → `running` →
-  `done|failed|timed_out|refused|interrupted|expired|skipped`, and `reboot_pending` for a task that
-  restarts the machine. A run ID that has a folder is never fetched or run again.
+- **Per run** `tasks/runs/<run-id>/`: `payload.json` (with `secret_b64` and `script_b64` blanked:
+  the password is never written to disk, the script is kept as `script.sh`), `payload.kv`,
+  `params.ok` (the checked parameters), `state`, `output.log`, `exit`, `started`, `finished`, `pid`,
+  `timeout`, `boot`. `state` is written (temp file + rename) **before** each step: `received` →
+  `running` → `done|failed|timed_out|refused|interrupted|expired|skipped`, and `reboot_pending` for a
+  task that may restart the machine (`system.restart`, `os.patch` with `restart=if-required`); `dropped`
+  (local only, nothing reported) for a fetch answered `not-found` or a payload naming another run. A run
+  ID that has a folder is never fetched or run again. A fetch that gets no answer leaves no folder: the
+  run ID goes back to the inbox and is fetched at the next `flush`.
 - **Checks, in order**: level `off` or paused → `refused` without fetching (output says why); fetch;
   payload `run_id` ≠ the requested one → dropped; task unknown or above the level (`script` and
-  `client.update` need `custom`) → `refused`; a parameter invalid → `refused` (output names it);
-  `deadline_unix` passed → `expired` (not run); OS not supported → `refused`; pre-checks →
+  `client.update` need `custom`) → `refused`; a parameter invalid, missing or unknown → `refused`
+  (output names it); `deadline_unix` passed → `expired` (not run); OS not supported → `refused`; script
+  hash or size, or a `user.add` password that is not 8–128 printable bytes → `refused`; pre-checks →
   `skipped` (output `skipped: <reason>`).
-- **Running**: the task runs in its own process group under a watchdog that kills the group (TERM, then
-  KILL after 10 s) at the timeout — the smaller of the payload's `timeout_seconds` and the runner's own
-  ceiling (`os.patch` 3 h, every other task 30 min) → `timed_out`. stdout+stderr go to `output.log`, at
-  most 1 MiB on disk; exit code and duration are recorded.
+- **Running**: the task runs (as `remotehound-tasks _exec <run-id>`) in its own process group (`setsid`,
+  else `perl` `setpgrp`; with neither, the process tree is followed with `pgrep -P`) under a watchdog
+  that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
+  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, every other task 30 min) →
+  `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
+  is kept); exit code and duration are recorded. A `user.add` password reaches the task only in its
+  environment (readable by root alone).
 - **Reporting is at-least-once, execution at-most-once**: a result is queued in `tasks/outbox/<run-id>`
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
   `power.set`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
-  deadline has not passed. A task that restarts the machine writes `reboot_pending` and the boot ID
-  first; `flush` after the reboot reports it `done` with its output.
-- `flush` deletes run folders older than 30 days.
+  deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
+  start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
+  `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
+  `kern.boottime`); after a successful `shutdown -r` it waits, and `flush` after the reboot (a new boot
+  ID) reports it `done` with its output.
+- `flush`: recover (above), delete final run folders older than 30 days whose result was delivered,
+  send queued results, then process the inbox. `run` and `flush` send results after every run; a
+  result whose sending gets no connection (ssh exit 255) stops sending until the next `flush`.
+- `enable`, `disable`, `pause`, `resume` write `tasks.conf` (temp file + rename, mode 600) and make the
+  watchdog reconnect (`pkill -P <tunnel.pid> -x ssh`; the watchdog itself keeps running).
 - `remotehound-tasks status` (level, paused, current run, queued results), `history` (the last 20 runs:
   ID, task, state, exit, time), `enable catalog|custom`, `disable`, `pause`, `resume` (the last four as
   root).
@@ -454,9 +479,26 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
-`allow_battery=true`; `system.restart` needs nobody logged in at the console unless `force=true`;
-`user.add` skips an existing user.
+`allow_battery=true`; `system.restart` needs nobody signed in (macOS: the console user is `root`, i.e.
+the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user.
+On macOS, `sysadminctl` takes the password on its command line (it has no stdin option), so local
+processes could see it in the process list while it runs; it is never logged or echoed.
 
-Test hooks (only with `RH_TEST_MODE=1`, used by `client/test/run.sh`): `RH_TEST_DIR` as in §7, a stub
-`ssh` on `PATH`, `RH_TEST_ROOT=1` (act as root), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (epoch
-seconds) and stubbed OS commands on `PATH`.
+**Update mode** (`client.update`). The server renders `bootstrap.sh` with `__RH_BASE_URL__` and
+`__RH_UPDATE__` = `1` (every other placeholder stays as it is) and sends it as `script_b64` with its
+SHA-256. Run as root, it finds the system install (`/etc/remotehound` or
+`/Library/Application Support/RemoteHound`), validates `device.conf` as the watchdog does, rewrites
+`tunnel.sh`, `remotehound-tasks` and `uninstall.sh` (temp file + rename), raises `RH_CLIENT_VERSION` only
+if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `tasks.conf`, restarts the
+tunnel (systemd, launchd, or the nohup watchdog), prints one line
+(`RemoteHound client updated in <dir> (script v<n>); the tunnel restarted.`) and exits 0. No HTTP, no
+prompts, no enrolment steps; an invalid install exits 1 with nothing changed.
+
+Test hooks (only with `RH_TEST_MODE=1`, used by `client/test/run.sh`): `RH_TEST_DIR` as in §7 (also
+for update mode), a stub `ssh` on `PATH`, `RH_TEST_ROOT=1` (act as root: runner, watchdog, and the
+bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (epoch seconds),
+`RH_TEST_OS=linux|macos`, `RH_TEST_KILL_GRACE` (seconds between TERM and KILL), `RH_TEST_NOGROUP=1`
+(use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
+`RH_TEST_REBOOT_REQUIRED` (paths used instead of the system's), `RH_TEST_BREW` (a brew path),
+`RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
+them), and stubbed OS commands on `PATH`.
