@@ -135,6 +135,21 @@ paths:
     parameters: [ { name: device_id, in: path, required: true, schema: { type: string } }, { name: service, in: path, required: true, schema: { type: string, enum: [ssh, rdp, vnc] } } ]
     put: { tags: [auth], summary: Save my own login for a device I can connect to (sealed to me), requestBody: { required: true, content: { application/json: { schema: { type: object, required: [password], properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 512, writeOnly: true } } } } } }, responses: { "200": { description: saved, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/CredentialView" } } } } } } } }
     delete: { tags: [auth], responses: { "204": { description: deleted } } }
+  # Passkeys and step-up (ADR-0009). WebAuthn binary fields are base64url without padding.
+  /api/v1/me/passkeys:
+    get: { tags: [auth], summary: "My passkeys (no key material)", responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Passkey" } } } } } } } } }
+    post: { tags: [auth], summary: "Finish a registration: verify the navigator.credentials.create() answer for challenge_id (origin = public URL, UV required, attestation not verified) and store the passkey. Audited passkey.register.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyRegistration" } } } }, responses: { "201": { description: created, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Passkey" } } } } } }, "400": { description: "STEPUP_CHALLENGE_INVALID, STEPUP_FAILED or VALIDATION_FAILED" }, "409": { description: "PASSKEY_EXISTS or PASSKEY_LIMIT (10)" } } }
+  /api/v1/me/passkeys/options:
+    post: { tags: [auth], summary: "Begin a registration: PublicKeyCredentialCreationOptions (ES256, EdDSA, RS256; attestation none; userVerification required) and a 2-minute single-use challenge bound to you and this session. When you already have a passkey this is a dangerous action (403 STEPUP_REQUIRED).", responses: { "200": { description: options, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { challenge_id: { type: string }, public_key: { type: object } } } } } } } }, "403": { $ref: "#/components/responses/Problem" }, "409": { description: PASSKEY_LIMIT } } }
+  /api/v1/me/passkeys/{id}:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    patch: { tags: [auth], summary: "Rename a passkey (audited passkey.rename)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 64 } } } } } }, responses: { "200": { description: passkey }, "404": { description: PASSKEY_NOT_FOUND } } }
+    delete: { tags: [auth], summary: "Delete one of my passkeys (dangerous action: may answer 403 STEPUP_REQUIRED; audited passkey.delete)", responses: { "204": { description: deleted }, "403": { $ref: "#/components/responses/Problem" }, "404": { description: PASSKEY_NOT_FOUND } } }
+  /api/v1/me/stepup:
+    post: { tags: [auth], summary: "Answer a step-up challenge (from a STEPUP_REQUIRED problem) with a navigator.credentials.get() result. On success sets the HttpOnly SameSite=Strict step-up cookie (__Host-rh_stepup): dangerous actions from this session and browser are allowed for 5 minutes. Audited stepup.ok / stepup.failed.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StepUpAssertion" } } } }, responses: { "200": { description: confirmed, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { confirmed_until: { type: string, format: date-time } } } } } } } }, "400": { description: "STEPUP_CHALLENGE_INVALID (unknown, expired, used, or another user's/session's challenge), STEPUP_FAILED (wrong origin, RP ID, no UV, bad signature, unknown credential) or VALIDATION_FAILED" } } }
+  /api/v1/users/{id}/passkeys:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    delete: { tags: [users], summary: "Remove every passkey of another user who lost theirs (user.write; dangerous action; 409 for yourself — use Profile)", responses: { "200": { description: "{removed}" }, "403": { $ref: "#/components/responses/Problem" }, "404": { description: USER_NOT_FOUND }, "409": { description: LAST_ADMIN (yourself) } } }
   /api/v1/directory:
     get: { tags: [users], summary: Minimal active-user list for share pickers (session.share), parameters: [ { name: q, in: query, schema: { type: string, maxLength: 100 } } ], responses: { "200": { description: users, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { type: object, properties: { id: { type: string }, display_name: { type: string }, email: { type: string }, role: { type: string } } } } } } } } } } }
 
@@ -265,7 +280,7 @@ paths:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     get: { tags: [users], responses: { "200": { description: user, content: { application/json: { schema: { $ref: "#/components/schemas/UserEnvelope" } } } } } }
     patch: { tags: [users], parameters: [ { $ref: "#/components/parameters/IfMatch" } ], requestBody: { required: true, content: { application/merge-patch+json: { schema: { $ref: "#/components/schemas/UserWrite" } } } }, responses: { "200": { description: user, content: { application/json: { schema: { $ref: "#/components/schemas/UserEnvelope" } } } } } }
-    delete: { tags: [users], summary: Delete (cannot delete yourself or the last admin), responses: { "204": { description: deleted } } }
+    delete: { tags: [users], summary: "Delete (cannot delete yourself or the last admin). Dangerous action (ADR-0009): may answer 403 STEPUP_REQUIRED. Changing role in PATCH, or POST of an admin, is one too.", responses: { "204": { description: deleted }, "403": { $ref: "#/components/responses/Problem" } } }
 
   /api/v1/sessions:
     get:
@@ -288,7 +303,7 @@ paths:
   /api/v1/recordings:
     get: { tags: [sessions], summary: List session recordings, responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Recording" } } } } } } } } }
   /api/v1/recordings/{name}:
-    get: { tags: [sessions], parameters: [ { name: name, in: path, required: true, schema: { type: string } } ], summary: Download a recording (admin), responses: { "200": { description: file, content: { application/octet-stream: {} } } } }
+    get: { tags: [sessions], parameters: [ { name: name, in: path, required: true, schema: { type: string } } ], summary: "Download a recording (admin). Dangerous action (ADR-0009): may answer 403 STEPUP_REQUIRED", responses: { "200": { description: file, content: { application/octet-stream: {} } }, "403": { $ref: "#/components/responses/Problem" } } }
 
   /api/v1/settings:
     get: { tags: [settings], responses: { "200": { description: settings, content: { application/json: { schema: { $ref: "#/components/schemas/SettingsEnvelope" } } } } } }
@@ -396,6 +411,48 @@ components:
         code: { type: string, description: "stable CORE-7 code, e.g. DEVICE_NOT_FOUND" }
         request_id: { type: string }
         errors: { type: array, items: { type: object, properties: { pointer: { type: string }, code: { type: string }, detail: { type: string } } } }
+        stepup: { $ref: "#/components/schemas/StepUpChallenge" }
+    StepUpChallenge:
+      type: object
+      description: "Extension member of a 403 STEPUP_REQUIRED problem (ADR-0009). Pass public_key (base64url fields decoded) to navigator.credentials.get, then POST /api/v1/me/stepup and retry the request."
+      properties:
+        challenge_id: { type: string }
+        action: { type: string, description: "the dangerous action, e.g. device.delete (see Me.stepup.actions)" }
+        expires_at: { type: string, format: date-time }
+        public_key:
+          type: object
+          properties:
+            challenge: { type: string, description: "32 random bytes, base64url" }
+            rpId: { type: string }
+            allowCredentials: { type: array, items: { type: object, properties: { type: { type: string }, id: { type: string }, transports: { type: array, items: { type: string } } } } }
+            userVerification: { type: string, enum: [required] }
+            timeout: { type: integer }
+    Passkey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, nullable: true }
+        aaguid: { type: string, description: "authenticator model as it reports itself (not verified)" }
+        alg: { type: string, enum: [ES256, EdDSA, RS256] }
+        transports: { type: array, items: { type: string } }
+        backed_up: { type: boolean }
+        usable: { type: boolean, description: "registered for the current public URL's host" }
+        etag: { type: string }
+    PasskeyRegistration:
+      type: object
+      required: [challenge_id, credential]
+      properties:
+        challenge_id: { type: string }
+        name: { type: string, maxLength: 64 }
+        credential: { type: object, properties: { id: { type: string }, type: { type: string, enum: [public-key] }, response: { type: object, properties: { client_data_json: { type: string }, attestation_object: { type: string }, transports: { type: array, maxItems: 8, items: { type: string } } } } } }
+    StepUpAssertion:
+      type: object
+      required: [challenge_id, credential]
+      properties:
+        challenge_id: { type: string }
+        credential: { type: object, properties: { id: { type: string }, type: { type: string, enum: [public-key] }, response: { type: object, properties: { client_data_json: { type: string }, authenticator_data: { type: string }, signature: { type: string }, user_handle: { type: string } } } } }
     Meta:
       type: object
       properties: { next_page_token: { type: string }, total: { type: integer } }
@@ -415,6 +472,16 @@ components:
         identities: { type: array, items: { type: object, properties: { provider: { type: string }, email: { type: string }, linked_at: { type: string } } } }
         providers: { type: array, items: { $ref: "#/components/schemas/ProviderInfo" } }
         version: { type: string }
+        stepup:
+          type: object
+          description: "Passkey step-up (ADR-0009). need: none | nudge (policy admins, no passkey) | assertion | blocked (policy required, no passkey)"
+          properties:
+            policy: { type: string, enum: [off, admins, required] }
+            need: { type: string, enum: [none, nudge, assertion, blocked] }
+            passkeys: { type: integer }
+            recovery: { type: boolean, description: "RH_STEPUP_RECOVERY has switched step-up off for now" }
+            confirmed_until: { type: string, format: date-time, nullable: true }
+            actions: { type: array, items: { type: object, properties: { id: { type: string }, label: { type: string } } } }
     Overview:
       type: object
       properties:
@@ -604,6 +671,8 @@ components:
         client_logs_enabled: { type: boolean }
         audit_retention_days: { type: integer, minimum: 30, maximum: 3650 }
         session_retention_days: { type: integer, minimum: 7, maximum: 3650 }
+        step_up_policy: { type: string, enum: [off, admins, required], description: "ADR-0009. Changing it (and public_url, roles_claim, roles_map, session lifetimes) is a dangerous action; switching to required needs your own passkey and a fresh confirmation. 409 STEPUP_PUBLIC_URL_LOCKED when public_url's host would change under live passkeys." }
+        step_up: { type: object, readOnly: true, properties: { admins_without_passkey: { type: array, items: { type: object, properties: { id: { type: string }, email: { type: string }, display_name: { type: string } } } }, recovery_until: { type: string, format: date-time, nullable: true }, rp_id: { type: string } } }
         etag: { type: string, readOnly: true }
         updated_at: { type: string, readOnly: true }
     SettingsEnvelope: { type: object, properties: { data: { $ref: "#/components/schemas/Settings" } } }

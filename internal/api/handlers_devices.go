@@ -10,6 +10,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +155,22 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// deviceGate answers 404 (as the service would) unless the actor may do
+// action on the device, then asks for step-up confirmation (ADR-0009).
+func (s *Server) deviceGate(w http.ResponseWriter, r *http.Request, action, stepAction string) bool {
+	a := authz.ActorFrom(r.Context())
+	d := s.Devices.Device(r.PathValue("id"))
+	if d == nil || !authz.Can(a, action, authz.Resource{GroupID: d.GroupID}) {
+		s.fail(w, r, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it)."))
+		return false
+	}
+	return s.stepUp(w, r, stepAction)
+}
+
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
+	if !s.deviceGate(w, r, authz.DeviceDelete, stepup.ActDeviceDelete) {
+		return
+	}
 	if err := s.Devices.Delete(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id")); err != nil {
 		s.fail(w, r, err)
 		return
@@ -237,6 +253,9 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request, status string
 }
 
 func (s *Server) disableDevice(w http.ResponseWriter, r *http.Request) {
+	if !s.deviceGate(w, r, authz.DeviceUpdate, stepup.ActDeviceDisable) {
+		return
+	}
 	s.setStatus(w, r, model.DeviceDisabled)
 }
 func (s *Server) enableDevice(w http.ResponseWriter, r *http.Request) {

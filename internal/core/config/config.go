@@ -83,6 +83,7 @@ var Keys = []Key{
 	{Name: "RH_SMTP_PASSWORD", Secret: true, Help: "SMTP password. Prefer RH_SMTP_PASSWORD_FILE."},
 	{Name: "RH_SMTP_PASSWORD_FILE", Help: "File holding the SMTP password (e.g. a compose secret)."},
 	{Name: "RH_SMTP_FROM", Default: "", Required: "when RH_SMTP_HOST is set", Help: "Sender, e.g. RemoteHound <remotehound@example.com>."},
+	{Name: "RH_STEPUP_RECOVERY", Secret: true, Default: "", Help: "Break-glass for passkey step-up (ADR-0009): any new value turns step-up confirmation off for one start, for at most 1 hour, audited. The same value never works twice. Remove it once you are back in."},
 	{Name: "RH_BOOTSTRAP_ADMIN", Default: "", Help: "Email that becomes admin on first sign-in while no admin exists."},
 	{Name: "RH_SECRET_KEY", Secret: true, Help: "64 hex chars (32 bytes): master key for session signing and credential sealing. Or RH_SECRET_KEY_FILE."},
 	{Name: "RH_SECRET_KEY_FILE", Help: "File holding RH_SECRET_KEY."},
@@ -197,6 +198,7 @@ type Config struct {
 	SMTPPasswordFile    string
 	SMTPFrom            string
 	BootstrapAdmin      string
+	StepUpRecovery      string
 	SecretKey           string
 	SecretKeyFile       string
 	GuacURL             *url.URL
@@ -271,6 +273,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		SMTPPasswordFile:    get("RH_SMTP_PASSWORD_FILE"),
 		SMTPFrom:            get("RH_SMTP_FROM"),
 		BootstrapAdmin:      strings.ToLower(get("RH_BOOTSTRAP_ADMIN")),
+		StepUpRecovery:      get("RH_STEPUP_RECOVERY"),
 		SecretKey:           get("RH_SECRET_KEY"),
 		SecretKeyFile:       get("RH_SECRET_KEY_FILE"),
 		GuacPublicPath:      strings.TrimRight(get("RH_GUAC_PUBLIC_PATH"), "/"),

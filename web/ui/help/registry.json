@@ -365,11 +365,12 @@
     },
     "settings": {
       "title": "Settings",
-      "purpose": "Change how RemoteHound behaves without restarting it: its public address, enrolment defaults, sign-in length, recording, logging, retention and role mapping.",
+      "purpose": "Change how RemoteHound behaves without restarting it: its public address, enrolment defaults, sign-in length, recording, logging, retention, role mapping and passkey step-up.",
       "how_to": [
         "Change values in any section. A bar at the bottom shows how many changes are unsaved.",
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
+        "Under **Step-up confirmation**, choose when dangerous actions need a passkey: **Off**, **Admins with a passkey**, or **Required for everyone**. Before Required, check the list of admins who have no passkey yet.",
         "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
@@ -380,6 +381,14 @@
         {
           "problem": "Saving says settings were changed by someone else",
           "fix": "Select **Reload** to load the latest values, then make your change again."
+        },
+        {
+          "problem": "Saving asks me to confirm with a passkey",
+          "fix": "Changes to the public URL, sign-in roles, session lifetimes, recording, retention and the step-up policy are dangerous actions. Confirm in the dialog; it covers 5 minutes."
+        },
+        {
+          "problem": "I cannot change the public URL",
+          "fix": "Passkeys are tied to its host. Set Step-up confirmation to Off first, change the address, then have people add passkeys again."
         }
       ],
       "doc": "/docs/settings"
@@ -456,10 +465,11 @@
     },
     "profile": {
       "title": "Profile",
-      "purpose": "Manage your own account: theme, the sign-in methods linked to it, and your saved logins for devices.",
+      "purpose": "Manage your own account: theme, the sign-in methods linked to it, your passkeys, and your saved logins for devices.",
       "how_to": [
         "Pick **System**, **Light** or **Dark** under Appearance. The choice follows you to other browsers.",
         "Under **Sign-in methods**, select **Link** to add another provider, or **Unlink** to remove one. You always keep at least one.",
+        "Under **Passkeys**, give it a name and select **Add a passkey**, then confirm on your device. Rename or delete passkeys from the list; deleting asks you to confirm with a passkey.",
         "Under **My saved logins**, select **Save a login**, choose the device and service, then enter your own username and password. Connect then uses your login.",
         "If you are an admin, choose which **E-mail notifications** you get: new devices, firewall changes, and the security digest."
       ],
@@ -472,7 +482,8 @@
       "roles": "Everyone can manage their own profile. Saved logins need permission to connect to devices (Operator or Admin).",
       "tips": [
         "Connect uses your own login, so you get your own session; nobody — admins included — can read it.",
-        "A saved login takes priority over the device's shared login for you only."
+        "A saved login takes priority over the device's shared login for you only.",
+        "A passkey you add here protects dangerous actions such as deleting devices or users. See the Passkeys guide for which actions ask for one."
       ],
       "troubleshooting": [
         {
@@ -482,6 +493,14 @@
         {
           "problem": "My saved login stopped working",
           "fix": "The password changed on the device. Select the login, type the new password and save."
+        },
+        {
+          "problem": "Add a passkey does nothing, or says this address cannot use passkeys",
+          "fix": "Passkeys work only on the server's public HTTPS address in a current browser. Open RemoteHound there."
+        },
+        {
+          "problem": "I lost the device that held my only passkey",
+          "fix": "Ask another admin to open Users, edit you and select Remove passkeys, then add a new one. If you are the only admin, see the recovery steps in the guide."
         }
       ],
       "doc": "/docs/profile"
@@ -678,7 +697,20 @@
     "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened."
+    "profile.notifications": "Choose which e-mails you get. New devices and firewall changes arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
+    "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
+    "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
+    "profile.passkeys_nudge": "Admins with a passkey confirm dangerous actions with it. You have none yet, so those actions are not protected for you. Add one below.",
+    "profile.passkeys_required": "This server requires a passkey for dangerous actions, and you have none. Add one below; until then those actions are blocked for you.",
+    "profile.passkeys_recovery": "An admin started RemoteHound with RH_STEPUP_RECOVERY, so dangerous actions are not confirmed for up to an hour. Every one is recorded in the audit log.",
+    "profile.passkeys_unsupported": "Passkeys need a current browser on the server's public HTTPS address. Open RemoteHound there to add one.",
+    "profile.passkey_delete": "You will no longer be able to confirm with it. Deleting a passkey asks you to confirm with a passkey first.",
+    "profile.passkey_delete_last": "This is your last passkey. Without one, dangerous actions are blocked for you when passkeys are required. You can add a new one at any time.",
+    "profile.passkey_added": "Dangerous actions now ask you to confirm with a passkey when the server's policy covers you.",
+    "settings.step_up_policy": "Off: never ask. Admins with a passkey: admins who have one confirm with it, admins without one are reminded. Required: everyone doing a dangerous action needs a passkey.",
+    "settings.step_up_missing": "With Required, these admins cannot do dangerous actions until they add a passkey on their Profile. They can still add one, so nobody is locked out.",
+    "settings.step_up_need_own": "Add a passkey on your Profile before switching to Required. Saving asks you to confirm with it, so you cannot switch on a rule you could not meet yourself."
   },
   "empty": {
     "filtered": {
@@ -912,6 +944,11 @@
       "title": "Nothing open by knock",
       "body": "Addresses opened by a knock appear here until they close.",
       "icon": "object.lock"
+    },
+    "profile.passkeys": {
+      "title": "No passkeys yet",
+      "body": "Add a passkey to confirm dangerous actions with Touch ID, Windows Hello, your phone or a security key.",
+      "icon": "object.lock"
     }
   },
   "errors": {
@@ -1119,6 +1156,46 @@
       "title": "E-mail is not available",
       "fix": "E-mail is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
       "doc": "/docs/errors"
+    },
+    "STEPUP_REQUIRED": {
+      "title": "Confirm with your passkey",
+      "fix": "This is a dangerous action. Select Use passkey in the dialog and confirm on your device; one confirmation covers dangerous actions for 5 minutes.",
+      "doc": "/docs/passkeys"
+    },
+    "STEPUP_NO_PASSKEY": {
+      "title": "A passkey is required for this",
+      "fix": "Add a passkey on your Profile (Passkeys), then try again.",
+      "doc": "/docs/passkeys"
+    },
+    "STEPUP_FAILED": {
+      "title": "Your passkey was not accepted",
+      "fix": "Use a passkey you added to RemoteHound for this account, on the server's public address, and confirm with your fingerprint, face or PIN.",
+      "doc": "/docs/passkeys"
+    },
+    "STEPUP_CHALLENGE_INVALID": {
+      "title": "The passkey request expired",
+      "fix": "It lasts two minutes and works once. Try the action again to get a new one.",
+      "doc": "/docs/passkeys"
+    },
+    "STEPUP_PUBLIC_URL_LOCKED": {
+      "title": "Passkeys are tied to the current address",
+      "fix": "Set Step-up confirmation to Off, change the public URL, then ask everyone to add their passkeys again.",
+      "doc": "/docs/passkeys"
+    },
+    "PASSKEY_NOT_FOUND": {
+      "title": "Passkey not found",
+      "fix": "It may have been deleted already. Reload your Profile.",
+      "doc": "/docs/passkeys"
+    },
+    "PASSKEY_LIMIT": {
+      "title": "Too many passkeys",
+      "fix": "You can have up to 10. Delete one you no longer use, then add the new one.",
+      "doc": "/docs/passkeys"
+    },
+    "PASSKEY_EXISTS": {
+      "title": "That passkey is already registered",
+      "fix": "This authenticator already holds a passkey for RemoteHound. Use it, or add a different one.",
+      "doc": "/docs/passkeys"
     }
   }
 }

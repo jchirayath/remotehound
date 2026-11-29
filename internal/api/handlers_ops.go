@@ -25,6 +25,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 func encodeJSON(w io.Writer, v any) { _ = json.NewEncoder(w).Encode(v) }
@@ -272,6 +273,9 @@ func (s *Server) getRecording(w http.ResponseWriter, r *http.Request) {
 	st, err := f.Stat()
 	if err != nil || st.IsDir() {
 		s.fail(w, r, apierr.NotFound(apierr.CodeRecordingMissing, "No recording with that name."))
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActRecordingDownload) {
 		return
 	}
 	s.Audit.Record(r.Context(), "recording.download", audit.Success, "recording:"+filepath.Base(full), nil)

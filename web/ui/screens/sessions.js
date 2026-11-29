@@ -6,6 +6,8 @@
  * Data: GET /api/v1/sessions?scope=mine|shared&active=true|false (no scope = every session, for
  * session.read_all); POST /sessions/{id}/join → {url}; POST/DELETE /sessions/{id}/shares[/{user_id}];
  * POST /sessions/{id}/terminate; GET /api/v1/directory?q= (share picker); GET /api/v1/recordings.
+ * Recordings download through api.download (not a plain link): downloading is a dangerous action that
+ * may ask for a passkey (ADR-0009), which only lib/api.js can answer.
  */
 import { h, replace, append, uid } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
@@ -14,7 +16,7 @@ import { can } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import { openSession } from '../lib/connect.js'
 import {
-  page, tabs, grid, button, badge, relTime, confirmDialog, toast, toastError, linkButton, toggle, drawer, field,
+  page, tabs, grid, button, badge, relTime, confirmDialog, toast, toastError, toggle, drawer, field,
   formError, applyFieldErrors, banner, skeleton, errorState, iconButton, deviceLink,
 } from '../lib/ui.js'
 import { serviceLabel, bytes, duration, between, absoluteTime, SHARE_DURATIONS, shareDuration, shareModeLabel } from '../lib/format.js'
@@ -33,6 +35,14 @@ function owner(s) {
     h('span', null, s.mine ? 'You' : (s.user_email || s.user_id || 'Unknown')),
     s.my_share ? sentence(badge(`Shared with you · ${shareModeLabel(s.my_share.mode).toLowerCase()}`, s.my_share.mode === 'control' ? 'brand' : 'info', s.my_share.mode === 'control' ? 'domain.share.control' : 'state.visibility')) : null,
     shares.length ? h('span', { class: 'cell-sub' }, s.mine ? `shared with ${shares.map(x => x.user_email || x.user_id).join(', ')}` : `shared with ${shares.length}`) : null)
+}
+
+/** Download a recording through lib/api.js so a step-up prompt can be answered (ADR-0009). */
+function downloadButton(name) {
+  return button({ label: 'Download', icon: 'action.export', variant: 'ghost', size: 'sm', busyLabel: 'Downloading…',
+    onClick: async () => {
+      try { await api.download(`/api/v1/recordings/${encodeURIComponent(name)}`, name.split('/').pop()) } catch (err) { toastError(err) }
+    } })
 }
 
 export default function render(ctx) {
@@ -241,7 +251,7 @@ export default function render(ctx) {
         { id: 'started_at', label: 'Started', value: (s) => s.started_at, render: (s) => h('time', { datetime: s.started_at, title: absoluteTime(s.started_at) }, absoluteTime(s.started_at)) },
         { id: 'duration', label: 'Duration', value: (s) => between(s.started_at, s.ended_at), render: (s) => duration(between(s.started_at, s.ended_at)) },
         { id: 'bytes', label: 'Traffic', align: 'end', value: (s) => (s.bytes_in || 0) + (s.bytes_out || 0), render: traffic },
-        { id: 'recording', label: 'Recording', render: (s) => (s.recording && can('recording.read') ? h('a', { class: 'link', href: api.url(`/api/v1/recordings/${encodeURIComponent(s.recording)}`), download: s.recording }, 'Download') : null) },
+        { id: 'recording', label: 'Recording', render: (s) => (s.recording && can('recording.read') ? downloadButton(s.recording) : null) },
       ],
     })
     append(panel, g.el)
@@ -260,7 +270,7 @@ export default function render(ctx) {
         { id: 'name', label: 'File', primary: true, className: 'mono' },
         { id: 'size_bytes', label: 'Size', align: 'end', render: (r) => bytes(r.size_bytes) },
         { id: 'modified_at', label: 'Recorded', render: (r) => relTime(r.modified_at) },
-        { id: 'download', label: 'Download', sortable: false, exportable: false, help: false, render: (r) => linkButton({ href: api.url(`/api/v1/recordings/${encodeURIComponent(r.name)}`), label: 'Download', icon: 'action.export', variant: 'ghost', size: 'sm', download: r.name }) },
+        { id: 'download', label: 'Download', sortable: false, exportable: false, help: false, render: (r) => downloadButton(r.name) },
       ],
     })
     append(panel, g.el)

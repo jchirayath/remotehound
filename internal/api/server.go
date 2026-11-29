@@ -16,6 +16,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
+	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
 
@@ -45,6 +46,7 @@ type Server struct {
 	Control        *control.Client   // nil when rh-control is not configured
 	Firewall       *firewall.Service // never nil; Configured() is false without rh-firewall
 	Notifier       *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
+	StepUp         *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -138,6 +140,15 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /api/v1/me/credentials/{device_id}/{service}", priv(s.saveCredential))
 	mux.Handle("DELETE /api/v1/me/credentials/{device_id}/{service}", priv(s.deleteCredential))
 	mux.Handle("DELETE /api/v1/me/identities/{provider}", priv(s.unlinkIdentity))
+	passkey := newLimiter(60, 20) // registration and step-up ceremonies per user
+	pk := func(h http.HandlerFunc) http.Handler { return s.requireAuth(s.limit(passkey, h)) }
+	mux.Handle("GET /api/v1/me/passkeys", priv(s.listPasskeys))
+	mux.Handle("POST /api/v1/me/passkeys/options", pk(s.passkeyOptions))
+	mux.Handle("POST /api/v1/me/passkeys", pk(s.createPasskey))
+	mux.Handle("PATCH /api/v1/me/passkeys/{id}", priv(s.renamePasskey))
+	mux.Handle("DELETE /api/v1/me/passkeys/{id}", priv(s.deletePasskey))
+	mux.Handle("POST /api/v1/me/stepup", pk(s.verifyStepUp))
+	mux.Handle("DELETE /api/v1/users/{id}/passkeys", priv(s.resetUserPasskeys))
 	mux.Handle("GET /api/v1/recordings", priv(s.listRecordings))
 	mux.Handle("GET /api/v1/recordings/{name}", priv(s.getRecording))
 

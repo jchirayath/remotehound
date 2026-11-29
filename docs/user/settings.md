@@ -35,6 +35,20 @@ Listeners, secrets and the identity provider are configured with environment var
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.
 
+## Step-up confirmation
+
+Choose when dangerous actions need a fresh confirmation with a passkey ([Passkeys](/docs/passkeys)):
+
+- **Off**: never. Servers that existed before passkeys start here.
+- **Admins with a passkey** (new servers): admins who registered a passkey confirm with it; admins without one get a reminder and are not blocked.
+- **Required for everyone**: anyone doing a dangerous action must confirm; without a passkey the action is blocked until they add one on their Profile.
+
+Before you save **Required**, the card lists the admins who have no passkey yet. You need a passkey yourself, and saving asks you to confirm with it. **Which actions ask for a passkey?** opens the list.
+
+Changing the public URL, the sign-in roles, the session lifetimes, session recording, how long recordings or audit events are kept, or this policy is itself a dangerous action. While step-up is on and passkeys exist, the public URL's **host** cannot change (passkeys belong to it): switch to Off first.
+
+If the server was started with `RH_STEPUP_RECOVERY`, a banner says step-up is off and until when.
+
 ## Saving
 
 A bar at the bottom shows how many changes are unsaved. Select **Save changes** to apply them, or **Discard** to return to the saved values. If someone else saved settings after you opened the page, you are asked to reload first.

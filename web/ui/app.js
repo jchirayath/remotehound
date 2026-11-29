@@ -15,7 +15,9 @@
  */
 import { h, replace } from './lib/dom.js'
 import { icon } from './lib/icons.js'
-import { api, apiEvents, setCsrfToken } from './lib/api.js'
+import { api, apiEvents, setCsrfToken, config as apiConfig } from './lib/api.js'
+import { openStepUp } from './lib/stepup.js'
+import { shouldNudge } from './lib/stepup-data.js'
 import { session, can, forgetGuacamole } from './lib/session.js'
 import { loadHelp, openHelp, setCurrentHelp, screenHelp } from './lib/help.js'
 import { initTheme, applyTheme, setTheme, currentTheme, MODES } from './lib/theme.js'
@@ -50,6 +52,7 @@ async function boot() {
     const [, me] = await Promise.all([loadHelp(), api.get('/api/v1/me')])
     session.me = me.data
     setCsrfToken(me.data.csrf_token)
+    apiConfig.onStepUp = openStepUp // passkey confirmation for dangerous actions (ADR-0009)
     initTheme(me.data.theme)
     root.removeAttribute('aria-busy')
     root.classList.remove('boot')
@@ -171,7 +174,26 @@ function buildShell() {
   globalThis.addEventListener('online', () => { offlineBanner.hidden = true })
 
   main = h('main', { id: 'main', class: 'main', tabindex: '-1' })
-  replace(root, h('div', { class: 'shell' }, sidebar, h('div', { class: 'shell__content' }, topbar, offlineBanner, main), tabbar))
+  replace(root, h('div', { class: 'shell' }, sidebar, h('div', { class: 'shell__content' }, topbar, offlineBanner, passkeyNudge(), main), tabbar))
+}
+
+/**
+ * Policy "admins" and no passkey yet: remind this admin to add one (ADR-0009). Dismissed for the
+ * browser session; storage may be unavailable, then it just shows again next time.
+ */
+function passkeyNudge() {
+  if (!shouldNudge(session.me)) return null
+  try { if (sessionStorage.getItem('rh.passkey_nudge') === 'dismissed') return null } catch (e) { log.debug('nudge.pref_unavailable', { reason: e?.name }) }
+  const el = h('div', { class: 'nudge', role: 'status' },
+    icon('object.lock', { size: 'sm' }),
+    h('span', null, 'Add a passkey: dangerous actions (deleting devices or users, changing roles…) will ask you to confirm with it.'),
+    h('div', { class: 'btn-row' },
+      h('a', { class: 'btn btn--sm btn--secondary', href: '/profile#passkeys' }, 'Add a passkey'),
+      h('button', { type: 'button', class: 'btn btn--ghost btn--icon btn--sm', 'aria-label': 'Dismiss passkey reminder', onClick: () => {
+        el.remove()
+        try { sessionStorage.setItem('rh.passkey_nudge', 'dismissed') } catch (e) { log.debug('nudge.pref_unavailable', { reason: e?.name }) }
+      } }, icon('action.close', { size: 'sm' }))))
+  return el
 }
 
 function openMore() {

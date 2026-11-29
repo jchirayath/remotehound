@@ -5,14 +5,17 @@
  * Data: session.me (identities[], providers[]) refreshed from GET /api/v1/me; PUT /api/v1/me/preferences;
  * linking is a full navigation to /auth/link/{provider}; DELETE /api/v1/me/identities/{provider}
  * (409 LAST_ADMIN when it is your last method); GET/PUT/DELETE /api/v1/me/credentials[/{device_id}/{service}].
+ * Passkeys (ADR-0009): GET /api/v1/me/passkeys; add = passkeys.register() in lib/api.js; PATCH (rename)
+ * and DELETE /api/v1/me/passkeys/{id} (deleting asks for step-up, handled by lib/api.js).
  */
 import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
-import { api } from '../lib/api.js'
+import { api, passkeys } from '../lib/api.js'
+import { passkeyFailure, passkeyKind } from '../lib/stepup-data.js'
 import { session, can } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import { setTheme, currentTheme, MODES } from '../lib/theme.js'
-import { page, segmented, grid, button, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle } from '../lib/ui.js'
+import { page, segmented, grid, button, iconButton, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle, field, drawer, formError } from '../lib/ui.js'
 import { serviceLabel, deviceLabels } from '../lib/format.js'
 import { openCredentialForm } from './credential-form.js'
 import { providerMark } from './login.js'
@@ -84,6 +87,111 @@ export default function render(ctx) {
     }
   }
 
+  /* passkeys (ADR-0009) */
+  const pkBody = h('div', { class: 'passkeys' })
+  const pkNote = h('div')
+  const pkCard = h('section', { class: 'card', id: 'passkeys', 'aria-labelledby': 'pf-passkeys' },
+    h('h2', { id: 'pf-passkeys', class: 'card__title' }, 'Passkeys'),
+    h('p', { class: 'muted' }, fieldHelp('profile.passkeys')),
+    pkNote, pkBody)
+
+  function paintNote() {
+    const su = me.stepup || {}
+    replace(pkNote,
+      su.recovery ? banner('warning', 'Step-up is switched off for now', fieldHelp('profile.passkeys_recovery')) : null,
+      su.need === 'nudge' ? banner('info', 'Add a passkey', fieldHelp('profile.passkeys_nudge')) : null,
+      su.need === 'blocked' ? banner('warning', 'A passkey is required', fieldHelp('profile.passkeys_required')) : null,
+      !passkeys.supported() ? banner('warning', 'This browser cannot add passkeys', fieldHelp('profile.passkeys_unsupported')) : null)
+  }
+
+  async function refreshMe() {
+    try {
+      const r = await api.get('/api/v1/me')
+      me.stepup = r.data.stepup
+      paintNote()
+    } catch (err) { toastError(err) }
+  }
+
+  function renamePasskey(pk) {
+    const f = field({ id: 'profile.passkey_rename', label: 'Name', value: pk.name, maxlength: 64, required: true })
+    const msg = h('div', { class: 'form__msg' })
+    const form = h('form', { class: 'form', novalidate: true, id: 'passkey-rename' }, msg, f.el)
+    const save = button({ label: 'Save name', icon: 'action.save', variant: 'primary', type: 'submit' })
+    save.setAttribute('form', 'passkey-rename')
+    const d = drawer({ title: `Rename ${pk.name}`, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault()
+      replace(msg)
+      save.disabled = true
+      try {
+        await api.patch(`/api/v1/me/passkeys/${encodeURIComponent(pk.id)}`, { name: f.get().trim() }, pk.etag)
+        d.close()
+        toast('Passkey renamed', { tone: 'success', timeout: 2000 })
+        loadPasskeys()
+      } catch (err) {
+        if (err.fieldErrors?.name) f.setError(err.fieldErrors.name)
+        else replace(msg, formError(err))
+      } finally { save.disabled = false }
+    })
+  }
+
+  async function deletePasskey(pk) {
+    const last = (me.stepup?.passkeys || 0) <= 1
+    if (!(await confirmDialog({ title: `Delete ${pk.name}?`, body: last ? fieldHelp('profile.passkey_delete_last') : fieldHelp('profile.passkey_delete'), confirmLabel: 'Delete passkey', tone: 'danger' }))) return
+    try {
+      await api.del(`/api/v1/me/passkeys/${encodeURIComponent(pk.id)}`)
+      toast('Passkey deleted', { tone: 'success' })
+      await refreshMe()
+      loadPasskeys()
+    } catch (err) { toastError(err) }
+  }
+
+  function paintPasskeys(list) {
+    const name = field({ id: 'profile.passkey_name', label: 'Name for a new passkey', placeholder: 'e.g. Work laptop', maxlength: 64 })
+    const add = button({ label: 'Add a passkey', icon: 'action.add', variant: list.length ? 'secondary' : 'primary', busyLabel: 'Waiting for your passkey…', disabled: !passkeys.supported(),
+      onClick: async () => {
+        try {
+          await passkeys.register(name.get().trim())
+          toast('Passkey added', { tone: 'success', detail: fieldHelp('profile.passkey_added') })
+          await refreshMe()
+          loadPasskeys()
+        } catch (err) {
+          if (err?.name === 'ApiError') {
+            if (err.fieldErrors?.name) name.setError(err.fieldErrors.name)
+            else toastError(err)
+          } else {
+            const f = passkeyFailure(err)
+            toast(f.title, { tone: 'danger', detail: f.detail })
+          }
+        }
+      } })
+    replace(pkBody,
+      list.length
+        ? h('ul', { class: 'passkeys__list', role: 'list' }, list.map(pk => h('li', { class: 'passkey' },
+          h('span', { class: 'passkey__mark', 'aria-hidden': 'true' }, icon('object.lock')),
+          h('div', { class: 'passkey__text' },
+            h('span', { class: 'passkey__name' }, pk.name),
+            h('span', { class: 'passkey__sub' }, passkeyKind(pk), ' · added ', relTime(pk.created_at), ' · last used ', relTime(pk.last_used_at))),
+          pk.usable ? null : badge('Other address', 'warning', 'status.warning'),
+          h('span', { class: 'btn-row btn-row--tight' },
+            iconButton({ icon: 'action.edit', label: `Rename ${pk.name}`, size: 'sm', onClick: () => renamePasskey(pk) }),
+            iconButton({ icon: 'action.delete', label: `Delete ${pk.name}`, size: 'sm', onClick: () => deletePasskey(pk) })))))
+        : emptyState('profile.passkeys'),
+      h('div', { class: 'passkeys__add' }, name.el, add))
+  }
+
+  async function loadPasskeys() {
+    replace(pkBody, skeleton('rows', 2))
+    try {
+      const r = await api.get('/api/v1/me/passkeys', null, { signal: ctx.signal })
+      paintPasskeys(r.data || [])
+    } catch (err) {
+      if (err?.name !== 'AbortError') replace(pkBody, errorState(err, loadPasskeys))
+    }
+  }
+  paintNote()
+  loadPasskeys()
+
   /* personal logins */
   const credsCard = h('section', { class: 'section', 'aria-labelledby': 'pf-creds' },
     h('div', { class: 'section-head' },
@@ -146,6 +254,7 @@ export default function render(ctx) {
       },
     }).el))) : null
 
-  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), notifyCard, credsCard)
+  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), pkCard, notifyCard, credsCard)
+  if (location.hash === '#passkeys') requestAnimationFrame(() => pkCard.scrollIntoView({ block: 'start' }))
   return p.el
 }

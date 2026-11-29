@@ -1,7 +1,7 @@
 {
   "mode": "client",
   "tests": {
-    "features": ["overview", "devices", "enroll", "groups", "users", "sessions", "integration", "logs", "debug", "settings", "audit", "help", "services", "firewall", "notifications"],
+    "features": ["overview", "devices", "enroll", "groups", "users", "sessions", "integration", "logs", "debug", "settings", "audit", "help", "services", "firewall", "notifications", "passkeys"],
     "kinds": {
       "unit": ["internal/**/*_test.go", "web/ui/tests/**", "client/test/**"],
       "integration": ["internal/integration/**"],

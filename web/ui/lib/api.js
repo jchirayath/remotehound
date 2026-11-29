@@ -16,6 +16,11 @@
  *  - Idempotent GETs are retried once on network failure / 502 / 503 / 504 with a short backoff.
  *  - Network state changes are broadcast on `apiEvents` ('network' event, detail {online}) so the
  *    shell can show an offline banner with a retry affordance (UX-8).
+ *  - Passkey step-up (ADR-0009): a 403 STEPUP_REQUIRED carries a WebAuthn challenge (`err.stepup`).
+ *    `config.onStepUp(err)` (the step-up dialog) asks the user and calls `passkeys.confirm(err.stepup)`
+ *    on their click; it resolves 'retry' to send the request again (a fresh one, so a used challenge
+ *    gets a new one), anything else to give up with the original error. At most 3 rounds.
+ *    navigator.credentials.* is called ONLY here (passkeys.register / passkeys.confirm).
  *
  * This module has no DOM dependencies at import time so it can be unit-tested in Node with a
  * stubbed `globalThis.fetch` (tests/api.test.mjs).
@@ -36,6 +41,8 @@ export class ApiError extends Error {
     this.requestId = p.requestId || ''
     this.fieldErrors = p.fieldErrors || {}
     this.type = p.type || 'about:blank'
+    /** WebAuthn request options when code is STEPUP_REQUIRED: {challenge_id, action, public_key}. */
+    this.stepup = p.stepup || null
   }
 
   /** True when trying again later may succeed (offline, timeout, 429, 5xx). */
@@ -49,6 +56,8 @@ export const config = {
   base: '',
   timeoutMs: 20000,
   csrfToken: '',
+  /** (err: ApiError) => Promise<'retry'|false>; set by app.js to the step-up dialog. */
+  onStepUp: null,
   onUnauthorized: (err) => {
     const loc = globalThis.location
     if (!loc) return
@@ -147,6 +156,7 @@ export async function parseProblem(res) {
       code: String(body.code || `HTTP_${res.status}`),
       title: body.title, detail: body.detail, type: body.type,
       requestId: body.request_id || headerId, fieldErrors,
+      stepup: body.code === 'STEPUP_REQUIRED' && body.stepup && typeof body.stepup === 'object' ? body.stepup : null,
     })
   }
   return new ApiError({
@@ -225,6 +235,12 @@ export async function request(method, path, opts = {}) {
           return request(method, path, { ...opts, csrfRetried: true })
         }
       }
+      // A dangerous action asked for passkey confirmation: let the dialog get it, then send
+      // the request again. The server did nothing yet, so this is safe for mutations too.
+      if (lastErr.code === 'STEPUP_REQUIRED' && lastErr.stepup && config.onStepUp && (opts.stepUpRounds || 0) < 3) {
+        const again = await config.onStepUp(lastErr)
+        if (again === 'retry') return request(method, path, { ...opts, stepUpRounds: (opts.stepUpRounds || 0) + 1 })
+      }
       throw lastErr
     }
     const requestId = res.headers.get('X-Request-Id') || ''
@@ -295,6 +311,102 @@ export const api = {
     return () => { es.close(); onState?.('closed') }
   },
 
-  /** Absolute same-origin URL for links (recordings, CSV export). */
+  /** Absolute same-origin URL for links (CSV export). */
   url: (path, query) => buildUrl(path, query),
+}
+
+/* ───────────────────────── passkeys (WebAuthn, ADR-0009) ───────────────────────── */
+
+/** ArrayBuffer | TypedArray → base64url without padding. */
+export function b64url(buf) {
+  const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf)
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/** base64url (padding optional) → Uint8Array. Throws on anything else. */
+export function fromB64url(s) {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*=*$/.test(s)) throw new TypeError('not base64url')
+  const pad = s.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/')
+  const bin = atob(pad + '==='.slice((pad.length + 3) % 4))
+  return Uint8Array.from(bin, c => c.charCodeAt(0))
+}
+
+/** Server JSON creation options → PublicKeyCredentialCreationOptions (buffers decoded). */
+export function creationOptions(pk) {
+  return {
+    ...pk,
+    challenge: fromB64url(pk.challenge),
+    user: { ...pk.user, id: fromB64url(pk.user.id) },
+    excludeCredentials: (pk.excludeCredentials || []).map(c => ({ ...c, id: fromB64url(c.id) })),
+  }
+}
+
+/** Server JSON request options → PublicKeyCredentialRequestOptions (buffers decoded). */
+export function requestOptions(pk) {
+  return {
+    ...pk,
+    challenge: fromB64url(pk.challenge),
+    allowCredentials: (pk.allowCredentials || []).map(c => ({ ...c, id: fromB64url(c.id) })),
+  }
+}
+
+export const passkeys = {
+  /** True when this browser can make and use passkeys at all. */
+  supported() {
+    return !!(globalThis.PublicKeyCredential && globalThis.navigator?.credentials?.create && globalThis.isSecureContext !== false)
+  },
+
+  /**
+   * Register a new passkey for the signed-in user: options → browser ceremony → save.
+   * Adding a second passkey is itself a dangerous action; request() handles that prompt.
+   * @param {string} name
+   */
+  async register(name) {
+    const opts = await request('POST', '/api/v1/me/passkeys/options', { body: {} })
+    const cred = await globalThis.navigator.credentials.create({ publicKey: creationOptions(opts.data.public_key) })
+    if (!cred) throw new DOMException('No passkey was created.', 'NotAllowedError')
+    const r = cred.response
+    return request('POST', '/api/v1/me/passkeys', {
+      body: {
+        challenge_id: opts.data.challenge_id,
+        name: name || '',
+        credential: {
+          id: cred.id, type: cred.type,
+          response: {
+            client_data_json: b64url(r.clientDataJSON),
+            attestation_object: b64url(r.attestationObject),
+            transports: typeof r.getTransports === 'function' ? r.getTransports() : [],
+          },
+        },
+      },
+    })
+  },
+
+  /**
+   * Answer a step-up challenge (the `stepup` member of STEPUP_REQUIRED). Must run from a user
+   * gesture (Safari requires one). On success the server sets the step-up cookie.
+   * @param {{challenge_id:string, public_key:object}} stepup
+   */
+  async confirm(stepup) {
+    const cred = await globalThis.navigator.credentials.get({ publicKey: requestOptions(stepup.public_key) })
+    if (!cred) throw new DOMException('No passkey was used.', 'NotAllowedError')
+    const r = cred.response
+    return request('POST', '/api/v1/me/stepup', {
+      body: {
+        challenge_id: stepup.challenge_id,
+        credential: {
+          id: cred.id, type: cred.type,
+          response: {
+            client_data_json: b64url(r.clientDataJSON),
+            authenticator_data: b64url(r.authenticatorData),
+            signature: b64url(r.signature),
+            user_handle: r.userHandle && r.userHandle.byteLength ? b64url(r.userHandle) : '',
+          },
+        },
+      },
+      stepUpRounds: 3, // never prompt again from inside a confirmation
+    })
+  },
 }

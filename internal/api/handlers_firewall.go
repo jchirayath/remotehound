@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 // Host firewall allowlist (ADR-0006). Entries are owned by a device, a group,
@@ -346,6 +347,9 @@ func (s *Server) createFirewallEntry(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if !s.stepUp(w, r, stepup.ActFirewallEntryCreate) {
+		return
+	}
 	a := authz.ActorFrom(r.Context())
 	e := &model.FirewallEntry{Meta: model.Meta{ID: ids.New("fw"), CreatedAt: now, UpdatedAt: now, Version: 1},
 		CIDR: cidr, Profiles: dedupe(*in.Profiles), DeviceID: deref(in.DeviceID), GroupID: deref(in.GroupID),
@@ -413,9 +417,31 @@ func (s *Server) patchFirewallEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// Changing what an entry allows (address, ports, expiry) is as dangerous as
+	// deleting it or adding one (ADR-0009); a label or note edit is not.
+	accessChange := func(e *model.FirewallEntry) bool {
+		return (in.CIDR != nil && cidr != e.CIDR) || (in.Profiles != nil && !sameSet(*in.Profiles, e.Profiles)) ||
+			(in.ExpiresAt != nil && (e.ExpiresAt == nil || !in.ExpiresAt.Equal(*e.ExpiresAt))) || (in.NoExpiry && e.ExpiresAt != nil)
+	}
+	gated, found := false, false
+	s.Store.View(func(st *model.State) {
+		if e, ok := st.FirewallEntries[id]; ok {
+			found, gated = true, accessChange(e)
+		}
+	})
+	if !found {
+		s.fail(w, r, apierr.NotFound(apierr.CodeFirewallEntry, "No firewall entry with that ID."))
+		return
+	}
+	if gated && !s.stepUp(w, r, stepup.ActFirewallEntryChange) {
+		return
+	}
 	var out firewallEntryView
 	err = s.Store.Update(func(st *model.State) error {
 		e, ok := st.FirewallEntries[id]
+		if ok && accessChange(e) && !gated {
+			return apierr.Precondition() // changed meanwhile: the confirmation decision is stale
+		}
 		if !ok {
 			return apierr.NotFound(apierr.CodeFirewallEntry, "No firewall entry with that ID.")
 		}
@@ -464,6 +490,10 @@ func (s *Server) deleteFirewallEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !s.existsOr404(w, r, func(st *model.State) bool { _, ok := st.FirewallEntries[id]; return ok },
+		apierr.NotFound(apierr.CodeFirewallEntry, "No firewall entry with that ID.")) || !s.stepUp(w, r, stepup.ActFirewallEntryDelete) {
+		return
+	}
 	var cidr string
 	err := s.Store.Update(func(st *model.State) error {
 		e, ok := st.FirewallEntries[id]
@@ -481,6 +511,17 @@ func (s *Server) deleteFirewallEntry(w http.ResponseWriter, r *http.Request) {
 	s.Audit.Record(r.Context(), "firewall.entry_delete", audit.Success, "firewall_entry:"+id, map[string]any{"cidr": cidr})
 	s.kickFirewall(r)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// existsOr404 writes notFound unless exists(state) — so a missing item is a
+// 404 before any step-up prompt.
+func (s *Server) existsOr404(w http.ResponseWriter, r *http.Request, exists func(*model.State) bool, notFound error) bool {
+	ok := false
+	s.Store.View(func(st *model.State) { ok = exists(st) })
+	if !ok {
+		s.fail(w, r, notFound)
+	}
+	return ok
 }
 
 // kickFirewall pushes the new state now, so the change is on the host when

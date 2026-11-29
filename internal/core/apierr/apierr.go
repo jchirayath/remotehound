@@ -57,6 +57,15 @@ const (
 	CodeFirewallOff       = "FIREWALL_UNAVAILABLE"
 	CodeFirewallEntry     = "FIREWALL_ENTRY_NOT_FOUND"
 	CodeNotifyOff         = "NOTIFICATIONS_UNAVAILABLE"
+	// Passkey step-up (ADR-0009).
+	CodeStepUpRequired  = "STEPUP_REQUIRED"          // confirm with a passkey; the body carries the challenge
+	CodeStepUpNoPasskey = "STEPUP_NO_PASSKEY"        // policy "required" and you have no passkey yet
+	CodeStepUpFailed    = "STEPUP_FAILED"            // the passkey response did not verify
+	CodeStepUpChallenge = "STEPUP_CHALLENGE_INVALID" // unknown, expired, used, or someone else's challenge
+	CodeStepUpRPLocked  = "STEPUP_PUBLIC_URL_LOCKED" // the public URL's host is the passkeys' RP ID
+	CodePasskeyNotFound = "PASSKEY_NOT_FOUND"
+	CodePasskeyLimit    = "PASSKEY_LIMIT"
+	CodePasskeyExists   = "PASSKEY_EXISTS"
 )
 
 // FieldError points at one invalid input field (JSON Pointer).
@@ -74,6 +83,20 @@ type Error struct {
 	Detail string
 	Fields []FieldError
 	Cause  error // logged, never sent
+	// Ext holds RFC 9457 §3.2 extension members (e.g. "stepup" with a
+	// WebAuthn challenge). Keys must not clash with the standard members.
+	Ext map[string]any
+}
+
+// WithExt returns a copy of e carrying extension member name.
+func (e *Error) WithExt(name string, v any) *Error {
+	c := *e
+	c.Ext = map[string]any{}
+	for k, x := range e.Ext {
+		c.Ext[k] = x
+	}
+	c.Ext[name] = v
+	return &c
 }
 
 func (e *Error) Error() string {
@@ -156,5 +179,17 @@ func Write(w http.ResponseWriter, r *http.Request, requestID string, err error) 
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(e.Status)
-	_ = json.NewEncoder(w).Encode(p) // client went away; nothing useful to do
+	if len(e.Ext) == 0 {
+		_ = json.NewEncoder(w).Encode(p) // client went away; nothing useful to do
+		return
+	}
+	b, _ := json.Marshal(p) // plain struct: cannot fail
+	out := map[string]any{}
+	_ = json.Unmarshal(b, &out)
+	for k, v := range e.Ext {
+		if _, std := out[k]; !std {
+			out[k] = v
+		}
+	}
+	_ = json.NewEncoder(w).Encode(out)
 }

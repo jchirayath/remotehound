@@ -121,6 +121,13 @@ var securityKinds = map[string]string{
 	"authz.denied|denied":             "Requests refused for lack of permission",
 	"session.guacamole_denied|denied": "Desktop session links used by the wrong person",
 	"auth.csrf|denied":                "Requests refused by the CSRF check",
+	// Passkey step-up (ADR-0009): a stolen session adding its own passkey,
+	// someone failing to confirm, or break-glass recovery should not go unseen.
+	"stepup.failed|failure":    "Failed passkey confirmations",
+	"stepup.required|denied":   "Dangerous actions refused for lack of a passkey",
+	"passkey.register|success": "Passkeys added",
+	"passkey.delete|success":   "Passkeys removed",
+	"stepup.recovery|success":  "Step-up turned off by RH_STEPUP_RECOVERY",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks

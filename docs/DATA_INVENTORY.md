@@ -7,6 +7,8 @@
 | Device hostname, OS, last IP; on Macs the model and the account signed in at the screen (`console_user`) | Personal (device of a person) | state.json `devices` | Until the device is deleted | Device → Delete |
 | Device client logs | May contain personal data | memory only (200 lines/device) | Until restart or device delete | Device → Delete |
 | Service usernames/passwords | Secret | state.json, AES-256-GCM sealed | Until changed/cleared | Services → clear password |
+| Passkeys (ADR-0009): credential ID, public key, name, AAGUID (authenticator model, self-reported), transports, sign count, created / last-used times | Personal (linked to a user); no secrets — private keys and biometrics never leave the authenticator | state.json `passkeys` | Until deleted, or the user is deleted | Profile → Passkeys → Delete; Users → Remove passkeys; Users → Delete |
+| Step-up challenges and grants | Security tokens (short-lived) | memory only (grant stored as a SHA-256) | 2 min / 5 min | Expire; sign-out drops the session's grants |
 | Session records | Personal | state.json `sessions` | 90 d after end (setting) | Retention job |
 | Session recordings | Sensitive personal (screen contents) | recordings volume | 30 d (setting); off by default | Retention job; delete files |
 | Enrolment codes | Secret (short-lived) | state.json, HMAC only | 7 d after expiry/use | Retention job / Revoke |
