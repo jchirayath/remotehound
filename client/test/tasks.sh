@@ -99,7 +99,7 @@ tasks_suite() {
     env PATH="$TSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${TR_ROOT:-1}" RH_TEST_BOOT_ID="${TR_BOOT:-boot1}" \
       RH_TEST_OS="${TR_OS:-linux}" RH_TEST_NOW="${TR_NOW:-1000}" RH_TEST_KILL_GRACE=1 RH_TEST_NOGROUP="${TR_NOGROUP:-0}" \
       RH_TEST_LOGIND_DIR="$TR/logind" RH_TEST_POWER_SUPPLY="$TR/power" RH_TEST_REBOOT_REQUIRED="$TR/reboot-required" \
-      TS_OUT="$TO" TS_PAY="$TP" TS_USERS="${TS_USERS:-}" TS_WHO="${TS_WHO:-}" TS_DF="${TS_DF:-50000000}" \
+      RH_TEST_DIR="$TR" RH_TEST_KILL_AFTER_FETCH="${TR_KILL:-0}" TS_OUT="$TO" TS_PAY="$TP" TS_USERS="${TS_USERS:-}" TS_WHO="${TS_WHO:-}" TS_DF="${TS_DF:-50000000}" \
       $(shcmd "$s") "$R/remotehound-tasks" "$@" >"$TO/last.out" 2>&1
     RC=$?
   }
@@ -408,4 +408,64 @@ tasks_suite() {
   tcheck "[$s] runner enable: only catalog or custom" test "$RC" = 1
   trun run 'run_X;touch /tmp/rh-pwned'
   tcheck "[$s] runner: a malformed run ID is refused" sh -c "test $RC = 1 && test ! -e /tmp/rh-pwned"
+
+  # -- client.update: the real bootstrap in update mode (> 64 KiB) runs through the runner --
+  lvl custom
+  sed -e "s#__RH_BASE_URL__#https://rh.test.invalid#" -e "s#__RH_UPDATE__#1#" "$BS" >"$TR/update.sh"
+  printf 'tampered\n' >"$R/tunnel.sh"; printf 'old\n' >"$R/uninstall.sh"
+  mkdir -p "$TR/before"; for f in id_ed25519 device.conf tasks.conf known_hosts; do cp "$R/$f" "$TR/before/$f"; done
+  mkpay run_cliupd1 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"
+  trun run run_cliupd1
+  tcheck "[$s] runner client.update: the update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
+    test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
+    grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
+  tcheck "[$s] runner client.update: scripts rewritten; key, device.conf, tasks.conf, known_hosts kept" sh -c "
+    cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
+    for f in id_ed25519 device.conf tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done"
+  lvl catalog
+  mkpay run_cliupd2 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"
+  trun run run_cliupd2
+  tcheck "[$s] runner client.update at level catalog: refused" grep -qx 'result run_cliupd2 refused -1' "$TO/calls"
+
+  # -- the password is never written: not even when the runner dies right after the fetch --
+  mkdir -p "$R/tasks/runs/run_legacy1"; printf 'done\n' >"$R/tasks/runs/run_legacy1/state"
+  printf '{"secret_b64":"%s"}\n' "$SECRET" >"$R/tasks/runs/run_legacy1/payload.raw"
+  mkpay run_kill001 user.add '"username":"carol"' 2000 60 "$SECRET"
+  TR_KILL=1; export TR_KILL; ( trun run run_kill001 ) 2>/dev/null; unset TR_KILL   # (no "Killed" job notice)
+  tcheck "[$s] runner killed right after the fetch: no file holds the password" sh -c "
+    test \"\$(cat '$R/tasks/runs/run_kill001/state')\" = received &&
+    ! grep -rqF 'S3cret-Ada-pw' '$R' && ! grep -rlF '$SECRET' '$R' | grep -v run_legacy1 | grep -q ."
+  trun flush
+  tcheck "[$s] runner after the kill: flush takes the stale lock, reports interrupted, removes a leftover payload.raw" sh -c "
+    grep -qx 'result run_kill001 interrupted -1' '$TO/calls' && test ! -e '$R/tasks/runs/run_legacy1/payload.raw' &&
+    ! grep -rqF '$SECRET' '$R' && ! grep -q 'useradd -m -c  carol' '$TO/os.log'"
+
+  # -- output without newlines is cut into lines: memory and disk stay bounded --------------
+  lvl custom
+  printf '#!/bin/sh\nhead -c 3000000 /dev/zero | tr "\\000" x\necho\necho END-MARK\n' >"$TR/flood.sh"
+  mkscript run_flood01 "$TR/flood.sh"
+  trun run run_flood01
+  tcheck "[$s] runner output: 3 MB without a newline -> done, at most 1 MiB on disk, the tail sent" sh -c "
+    grep -qx 'result run_flood01 done 0' '$TO/calls' && test \$(wc -c <'$R/tasks/runs/run_flood01/output.log') -le 1048576 &&
+    test \$(wc -c <'$TO/result-run_flood01.out') -le 262144 && tail -n 1 '$TO/result-run_flood01.out' | grep -qx END-MARK"
+  lvl catalog
+
+  # -- a stale lock taken over by several runners at once: exactly one holds it --------------
+  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead" >"$R/tasks/lock/pid"; rm -rf "$R/tasks/lock.takeover"
+  ppids=""
+  for i in 1 2 3 4 5 6; do
+    env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe >"$TO/probe$i" 2>&1 &
+    ppids="$ppids $!"
+  done
+  for p in $ppids; do wait "$p"; done
+  tcheck "[$s] runner lock: six concurrent takeovers of one stale lock -> exactly one holder" sh -c "
+    test \$(cat '$TO'/probe[1-6] | grep -cx HOLD) = 1 && test \$(cat '$TO'/probe[1-6] | grep -cx BUSY) = 5 &&
+    test ! -d '$R/tasks/lock' && test ! -d '$R/tasks/lock.takeover'"
+
+  # -- run folders a hostile server could pile up are pruned --------------------------------
+  mkdir -p "$R/tasks/runs/run_olddrop1"; printf 'dropped\n' >"$R/tasks/runs/run_olddrop1/state"; touch -t 202001010000 "$R/tasks/runs/run_olddrop1"
+  i=0; while [ "$i" -lt 520 ]; do d="$R/tasks/runs/run_spam$(printf '%04d' "$i")"; mkdir -p "$d"; printf 'dropped\n' >"$d/state"; i=$((i + 1)); done
+  trun flush
+  tcheck "[$s] runner prune: a day-old dropped run is deleted, at most 500 run folders are kept" sh -c "
+    test ! -d '$R/tasks/runs/run_olddrop1' && test \$(ls '$R/tasks/runs' | wc -l) -le 500"
 }

@@ -411,7 +411,9 @@ other command is refused (the session ends). The connection is closed after 60 s
   run if one is missing, unknown or out of range. `secret_b64` carries the `user.add` password (base64,
   delivered once: the server wipes its sealed copy when it answers the fetch). `script_b64` +
   `script_sha256` carry a custom script (`"task":"script"`) or the update script (`client.update`); the
-  runner refuses unless the SHA-256 of the decoded bytes equals `script_sha256` and it is ≤ 65536 bytes.
+  runner refuses unless the SHA-256 of the decoded bytes equals `script_sha256` and it is ≤ 65536 bytes
+  (`script`) or ≤ 196608 bytes (`client.update`: the whole install script). The runner reads at most
+  307200 bytes of fetch answer and refuses a larger one; it keeps the answer in memory only.
 - `task-result v1 <run-id> <status> <exit>` with the run's output on **stdin** (text; the runner sends
   at most the last 262144 bytes, and the server keeps at most that much) → stdout `ok`, exit 0.
   `<status>`: `done|failed|timed_out|refused|interrupted|expired|skipped`; `<exit>`: `-1`…`255` (`-1` =
@@ -423,10 +425,14 @@ other command is refused (the session ends). The connection is closed after 60 s
 ### 11.5 The runner `remotehound-tasks` (sh, root; written by the bootstrap next to `tunnel.sh`)
 
 - **One run at a time**: a lock directory `tasks/lock` holding `pid`; a lock whose PID is gone (or is
-  not a `remotehound-tasks` process) is stale and taken over. A run ID that arrives while busy waits in
-  `tasks/inbox/<run-id>` and is processed afterwards.
+  not a `remotehound-tasks` process) is stale and taken over — by one runner only: the one that creates
+  `tasks/lock.takeover` and then still finds the same dead PID in the lock (a takeover marker older than
+  a minute is removed). A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
+  processed afterwards.
 - **Per run** `tasks/runs/<run-id>/`: `payload.json` (with `secret_b64` and `script_b64` blanked:
-  the password is never written to disk, the script is kept as `script.sh`), `payload.kv`,
+  the fetch answer is held in memory and only this blanked copy is written, so the password is never on
+  disk, not even if the runner dies right after the fetch; the script is kept as `script.sh`; `flush`
+  deletes any `payload.raw` an earlier runner version left), `payload.kv`,
   `params.ok` (the checked parameters), `state`, `output.log`, `exit`, `started`, `finished`, `pid`,
   `timeout`, `boot`. `state` is written (temp file + rename) **before** each step: `received` →
   `running` → `done|failed|timed_out|refused|interrupted|expired|skipped`, and `reboot_pending` for a
@@ -445,7 +451,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
   `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, every other task 30 min) →
   `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
-  is kept); exit code and duration are recorded. A `user.add` password reaches the task only on its
+  is kept; lines are cut at 4096 bytes with `fold -b`, so output without newlines cannot fill memory); exit code and duration are recorded. A `user.add` password reaches the task only on its
   stdin (written by the shell's builtin `printf`): never in an argument, the environment or a file.
 - **Consent is read again right before anything runs**: the level and pause in `tasks.conf` are
   checked before the fetch, again just before the task starts, and again before an idempotent run is
@@ -461,8 +467,10 @@ other command is refused (the session ends). The connection is closed after 60 s
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
   `kern.boottime`); after a successful `shutdown -r` it waits, and `flush` after the reboot (a new boot
   ID) reports it `done` with its output.
-- `flush`: recover (above), delete final run folders older than 30 days whose result was delivered,
-  send queued results, then process the inbox. `run` and `flush` send results after every run; a
+- `flush`: recover (above), prune, send queued results, then process the inbox. Pruning (also after
+  every `run`) deletes final run folders whose result was delivered once they are 30 days old,
+  `dropped` ones after a day, and — beyond 500 run folders — the oldest final ones, so a hostile server
+  cannot fill the disk with run IDs. `run` and `flush` send results after every run; a
   result whose sending gets no connection (ssh exit 255) stops sending until the next `flush`.
 - `enable`, `disable`, `pause`, `resume` write `tasks.conf` (temp file + rename, mode 600) and make the
   watchdog reconnect (`pkill -P <tunnel.pid> -x ssh`; the watchdog itself keeps running).
@@ -506,5 +514,7 @@ bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (ep
 `RH_TEST_OS=linux|macos`, `RH_TEST_KILL_GRACE` (seconds between TERM and KILL), `RH_TEST_NOGROUP=1`
 (use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
 `RH_TEST_REBOOT_REQUIRED` (paths used instead of the system's), `RH_TEST_BREW` (a brew path),
+`RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
+`_lock-probe` (take the lock and hold it 2 s),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
 them), and stubbed OS commands on `PATH`.

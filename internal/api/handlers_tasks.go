@@ -363,6 +363,14 @@ func (s *Server) getTaskRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, apierr.NotFound(apierr.CodeTaskNotFound, "No task run with that ID (or you cannot see it)."))
 		return
 	}
+	// A custom script may print what its author put in it: its output is for
+	// those who may read scripts (admins), like the script itself.
+	if out.Task == "script" && !authz.Can(a, authz.TasksManageScripts, authz.Any) {
+		hidden := "(The output of custom scripts is shown to admins only.)"
+		out.Output = &hidden
+		writeJSON(w, http.StatusOK, out, nil)
+		return
+	}
 	if out.HasOutput && s.Tasks != nil {
 		o := s.Tasks.Output(out.ID)
 		out.Output = &o

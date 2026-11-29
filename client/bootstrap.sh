@@ -1219,6 +1219,9 @@ TEST=${RH_TEST_MODE:-0}
 MAX_PART=520000          # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
 MAX_SEND=262144          # output sent with a result: the last 256 KiB
 MAX_SCRIPT=65536         # custom scripts
+MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode)
+MAX_PAYLOAD=307200       # a task-fetch answer (base64 of the update script + JSON)
+MAX_RUNS=500             # run folders kept (oldest final ones are pruned first)
 HAVE_LOCK=0; FETCH_FAILED=0; P_ERR=""; SECRET_B64=""; SCRIPT_B64=""
 LOGIND_DIR=/etc/systemd/logind.conf.d; REBOOT_REQ=/var/run/reboot-required; PSDIR=/sys/class/power_supply
 GRACE=10
@@ -1379,10 +1382,21 @@ lock_take() {
   lp=$(cat "$LOCK/pid" 2>/dev/null || :)
   if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null || :); fi
   if lock_alive "$lp"; then return 1; fi
+  # Stale. Only one runner may take it over: the one that creates
+  # lock.takeover, and only if the lock still names the same dead pid (another
+  # runner may have taken it over meanwhile). A takeover marker left by a
+  # runner that died inside this block is removed after a minute.
+  if ! mkdir "$LOCK.takeover" 2>/dev/null; then
+    if [ -n "$(find "$LOCK.takeover" -prune -mmin +1 2>/dev/null)" ]; then rm -rf "$LOCK.takeover"; fi
+    return 1
+  fi
+  lp2=$(cat "$LOCK/pid" 2>/dev/null || :)
+  if [ "$lp2" != "$lp" ] || lock_alive "$lp2"; then rmdir "$LOCK.takeover" 2>/dev/null; return 1; fi
   log WARN "taking over a stale lock (pid ${lp:-none} is gone)"
   rm -rf "$LOCK"
-  mkdir "$LOCK" 2>/dev/null || return 1
-  echo "$$" >"$LOCK/pid"; HAVE_LOCK=1
+  if mkdir "$LOCK" 2>/dev/null; then echo "$$" >"$LOCK/pid"; HAVE_LOCK=1; fi
+  rmdir "$LOCK.takeover" 2>/dev/null
+  [ "$HAVE_LOCK" = 1 ]
 }
 lock_drop() { if [ "$HAVE_LOCK" = 1 ]; then rm -rf "$LOCK"; HAVE_LOCK=0; fi; }
 
@@ -1572,13 +1586,19 @@ group_exec() {  # runs in the background subshell: becomes the task, in a new pr
 run_task() {   # DIR ID STATE
   D=$1; date +%s >"$D/started"
   set_state "$D" "$3"
-  rm -f "$D/timedout" "$D/restarting" "$D/out.fifo"
+  rm -f "$D/timedout" "$D/restarting" "$D/out.fifo" "$D/out.lines"
   to=$(cat "$D/timeout" 2>/dev/null); valid '^[0-9]{1,6}$' "${to:-x}" || to=1800
-  if ! mkfifo "$D/out.fifo"; then finish "$D" "$2" failed -1 "failed: could not create a pipe for the output"; return; fi
+  if ! mkfifo "$D/out.fifo" || ! mkfifo "$D/out.lines"; then
+    rm -f "$D/out.fifo" "$D/out.lines"; finish "$D" "$2" failed -1 "failed: could not create a pipe for the output"; return
+  fi
+  # fold cuts lines at 4096 bytes, so output without newlines (even gigabytes)
+  # never piles up in memory; awk keeps at most two halves on disk.
+  fold -b -w 4096 <"$D/out.fifo" >"$D/out.lines" &
+  FOLD=$!
   awk -v a="$D/out.0" -v b="$D/out.1" -v m="$MAX_PART" '
     { print > a; n += length($0) + 1
       if (n >= m) { close(a); printf "" > b; while ((getline l < a) > 0) print l > b; close(a); close(b); printf "" > a; n = 0 } }
-    END { close(a) }' <"$D/out.fifo" &
+    END { close(a) }' <"$D/out.lines" &
   CAP=$!
   GROUPED=0
   if have setsid || have perl; then GROUPED=1; fi
@@ -1605,8 +1625,8 @@ run_task() {   # DIR ID STATE
   if [ -f "$D/timedout" ]; then killgroup KILL; fi
   kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
   w=0; while [ "$w" -lt 3 ] && kill -0 "$CAP" 2>/dev/null; do sleep 1; w=$((w + 1)); done   # a child may hold the pipe
-  kill "$CAP" 2>/dev/null; wait "$CAP" 2>/dev/null
-  rm -f "$D/out.fifo"
+  kill "$FOLD" "$CAP" 2>/dev/null; wait "$FOLD" 2>/dev/null; wait "$CAP" 2>/dev/null
+  rm -f "$D/out.fifo" "$D/out.lines"
   assemble_output "$D"
   [ "$rc" -gt 255 ] && rc=255
   if [ -f "$D/timedout" ]; then
@@ -1629,11 +1649,19 @@ process_run() {
   boot_id >"$D/boot"
   echo "$id" >"$LOCK/run" 2>/dev/null
   consent "$D" "$id" "" || return 0          # off or paused: refused without fetching
-  rc=0; ssh_task task-fetch v1 "$id" </dev/null >"$D/payload.raw" 2>"$D/fetch.err" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  # The payload is kept in memory only (it may carry the password), at most
+  # MAX_PAYLOAD bytes; only the exit status goes to a file.
+  rm -f "$D/fetch.rc"
+  raw=$( { ssh_task task-fetch v1 "$id" </dev/null 2>"$D/fetch.err"; echo "$?" >"$D/fetch.rc"; } | head -c "$((MAX_PAYLOAD + 1))" )
+  rc=$(cat "$D/fetch.rc" 2>/dev/null || echo 1); rm -f "$D/fetch.rc"
+  if [ "${#raw}" -gt "$MAX_PAYLOAD" ]; then
+    raw=""; rm -f "$D/fetch.err"; finish "$D" "$id" refused -1 "refused: the task payload is too large"; return 0
+  fi
+  if [ "$rc" != 0 ]; then
+    raw=""
     if grep -q 'not-found' "$D/fetch.err" 2>/dev/null; then
       log WARN "run $id: the server has no such run for this device; dropped"
-      rm -f "$D/payload.raw" "$D/fetch.err"; set_state "$D" dropped
+      rm -f "$D/fetch.err"; set_state "$D" dropped
     else
       log WARN "run $id: fetch failed (ssh rc=$rc: $(clean "$(head -n 1 "$D/fetch.err" 2>/dev/null)" 200)); retried at the next connect"
       rm -rf "$D"; : >"$INBOX/$id"; FETCH_FAILED=1
@@ -1641,14 +1669,14 @@ process_run() {
     return 0
   fi
   rm -f "$D/fetch.err"
-  sz=$(wc -c <"$D/payload.raw" | tr -d ' ')
-  if [ "$sz" -gt 262144 ]; then rm -f "$D/payload.raw"; finish "$D" "$id" refused -1 "refused: the task payload is too large"; return 0; fi
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_KILL_AFTER_FETCH:-0}" = 1 ]; then kill -9 $$; fi   # tests: power loss right after the fetch
   # The password and the script are base64 (no quotes inside): cut them out
-  # first, so neither is kept on disk with the payload nor fed to the parser.
-  SECRET_B64=$(sed -n 's/.*"secret_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' "$D/payload.raw" | head -n 1)
-  SCRIPT_B64=$(sed -n 's/.*"script_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' "$D/payload.raw" | head -n 1)
-  sed 's/"secret_b64":"[^"]*"/"secret_b64":""/g; s/"script_b64":"[^"]*"/"script_b64":""/g' "$D/payload.raw" >"$D/payload.json"
-  rm -f "$D/payload.raw"
+  # first, so neither is written to disk with the payload nor fed to the parser.
+  # (printf is a shell builtin: the payload is never in a command line.)
+  SECRET_B64=$(printf '%s\n' "$raw" | sed -n 's/.*"secret_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' | head -n 1)
+  SCRIPT_B64=$(printf '%s\n' "$raw" | sed -n 's/.*"script_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' | head -n 1)
+  printf '%s\n' "$raw" | sed 's/"secret_b64":"[^"]*"/"secret_b64":""/g; s/"script_b64":"[^"]*"/"script_b64":""/g' >"$D/payload.json"
+  raw=""
   KV="$D/payload.kv"
   if ! jflat <"$D/payload.json" >"$KV" 2>/dev/null; then
     SECRET_B64=""; finish "$D" "$id" refused -1 "refused: the server sent a payload that is not valid JSON"; return 0
@@ -1688,7 +1716,8 @@ process_run() {
     fi
     SCRIPT_B64=""
     ssz=$(wc -c <"$D/script.sh" | tr -d ' ')
-    if [ "$ssz" -gt "$MAX_SCRIPT" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script is larger than 64 KiB"; return 0; fi
+    if [ "$TASK" = client.update ]; then smax=$MAX_UPDATE; slabel="192 KiB"; else smax=$MAX_SCRIPT; slabel="64 KiB"; fi
+    if [ "$ssz" -gt "$smax" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script is larger than $slabel"; return 0; fi
     got=$(sha256f "$D/script.sh")
     if [ "$got" != "$want" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script's SHA-256 does not match ($got)"; return 0; fi
     chmod 600 "$D/script.sh"
@@ -1728,6 +1757,7 @@ recover() {
   for D in "$RUNS"/run_*; do
     [ -d "$D" ] || continue
     id=${D##*/}; valid "$RUN_RE" "$id" || continue
+    rm -f "$D/payload.raw"            # older runners wrote the fetch answer here (it can hold the password)
     st=$(cat "$D/state" 2>/dev/null || :)
     old=$(cat "$D/boot" 2>/dev/null || :)
     case $st in
@@ -1755,12 +1785,27 @@ recover() {
     esac
   done
 }
+final_run() {   # DIR: final and its result delivered (or never to be sent)
+  case $(cat "$1/state" 2>/dev/null) in done|failed|timed_out|refused|interrupted|expired|skipped|dropped) ;; *) return 1 ;; esac
+  [ ! -f "$OUTBOX/${1##*/}" ]
+}
+# prune: final runs older than 30 days, "dropped" ones (a server can make many)
+# after a day, and beyond MAX_RUNS folders the oldest final ones.
 prune() {
   for D in "$RUNS"/run_*; do
     [ -d "$D" ] || continue
-    case $(cat "$D/state" 2>/dev/null) in done|failed|timed_out|refused|interrupted|expired|skipped|dropped) ;; *) continue ;; esac
-    [ -f "$OUTBOX/${D##*/}" ] && continue
-    if [ -n "$(find "$D" -prune -mtime +30 2>/dev/null)" ]; then rm -rf "$D"; fi
+    final_run "$D" || continue
+    if [ "$(cat "$D/state" 2>/dev/null)" = dropped ]; then age=+0; else age=+30; fi
+    if [ -n "$(find "$D" -prune -mtime "$age" 2>/dev/null)" ]; then rm -rf "$D"; fi
+  done
+  n=0; for D in "$RUNS"/run_*; do [ -d "$D" ] && n=$((n + 1)); done
+  [ "$n" -gt "$MAX_RUNS" ] || return 0
+  # shellcheck disable=SC2012
+  ls -tr "$RUNS" 2>/dev/null | while IFS= read -r old; do
+    [ "$n" -gt "$MAX_RUNS" ] || break
+    valid "$RUN_RE" "$old" || continue
+    final_run "$RUNS/$old" || continue
+    rm -rf "${RUNS:?}/$old"; n=$((n - 1))
   done
 }
 
@@ -1777,7 +1822,7 @@ cmd_run() {
   : >"$INBOX/$1"
   while :; do
     if ! lock_take; then log INFO "run $1: another run is in progress; queued"; return 0; fi
-    drain; lock_drop
+    drain; prune; lock_drop
     [ "$FETCH_FAILED" = 0 ] && has_inbox || break
   done
 }
@@ -1867,7 +1912,8 @@ t_software_update() {
   rc=0; did=0
   if [ "$OS" = macos ]; then
     cu=$(console_user); brew=""
-    for b in ${RH_TEST_BREW:-} /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { brew=$b; break; }; done
+    tb=""; [ "$TEST" = 1 ] && tb=${RH_TEST_BREW:-}   # the test hook only in test mode
+    for b in $tb /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { brew=$b; break; }; done
     if [ -n "$brew" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then
       did=1; run_cmd sudo -u "$cu" -H "$brew" update && run_cmd sudo -u "$cu" -H "$brew" upgrade || rc=1
     elif [ -n "$brew" ]; then
@@ -1975,6 +2021,9 @@ main() {
     history) cmd_history ;;
     enable|disable|pause|resume) cmd_set "$@" ;;
     _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
+    _lock-probe)   # tests only: take the lock, hold it 2 s
+      [ "$TEST" = 1 ] || exit 2
+      if lock_take; then echo HOLD; sleep 2; else echo BUSY; fi ;;
     *) echo "usage: sh remotehound-tasks status | history | enable catalog|custom | disable | pause | resume" >&2; exit 2 ;;
   esac
 }
