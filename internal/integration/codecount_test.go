@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,22 @@ func TestThreeWrongCodesInOneSSHConnectionCountAsThree(t *testing.T) {
 		s, _ := ssh.NewSignerFromKey(k)
 		return s
 	}
+	// Every wrong code also reaches the automatic bans' signal, once per lookup.
+	var mu sync.Mutex
+	reported := 0
+	next := h.app.Enroll.OnWrongCode
+	h.app.Enroll.OnWrongCode = func(ip string) {
+		mu.Lock()
+		reported++
+		mu.Unlock()
+		next(ip)
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return reported }
+	defer func() {
+		if got := count(); got != 10 {
+			t.Errorf("wrong codes reported to the ban signal = %d, want 10 (3 over SSH + 7 over HTTPS; the paused one is not checked)", got)
+		}
+	}()
 	// One connection: "none" + two publickey queries = three code lookups.
 	if _, err := ssh.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port), &ssh.ClientConfig{User: "zzzzzz", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer(), signer())},
 		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second}); err == nil {

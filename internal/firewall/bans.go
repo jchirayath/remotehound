@@ -94,24 +94,18 @@ func (s *Service) SignalTunnelFailure(ip, retryKey string) {
 		return
 	}
 	now := s.now()
-	s.bans.mu.Lock()
-	b := s.bans.src[a]
-	if b != nil && now.Sub(b.since) < BanWindow && b.users[user] {
-		s.bans.mu.Unlock()
+	s.bans.mu.Lock() // check, count and remember under one lock
+	defer s.bans.mu.Unlock()
+	if b := s.bans.src[a]; b != nil && now.Sub(b.since) < BanWindow && b.users[user] {
 		return
 	}
-	s.bans.mu.Unlock()
-	s.Signal(SignalTunnelAuth, ip)
-	s.bans.mu.Lock()
-	if b := s.bans.src[a]; b != nil {
-		if b.users == nil {
-			b.users = map[string]bool{}
-		}
-		if len(b.users) < maxUsersPerSource {
-			b.users[user] = true
-		}
+	b := s.countLocked(a, SignalTunnelAuth, now)
+	if b.users == nil {
+		b.users = map[string]bool{}
 	}
-	s.bans.mu.Unlock()
+	if len(b.users) < maxUsersPerSource {
+		b.users[user] = true
+	}
 }
 
 type banState struct {
@@ -160,6 +154,11 @@ func (s *Service) Signal(kind SignalKind, ip string) {
 		s.bans.knock[a] = now
 		return
 	}
+	s.countLocked(a, kind, now)
+}
+
+// countLocked counts one TCP-verified failure for a (s.bans.mu held).
+func (s *Service) countLocked(a netip.Addr, kind SignalKind, now time.Time) *banSource {
 	if s.bans.src == nil {
 		s.bans.src = map[netip.Addr]*banSource{}
 	}
@@ -177,6 +176,7 @@ func (s *Service) Signal(kind SignalKind, ip string) {
 	case SignalWrongCode:
 		b.codes++
 	}
+	return b
 }
 
 // evictSourceLocked makes room in the TCP table: a source whose window has

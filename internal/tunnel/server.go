@@ -417,13 +417,13 @@ func (s *Server) authLog(meta ssh.ConnMetadata, _ string, err error) {
 		return
 	}
 	s.codeMu.Lock()
-	if len(s.denied) < maxHandshakesTotal*2 {
-		k := meta.RemoteAddr().String()
-		r := s.denied[k]
-		if r == nil {
-			r = &refusals{user: meta.User()}
-			s.denied[k] = r
-		}
+	k := meta.RemoteAddr().String()
+	r := s.denied[k]
+	if r == nil && len(s.denied) < maxHandshakesTotal*2 { // bounded; live handshakes are capped below this
+		r = &refusals{user: meta.User()}
+		s.denied[k] = r
+	}
+	if r != nil { // an existing record is always updated, so it never keeps a stale n==1
 		r.n++
 		if meta.User() != r.user {
 			r.mixed = true
@@ -537,8 +537,10 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		return fail("unknown device")
 	}
 	if d.Status != model.DeviceActive || d.Transport == model.TransportAttended {
-		// A correct key is checked first, so only its holder gets the policy
-		// refusal (not a failure signal); a wrong key is a failure as usual.
+		// The stored public key is compared first: a matching public key gets
+		// the policy refusal (not a failure signal); any other key is a
+		// failure as usual. (This runs on the unsigned query, so it shows the
+		// key matches, not that the client holds the private key.)
 		stored, _, _, _, err := ssh.ParseAuthorizedKey([]byte(d.PublicKey))
 		if err != nil || subtle.ConstantTimeCompare(stored.Marshal(), key.Marshal()) != 1 {
 			return fail("key mismatch")
