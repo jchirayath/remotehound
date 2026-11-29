@@ -10,6 +10,7 @@ The overview answers one question: is everything reachable, and does anything ne
 - **Open enrolment codes**: codes that are still waiting for a device.
 - **Guacamole**: the latest result of the automatic health probe (every 30 seconds). *Healthy* means sessions can open; *Degraded* or *Down* means they may fail.
 - **Failing jobs**: background jobs whose last run failed. Open [Debug](/docs/debug) to see why.
+- **Health**: how many devices are *Critical*, *Needs attention*, *Info* and *Healthy*, and the issues that hit most devices. Select a count to open the device list filtered to it. See [Device health](/docs/health).
 - **Recent activity**: the latest entries from the [audit log](/docs/audit), newest first.
 
 The numbers refresh every 30 seconds while the screen is open.

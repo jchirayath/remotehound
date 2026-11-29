@@ -139,6 +139,18 @@ inventory_suite() {
   rm -f "$TR/ilogind/50-ada.conf"
   ipay run_invlnx2; irun run_invlnx2
   icheck "[$s] inventory (Linux): IdleAction=ignore -> sleep 0 (never)" ihas run_invlnx2 '"sleep_ac_minutes":0'
+  printf '[Login]\nIdleAction=suspend\nIdleActionSec=05min\n' >"$TR/ilogind/60-ada.conf"
+  ipay run_invlnx3; irun run_invlnx3
+  icheck "[$s] inventory (Linux): IdleActionSec=05min -> 5 (no leading zero: JSON forbids it)" ihas run_invlnx3 '"sleep_ac_minutes":5,'
+  icheck "[$s] inventory (Linux): ... still one valid line" ione run_invlnx3
+  for odd in 5ms '1h30min' 'x$(id)min' 9999999h; do
+    printf '[Login]\nIdleAction=suspend\nIdleActionSec=%s\n' "$odd" >"$TR/ilogind/60-ada.conf"
+    ipay run_invodd1; rm -rf "$R/tasks/runs/run_invodd1"; irun run_invodd1
+    icheck "[$s] inventory (Linux): IdleActionSec=$odd -> no sleep fact, the line stays valid" ione run_invodd1
+    icheck "[$s] inventory (Linux): IdleActionSec=$odd -> sleep left out" ilacks run_invodd1 sleep_ac_minutes
+    sed -i.bak '/run_invodd1/d' "$TO/calls" && rm -f "$TO/calls.bak"
+  done
+  rm -f "$TR/ilogind/60-ada.conf"
 
   # -- a probe that hangs is stopped at its timeout; the rest still arrive ---------------
   TI_OS=macos; TI_HANG=softwareupdate; TI_TIMEOUT=2; rm -f "$TO/hang.pid"

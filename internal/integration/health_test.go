@@ -265,6 +265,15 @@ func TestHealthDeniedPaths(t *testing.T) {
 	setOperatorsRun(t, h, true)
 	asOp.do("GET", "/api/v1/tasks/schedules/"+id, nil, 404, nil)
 	asOp.do("POST", "/api/v1/tasks/schedules/"+id+"/pause", nil, 404, nil)
+	// Its runs inherit the schedule's authorization, so only admins retry or cancel them.
+	sysRuns := runsOf(t, h, "schedule_id="+id)
+	if len(sysRuns) != 1 || sysRuns[0].DeviceID != ada.id || sysRuns[0].Task != "system.inventory" {
+		t.Fatalf("system runs %+v", sysRuns)
+	}
+	asOp.do("POST", "/api/v1/tasks/runs/"+sysRuns[0].ID+"/cancel", nil, 403, nil)
+	h.do("POST", "/api/v1/tasks/runs/"+sysRuns[0].ID+"/cancel", nil, 200, nil)
+	asOp.do("POST", "/api/v1/tasks/runs/"+sysRuns[0].ID+"/retry", nil, 403, nil)
+	h.do("POST", "/api/v1/tasks/runs/"+sysRuns[0].ID+"/retry", nil, 201, nil)
 	var opScheds struct{ Data []struct{ ID string } }
 	asOp.do("GET", "/api/v1/tasks/schedules", nil, 200, &opScheds)
 	if len(opScheds.Data) != 0 {

@@ -519,7 +519,10 @@ runner refuses it as an unknown task, and the server shows the device's client a
 `system_profiler`; 120 s for the Linux package manager; 180 s for `softwareupdate -l`): at the timeout it
 gets TERM, then KILL 2 s later, and `<probe>_timeout` is added to `errors`. At most 64 KiB of each probe's
 stdout is read. A probe that fails or prints something unexpected leaves its facts out and adds its name
-to `errors`. Nothing is installed, refreshed, locked or written (outside the run's own work folder).
+to `errors`. Nothing is installed or reconfigured, and the runner writes only in the run's own work
+folder; the tools themselves may touch their own caches, locks and logs (`softwareupdate -l` contacts the
+update catalog and records the check; `dnf` takes its lock and logs; `apt-get -s` may rebuild its package
+cache), but no package lists are refreshed on purpose.
 
 | Facts | macOS | Linux |
 |---|---|---|

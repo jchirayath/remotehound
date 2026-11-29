@@ -696,6 +696,11 @@ func (s *Service) mutateRun(a *authz.Actor, id string, operatorsRun bool, f func
 		if !CanRun(a, Lookup(r.Task), operatorsRun) {
 			return apierr.Forbidden("Your role cannot change task runs. Ask an admin.")
 		}
+		// Runs of the server's own schedule (ADR-0010) inherit its authorization,
+		// not the actor's: only admins may retry or cancel them.
+		if sch, ok := st.TaskSchedules[r.ScheduleID]; ok && sch.System != "" && !a.IsAdmin() {
+			return apierr.Forbidden("Only admins can change runs of the daily health collection.")
+		}
 		return f(st, r)
 	})
 }
@@ -1006,6 +1011,9 @@ func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
 	sch, ok := st.TaskSchedules[r.ScheduleID]
 	if !ok {
 		return false, "its task was deleted"
+	}
+	if sch.System != "" && (r.Task != InventoryTask || len(r.Params) != 0 || r.ScriptID != "") {
+		return false, "the health collection runs only the read-only inventory"
 	}
 	scope, ok, why := creatorScope(st, sch)
 	if !ok {
@@ -1615,15 +1623,17 @@ const (
 )
 
 // EnsureHealthSchedule keeps the server's daily system.inventory schedule in
-// line with Settings: on = one live schedule targeting every device that can
-// run it (the first occurrence now); off = no live one (pending runs
+// line with Settings (read in the same transaction, so concurrent toggles
+// cannot leave one behind): on = one live schedule targeting every device
+// that can run it (the first occurrence now); off = no live one (pending runs
 // cancelled). byUserID is who changed the Setting (shown, not used for
 // authorization). Audited when it creates or stops one.
-func (s *Service) EnsureHealthSchedule(ctx context.Context, on bool, byUserID string) error {
+func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) error {
 	now := s.now()
 	var created, stopped string
 	cancelled := 0
 	err := s.Store.Update(func(st *model.State) error {
+		on := st.Settings.HealthCollect
 		var live []*model.TaskSchedule
 		for _, sch := range st.TaskSchedules {
 			if sch.System == model.SystemHealth && !sch.Finished {

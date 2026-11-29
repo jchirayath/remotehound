@@ -8,6 +8,8 @@
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
  * Tasks tab (ADR-0007): the device's task fields, PUT /devices/{id}/tasks {cap} (lower or lift the
  * console limit; the level itself is set on the device), GET /tasks/runs?device_id=&page_size=5, Run dialog.
+ * Health tab (ADR-0010): GET /devices/{id}/health — the rules with reason, fix and a Run task button
+ * where a catalog task fixes it (prefilled Run dialog), the latest inventory facts and the history.
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -17,6 +19,7 @@ import { can, groups, groupMap } from '../lib/session.js'
 import {
   page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
   banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock,
+  load,
 } from '../lib/ui.js'
 import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
@@ -27,6 +30,7 @@ import { stateTone } from '../lib/firewall-data.js'
 import { openCredentialForm } from './credential-form.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
+import { healthLevel, inventoryState, factRows, inventorySummary, fixRunOptions } from '../lib/health-data.js'
 
 const KINDS = ['ssh', 'rdp', 'vnc']
 /** Options the server allow-lists (ServiceUpsert.options), and which protocols they apply to. */
@@ -192,6 +196,7 @@ export default function render(ctx) {
       onChange: (tid) => { activeTab = tid; ctx.setQuery(tid === 'overview' ? {} : { tab: tid }) },
       tabs: [
         { id: 'overview', label: 'Overview', icon: 'status.info', render: overviewTab },
+        { id: 'health', label: 'Health', icon: 'status.success', render: healthTab },
         { id: 'services', label: 'Services', icon: 'domain.object.tunnel', render: servicesTab },
         can('session.read') ? { id: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', render: sessionsTab } : null,
         { id: 'logs', label: 'Client logs', icon: 'domain.nav.logs', render: logsTab },
@@ -489,6 +494,73 @@ export default function render(ctx) {
         writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null,
         writable && st.knocking ? button({ label: 'Create knock command', icon: 'object.lock', size: 'sm', onClick: () => openKnockForm({ profiles, deviceId: device.id, deviceName: device.name, onSaved: () => g.reload() }) }) : null))
     }).catch(err => { if (err?.name !== 'AbortError') replace(intro, formError(err)) })
+  }
+
+  /* ── health tab (ADR-0010): rules, fixes, inventory facts, history ── */
+
+  function healthTab(panel) {
+    const region = h('div', { class: 'health' })
+    append(panel, region)
+    const reload = () => load(region, {
+      load: () => api.get(`${path}/health`, null, { signal: ctx.signal }).then(r => r.data),
+      render: paintHealth,
+    })
+    reload()
+
+    function issueRow(is) {
+      const lv = healthLevel(is.level)
+      const fx = is.fix_task
+      let action = null
+      if (fx && can('tasks.run')) {
+        action = fx.available
+          ? button({ label: 'Run task…', icon: 'domain.action.run', size: 'sm', variant: 'secondary',
+            onClick: () => openRunDialog({ ...fixRunOptions(fx, device.id), onSaved: () => toast('Task started; the health updates after the next inventory', { tone: 'success' }) }) })
+          : h('p', { class: 'muted health-issue__why' }, `A task can fix this, but not on this device now: ${fx.why}`)
+      }
+      return h('li', { class: `health-issue health-issue--${is.level}` },
+        h('div', { class: 'health-issue__head' }, badge(lv.label, lv.tone, lv.icon), h('strong', { class: 'health-issue__title' }, is.title)),
+        h('p', { class: 'health-issue__reason' }, is.reason),
+        h('p', { class: 'health-issue__fix' }, h('span', { class: 'muted' }, 'Fix: '), is.fix),
+        action)
+    }
+
+    function paintHealth(rep) {
+      const lv = healthLevel(rep.status)
+      const inv = inventoryState(rep.inventory)
+      const collect = can('tasks.run') && rep.inventory !== 'tasks_off'
+        ? button({ label: 'Collect now', icon: 'action.refresh', size: 'sm', variant: 'secondary',
+          onClick: () => openRunDialog({ task: 'system.inventory', deviceIds: [device.id], onSaved: () => toast('Collecting health facts', { tone: 'success', detail: 'Reload this tab in a minute.' }) }) })
+        : null
+      const head = h('section', { class: 'card', 'aria-labelledby': 'health-h' },
+        h('div', { class: 'card__head' },
+          h('h2', { id: 'health-h', class: 'card__title' }, 'Health'),
+          h('div', { class: 'btn-row' }, collect, iconButton({ icon: 'action.refresh', label: 'Reload health', onClick: reload }))),
+        kv([
+          ['Status', badge(lv.label, lv.tone, lv.icon), fieldHelp('device.health_status')],
+          ['Inventory', h('span', null, badge(inv.label, inv.tone), rep.collected_at ? [' ', relTime(rep.collected_at)] : null), fieldHelp('device.health_inventory')],
+          ['Daily collection', rep.collect_enabled ? 'On' : 'Off', fieldHelp('device.health_collect')],
+        ]),
+        rep.inventory === 'tasks_off' ? h('div', null,
+          banner('info', 'No inventory (tasks off)', rep.inventory_why || 'This device cannot run tasks.'),
+          ['macos', 'linux'].includes(device.os) && device.transport === 'ssh-r' && device.install_scope === 'system' && (device.task_level || 'off') === 'off'
+            ? h('div', { class: 'task-raise' }, h('p', { class: 'field__label' }, 'To collect health facts, turn on catalog tasks on the machine, as root:'),
+              codeBlock(raiseCommand(device.os, 'catalog'), { label: 'Copy the command' }))
+            : null) : null)
+      const issues = rep.issues || []
+      const list = h('section', { class: 'card', 'aria-labelledby': 'health-issues-h' },
+        h('h2', { id: 'health-issues-h', class: 'card__title' }, issues.length ? `Checks that need attention (${issues.length})` : 'Checks'),
+        issues.length ? h('ul', { class: 'health-issues', 'aria-label': 'Health issues' }, issues.map(issueRow)) : emptyState('device.health'))
+      const rows = factRows(rep.latest, device.os)
+      const facts = h('section', { class: 'card', 'aria-labelledby': 'health-facts-h' },
+        h('h2', { id: 'health-facts-h', class: 'card__title' }, 'Latest inventory'),
+        rows.length ? kv(rows) : emptyState('device.health_facts'))
+      const hist = rep.history || []
+      const history = h('section', { class: 'card', 'aria-labelledby': 'health-hist-h' },
+        h('h2', { id: 'health-hist-h', class: 'card__title' }, `History (${hist.length} of the last 10)`),
+        hist.length ? h('ol', { class: 'health-history', 'aria-label': 'Inventory history, newest first' }, hist.map(x => h('li', null,
+          relTime(x.collected_at), h('span', { class: 'muted' }, ' · '), inventorySummary(x) || 'No facts reported'))) : emptyState('device.health_history'))
+      return h('div', { class: 'health__cards' }, head, list, facts, history)
+    }
   }
 
   /* ── tasks tab (ADR-0007): task level, console limit, last runs, Run task… ── */

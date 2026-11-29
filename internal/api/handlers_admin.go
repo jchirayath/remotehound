@@ -895,7 +895,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if out.HealthCollect != collectWas && s.Health != nil {
 		// Device health collection (ADR-0010): create or stop the daily
 		// schedule now (audited as task.create / task.delete); the job keeps it.
-		if err := s.Health.SetCollect(r.Context(), out.HealthCollect, authz.ActorFrom(r.Context()).UserID); err != nil {
+		if err := s.Health.SyncCollect(r.Context(), authz.ActorFrom(r.Context()).UserID); err != nil {
 			logx.L().ErrorContext(r.Context(), "Health collection schedule not updated", logx.Event("health.collect"), logx.Err(err))
 		}
 	}

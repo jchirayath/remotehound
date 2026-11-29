@@ -2006,8 +2006,11 @@ inv_str() {   # KEY VALUE MAXLEN: a string fact, only safe characters kept
   [ -n "$iv" ] && INV_J="$INV_J,\"$1\":\"$iv\""
   return 0
 }
-inv_num() {   # KEY VALUE: a whole number fact
-  if valid '^[0-9]{1,15}$' "$2"; then INV_J="$INV_J,\"$1\":$2"; fi
+inv_num() {   # KEY VALUE: a whole number fact (leading zeros dropped: JSON forbids them)
+  if valid '^[0-9]{1,15}$' "$2"; then
+    iv=$(printf '%s' "$2" | sed 's/^0*\([0-9]\)/\1/')
+    INV_J="$INV_J,\"$1\":$iv"
+  fi
   return 0
 }
 inv_raw() { INV_J="$INV_J,\"$1\":$2"; }   # KEY true|false|"on"|"off" (literal, from this file only)
@@ -2108,14 +2111,18 @@ logind_sleep() {
     suspend|hibernate|hybrid-sleep|suspend-then-hibernate) ;;
     *) echo 0; return ;;
   esac
+  # Only plain numbers reach $(( )): "5ms", "1h30min" or letters leave the fact out.
+  num=""; unit=""
   case ${ias:-30min} in
-    *min) n=${ias%min} ;; *m) n=${ias%m} ;;
-    *h) n=$(( ${ias%h} * 60 )) ;;
-    *s) n=$(( ${ias%s} / 60 )) ;;
-    *[!0-9]*) n="" ;;
-    *) n=$(( ias / 60 )) ;;
+    *min) num=${ias%min}; unit=min ;; *m) num=${ias%m}; unit=min ;;
+    *h) num=${ias%h}; unit=h ;; *s) num=${ias%s}; unit=s ;;
+    *) num=$ias; unit=s ;;
   esac
-  [ -z "$ias" ] && n=30
+  n=""
+  if [ -z "$ias" ]; then n=30
+  elif valid '^[0-9]{1,6}$' "$num"; then
+    case $unit in min) n=$num ;; h) n=$(( num * 60 )) ;; s) n=$(( num / 60 )) ;; esac
+  fi
   if valid '^[0-9]{1,6}$' "${n:-x}"; then [ "$n" = 0 ] && n=1; echo "$n"; fi
 }
 

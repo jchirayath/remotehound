@@ -260,7 +260,9 @@ func Evaluate(in Input) Report {
 	}
 	if d.OS == "macos" {
 		if m := macMajor(osVer); m > 0 && m < MacOSOldestSupported {
-			add(Issue{Rule: RuleUnsupportedOS, Level: Critical, Title: "No security updates (macOS " + osVer + ")",
+			// Only the parsed major number goes into the title and reason (they reach
+			// the health digest e-mail): no device-supplied text.
+			add(Issue{Rule: RuleUnsupportedOS, Level: Critical, Title: fmt.Sprintf("No security updates (macOS %d)", m),
 				Reason: fmt.Sprintf("Apple no longer patches macOS %d; only %d and newer get security fixes.", m, MacOSOldestSupported),
 				Fix:    "Upgrade macOS if the hardware allows it, or plan to replace the Mac."})
 		}

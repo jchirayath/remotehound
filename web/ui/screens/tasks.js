@@ -124,6 +124,8 @@ export default function render(ctx) {
 
   function scheduleActions(s, done) {
     if (!can('tasks.run') || s.state === 'finished') return null
+    // The daily health collection (ADR-0010) is kept by Settings and changed only there.
+    if (s.system === 'health') return can('settings.write') ? h('a', { class: 'link', href: '/settings' }, 'Change in Settings') : null
     const label = s.name || s.task
     return h('span', { class: 'btn-row btn-row--tight' },
       s.state === 'paused'

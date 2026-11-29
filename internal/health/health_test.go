@@ -56,6 +56,8 @@ func TestParseRefusesWholeLine(t *testing.T) {
 		"string v":    Marker + `{"v":"1"}`,
 		"too many":    Marker + many + "}",
 		"marker only": Marker,
+		"trailing":    Marker + `{"v":1}xyz`,
+		"two objects": Marker + `{"v":1}{"v":1}`,
 	} {
 		if _, err := Parse([]byte(out), "run_x", t0); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -261,6 +263,18 @@ func TestRules(t *testing.T) {
 }
 
 const InventoryTaskName = "system.inventory"
+
+func TestTitlesCarryNoDeviceText(t *testing.T) {
+	// A device chooses its os_version (allow-listed, but free text): titles and
+	// reasons, which reach the health digest e-mail, carry only the parsed major.
+	d := eligible()
+	d.OS = "macos"
+	inv := model.Inventory{CollectedAt: t0, OSVersion: "10.Call 555 now"}
+	r := Evaluate(Input{Device: d, Health: &model.DeviceHealth{Latest: &inv}, Settings: model.DefaultSettings("", "", 22), Online: true, Now: t0})
+	if len(r.Issues) != 1 || r.Issues[0].Title != "No security updates (macOS 10)" || strings.Contains(r.Issues[0].Reason, "Call") {
+		t.Fatalf("%+v", r.Issues)
+	}
+}
 
 func TestSleepFixIsPowerSetPrefilled(t *testing.T) {
 	inv := model.Inventory{CollectedAt: t0, SleepACMinutes: ptr(10)}

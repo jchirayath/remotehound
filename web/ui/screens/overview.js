@@ -1,7 +1,8 @@
 /**
  * Overview (/) — fleet health at a glance: stat cards, Guacamole health, recent activity, quick
  * actions, and a getting-started checklist while no devices exist.
- * Data: GET /api/v1/overview (refreshed every 30 s while visible).
+ * Data: GET /api/v1/overview (refreshed every 30 s while visible); the Health card (ADR-0010) reads
+ * GET /api/v1/health/summary on the same refresh and has its own loading / empty / error states.
  */
 import { h, replace } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
@@ -11,6 +12,7 @@ import { session, can } from '../lib/session.js'
 import { emptyHelp } from '../lib/help.js'
 import { page, statCard, button, linkButton, badge, relTime, skeleton, errorState, emptyState, toast, toastError, mascot } from '../lib/ui.js'
 import { number, plural, eventLabel as humanEvent } from '../lib/format.js'
+import { healthLevel, ruleLabel, summaryCounts } from '../lib/health-data.js'
 
 const GUAC = {
   ok: { label: 'Healthy', tone: 'success', icon: 'status.success' },
@@ -69,11 +71,45 @@ export default function render(ctx) {
   const body = p.body
   let first = true
 
+  const healthBox = h('section', { class: 'card health-summary', 'aria-labelledby': 'health-sum-h' })
+  async function refreshHealth(quiet) {
+    const head = h('div', { class: 'card__head' }, h('h2', { id: 'health-sum-h', class: 'card__title' }, 'Health'),
+      h('a', { href: '/devices?health=attention', class: 'link' }, 'Devices that need attention'))
+    if (!quiet) replace(healthBox, head, skeleton('rows', 3))
+    try {
+      const { data } = await api.get('/api/v1/health/summary', null, { signal: ctx.signal })
+      replace(healthBox, head, healthView(data))
+    } catch (err) {
+      if (err?.name === 'AbortError') return
+      if (!quiet) replace(healthBox, head, errorState(err, () => refreshHealth(false)))
+    }
+  }
+
+  function healthView(s) {
+    if (!s.devices) return emptyState('overview.health')
+    const counts = h('ul', { class: 'health-summary__counts', role: 'list', 'aria-label': 'Devices by health' }, summaryCounts(s).map(([lvl, n]) => {
+      const lv = healthLevel(lvl)
+      return h('li', null, h('a', { class: `health-count health-count--${lvl}`, href: `/devices?health=${lvl}` },
+        icon(lv.icon, { size: 'sm' }), h('span', { class: 'health-count__n' }, number(n)), h('span', { class: 'health-count__label' }, lv.label)))
+    }))
+    const top = (s.top_issues || []).length
+      ? h('ol', { class: 'health-summary__top', 'aria-label': 'Top issues' }, s.top_issues.map(t => {
+        const lv = healthLevel(t.level)
+        return h('li', null, badge(lv.label, lv.tone, lv.icon), ' ', h('span', null, ruleLabel(t.rule)), h('span', { class: 'muted' }, ` · ${plural(t.devices, 'device')}`))
+      }))
+      : h('p', { class: 'muted' }, 'No issues: every device passes its checks.')
+    const note = s.collect_enabled ? null
+      : h('p', { class: 'muted health-summary__note' }, 'Daily health collection is off, so only what the server already knows is checked (presence, OS support, client version).',
+        can('settings.write') ? [' ', h('a', { href: '/settings', class: 'link' }, 'Turn it on in Settings')] : null)
+    return h('div', null, counts, top, note)
+  }
+
   async function refresh() {
     if (first) replace(body, skeleton('cards', 6))
     try {
       const { data } = await api.get('/api/v1/overview', null, { signal: ctx.signal })
       replace(body, view(data))
+      refreshHealth(!first)
       first = false
     } catch (err) {
       if (err?.name === 'AbortError') return
@@ -115,7 +151,7 @@ export default function render(ctx) {
           relTime(ev.timestamp))))
         : emptyState('overview.activity'))
 
-    const parts = [fleet, stats]
+    const parts = [fleet, stats, healthBox]
     if (!o.devices_total) parts.unshift(checklist(o))
     return h('div', { class: 'overview' }, h('div', { class: 'overview__main' }, parts), activity)
   }

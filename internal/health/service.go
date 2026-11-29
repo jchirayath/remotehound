@@ -194,13 +194,14 @@ func (s *Service) Summary(a *authz.Actor) Summary {
 	return out
 }
 
-// SetCollect applies the "collect health daily" Setting to the schedule
-// (called after Settings changed it, and by the job).
-func (s *Service) SetCollect(ctx context.Context, on bool, byUserID string) error {
+// SyncCollect applies the "collect health daily" Setting to the schedule
+// (called after Settings changed it, and by the job; the Setting is read in
+// the schedule's own transaction).
+func (s *Service) SyncCollect(ctx context.Context, byUserID string) error {
 	if s.Tasks == nil {
 		return nil
 	}
-	return s.Tasks.EnsureHealthSchedule(ctx, on, byUserID)
+	return s.Tasks.EnsureHealthSchedule(ctx, byUserID)
 }
 
 // Evaluate is the job (every 15 minutes): keeps the collection schedule in
@@ -209,9 +210,7 @@ func (s *Service) SetCollect(ctx context.Context, on bool, byUserID string) erro
 // most once per device per rule per day) — the notifier turns those into
 // the health digest.
 func (s *Service) Evaluate(ctx context.Context) error {
-	var collect bool
-	s.Store.View(func(st *model.State) { collect = st.Settings.HealthCollect })
-	if err := s.SetCollect(ctx, collect, ""); err != nil {
+	if err := s.SyncCollect(ctx, ""); err != nil {
 		return err
 	}
 	now := s.now()

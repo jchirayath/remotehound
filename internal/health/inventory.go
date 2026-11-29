@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -68,6 +69,9 @@ func Parse(output []byte, runID string, now time.Time) (*model.Inventory, error)
 	dec.UseNumber()
 	var raw map[string]any
 	if err := dec.Decode(&raw); err != nil || raw == nil {
+		return nil, errBadJSON
+	}
+	if _, err := dec.Token(); err != io.EOF { // nothing after the object
 		return nil, errBadJSON
 	}
 	if len(raw) > maxKeys {

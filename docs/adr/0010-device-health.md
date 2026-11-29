@@ -18,7 +18,8 @@ known on the device, and since ADR-0007 a consenting device can run catalog task
 2. **`system.inventory`**, a new catalog task (level `catalog`, no parameters, idempotent, 600 s) that
    **only reads**: OS name/version/build; pending and security update counts (`softwareupdate -l`;
    `apt-get -s` with no locking, or `dnf --cacheonly`: the package lists already on the machine, never a
-   refresh or an install); disk total/free on `/`; uptime and last boot; battery presence, charge, cycle
+   deliberate refresh or an install — the tools may still touch their own caches, locks and logs, and
+   `softwareupdate -l` contacts Apple's catalog); disk total/free on `/`; uptime and last boot; battery presence, charge, cycle
    count and condition (`pmset`/`system_profiler`; `/sys/class/power_supply`); sleep minutes on AC and on
    battery (`pmset -g custom`; logind's `IdleAction`); FileVault / LUKS, firewall, and on macOS Remote Login
    and Screen Sharing on or off. Every probe has its own timeout, stdin from `/dev/null`, at most 64 KiB

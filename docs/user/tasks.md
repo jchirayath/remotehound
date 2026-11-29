@@ -36,6 +36,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 | **Add a user** (`user.add`) | Catalog | macOS: `sysadminctl`; Linux: `useradd`. Skipped if the user exists. | User name, full name, administrator, password. |
 | **Restart** (`system.restart`) | Catalog | Restarts after a delay. | Delay in minutes; restart even if someone is logged in. |
 | **Update the client** (`client.update`) | Catalog | Installs this server's current RemoteHound client on the device, keeping its registration. Needs level custom. | — |
+| **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
 | **Custom script** | Scripts | An admin's sh script. Needs level custom. | — |
 
