@@ -56,6 +56,7 @@ const (
 	CodePublicURLInvalid  = "SETTINGS_PUBLIC_URL_INVALID"
 	CodeFirewallOff       = "FIREWALL_UNAVAILABLE"
 	CodeFirewallEntry     = "FIREWALL_ENTRY_NOT_FOUND"
+	CodeNotifyOff         = "NOTIFICATIONS_UNAVAILABLE"
 )
 
 // FieldError points at one invalid input field (JSON Pointer).

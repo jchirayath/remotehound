@@ -1,0 +1,18 @@
+/**
+ * Notification categories (ADR-0008) and their display names. Pure: no DOM, no network.
+ * Must match the server's notify.Categories (a UI test checks the keys).
+ */
+export const NOTIFY_CATEGORIES = ['devices', 'firewall', 'security']
+
+export const NOTIFY_LABELS = {
+  devices: 'New devices (one e-mail each)',
+  firewall: 'Firewall changes and addresses opened by knock (one e-mail each)',
+  security: 'Security digest (at most every 15 minutes, only when something happened)',
+}
+
+/** The new opt-out list after turning `cat` on or off. */
+export function toggledOff(off, cat, on) {
+  const s = new Set(off || [])
+  if (on) s.delete(cat); else s.add(cat)
+  return NOTIFY_CATEGORIES.filter(c => s.has(c))
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/notify"
 )
 
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
@@ -296,6 +297,14 @@ type meView struct {
 	Version     string              `json:"version"`
 	Identities  []identityView      `json:"identities"`
 	Providers   []auth.ProviderInfo `json:"providers"`
+	// Notifications (ADR-0008): whether e-mail is set up, whether this user
+	// receives notifications (admins), and the categories they turned off.
+	Notifications struct {
+		Configured bool     `json:"configured"`
+		Receives   bool     `json:"receives"`
+		Off        []string `json:"off"`
+		Categories []string `json:"categories"`
+	} `json:"notifications"`
 }
 
 type identityView struct {
@@ -324,8 +333,15 @@ func (s *Server) meFor(r *http.Request) meView {
 			for _, i := range u.Identities {
 				v.Identities = append(v.Identities, identityView{Provider: i.Provider, Email: i.Email, LinkedAt: i.LinkedAt})
 			}
+			v.Notifications.Off = append([]string{}, u.NotifyOff...)
+			v.Notifications.Receives = u.Role == model.RoleAdmin && u.Email != ""
 		}
 	})
+	if v.Notifications.Off == nil {
+		v.Notifications.Off = []string{}
+	}
+	v.Notifications.Configured = s.Notifier.Configured()
+	v.Notifications.Categories = notify.Categories
 	v.Providers = s.Auth.Providers.List()
 	if v.Providers == nil {
 		v.Providers = []auth.ProviderInfo{}

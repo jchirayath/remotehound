@@ -1,0 +1,284 @@
+package notify
+
+// @feature:notifications
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/audit"
+)
+
+type sent struct{ to, subject, body string }
+
+type fakeMailer struct {
+	mu   sync.Mutex
+	msgs []sent
+}
+
+func (f *fakeMailer) Send(_ context.Context, to, subject, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.msgs = append(f.msgs, sent{to, subject, body})
+	return nil
+}
+
+func newN(now *time.Time) (*Notifier, *fakeMailer) {
+	m := &fakeMailer{}
+	n := &Notifier{
+		Mailer:     m,
+		Recipients: func(cat string) []string { return []string{"ada@example.com"} },
+		PublicURL:  func() string { return "https://rh.example.com" },
+		Describe:   func(r string) string { return "Ada laptop (" + r + ")" },
+		Now:        func() time.Time { return *now },
+	}
+	return n, m
+}
+
+func TestMessageRefusesHeaderInjection(t *testing.T) {
+	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "hi\r\nBcc: x@evil.example", "body", time.Now()); err == nil {
+		t.Fatal("CRLF in the subject was accepted")
+	}
+	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com\nBcc: x@evil.example", "s", "b", time.Now()); err == nil {
+		t.Fatal("LF in the recipient was accepted")
+	}
+	m, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "Gerät beigetreten", "a\nb", time.Now())
+	if err != nil || !strings.Contains(string(m), "Subject: =?utf-8?q?") || !strings.Contains(string(m), "a\r\nb\r\n") || !strings.Contains(string(m), "Auto-Submitted: auto-generated") {
+		t.Fatalf("message: %v\n%s", err, m)
+	}
+}
+
+func TestNewDeviceSendsOneEMailWithTheDeviceAndALink(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success, Resource: "device:dev_ada", Attrs: map[string]any{"method": "script", "client_ip": "203.0.113.7"}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 {
+		t.Fatalf("got %d e-mails", len(m.msgs))
+	}
+	got := m.msgs[0]
+	if got.to != "ada@example.com" || !strings.Contains(got.subject, "New device joined: Ada laptop (device:dev_ada)") ||
+		!strings.Contains(got.body, "From: 203.0.113.7") || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada") ||
+		!strings.Contains(got.body, "https://rh.example.com/profile") {
+		t.Fatalf("e-mail: %+v", got)
+	}
+	// Failures do not send instant mail.
+	n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Failure, Resource: "device:x"})
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != 1 {
+		t.Fatal("a failed event was mailed")
+	}
+}
+
+func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	ev := audit.Event{Event: "firewall.knock_open", Outcome: audit.Success, Resource: "knock:kn_ada", Attrs: map[string]any{"addr": "198.51.100.5", "profiles": []string{"tunnel"}}}
+	n.OnAudit(ev)
+	n.OnAudit(ev) // the device knocks again: same opening, extended
+	now = now.Add(time.Hour)
+	n.OnAudit(ev)
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "198.51.100.5") {
+		t.Fatalf("e-mails: %+v", m.msgs)
+	}
+	now = now.Add(7 * time.Hour)
+	n.OnAudit(ev)
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != 2 {
+		t.Fatal("a later opening was not mailed")
+	}
+}
+
+func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	for i := 0; i < instantPerHour+15; i++ {
+		n.OnAudit(audit.Event{Event: "firewall.entry_create", Outcome: audit.Success, Resource: "firewall_entry:" + strconv.Itoa(i), Attrs: map[string]any{"cidr": "203.0.113." + strconv.Itoa(i) + "/32"}})
+	}
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != instantPerHour {
+		t.Fatalf("instant e-mails = %d, want the hourly cap %d", len(m.msgs), instantPerHour)
+	}
+	if err := n.Digest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	last := m.msgs[len(m.msgs)-1]
+	if !strings.Contains(last.subject, "Security digest") || !strings.Contains(last.body, "Events not mailed one by one") || !strings.Contains(last.body, ": 15 (firewall 15)") {
+		t.Fatalf("digest: %+v", last)
+	}
+}
+
+func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	var c Counters
+	n.Counters = func() Counters { return c }
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 0 {
+		t.Fatal("an empty digest was sent")
+	}
+	// Two failed sign-ins: below the threshold, no e-mail.
+	for i := 0; i < 2; i++ {
+		n.OnAudit(audit.Event{Event: "auth.login", Outcome: audit.Failure, ClientAddress: "192.0.2.1"})
+	}
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 0 {
+		t.Fatal("background noise produced a digest")
+	}
+	// Forged knocks and a refused knock: e-mail with counts and top sources.
+	c = Counters{KnockJunk: 40, TopKnockSources: map[string]int64{"192.0.2.66": 30, "192.0.2.67": 10}, BlockedPackets: map[string]int64{"tunnel": 0}}
+	n.OnAudit(audit.Event{Event: "firewall.knock_refused", Outcome: audit.Denied, Resource: "knock:kn_ada", Attrs: map[string]any{"addr": "203.0.113.99", "reason": "replay"}})
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 1 {
+		t.Fatalf("digest not sent: %+v", m.msgs)
+	}
+	b := m.msgs[0].body
+	for _, want := range []string{"Refused knocks", "203.0.113.99 ×1", "Junk knock datagrams", "192.0.2.66 ×30", "https://rh.example.com/audit"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("digest lacks %q:\n%s", want, b)
+		}
+	}
+	// Blocked packets: a jump over the alarm threshold is mailed on its own.
+	c = Counters{KnockJunk: 40, BlockedPackets: map[string]int64{"tunnel": blockedAlarm + 10}}
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 2 || !strings.Contains(m.msgs[1].body, "Packets blocked (or that would be, in monitor mode) on tunnel: 510") {
+		t.Fatalf("blocked spike: %+v", m.msgs)
+	}
+}
+
+func TestNotConfiguredDoesNothing(t *testing.T) {
+	n := &Notifier{}
+	n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Test(context.Background(), "ada@example.com"); err == nil {
+		t.Fatal("test e-mail without SMTP must fail clearly")
+	}
+}
+
+// ---- real SMTP exchange --------------------------------------------------------
+
+func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"}, DNSNames: []string{"localhost"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}, pool
+}
+
+// smtpServer is a minimal submission server: STARTTLS (optional), AUTH PLAIN, one message.
+func smtpServer(t *testing.T, offerTLS bool, cert tls.Certificate) (port int, got chan string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	got = make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var conn net.Conn = c
+		rd := bufio.NewReader(conn)
+		w := func(s string) { conn.Write([]byte(s + "\r\n")) }
+		w("220 localhost ESMTP test")
+		tlsOn := false
+		var data strings.Builder
+		for {
+			line, err := rd.ReadString('\n')
+			if err != nil {
+				return
+			}
+			cmd := strings.ToUpper(strings.TrimSpace(line))
+			switch {
+			case strings.HasPrefix(cmd, "EHLO"):
+				if offerTLS && !tlsOn {
+					w("250-localhost\r\n250 STARTTLS")
+				} else {
+					w("250-localhost\r\n250 AUTH PLAIN")
+				}
+			case cmd == "STARTTLS":
+				w("220 go ahead")
+				tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if tc.Handshake() != nil {
+					return
+				}
+				conn, rd, tlsOn = tc, bufio.NewReader(tc), true
+			case strings.HasPrefix(cmd, "AUTH PLAIN"):
+				w("235 ok")
+			case strings.HasPrefix(cmd, "MAIL FROM"), strings.HasPrefix(cmd, "RCPT TO"):
+				w("250 ok")
+			case cmd == "DATA":
+				w("354 send")
+				for {
+					l, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if l == ".\r\n" {
+						break
+					}
+					data.WriteString(l)
+				}
+				w("250 queued")
+				got <- data.String()
+			case cmd == "QUIT":
+				w("221 bye")
+				return
+			default:
+				w("500 what")
+			}
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port, got
+}
+
+func TestSMTPSendsOverSTARTTLS(t *testing.T) {
+	cert, pool := selfSigned(t)
+	port, got := smtpServer(t, true, cert)
+	m := &SMTP{Host: "localhost", Port: port, User: "rh", Password: "pw", From: "RemoteHound <rh@example.com>", RootCAs: pool, Timeout: 5 * time.Second}
+	if err := m.Send(context.Background(), "ada@example.com", "Hello", ".leading dot\nsecond"); err != nil {
+		t.Fatal(err)
+	}
+	data := <-got
+	if !strings.Contains(data, "Subject: Hello") || !strings.Contains(data, "To: ada@example.com") || !strings.Contains(data, "..leading dot") {
+		t.Fatalf("message on the wire:\n%s", data)
+	}
+}
+
+func TestSMTPRefusesClearText(t *testing.T) {
+	cert, _ := selfSigned(t)
+	port, _ := smtpServer(t, false, cert)
+	m := &SMTP{Host: "localhost", Port: port, User: "rh", Password: "pw", From: "RemoteHound <rh@example.com>", Timeout: 5 * time.Second}
+	err := m.Send(context.Background(), "ada@example.com", "Hello", "x")
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("sent without TLS: %v", err)
+	}
+}

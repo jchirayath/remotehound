@@ -196,6 +196,9 @@ type User struct {
 	Disabled    bool           `json:"disabled"`
 	LastLoginAt time.Time      `json:"last_login_at"`
 	Theme       string         `json:"theme"`
+	// NotifyOff: notification categories this user opted out of (ADR-0008;
+	// only admins receive notifications). Empty = all of them.
+	NotifyOff []string `json:"notify_off,omitempty"`
 	// SessionGen invalidates every issued session cookie when bumped
 	// (disable, role change, "sign out everywhere").
 	SessionGen int `json:"session_gen"`

@@ -3,7 +3,7 @@
 // desktop and the phone layout. A radio or checkbox counts through its label, which is the target.
 // @kind:walkthrough
 // @feature:overview @feature:devices @feature:enroll @feature:sessions @feature:groups @feature:users
-// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall
+// @feature:integration @feature:logs @feature:debug @feature:settings @feature:audit @feature:help @feature:services @feature:firewall @feature:notifications
 import { test, expect, open } from '../fixtures.mjs'
 
 const SCREENS = ['/', '/devices', '/enroll', '/sessions', '/groups', '/users', '/integration', '/logs',
