@@ -216,6 +216,16 @@ foreach ($c in @(@('run_unk001', 'os.patch', 'unknown task'), @('run_unk002', 'p
     Check ("{0}: refused ({1})" -f $c[1], $c[2]) ($res.Count -eq 1 -and $res[0].Status -eq 'refused' -and $res[0].Exit -eq '-1' -and $res[0].Output -match [regex]::Escape($c[2]) -and -not (Test-Path (Join-Path (Join-Path $Runs $c[0]) 'started'))) ($res | ConvertTo-Json -Compress)
 }
 
+# task names are case-sensitive, as in the protocol (a hashtable literal would ignore case)
+$bad = @()
+foreach ($c in @(@('run_case01', 'Software.Install', @{ packages = 'git' }), @('run_case02', 'SOFTWARE.UPDATE', @{}), @('run_case03', 'System.Restart', @{}), @('run_case04', 'Script', @{}))) {
+    $script:Ssh.Payloads[$c[0]] = New-Payload $c[0] $c[1] $c[2]
+    Invoke-CmdRun $c[0]
+    $res = Get-Result $c[0]
+    if (-not ($res.Count -eq 1 -and $res[0].Status -eq 'refused' -and $res[0].Output -match 'unknown task' -and -not (Test-Path (Join-Path (Join-Path $Runs $c[0]) 'started')))) { $bad += $c[1] }
+}
+Check 'task names match case-sensitively: Software.Install / SOFTWARE.UPDATE / System.Restart / Script are unknown tasks, refused, not run' ($bad.Count -eq 0 -and -not $TaskParams.ContainsKey('Software.Install') -and $TaskParams.ContainsKey('software.install')) ($bad -join ', ')
+
 $script:Ssh.Payloads['run_oth001'] = New-Payload 'run_oth001' 'software.update' @{} -RunId 'run_oth999'
 Invoke-CmdRun 'run_oth001'
 Check 'a payload naming another run: dropped, nothing reported' ((Run-State 'run_oth001') -eq 'dropped' -and (Get-Result 'run_oth001').Count -eq 0)
@@ -478,6 +488,38 @@ if ($IsWindows) {
     $rules = (@($sd.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}:{1}' -f $_.IdentityReference.Value, $_.FileSystemRights }) | Sort-Object) -join ','
     Check 'chocolatey parent DACL: protected, SYSTEM + Administrators full, Users read & execute only' ($sd.AreAccessRulesProtected -and $rules -match 'S-1-5-18:FullControl' -and $rules -match 'S-1-5-32-544:FullControl' -and $rules -match 'S-1-5-32-545:ReadAndExecute') $rules
 } else { [Console]::Out.WriteLine('SKIP chocolatey parent DACL: needs Windows ACL types') }
+
+# Ancestors of the Chocolatey root (Test-RhAncestorAcl, the rule Test-RhTrustedAncestors applies to
+# every folder up to the volume root), with access rules as Get-Acl returns them.
+function AR([string]$Sid, [int]$Rights, [string]$Type = 'Allow', [int]$Prop = 0) {
+    return [pscustomobject]@{ IdentityReference = [pscustomobject]@{ Value = $Sid }; FileSystemRights = $Rights; AccessControlType = $Type; PropagationFlags = $Prop }
+}
+$twUsers = 'S-1-5-32-545'; $twAuth = 'S-1-5-11'; $twEveryone = 'S-1-1-0'; $twSomeone = 'S-1-5-21-1111-2222-3333-1001'
+$twVolRoot = @((AR $SidSystem 0x1F01FF), (AR $SidAdmins 0x1F01FF), (AR $twUsers 0x1200A9), (AR $twAuth 0x4), (AR $twAuth 0x1301BF 'Allow' 2))
+$twProgData = @((AR $SidSystem 0x1F01FF), (AR $SidAdmins 0x1F01FF), (AR 'S-1-3-0' 0x1F01FF 'Allow' 2), (AR $twUsers 0x1200A9), (AR $twUsers 0x116))
+$bad = @()
+foreach ($c in @(
+        @('the volume root as Windows sets it (Authenticated Users: create folders; Modify inherit-only)', $SidTrustedInstaller, $twVolRoot, $true),
+        @('%ProgramData% as Windows sets it (Users: create files / folders, write attributes)', $SidSystem, $twProgData, $true),
+        @('a deny entry for Everyone', $SidSystem, @((AR $twEveryone 0x1F01FF 'Deny')), $true),
+        @('owned by an ordinary account', $twSomeone, @((AR $SidSystem 0x1F01FF)), $false),
+        @('Users: DeleteChild', $SidSystem, @((AR $twUsers 0x40)), $false),
+        @('Authenticated Users: Delete', $SidSystem, @((AR $twAuth 0x10000)), $false),
+        @('Users: ChangePermissions', $SidAdmins, @((AR $twUsers 0x40000)), $false),
+        @('Users: TakeOwnership', $SidAdmins, @((AR $twUsers 0x80000)), $false),
+        @('Everyone: FullControl', $SidSystem, @((AR $twEveryone 0x1F01FF)), $false),
+        @('an account: Modify', $SidSystem, @((AR $twSomeone 0x1301BF)), $false),
+        @('Users: generic all', $SidSystem, @((AR $twUsers 0x10000000)), $false))) {
+    if ((Test-RhAncestorAcl $c[1] $c[2]) -ne $c[3]) { $bad += $c[0] }
+}
+Check 'chocolatey root ancestors: owner trusted and no other SID may delete, rename, re-permission or take them; create-only rights allowed' ($bad.Count -eq 0) ($bad -join ' | ')
+function Test-RhTrustedAncestors([string]$Path) { return -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Path) '.untrusted-above')) }
+[void][IO.Directory]::CreateDirectory($twChoco)
+$a1 = Test-ChocoRootTrusted $twChoco
+[IO.File]::WriteAllText((Join-Path $twWork '.untrusted-above'), '')
+$a2 = Test-ChocoRootTrusted $twChoco
+Remove-Item -LiteralPath (Join-Path $twWork '.untrusted-above') -Force; Remove-Item -LiteralPath $twChoco -Recurse -Force
+Check 'chocolatey root trust includes its ancestors (an unsafe parent folder -> not trusted)' ($a1 -and -not $a2)
 
 [void][IO.Directory]::CreateDirectory((Join-Path $twChoco 'lib/putty'))
 [IO.File]::WriteAllText((Join-Path $twChoco 'lib/putty/putty.nupkg'), '')

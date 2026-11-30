@@ -1194,11 +1194,12 @@ $ChocoMap = @{
 # A set: at most 64 IDs, each at most 31 characters (protocol 12.8).
 $SetRe = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}\z'
 # Task -> parameters it accepts. Anything else is unknown here (refused).
-$TaskParams = @{
-    'software.install' = @('bundles', 'packages')
-    'software.update'  = @()
-    'system.restart'   = @('delay_minutes', 'force')
-}
+# Task names match case-sensitively, as in the protocol: an ordinal table,
+# not a hashtable literal (which ignores case).
+$TaskParams = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+$TaskParams['software.install'] = @('bundles', 'packages')
+$TaskParams['software.update'] = @()
+$TaskParams['system.restart'] = @('delay_minutes', 'force')
 $CustomTasks = @('script', 'client.update')
 
 # ---- small helpers ------------------------------------------------------------------
@@ -1438,7 +1439,7 @@ function Test-TaskParams([string]$Task, $Params) {
         if ($allowed -cnotcontains $n) { return @{ Err = ("unknown parameter '{0}' for {1}" -f $n, $Task); Ok = $ok } }
         if ($Params[$n] -isnot [string]) { return @{ Err = ("parameter '{0}' is not a string" -f $n); Ok = $ok } }
     }
-    switch ($Task) {
+    switch -CaseSensitive ($Task) {
         'software.install' {
             foreach ($n in @('bundles', 'packages')) {
                 $v = [string]$Params[$n]
@@ -1473,9 +1474,9 @@ function Get-InstallSet($Ok) {
     if ($Ok['packages']) { foreach ($i in ($Ok['packages'] -split ',')) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } }
     return , $ids.ToArray()
 }
-function Test-Idempotent([string]$Task) { return ($Task -eq 'software.install' -or $Task -eq 'software.update') }
-function Get-Ceiling([string]$Task) { if ($Task -eq 'software.install') { return 3600 } return 1800 }
-function Get-StartState([string]$Task) { if ($Task -eq 'system.restart') { return 'reboot_pending' } return 'running' }
+function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update') }
+function Get-Ceiling([string]$Task) { if ($Task -ceq 'software.install') { return 3600 } return 1800 }
+function Get-StartState([string]$Task) { if ($Task -ceq 'system.restart') { return 'reboot_pending' } return 'running' }
 
 # ---- results -------------------------------------------------------------------------------
 function Add-Output([string]$D, [string]$Line) { [IO.File]::AppendAllText((Join-Path $D 'output.log'), $Line + "`n", $Utf8) }
@@ -1547,7 +1548,7 @@ function Test-Consent([string]$D, [string]$Id, [string]$Task) {
         Complete-Run $D $Id 'refused' '-1' 'refused: device tasks are paused on this computer (as Administrator: remotehound-tasks.ps1 resume)'
         return $false
     }
-    if ($CustomTasks -contains $Task) {
+    if ($CustomTasks -ccontains $Task) {
         Complete-Run $D $Id 'refused' '-1' ("refused: {0} needs task level custom; this computer is at level {1} (Windows runs catalog tasks only)" -f $Task, $l.Level)
         return $false
     }
@@ -1567,7 +1568,7 @@ function Get-SignedInUsers {
     return , $users
 }
 function Get-Precheck([string]$Task, $Ok) {
-    if ($Task -eq 'system.restart' -and $Ok['force'] -ne 'true') {
+    if ($Task -ceq 'system.restart' -and $Ok['force'] -cne 'true') {
         $u = Get-SignedInUsers
         if ($u.Count -gt 0) { return ("someone is signed in ({0}); force=true restarts anyway" -f ($u -join ', ')) }
     }
@@ -1687,7 +1688,7 @@ function Invoke-ProcessRun([string]$Id, $C) {
         Write-TLog 'WARN' "run ${Id}: the payload names another run; dropped"; Set-RunState $D 'dropped'; return
     }
     $task = [string]$p.task
-    if (-not $TaskParams.ContainsKey($task) -and $CustomTasks -notcontains $task) {
+    if (-not $TaskParams.ContainsKey($task) -and $CustomTasks -cnotcontains $task) {
         Complete-Run $D $Id 'refused' '-1' ("refused: unknown task '{0}' (this client does not have it on Windows)" -f (Clean $task 40)); return
     }
     Write-TLog 'INFO' "run ${Id}: task $task"
@@ -1936,10 +1937,51 @@ function Get-ChocoRoot {
     if (Test-Path -LiteralPath (Join-Path $h 'choco.exe')) { return $h }
     return Join-Path $env:ProgramData 'chocolatey'
 }
+# Every folder above a Chocolatey root, up to the volume root, must not let
+# another account remove, rename or re-permission what is below it: whoever
+# can rename C:\tools (say) can put their own C:\tools\chocolatey in its
+# place, however private the original was. So each ancestor must be owned by
+# SYSTEM / Administrators / TrustedInstaller, be no junction or symlink, and
+# give no other SID Delete, DeleteChild, ChangePermissions, TakeOwnership or
+# generic all on itself. Creating files and folders and writing attributes
+# are allowed: they cannot remove or replace an existing child, and
+# %ProgramData% (Users: create files / folders) and the volume root
+# (Authenticated Users: create folders) grant exactly those. Inherit-only
+# entries do not apply to the folder itself (they show up, and are checked,
+# on the folder below). A root that is not on a local drive is refused.
+$AncestorDenyMask = 0x100D0040    # DeleteChild 0x40, Delete 0x10000, WriteDAC 0x40000, WriteOwner 0x80000, GenericAll 0x10000000
+function Test-RhAncestorAcl([string]$OwnerSid, $Rules) {
+    $trusted = @($SidSystem, $SidAdmins, $SidTrustedInstaller)
+    if ($trusted -notcontains $OwnerSid) { return $false }
+    foreach ($rule in @($Rules)) {
+        if ([string]$rule.AccessControlType -ne 'Allow') { continue }
+        if (([int]$rule.PropagationFlags -band 2) -ne 0) { continue }     # InheritOnly
+        if ($trusted -contains [string]$rule.IdentityReference.Value) { continue }
+        if (([int]$rule.FileSystemRights -band $AncestorDenyMask) -ne 0) { return $false }
+    }
+    return $true
+}
+function Test-RhTrustedAncestors([string]$Path) {
+    if (-not $IsWin) { return $true }
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        if ($full -cnotmatch '^[A-Za-z]:\\') { return $false }           # no UNC, \\?\ or device paths
+        $p = [IO.Path]::GetDirectoryName($full.TrimEnd('\'))
+        while ($p) {
+            $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
+            $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            if (-not (Test-RhAncestorAcl $owner @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])))) { return $false }
+            $p = [IO.Path]::GetDirectoryName($p)                          # $null above the volume root
+        }
+        return $true
+    } catch { return $false }
+}
 function Test-ChocoRootTrusted([string]$Root) {
     $paths = @($Root, (Join-Path $Root 'choco.exe'))
     foreach ($s in 'bin', 'lib', 'helpers', 'extensions', 'tools', 'config') { $paths += (Join-Path $Root $s) }
-    return Test-RhTrustedPath $paths
+    return ((Test-RhTrustedPath $paths) -and (Test-RhTrustedAncestors $Root))
 }
 # choco.exe, $null when Chocolatey is not installed; throws when it is but its
 # folder is not private.
@@ -2001,7 +2043,7 @@ function Install-Chocolatey {
     $parent = Split-Path -Parent $chHome
     if (-not (Test-Path -LiteralPath $parent)) { New-RhProtectedDir $parent }
     $ready = {
-        if (-not (Test-RhTrustedPath @($parent))) { throw ("{0} is owned by or writable for an account other than SYSTEM and Administrators; Chocolatey was not installed (delete it as Administrator)" -f $parent) }
+        if (-not ((Test-RhTrustedPath @($parent)) -and (Test-RhTrustedAncestors $parent))) { throw ("{0} is owned by or writable for an account other than SYSTEM and Administrators; Chocolatey was not installed (delete it as Administrator)" -f $parent) }
         if (Test-Path -LiteralPath $chHome) { throw ("{0} already exists; Chocolatey was not installed (delete it as Administrator)" -f $chHome) }
     }
     & $ready
@@ -2093,7 +2135,7 @@ function Invoke-Exec([string]$Id) {
     $tmp = Join-Path (Join-Path $D 'work') 'tmp'
     [void][IO.Directory]::CreateDirectory($tmp)
     $env:TEMP = $tmp; $env:TMP = $tmp
-    switch ($task) {
+    switch -CaseSensitive ($task) {
         'software.install' { return Invoke-SoftwareInstall $ok }
         'software.update' { return Invoke-SoftwareUpdate }
         'system.restart' { return Invoke-SystemRestart $D $ok }
