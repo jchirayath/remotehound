@@ -127,7 +127,7 @@ func TestRecordKeepsTenNewestAndSecuritySince(t *testing.T) {
 // eligible is a system-scope Linux device at task level catalog on agent v2.
 func eligible() *model.Device {
 	return &model.Device{Meta: model.Meta{ID: "dev_ada"}, Name: "ada-laptop", OS: "linux", OSVersion: "22.04", Status: model.DeviceActive,
-		Transport: model.TransportScript, InstallScope: "system", AgentProtocol: 2, TaskLevel: model.TaskLevelCatalog, ClientVersion: "2",
+		Transport: model.TransportScript, InstallScope: "system", AgentProtocol: 2, TaskLevel: model.TaskLevelCatalog, ClientVersion: strconv.Itoa(CurrentClient("linux")),
 		LastSeenAt: t0.Add(-time.Hour)}
 }
 
