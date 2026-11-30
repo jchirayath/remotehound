@@ -2344,26 +2344,39 @@ si_owner_ok() {   # PATH: prints a reason when PATH fails the rule
   so=$(ls -ld "$1" 2>/dev/null) || { echo "cannot read $1"; return; }
   md=$(printf '%s' "$so" | awk '{ print $1 }'); ow=$(printf '%s' "$so" | awk '{ print $3 }')
   case $ow in "$CU"|root) ;; *) if [ "$TEST" != 1 ] || [ "$ow" != "$(id -un)" ]; then echo "$1 belongs to $ow"; return; fi ;; esac
-  # group (6th) or other (9th) write bit, e.g. drwxrwxr-x or -rwxr-xrwx
-  case $md in ?????w*|????????w*) echo "$1 is writable by other accounts ($md)" ;; esac
+  # group (6th) or other (9th) write bit, e.g. drwxrwxr-x or -rwxr-xrwx; a
+  # trailing + is an ACL (macOS), which can grant writes the bits do not show
+  case $md in
+    ?????w*|????????w*) echo "$1 is writable by other accounts ($md)" ;;
+    *+) echo "$1 has an access control list" ;;
+  esac
 }
-si_brew_trusted() {   # 0 when $BREW passes; prints the reason otherwise
+si_brew_trusted() {   # 0 when $BREW passes (then BREW = the checked file); otherwise BREW_WHY says why
   p=$BREW; n=0
   while [ -L "$p" ] && [ "$n" -lt 8 ]; do
     l=$(readlink "$p") || break
     case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
     n=$((n + 1))
   done
-  [ -f "$p" ] || { echo "brew ($BREW) does not lead to a file"; return 1; }
-  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { echo "cannot resolve $p"; return 1; }
+  [ -f "$p" ] || { BREW_WHY="brew ($BREW) does not lead to a file"; return 1; }
+  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
   real="$rd/$(basename "$p")"
   case $real in
     */bin/brew) prefix=${real%/bin/brew} ;;
-    *) if [ "$TEST" = 1 ]; then prefix=$rd; else echo "brew resolves to $real, outside a Homebrew prefix"; return 1; fi ;;
+    *) if [ "$TEST" = 1 ]; then prefix=$rd; else BREW_WHY="brew resolves to $real, outside a Homebrew prefix"; return 1; fi ;;
   esac
-  for x in "$real" "$rd" "$prefix"; do
-    r=$(si_owner_ok "$x"); [ -z "$r" ] || { echo "$r"; return 1; }
+  # the file itself, its folder, the prefix, the code brew sources, and every
+  # folder above the prefix (so none of them can be swapped by another account)
+  set -- "$real" "$rd" "$prefix"
+  [ -d "$prefix/Library/Homebrew" ] && set -- "$@" "$prefix/Library/Homebrew"
+  if [ "$TEST" != 1 ]; then   # (tests: the stub sits under the world-writable temp folder)
+    up=$(dirname "$prefix")
+    while :; do set -- "$@" "$up"; [ "$up" = / ] && break; up=$(dirname "$up"); done
+  fi
+  for x in "$@"; do
+    r=$(si_owner_ok "$x"); [ -z "$r" ] || { BREW_WHY=$r; return 1; }
   done
+  BREW=$real   # run exactly the file that was checked, not the link
   return 0
 }
 si_brew() { ( cd / && run_cmd sudo -u "$CU" -H "$BREW" "$@" ); }
@@ -2420,8 +2433,9 @@ si_mac() {   # IDS
   if ! si_find_brew && ! si_get_brew; then
     for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
   fi
-  if ! why=$(si_brew_trusted); then
-    echo "Homebrew: refused to run $BREW as $CU: $why. Nothing was installed with it."
+  BREW_WHY=""
+  if ! si_brew_trusted; then
+    echo "Homebrew: refused to run $BREW as $CU: $BREW_WHY. Nothing was installed with it."
     for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
   fi
   forms=""; casks=""

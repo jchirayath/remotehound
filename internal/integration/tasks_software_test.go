@@ -58,7 +58,7 @@ func TestTaskSoftwareInstallSetParameters(t *testing.T) {
 			t.Fatalf("software.install: %+v", d)
 		}
 		b, p := d.Params[0], d.Params[1]
-		if b.Name != "bundles" || b.Type != "set" || p.Name != "packages" || p.Type != "set" || len(p.Choices) != 40 || p.MaxItems != 40 || p.Pattern == "" {
+		if b.Name != "bundles" || b.Type != "set" || p.Name != "packages" || p.Type != "set" || len(p.Choices) != 41 || p.MaxItems != 64 || p.Pattern == "" {
 			t.Fatalf("params: %+v", d.Params)
 		}
 		if len(b.Choices) != 2 || b.Choices[0].Value != "admin-tools" || !slices.Contains(b.Choices[0].Packages, "vscode") || !slices.Contains(b.Choices[1].Packages, "tcpdump") {
