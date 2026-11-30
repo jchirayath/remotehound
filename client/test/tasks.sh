@@ -13,6 +13,7 @@ tfail() { FAILS=$((FAILS + 1)); echo "FAIL @feature:tasks $*"; }
 tcheck() { tn=$1; shift; if "$@"; then tpass "$tn"; else tfail "$tn"; fi; }
 
 TSTUB="$WORK/tstub"
+SISTUB="$WORK/sistub"   # software.install package managers (only on PATH for those runs)
 
 tasks_setup() {
   mkdir -p "$TSTUB"
@@ -78,6 +79,96 @@ EOF
 [ "$1 $2" = "group sudo" ] && { echo "sudo:x:27:"; exit 0; }; exit 2
 EOF
   chmod 755 "$TSTUB"/*
+
+  # software.install (protocol 12.8): package managers that keep a fake package
+  # database in $TS_OUT/pkgdb. TS_PKG_FAIL = packages whose install fails (the
+  # whole call fails, as with apt/dnf/brew), TS_PKG_MISSING = packages the
+  # repositories do not offer. Nothing real is installed.
+  mkdir -p "$SISTUB"
+  cat >"$SISTUB/pm" <<'EOF'
+#!/bin/sh
+me=$(basename "$0")
+printf '%s %s\n' "$me" "$*" >>"$TS_OUT/os.log"
+db="$TS_OUT/pkgdb"; touch "$db"
+indb() { grep -qx "$1" "$db"; }
+missing() { case " ${TS_PKG_MISSING:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+last=""; for a in "$@"; do last=$a; done
+case $me in
+  dpkg-query) indb "$last" && { printf 'install ok installed'; exit 0; }; exit 1 ;;
+  rpm) indb "$last"; exit ;;
+  apt-cache) missing "$last" && exit 100; exit 0 ;;
+esac
+case " $* " in
+  *" list --available "*) missing "$last" && exit 1; exit 0 ;;
+  *" list --cask "*) indb "cask:$last"; exit ;;
+  *" list --formula "*) indb "$last"; exit ;;
+esac
+[ "$me" = apt-get ] && printf 'DEBIAN_FRONTEND=%s\n' "${DEBIAN_FRONTEND:-}" >"$TS_OUT/apt.env"
+inst=0; pre=""; pk=""; skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case $a in
+    install) inst=1 ;;
+    --cask) pre=cask: ;;
+    -o) skip=1 ;;
+    -*) ;;
+    *) [ "$inst" = 1 ] && pk="$pk $pre$a" ;;
+  esac
+done
+[ "$inst" = 1 ] || exit 0
+for p in $pk; do case " ${TS_PKG_FAIL:-} " in *" ${p#cask:} "*) echo "E: $p could not be installed" >&2; exit 100 ;; esac; done
+for p in $pk; do echo "$p" >>"$db"; done
+EOF
+  for c in apt-get apt-cache dpkg-query dnf rpm brew; do cp "$SISTUB/pm" "$SISTUB/$c"; done
+  cat >"$SISTUB/sudo" <<'EOF'
+#!/bin/sh
+# sudo -u USER -H CMD...: records the user, runs CMD.
+printf 'sudo %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$4")" >>"$TS_OUT/sudo.log"
+shift 3; exec "$@"
+EOF
+  cat >"$SISTUB/curl" <<'EOF'
+#!/bin/sh
+printf 'curl %s\n' "$*" >>"$TS_OUT/curl.log"
+case " $* " in *" --proto =https "*) ;; *) echo "stub curl: not HTTPS-only" >&2; exit 2 ;; esac
+case " $* " in *" --tlsv1.2 "*) ;; *) echo "stub curl: no --tlsv1.2" >&2; exit 2 ;; esac
+case " $* " in *redirect_url*) printf 'https://github.com/Homebrew/brew/releases/tag/%s' "${TS_BREW_TAG:-4.9.1}"; exit 0 ;; esac
+case " $* " in *" --fail "*) ;; *) echo "stub curl: no --fail" >&2; exit 2 ;; esac
+out=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+[ "${TS_CURL_FAIL:-0}" = 1 ] && exit 22
+printf 'xar! not a real package\n' >"$out"; printf '%s\n' "$out" >"$TS_OUT/curl.saved"
+EOF
+  cat >"$SISTUB/pkgutil" <<'EOF'
+#!/bin/sh
+# pkgutil --check-signature FILE, as macOS prints it; TS_PKGSIG picks the case.
+printf '%s\n' "$2" >"$TS_OUT/pkgutil.file"; test -f "$2" || { echo "Package does not exist: $2"; exit 1; }
+team=927JGANW46; st="signed by a developer certificate issued by Apple for distribution"; nt=1
+case ${TS_PKGSIG:-good} in
+  badteam) team=ABCDE12345 ;;
+  nonotary) nt=0 ;;
+  unsigned) printf 'Package "x.pkg":\n   Status: no signature\n'; exit 1 ;;
+esac
+printf 'Package "Homebrew.pkg":\n   Status: %s\n' "$st"
+[ "$nt" = 1 ] && printf '   Notarization: trusted by the Apple notary service\n'
+printf '   Certificate Chain:\n    1. Developer ID Installer: Some Maintainer (%s)\n    2. Developer ID Certification Authority\n    3. Apple Root CA\n' "$team"
+EOF
+  cat >"$SISTUB/sysctl" <<'EOF'
+#!/bin/sh
+# Only what software.install asks: Apple Silicon (TS_ARM64=1, the default) or Intel (empty).
+[ "$*" = "-n hw.optional.arm64" ] || exit 1
+[ -n "${TS_ARM64-1}" ] && echo "${TS_ARM64-1}"; exit 0
+EOF
+  cat >"$SISTUB/sw_vers" <<'EOF'
+#!/bin/sh
+[ "$1" = -productVersion ] && echo "${TS_MACVER:-15.1}"
+EOF
+  cat >"$SISTUB/installer" <<'EOF'
+#!/bin/sh
+# installer -pkg FILE -target /: "installs" Homebrew = puts the brew stub at $TS_BREW_AT.
+printf 'installer %s\n' "$*" >>"$TS_OUT/os.log"
+test -f "$2" || exit 1
+mkdir -p "$(dirname "$TS_BREW_AT")" && cp "$(dirname "$0")/pm" "$TS_BREW_AT" && chmod 755 "$TS_BREW_AT"
+EOF
+  chmod 755 "$SISTUB"/*
 }
 
 tb64() { base64 | tr -d '\n'; }
@@ -96,7 +187,7 @@ tasks_suite() {
   lvl() { printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=%s\n' "$1" "${2:-0}" >"$R/tasks.conf"; }
   # trun ARGS...: the runner as root (unless TR_ROOT=0), sets RC
   trun() {
-    env PATH="$TSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${TR_ROOT:-1}" RH_TEST_BOOT_ID="${TR_BOOT:-boot1}" \
+    env PATH="${TR_PRE:+$TR_PRE:}$TSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${TR_ROOT:-1}" RH_TEST_BOOT_ID="${TR_BOOT:-boot1}" \
       RH_TEST_OS="${TR_OS:-linux}" RH_TEST_NOW="${TR_NOW:-1000}" RH_TEST_KILL_GRACE=1 RH_TEST_NOGROUP="${TR_NOGROUP:-0}" \
       RH_TEST_LOGIND_DIR="$TR/logind" RH_TEST_POWER_SUPPLY="$TR/power" RH_TEST_REBOOT_REQUIRED="$TR/reboot-required" \
       RH_TEST_DIR="$TR" RH_TEST_KILL_AFTER_FETCH="${TR_KILL:-0}" TS_OUT="$TO" TS_PAY="$TP" TS_USERS="${TS_USERS:-}" TS_WHO="${TS_WHO:-}" TS_DF="${TS_DF:-50000000}" \
@@ -151,7 +242,17 @@ tasks_suite() {
            "run_badmis01|user.add|\"admin\":\"true\"|parameter 'username' is required" \
            "run_badunk01|power.set|\"on\":\"ac\",\"sleep_minutes\":\"5\",\"foo\":\"1\"|unknown parameter 'foo'" \
            "run_badnon01|power.set|\"on\":\"ac\"|at least one of" \
-           "run_badrst01|system.restart|\"delay_minutes\":\"0\"|parameter 'delay_minutes' must be a whole number from 1 to 60"; do
+           "run_badrst01|system.restart|\"delay_minutes\":\"0\"|parameter 'delay_minutes' must be a whole number from 1 to 60" \
+           "run_sibad01|software.install|\"packages\":\"git,rm-rf\"|parameter 'packages': unknown ID 'rm-rf'" \
+           "run_sibad02|software.install|\"packages\":\"git,mtr,git\"|parameter 'packages': 'git' is listed twice" \
+           "run_sibad03|software.install|\"bundles\":\"\",\"packages\":\"\"|give at least one of bundles, packages" \
+           "run_sibad04|software.install||give at least one of bundles, packages" \
+           "run_sibad05|software.install|\"bundles\":\"office-tools\"|parameter 'bundles': unknown ID 'office-tools'" \
+           "run_sibad06|software.install|\"bundles\":\"admin-tools,admin-tools\"|parameter 'bundles': 'admin-tools' is listed twice" \
+           "run_sibad07|software.install|\"packages\":\"Git;reboot\"|parameter 'packages' must be a comma-separated list of at most 64 IDs" \
+           "run_sibad08|software.install|\"packages\":\"git,\"|parameter 'packages' must be a comma-separated list" \
+           "run_sibad09|software.install|\"packages\":\"$(awk 'BEGIN { for (i = 0; i < 65; i++) printf "%sp%02d", (i ? "," : ""), i }')\"|at most 64 IDs" \
+           "run_sibad10|software.install|\"packages\":\"git\",\"repo\":\"ppa:x\"|unknown parameter 'repo'"; do
     bid=${c%%|*}; rest=${c#*|}; btask=${rest%%|*}; rest=${rest#*|}; bparams=${rest%%|*}; want=${rest#*|}
     : >"$TO/os.log"
     mkpay "$bid" "$btask" "$bparams" 2000 60 "$SECRET"
@@ -385,6 +486,133 @@ tasks_suite() {
   trun run run_patchb2
   tcheck "[$s] runner os.patch: allow_battery=true runs anyway, restart=never -> done 0" grep -qx 'result run_patchb2 done 0' "$TO/calls"
 
+  # -- software.install (protocol 12.8): allowlist IDs, mapped per package manager --------
+  # sirun ID [VAR=VALUE...]: the run with the package-manager stubs first on PATH;
+  # results go to calls/result-*.out as for every run, the stubs log to os.log.
+  sirun() {
+    sid=$1; shift
+    rm -f "$TO/pkgdb.tmp" "$TO/curl.log" "$TO/sudo.log" "$TO/curl.saved" "$TO/pkgutil.file" "$TO/apt.env"; : >"$TO/os.log"
+    ( TR_PRE=$SISTUB; export TR_PRE; for kv in "$@"; do export "${kv?}"; done; trun run "$sid" )
+  }
+  : >"$TO/pkgdb"; printf 'git\n' >"$TO/pkgdb"
+  mkpay run_siapt01 software.install '"packages":"git,mtr,dig,netcat,chrome,sysinternals"' 2000 7200
+  sirun run_siapt01 RH_TEST_PKG_MGR=apt
+  tcheck "[$s] software.install (apt): done 0; installed / already present / not available listed by ID" sh -c "
+    grep -qx 'result run_siapt01 done 0' '$TO/calls' && o='$TO/result-run_siapt01.out' &&
+    grep -qx 'installed: mtr dig netcat' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
+    grep -qx 'not available on linux: chrome sysinternals' \"\$o\" && ! grep -q '^failed:' \"\$o\""
+  tcheck "[$s] software.install (apt): update, then ONE non-interactive install --no-install-recommends of the mapped names" sh -c "
+    grep -qx 'apt-get -q update' '$TO/os.log' &&
+    test \$(grep -c '^apt-get .* install ' '$TO/os.log') = 1 &&
+    grep -qx 'apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --no-install-recommends mtr-tiny bind9-dnsutils netcat-openbsd' '$TO/os.log' &&
+    grep -qx 'DEBIAN_FRONTEND=noninteractive' '$TO/apt.env'"
+  tcheck "[$s] software.install: the runner's ceiling is 3600 s (the payload asked 7200)" test "$(cat "$R/tasks/runs/run_siapt01/timeout")" = 3600
+  # one failing package: the others are still installed, exit 1
+  : >"$TO/pkgdb"
+  mkpay run_siapt02 software.install '"packages":"iperf3,nmap,httpie"'
+  sirun run_siapt02 RH_TEST_PKG_MGR=apt TS_PKG_FAIL=nmap
+  tcheck "[$s] software.install (apt): one package fails -> one at a time, the others installed, failed 1" sh -c "
+    grep -qx 'result run_siapt02 failed 1' '$TO/calls' && o='$TO/result-run_siapt02.out' &&
+    grep -qx 'installed: iperf3 httpie' \"\$o\" && grep -qx 'failed: nmap' \"\$o\" && grep -q 'trying one at a time' \"\$o\" &&
+    grep -q 'install --no-install-recommends iperf3\$' '$TO/os.log' && grep -q 'install --no-install-recommends httpie\$' '$TO/os.log'"
+  # what the repositories do not offer: the next alternative, else not available (not a failure)
+  : >"$TO/pkgdb"
+  mkpay run_siapt03 software.install '"packages":"dig,speedtest"'
+  sirun run_siapt03 RH_TEST_PKG_MGR=apt "TS_PKG_MISSING=bind9-dnsutils speedtest-cli"
+  tcheck "[$s] software.install (apt): repositories without a package -> the alternative, else not available; done 0" sh -c "
+    grep -qx 'result run_siapt03 done 0' '$TO/calls' && o='$TO/result-run_siapt03.out' &&
+    grep -qx 'installed: dig' \"\$o\" && grep -qx 'not available on linux: speedtest' \"\$o\" &&
+    grep -q 'install --no-install-recommends dnsutils\$' '$TO/os.log' && grep -q 'do not offer speedtest-cli' \"\$o\""
+  : >"$TO/pkgdb"
+  mkpay run_sidnf01 software.install '"bundles":"network-tools","packages":"git"'
+  sirun run_sidnf01 RH_TEST_PKG_MGR=dnf
+  tcheck "[$s] software.install (dnf): the bundle + git in one dnf -y install, Fedora names, done 0" sh -c "
+    grep -qx 'result run_sidnf01 done 0' '$TO/calls' && test \$(grep -c '^dnf -y install ' '$TO/os.log') = 1 &&
+    grep -q '^dnf -y install mtr traceroute iputils iperf3 speedtest-cli .* conntrack-tools .* ldns-utils .* bind-utils whois nmap-ncat git\$' '$TO/os.log' &&
+    test \$(grep '^dnf -y install ' '$TO/os.log' | tr ' ' '\n' | grep -cx iputils) = 1 &&
+    o='$TO/result-run_sidnf01.out' && grep -qx 'not available on linux: tcptraceroute termshark' \"\$o\" &&
+    grep -q '^installed: mtr traceroute tracepath arping ' \"\$o\" && ! grep -q 'apt-get' '$TO/os.log'"
+  mkpay run_sinone1 software.install '"packages":"git,winscp"'
+  sirun run_sinone1 RH_TEST_PKG_MGR=none
+  tcheck "[$s] software.install: no apt-get or dnf -> failed 1, says so" sh -c "
+    grep -qx 'result run_sinone1 failed 1' '$TO/calls' && grep -q 'No supported package manager' '$TO/result-run_sinone1.out' &&
+    grep -qx 'failed: git' '$TO/result-run_sinone1.out' && grep -qx 'not available on linux: winscp' '$TO/result-run_sinone1.out'"
+  # macOS with Homebrew: brew as the console user, casks with --cask
+  mkdir -p "$TR/hb1"; cp "$SISTUB/pm" "$TR/hb1/brew"; printf 'git\n' >"$TO/pkgdb"
+  mkpay run_simac01 software.install '"packages":"wireshark,7zip,chrome,git,sysinternals,tracepath"'
+  sirun run_simac01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS, brew): formula and casks as the console user, done 0" sh -c "
+    grep -qx 'result run_simac01 done 0' '$TO/calls' &&
+    grep -qx 'brew install --formula sevenzip' '$TO/os.log' && grep -qx 'brew install --cask wireshark-app google-chrome' '$TO/os.log' &&
+    ! grep -v '^sudo -u ada -H brew\$' '$TO/sudo.log' | grep -q . && test ! -e '$TO/curl.log' &&
+    o='$TO/result-run_simac01.out' && grep -qx 'installed: wireshark 7zip chrome' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
+    grep -qx 'not available on macos: sysinternals tracepath' \"\$o\""
+  mkpay run_simac02 software.install '"packages":"mtr"'
+  sirun run_simac02 TR_OS=macos RH_TEST_CONSOLE_USER= "RH_TEST_BREW=$TR/hb1/brew"
+  mkpay run_simac03 software.install '"packages":"mtr"'
+  sirun run_simac03 TR_OS=macos RH_TEST_CONSOLE_USER=root "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS): nobody signed in (or the login window) -> skipped -1, brew not run" sh -c "
+    grep -qx 'result run_simac02 skipped -1' '$TO/calls' && grep -qx 'result run_simac03 skipped -1' '$TO/calls' &&
+    grep -q 'skipped: nobody is signed in at the screen' '$TO/result-run_simac02.out' && ! grep -q brew '$TO/os.log'"
+  # macOS without Homebrew: Homebrew's package, checked with pkgutil, then installer
+  : >"$TO/pkgdb"; rm -rf "$TR/hb2"
+  mkpay run_simac04 software.install '"packages":"mtr"'
+  sirun run_simac04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew" "TS_BREW_AT=$TR/hb2/brew" TS_PKGSIG=good TS_BREW_TAG=4.9.1
+  tcheck "[$s] software.install (macOS, no brew): latest Homebrew.pkg over HTTPS only, signature checked, installed, deleted, then brew" sh -c "
+    grep -qx 'result run_simac04 done 0' '$TO/calls' &&
+    grep -q 'curl .*--proto =https --proto-redir =https --tlsv1.2 --fail .*https://github.com/Homebrew/brew/releases/download/4.9.1/Homebrew.pkg\$' '$TO/curl.log' &&
+    f=\$(cat '$TO/curl.saved') && test \"\$f\" = '$R/tasks/runs/run_simac04/work/Homebrew.pkg' && test \"\$(cat '$TO/pkgutil.file')\" = \"\$f\" &&
+    grep -qx \"installer -pkg \$f -target /\" '$TO/os.log' && test ! -e \"\$f\" &&
+    grep -qx 'brew install --formula mtr' '$TO/os.log' && grep -qx 'installed: mtr' '$TO/result-run_simac04.out'"
+  for sc in badteam nonotary unsigned; do
+    : >"$TO/pkgdb"; rm -rf "$TR/hb3"; sid=run_sisig$sc
+    mkpay "$sid" software.install '"packages":"mtr,sysinternals"'
+    sirun "$sid" TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb3/brew" "TS_BREW_AT=$TR/hb3/brew" "TS_PKGSIG=$sc"
+    tcheck "[$s] software.install (macOS, no brew): a package signed wrongly ($sc) is refused: failed 1, not installed, download removed" sh -c "
+      grep -qx 'result $sid failed 1' '$TO/calls' && o='$TO/result-$sid.out' &&
+      grep -q 'Homebrew: refused the installer package' \"\$o\" && grep -q '927JGANW46' \"\$o\" &&
+      grep -qx 'failed: mtr' \"\$o\" && grep -qx 'not available on macos: sysinternals' \"\$o\" &&
+      ! grep -q '^installer' '$TO/os.log' && test ! -e '$TR/hb3/brew' && test ! -e \"\$(cat '$TO/curl.saved')\""
+  done
+  mkpay run_sicurl1 software.install '"packages":"mtr"'
+  sirun run_sicurl1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb3/brew" "TS_BREW_AT=$TR/hb3/brew" TS_CURL_FAIL=1
+  tcheck "[$s] software.install (macOS, no brew): the download fails -> failed 1, no leftover file" sh -c "
+    grep -qx 'result run_sicurl1 failed 1' '$TO/calls' && grep -q 'could not be downloaded' '$TO/result-run_sicurl1.out' &&
+    test ! -e '$R/tasks/runs/run_sicurl1/work/Homebrew.pkg' && ! grep -q '^installer' '$TO/os.log'"
+  # Homebrew's package is Apple Silicon only: an Intel Mac without brew is skipped, with brew it is used
+  rm -rf "$TR/hb4"
+  mkpay run_siintl1 software.install '"packages":"mtr"'
+  sirun run_siintl1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb4/brew" "TS_BREW_AT=$TR/hb4/brew" TS_ARM64= TS_MACVER=11.7.10
+  tcheck "[$s] software.install (Intel Mac, no brew): skipped -1, Homebrew does not support this Mac, nothing downloaded" sh -c "
+    grep -qx 'result run_siintl1 skipped -1' '$TO/calls' &&
+    grep -qx 'skipped: Homebrew does not support this Mac (x86_64, macOS 11.7.10)' '$TO/result-run_siintl1.out' &&
+    test ! -e '$TO/curl.log' && ! grep -q '^installer' '$TO/os.log'"
+  mkpay run_siintl2 software.install '"packages":"traceroute,sysinternals"'
+  sirun run_siintl2 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb4/brew" "TS_BREW_AT=$TR/hb4/brew" TS_ARM64= TS_MACVER=11.7.10
+  tcheck "[$s] software.install (Intel Mac, no brew): nothing that needs brew -> not skipped, no download" sh -c "
+    grep -qx 'result run_siintl2 done 0' '$TO/calls' && test ! -e '$TO/curl.log' &&
+    grep -q '^not available on macos: .*sysinternals' '$TO/result-run_siintl2.out'"
+  : >"$TO/pkgdb"
+  mkpay run_siintl3 software.install '"packages":"mtr,whatsapp"'
+  sirun run_siintl3 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew" TS_ARM64= TS_MACVER=11.7.10
+  tcheck "[$s] software.install (Intel Mac with brew): brew is used anyway; whatsapp is the cask whatsapp" sh -c "
+    grep -qx 'result run_siintl3 done 0' '$TO/calls' && grep -qx 'brew install --formula mtr' '$TO/os.log' &&
+    grep -qx 'brew install --cask whatsapp' '$TO/os.log' && grep -qx 'installed: mtr whatsapp' '$TO/result-run_siintl3.out'"
+  # every allowlisted ID at once (41: both bundles + whatsapp) is accepted
+  : >"$TO/pkgdb"
+  allids=$(grep -E '^SI_(ADMIN|NET|OTHER)="' "$R/remotehound-tasks" | cut -d'"' -f2 | tr '\n' ' ' | sed 's/ *$//; s/ /,/g')
+  mkpay run_siall01 software.install "\"packages\":\"$allids\""
+  sirun run_siall01 RH_TEST_PKG_MGR=apt
+  tcheck "[$s] software.install: all $(printf '%s\n' "$allids" | awk -F, '{ print NF }') allowlisted IDs in one set are accepted; whatsapp is not available on Linux" sh -c "
+    test \$(printf '%s\n' '$allids' | awk -F, '{ print NF }') -eq 41 && grep -qx 'result run_siall01 done 0' '$TO/calls' &&
+    grep -q '^not available on linux: chrome sysinternals powershell vscode notepadplusplus winscp whatsapp\$' '$TO/result-run_siall01.out'"
+  # idempotent: a run interrupted by a crash runs again
+  : >"$TO/pkgdb"
+  mkcrash run_sicrsh1 software.install 'packages=iperf3\n'
+  ( TR_PRE=$SISTUB RH_TEST_PKG_MGR=apt; export TR_PRE RH_TEST_PKG_MGR; trun flush )
+  tcheck "[$s] software.install crash: idempotent, runs again and reports done" sh -c "
+    grep -qx 'result run_sicrsh1 done 0' '$TO/calls' && grep -qx 'installed: iperf3' '$TO/result-run_sicrsh1.out'"
+
   # -- the CLI for someone at the device ---------------------------------------------------
   trun status
   tcheck "[$s] runner status: level and queue" sh -c "test $RC = 0 && grep -q '^Device tasks: level catalog' '$TO/last.out' && grep -q 'Results waiting to be sent: 0' '$TO/last.out'"
@@ -419,11 +647,11 @@ tasks_suite() {
   tcheck "[$s] runner client.update: the update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
     test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
     grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
-  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 2)" sh -c "
+  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 3)" sh -c "
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=2' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=3' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   lvl catalog
   mkpay run_cliupd2 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"

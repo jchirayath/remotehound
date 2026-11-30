@@ -522,7 +522,8 @@ other command is refused (the session ends). The connection is closed after 60 s
 - **Running**: the task runs (as `remotehound-tasks _exec <run-id>`) in its own process group (`setsid`,
   else `perl` `setpgrp`; with neither, the process tree is followed with `pgrep -P`) under a watchdog
   that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
-  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, every other task 30 min) →
+  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, `software.install` 1 h, every other
+  task 30 min) →
   `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
   is kept; lines are cut at 4096 bytes with `fold -b`, so output without newlines cannot fill memory); exit code and duration are recorded. A `user.add` password reaches the task only on its
   stdin (written by the shell's builtin `printf`): never in an argument, the environment or a file.
@@ -534,7 +535,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
-  `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
+  `software.install`, `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
   deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
   start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
@@ -557,6 +558,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 |---|---|---|---|---|---|
 | `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -ia` (+ `--restart`) | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
 | `software.update` | catalog | yes | — | `brew upgrade` as the console user if brew is present; `mas upgrade` if present | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
+| `software.install` (client v3) | catalog | yes (present packages are left alone) | `bundles`, `packages`: comma-separated sets of allowlist IDs (at least one non-empty), §12.8 | Homebrew as the console user (installs Homebrew's signed package if missing), §12.8 | `apt-get install --no-install-recommends` or `dnf -y install`, §12.8 |
 | `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
@@ -566,7 +568,9 @@ other command is refused (the session ends). The connection is closed after 60 s
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
 `allow_battery=true`; `system.restart` needs nobody signed in (macOS: the console user is `root`, i.e.
-the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user.
+the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user;
+`software.install` on macOS needs someone signed in at the screen (not `root`) and, when Homebrew is
+missing, a Mac its installer supports (§12.8).
 On macOS `user.add` is always `skipped` ("macOS: the password cannot be set without exposing it on the
 command line"): `sysadminctl -addUser … -password` and `dscl -passwd` take it as an argument (visible
 in the process list) and their `-` / no-argument forms prompt on a terminal, so there is no unattended
@@ -651,7 +655,10 @@ bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (ep
 (use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
 `RH_TEST_REBOOT_REQUIRED`, `RH_TEST_OS_RELEASE`, `RH_TEST_PROC_UPTIME`, `RH_TEST_LOGIND_CONF` (paths used
 instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, found on `PATH`),
-`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path),
+`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path; for
+`software.install` the only one looked at, so a test never finds the computer's real Homebrew),
+`RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_MGR=apt|dnf|none`
+(the Linux package manager `software.install` uses instead of looking for `apt-get` / `dnf`),
 `RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
 `_lock-probe` (take the lock and hold it 2 s),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
@@ -668,10 +675,12 @@ with no mapping on the device's OS or package manager is **not a failure**: it i
 
 **Parameters** (strings; at least one of the two must be non-empty):
 - `bundles`: a comma-separated set of bundle IDs: `admin-tools`, `network-tools`.
-- `packages`: a comma-separated set of package IDs from the allowlist below.
+- `packages`: a comma-separated set of package IDs from the allowlist: every ID of the two bundles below,
+  plus `whatsapp` (a standalone package in no bundle).
 
-Set rules (server and runner): `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,39}$`, every entry
-known, no duplicates. The task installs the union of the bundles' packages and `packages`.
+Set rules (server and runner): `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$` (at most 64
+entries), every entry known, no duplicates. The task installs the union of the bundles' packages and
+`packages`.
 
 **Bundles.** The packages the VM-on-Demand platform deploys:
 
@@ -681,24 +690,96 @@ known, no duplicates. The task installs the union of the bundles' packages and `
 | `network-tools` (the AXA server's debugging toolkit) | `mtr` `traceroute` `tcptraceroute` `tracepath` `arping` `iperf3` `speedtest` `iftop` `nload` `bmon` `nethogs` `iptraf-ng` `vnstat` `termshark` `ngrep` `tcpflow` `socat` `net-tools` `conntrack` `ethtool` `ipcalc` `drill` `lsof` `httpie` `swaks` `nmap` `tcpdump` `dig` `whois` `netcat` |
 
 **Package managers.**
-- macOS: Homebrew, run as the console user (`sudo -u <user> -H brew install …`; casks with `--cask`).
-  Nobody signed in at the screen (or root at the login window) → `skipped`. **Homebrew missing:** the
-  runner downloads the latest `Homebrew-<version>.pkg` from `https://github.com/Homebrew/brew/releases`
-  over HTTPS, refuses it unless `pkgutil --check-signature` reports a valid Developer ID Installer
-  signature, notarized, from Homebrew's Apple team ID, then installs it with `installer -pkg … -target /`
-  (as root; Homebrew's package installs for the console user) and deletes the download.
-- Linux: `apt-get install -y --no-install-recommends` (non-interactive, after `apt-get update`), else
-  `dnf -y install`. Neither present → `failed`. Never adds repositories.
+- macOS: Homebrew, run as the console user (`sudo -u <user> -H brew install --formula …` and
+  `… install --cask …`, from `/`). Nobody signed in at the screen (or root at the login window) →
+  `skipped`. A package is present when `brew list --formula|--cask <name>` says so. **Homebrew
+  missing** (neither `/opt/homebrew/bin/brew` nor `/usr/local/bin/brew`): the runner reads the latest
+  release tag from the redirect of `https://github.com/Homebrew/brew/releases/latest` (tag
+  `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`), downloads
+  `https://github.com/Homebrew/brew/releases/download/<tag>/Homebrew.pkg` (else `Homebrew-<tag>.pkg`, the
+  older asset name) into the run's work folder with `curl --proto =https --proto-redir =https --tlsv1.2
+  --fail`, and refuses it unless `pkgutil --check-signature` exits 0 and reports `Status: signed by a
+  developer certificate issued by Apple for distribution`, `Notarization: trusted by the Apple notary
+  service` and, as certificate 1, `Developer ID Installer: … (927JGANW46)`, the team ID Homebrew signs
+  its package with (pinned in the runner; Homebrew's own release automation pins the same ID, and it has
+  changed once before, from `6248TWFRH6`: a new signer needs a client update). Then `installer -pkg …
+  -target /` (as root; Homebrew's package installs for the console user). The download is deleted on
+  every path. A refused or failed download/installation → every brew package `failed`, with a line saying
+  why. **Unsupported Macs:** Homebrew's package installs on Apple Silicon only (docs.brew.sh/Installation,
+  2026-11: "The macOS `.pkg` installer supports only Apple Silicon"; Intel Macs are Tier 3 and lose
+  Homebrew entirely in or after September 2027; macOS 10.15 and older never run it). So when Homebrew is
+  missing, a brew package is wanted, and the Mac is not Apple Silicon (`sysctl -n hw.optional.arm64` ≠
+  `1`, which also holds under Rosetta) or runs macOS older than 11 (`sw_vers -productVersion`), the
+  pre-check reports `skipped: Homebrew does not support this Mac (<arm64|x86_64>, macOS <version>)` and
+  nothing is downloaded. A Mac that already has Homebrew uses it whatever its hardware. Casks that need a password themselves (an installer of their own that asks for `sudo`) fail
+  unattended and are reported `failed`.
+- Linux: `apt-get update` (a failed update is reported and the lists on the computer are used), then
+  `apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install
+  --no-install-recommends …` with `DEBIAN_FRONTEND=noninteractive`; else `dnf -y install …`. Neither
+  present → every package `failed`. Never adds repositories. Present = `dpkg-query -W` reports `install
+  ok installed` / `rpm -q` succeeds. A package the configured repositories do not offer (`apt-cache show`
+  / `dnf list --available` fail; e.g. Ubuntu without `universe`, RHEL without EPEL) is listed as not
+  available, like an unmapped one. Where the map gives `a | b`, the first one installed or offered is
+  used.
+- All packages go to the package manager in one call (macOS: one for formulae, one for casks); if that
+  call fails, each package still missing is installed on its own, so one bad package does not hide the
+  rest.
 - Windows: Chocolatey (§12.9).
 
 **Result.** Output lists `installed:`, `already present:`, `not available on <os>:` and `failed:` lines
-(package IDs). Exit 0 when every available package is installed or present; 1 when any install failed.
+(package IDs separated by spaces; `<os>` = `macos` | `linux`; a line is left out when empty), after the
+package managers' own output. Exit 0 when every available package is installed or present; 1 when any
+install failed.
 
-**Package map** (`—` = not available; macOS `cask:` = a Homebrew cask):
+**Package map** (macOS / Linux; Windows has its own in §12.9). `—` = not available; macOS `cask:` = a
+Homebrew cask, `builtin:` = a tool macOS ships (present when the file exists, else not available; there
+is no Homebrew formula, or only a keg-only one that would not be on `PATH`). Names were checked against
+formulae.brew.sh, Debian bookworm/trixie, Ubuntu jammy/noble and Fedora 43 in 2026-11. Chrome, VS Code
+and PowerShell need their vendors' repositories on Linux, which the client never adds.
 
-| ID | Windows (choco) | macOS (brew) | Debian/Ubuntu (apt) | Fedora/RHEL (dnf) |
-|---|---|---|---|---|
-| _filled in by the client implementations; every ID above has a row_ | | | | |
+| ID | macOS (brew) | Debian/Ubuntu (apt) | Fedora/RHEL (dnf) |
+|---|---|---|---|
+| `chrome` | `cask:google-chrome` | — | — |
+| `putty` | `putty` | `putty` | `putty` |
+| `sysinternals` | — | — | — |
+| `powershell` | `powershell` | — | — |
+| `vscode` | `cask:visual-studio-code` | — | — |
+| `7zip` | `sevenzip` | `7zip` \| `p7zip-full` | `7zip` \| `p7zip` |
+| `notepadplusplus` | — | — | — |
+| `winscp` | — | — | — |
+| `wireshark` | `cask:wireshark-app` | `wireshark` | `wireshark` |
+| `git` | `git` | `git` | `git` |
+| `mtr` | `mtr` | `mtr-tiny` | `mtr` |
+| `traceroute` | `builtin:/usr/sbin/traceroute` | `traceroute` | `traceroute` |
+| `tcptraceroute` | `tcptraceroute` | `tcptraceroute` | — |
+| `tracepath` | — | `iputils-tracepath` | `iputils` |
+| `arping` | `arping` | `iputils-arping` | `iputils` |
+| `iperf3` | `iperf3` | `iperf3` | `iperf3` |
+| `speedtest` | `speedtest-cli` (deprecated by Homebrew; disabled from 2027-01-18) | `speedtest-cli` | `speedtest-cli` |
+| `iftop` | `iftop` | `iftop` | `iftop` |
+| `nload` | `nload` | `nload` | `nload` |
+| `bmon` | `bmon` | `bmon` | `bmon` |
+| `nethogs` | `nethogs` | `nethogs` | `nethogs` |
+| `iptraf-ng` | — | `iptraf-ng` | `iptraf-ng` |
+| `vnstat` | `vnstat` | `vnstat` | `vnstat` |
+| `termshark` | — (disabled in Homebrew) | `termshark` | — |
+| `ngrep` | `ngrep` | `ngrep` | `ngrep` |
+| `tcpflow` | `tcpflow` | `tcpflow` | `tcpflow` |
+| `socat` | `socat` | `socat` | `socat` |
+| `net-tools` | — | `net-tools` | `net-tools` |
+| `conntrack` | — | `conntrack` | `conntrack-tools` |
+| `ethtool` | — | `ethtool` | `ethtool` |
+| `ipcalc` | `ipcalc` | `ipcalc` | `ipcalc` |
+| `drill` | `ldns` (the `drill` formula is an unrelated HTTP load tester) | `ldnsutils` | `ldns-utils` |
+| `lsof` | `builtin:/usr/sbin/lsof` | `lsof` | `lsof` |
+| `httpie` | `httpie` | `httpie` | `httpie` |
+| `swaks` | `swaks` | `swaks` | `swaks` |
+| `nmap` | `nmap` | `nmap` | `nmap` |
+| `tcpdump` | `tcpdump` | `tcpdump` | `tcpdump` |
+| `dig` | `bind` | `bind9-dnsutils` \| `dnsutils` | `bind-utils` |
+| `whois` | `builtin:/usr/bin/whois` | `whois` | `whois` |
+| `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
+| `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
 ### 12.9 Windows tasks (client v3)
 
