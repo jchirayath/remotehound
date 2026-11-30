@@ -1956,6 +1956,7 @@ function Get-ChocoRoot {
 function Get-RhDriveType([string]$Drive) { return [string]([IO.DriveInfo]::new($Drive)).DriveType }
 function Get-RhSubstDrives {   # the drive letters subst.exe lists ("X:\: => C:\..."), as this account sees them
     $out = @(& (Join-Path $env:WINDIR 'System32\subst.exe'))
+    if ($LASTEXITCODE -ne 0) { throw ('subst.exe failed (exit {0})' -f $LASTEXITCODE) }   # fail closed, not "no SUBST drives"
     return @($out | ForEach-Object { if ([string]$_ -cmatch '^([A-Za-z]):\\: =>') { $Matches[1].ToUpperInvariant() } })
 }
 function Test-RhLocalFixedDrive([string]$Full) {

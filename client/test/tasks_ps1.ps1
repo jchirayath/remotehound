@@ -515,6 +515,7 @@ foreach ($c in @(
 Check 'chocolatey root ancestors: owner trusted and no other SID may delete, rename, re-permission or take them; create-only rights allowed' ($bad.Count -eq 0) ($bad -join ' | ')
 # The root's drive: a local fixed disk only (DriveInfo's type; SUBST drives, which DriveInfo reports
 # as the disk underneath, from subst.exe's list). Both lookups stubbed; an error fails closed.
+$twRealSubst = ${function:Get-RhSubstDrives}   # the runner's own, before it is stubbed below
 $twDriveTypes = @{ C = 'Fixed'; S = 'Fixed'; N = 'Network'; U = 'Removable'; R = 'CDRom' }
 function Get-RhDriveType([string]$Drive) { $t = $twDriveTypes[$Drive.Substring(0, 1)]; if (-not $t) { throw 'no such drive' }; return $t }
 function Get-RhSubstDrives { return @('S') }
@@ -528,6 +529,16 @@ Check 'chocolatey root drive: local fixed disk only (network, removable, optical
 function Get-RhSubstDrives { throw 'subst.exe failed' }
 $r = $true; try { $r = Test-RhLocalFixedDrive 'C:\ProgramData\chocolatey' } catch { $r = $false }
 Check 'chocolatey root drive: subst.exe failing -> refused (fails closed)' (-not $r)
+# The runner's own lookup: subst.exe that exits non-zero without throwing must throw, not report "no SUBST drives".
+if (-not $IsWindows) {
+    $twWin = Join-Path $twWork 'fakewin'; [void][IO.Directory]::CreateDirectory((Join-Path $twWin 'System32'))
+    $twSubst = Join-Path $twWin 'System32/subst.exe'
+    [IO.File]::WriteAllText($twSubst, "#!/bin/sh`nexit 3`n"); & chmod 755 $twSubst
+    $twOldWin = $env:WINDIR; $env:WINDIR = $twWin
+    $threw = $false; try { [void](& $twRealSubst) } catch { $threw = $true }
+    $env:WINDIR = $twOldWin
+    Check 'chocolatey root drive: subst.exe exiting non-zero (no exception) -> the lookup throws' $threw
+}
 function Test-RhTrustedAncestors([string]$Path) { return -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Path) '.untrusted-above')) }
 [void][IO.Directory]::CreateDirectory($twChoco)
 $a1 = Test-ChocoRootTrusted $twChoco
