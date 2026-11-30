@@ -1,6 +1,6 @@
 # =============================================================================
 #  RemoteHound device bootstrap for Windows                    (Apache-2.0)
-#  Client protocol v1 - see docs/specs/CLIENT_PROTOCOL.md in the RemoteHound repo
+#  Client protocol v1 (agent v2) - see docs/specs/CLIENT_PROTOCOL.md in the RemoteHound repo
 #  Works in Windows PowerShell 5.1 and PowerShell 7.
 # =============================================================================
 #
@@ -42,7 +42,16 @@
 #   tunnel.log, state, uninstall.ps1; and knock.conf when the server's host
 #   firewall uses knocking: this device's own knock secret (private like the
 #   key), so the tunnel can let itself back in when this PC's public address
-#   changes.
+#   changes. Admin installs also get remotehound-tasks.ps1 and tasks.conf
+#   (device tasks; see below) and, once tasks run, a tasks folder.
+#
+#  DEVICE TASKS (off unless you turn them on; Administrator installs only)
+#   RemoteHound can install and update software (Chocolatey) and restart this
+#   PC only if an Administrator here allows it. To allow these built-in tasks
+#   at enrolment, run in an Administrator PowerShell:
+#       $env:RH_TASKS = 'catalog'; irm https://<server>/e/<code> | iex
+#   Later, as Administrator:
+#       powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-tasks.ps1" enable catalog | disable
 #
 #  HOW TO UNDO
 #   powershell -ExecutionPolicy Bypass -File "<folder>\uninstall.ps1"
@@ -71,7 +80,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '2'    # 2: the watchdog knocks by itself (protocol section 11)
+    $ClientVersion = '3'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -331,6 +340,16 @@ function Invoke-RemoteHoundEnrol {
         return $t
     }
 
+    # The device task level chosen at enrolment (protocol section 12.9), from
+    # $env:RH_TASKS: '' (not given), 'off' or 'catalog'. Anything else stops
+    # the script before anything changes. Windows has no level custom.
+    function Get-RhTasksChoice($value) {
+        if ($null -eq $value -or [string]$value -eq '') { return '' }
+        if ($value -ceq 'off' -or $value -ceq 'catalog') { return [string]$value }
+        if ($value -ceq 'custom') { Fail 'RH_TASKS=custom is not available on Windows: Windows runs the built-in (catalog) tasks only. Fix: use catalog or off.' }
+        Fail ("RH_TASKS must be off or catalog, not '{0}'. Fix: set it to catalog or off, or remove it." -f (Clean ([string]$value) 20))
+    }
+
     function Stop-OldTunnel([string]$dir) {
         try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch { }
         $key = Join-Path $dir 'id_ed25519'
@@ -352,6 +371,7 @@ function Invoke-RemoteHoundEnrol {
         # Diagnostics only: anything but an IP literal / host:port is ignored.
         if (Test-IpText $SeenIp) { $diag.Ip = $SeenIp }
         if (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}\z' $SshAddr) { $diag.Ssh = $SshAddr }
+        $tasksChoice = Get-RhTasksChoice $env:RH_TASKS
         # Windows PowerShell 5.1 on older .NET does not offer TLS 1.2 by default.
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
@@ -398,6 +418,13 @@ function Invoke-RemoteHoundEnrol {
             Info 'logged in; Remote Desktop cannot be turned on). For a full install, open PowerShell'
             Info 'with "Run as administrator" and run the command again.'
         }
+        # Device tasks need the runner, i.e. a system-wide install (protocol 12.9).
+        if ($tasksChoice -eq 'catalog' -and -not $isAdmin) {
+            Warn 'RH_TASKS=catalog needs a system-wide install (Administrator): device tasks stay off.'
+            $tasksChoice = 'off'
+        }
+        if ($tasksChoice -eq 'catalog') { Ok 'Device tasks: catalog (RemoteHound may run the built-in tasks - install and update software, restart - as SYSTEM)' }
+        elseif ($tasksChoice -eq 'off') { Ok 'Device tasks: off' }
 
         $services = New-Object System.Collections.ArrayList
         $enableRdp = $false; $installSshd = $false; $rdpNote = $null
@@ -598,6 +625,16 @@ function Invoke-RemoteHoundEnrol {
             Write-TextFile (Join-Path $dir 'knock.conf') ($kconf + "`n")
             $wrote = $wrote + ', knock.conf'
         }
+        if ($isAdmin) {
+            # Device tasks (protocol 12.9): the runner, and the level - set with
+            # RH_TASKS, else an earlier choice made at this computer stays.
+            Write-TextFile (Join-Path $dir 'remotehound-tasks.ps1') $tasksPs1
+            if ($tasksChoice -or -not (Test-Path -LiteralPath (Join-Path $dir 'tasks.conf'))) {
+                $lv = $tasksChoice; if (-not $lv) { $lv = 'off' }
+                Write-TextFile (Join-Path $dir 'tasks.conf') ("RH_TASKS={0}`nRH_TASKS_PAUSED=0`n" -f $lv)
+            }
+            $wrote = $wrote + ', remotehound-tasks.ps1, tasks.conf'
+        }
         Write-TextFile (Join-Path $dir 'tunnel.ps1') $tunnelPs1
         Write-TextFile (Join-Path $dir 'uninstall.ps1') $uninstallPs1
         $stamp = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
@@ -672,6 +709,12 @@ function Invoke-RemoteHoundEnrol {
                     Write-Host ''
                     Info ("Log file:   {0}" -f $logPath)
                     Info ("To remove:  {0}" -f $uninstallCmd)
+                    if ($isAdmin) {
+                        $tl = 'off'
+                        try { if (([IO.File]::ReadAllText((Join-Path $dir 'tasks.conf'))) -cmatch '(?m)^RH_TASKS=catalog\r?$') { $tl = 'catalog' } } catch { }
+                        Info ("Device tasks: {0}. To change it (as Administrator):" -f $tl)
+                        Info ('  powershell -ExecutionPolicy Bypass -File "{0}" enable catalog | disable' -f (Join-Path $dir 'remotehound-tasks.ps1'))
+                    }
                     return
                 }
             } catch { }
@@ -712,7 +755,7 @@ function Invoke-RemoteHoundEnrol {
 #  tunnel.ps1 - the watchdog (protocol sections 4 and 5). Written verbatim.
 # -----------------------------------------------------------------------------
 $tunnelPs1 = @'
-# RemoteHound tunnel watchdog for Windows (written by the RemoteHound bootstrap; protocol v1).
+# RemoteHound tunnel watchdog for Windows (written by the RemoteHound bootstrap; protocol v1, agent v2).
 #
 # Keeps ONE outbound SSH connection to the RemoteHound server open. It carries
 # reverse port forwards (-R) so the server can reach the local services listed
@@ -723,8 +766,15 @@ $tunnelPs1 = @'
 #    every 5 minutes; a named mutex keeps it to one instance.
 #  - On connect it sends the last 50 lines of tunnel.log on stdin (heartbeat
 #    "ping" lines skipped). The private key is never logged.
-#  - Control lines from the server (ok / ping / reconnect / revoked) are
-#    appended to tunnel.log as "server: <line>".
+#  - Control lines from the server (ok / ping / reconnect / revoked / task)
+#    are appended to tunnel.log as "server: <line>".
+#  - Device tasks (system install only, i.e. this runs as SYSTEM): it reports
+#    this computer's task level (tasks.conf, set by an Administrator with
+#    remotehound-tasks.ps1) as tasks=<level> on "agent v2"; on "task <run-id>"
+#    it starts remotehound-tasks.ps1, which fetches and checks the task
+#    itself, and after every "ok" it lets the runner re-send results. The
+#    runner is started through WMI, outside this Scheduled Task, so stopping
+#    the tunnel never stops a running task.
 #  - "revoked": writes "revoked" to .\state, disables the task and exits 0.
 #    Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -745,8 +795,11 @@ $KnownHosts = Join-Path $Dir 'known_hosts'
 $SshConfig = Join-Path $Dir 'ssh_config'
 $KnockConf = Join-Path $Dir 'knock.conf'
 $KnockWin = Join-Path $Dir '.knock_window'
+$TasksPs1 = Join-Path $Dir 'remotehound-tasks.ps1'
+$TasksConf = Join-Path $Dir 'tasks.conf'
 $TaskName = 'RemoteHound Tunnel'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
+$script:TasksOn = $false
 
 function Write-Log([string]$Level, [string]$Message) {
     try {
@@ -856,9 +909,68 @@ function Find-Ssh {
     return $p
 }
 
+# Device tasks (protocol section 12.9): only a system install, i.e. this
+# watchdog runs as SYSTEM, with the runner next to this file takes part.
+function Test-RhSystem {
+    try { return ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18') } catch { return $false }
+}
+# The level the agent line reports: catalog, or off (paused, not a system
+# install, no runner, or anything else in tasks.conf). Sets TasksOn: whether
+# the runner may be started at all.
+function Get-TaskLevel {
+    $script:TasksOn = (Test-RhSystem) -and (Test-Path -LiteralPath $TasksPs1)
+    if (-not $script:TasksOn -or -not (Test-Path -LiteralPath $TasksConf)) { return 'off' }
+    $lvl = 'off'; $paused = $false
+    foreach ($line in [IO.File]::ReadAllLines($TasksConf)) {
+        if ($line -ceq 'RH_TASKS=catalog') { $lvl = 'catalog' }
+        if ($line -ceq 'RH_TASKS_PAUSED=1') { $paused = $true }
+    }
+    if ($paused) { return 'off' }
+    return $lvl
+}
+# The login and command of protocol sections 4 and 12.2.
+function Get-AgentArgs($c, [string]$Level) {
+    $hostFact = ($env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', '')
+    return @(('{0}@{1}' -f $c['RH_DEVICE_ID'], $c['RH_SSH_HOST']), 'agent', 'v2', 'os=windows',
+        ('ver=' + $c['RH_CLIENT_VERSION']), ('host=' + $hostFact), ('services=' + $c['ServicesCsv']), ('tasks=' + $Level))
+}
+# Starts remotehound-tasks.ps1 with WMI (Win32_Process.Create): the process is
+# not part of this Scheduled Task, so stopping or restarting the tunnel never
+# kills a running task. The arguments are "flush" or "run <checked run ID>".
+function Start-Runner([string[]]$RunnerArgs) {
+    if (-not $script:TasksOn) { return }
+    $psExe = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $psExe)) { $psExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe' }
+    $cl = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}" {2}' -f $psExe, $TasksPs1, ($RunnerArgs -join ' ')
+    try {
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cl; CurrentDirectory = $Dir } -ErrorAction Stop
+        if ($r.ReturnValue -ne 0) { throw ('Win32_Process.Create returned {0}' -f $r.ReturnValue) }
+    } catch {
+        Write-Log 'WARN' ('could not start the task runner through WMI ({0}); starting it directly' -f (Clean $_.Exception.Message 200))
+        try {
+            Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $TasksPs1)) + $RunnerArgs)
+        } catch { Write-Log 'WARN' ('could not start the task runner: {0}' -f (Clean $_.Exception.Message 200)) }
+    }
+}
+# What a control line asks of this watchdog (protocol 12.3). At most 10
+# runners are started a minute, so a flood of "task" lines cannot pile up
+# SYSTEM processes (a run ID skipped here is sent again by the server, and the
+# next flush fetches what waits).
+$script:RunnerStarts = New-Object System.Collections.ArrayList
+function Invoke-ControlLine([string]$Line, [string]$DeviceId) {
+    $want = $null
+    if ($Line -ceq ('ok ' + $DeviceId)) { $want = @('flush') }
+    elseif ($Line -cmatch '^task (run_[a-z0-9]{6,40})\z') { $want = @('run', $Matches[1]) }
+    if (-not $want) { return }
+    $now = [DateTime]::UtcNow
+    while ($script:RunnerStarts.Count -gt 0 -and ($now - $script:RunnerStarts[0]).TotalSeconds -ge 60) { $script:RunnerStarts.RemoveAt(0) }
+    if ($script:RunnerStarts.Count -ge 10) { Write-Log 'WARN' ('too many task lines; not starting the runner for: {0}' -f ($want -join ' ')); return }
+    [void]$script:RunnerStarts.Add($now)
+    Start-Runner $want
+}
+
 # One SSH session (blocking). Returns @{ Rc = exit code; Last = last control line }.
 function Invoke-Session($c) {
-    $hostFact = ($env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', '')
     $known = $KnownHosts.Replace('\', '/')
     $a = @('-T', '-F', (Quote $SshConfig), '-i', (Quote $Key),
         '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -866,8 +978,7 @@ function Invoke-Session($c) {
         '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
         '-o', 'ConnectTimeout=15', '-o', 'LogLevel=ERROR', '-p', $c['RH_SSH_PORT'])
     foreach ($f in $c['Forwards']) { $a += @('-R', $f) }
-    $a += @(('{0}@{1}' -f $c['RH_DEVICE_ID'], $c['RH_SSH_HOST']), 'agent', 'v1', 'os=windows',
-        ('ver=' + $c['RH_CLIENT_VERSION']), ('host=' + $hostFact), ('services=' + $c['ServicesCsv']))
+    $a += Get-AgentArgs $c (Get-TaskLevel)
 
     $tail = @()
     if (Test-Path -LiteralPath $Log) {
@@ -891,7 +1002,7 @@ function Invoke-Session($c) {
     $last = ''
     while ($null -ne ($line = $p.StandardOutput.ReadLine())) {
         $line = Clean $line 200
-        if ($line) { $last = $line; Write-Log 'INFO' "server: $line" }
+        if ($line) { $last = $line; Write-Log 'INFO' "server: $line"; Invoke-ControlLine $line $c['RH_DEVICE_ID'] }
     }
     $p.WaitForExit()
     $script:SshProc = $null
@@ -964,8 +1075,10 @@ try {
 #  uninstall.ps1 - written verbatim.
 # -----------------------------------------------------------------------------
 $uninstallPs1 = @'
-# RemoteHound uninstaller for Windows: stops the tunnel, removes the Scheduled
-# Task "RemoteHound Tunnel" and deletes this folder (key, config, logs).
+# RemoteHound uninstaller for Windows: stops the tunnel and the task runner,
+# removes the Scheduled Task "RemoteHound Tunnel" and deletes this folder (key,
+# config, logs, the task runner, tasks.conf and every run folder). Changes a
+# task made (installed software, a planned restart) stay.
 # It does NOT turn off Remote Desktop or the OpenSSH Server: you may rely on them.
 # Run from an Administrator PowerShell if RemoteHound was installed as Administrator:
 #   powershell -ExecutionPolicy Bypass -File "<this folder>\uninstall.ps1"
@@ -980,9 +1093,10 @@ try { Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyCon
 try { Unregister-ScheduledTask -TaskName 'RemoteHound Tunnel' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
 $key = Join-Path $Dir 'id_ed25519'
 $script = Join-Path $Dir 'tunnel.ps1'
+$runner = Join-Path $Dir 'remotehound-tasks.ps1'
 try {
     Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script)) } |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner)) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 } catch { }
 Start-Sleep -Seconds 1
@@ -993,7 +1107,971 @@ Write-Host 'RemoteHound has been removed from this computer.'
 Write-Host 'Remote Desktop / OpenSSH Server were left as they are; turn them off in Settings if you no longer need them.'
 '@
 
+# -----------------------------------------------------------------------------
+#  remotehound-tasks.ps1 - the device task runner (protocol section 12.9).
+#  Written verbatim (system-wide installs only).
+# -----------------------------------------------------------------------------
+$tasksPs1 = @'
+# RemoteHound task runner for Windows (written by the RemoteHound bootstrap;
+# protocol section 12.9). Runs as SYSTEM, one task at a time.
+#
+# What this computer runs is decided HERE, by its level in tasks.conf, which
+# only an Administrator on this computer can change:
+#   off      nothing (the default)
+#   catalog  the tasks built into this file: software.install (Chocolatey),
+#            software.update (choco upgrade all) and system.restart. The server
+#            only names a task and sends parameters; every parameter is checked
+#            against this file's own rules before anything runs.
+# Windows has no level custom: custom scripts and client updates are refused.
+#
+# Usage (from an Administrator PowerShell):
+#   powershell -ExecutionPolicy Bypass -File remotehound-tasks.ps1 status | history
+#   powershell -ExecutionPolicy Bypass -File remotehound-tasks.ps1 enable catalog | disable | pause | resume
+# Used by tunnel.ps1 (as SYSTEM):
+#   remotehound-tasks.ps1 run <run-id>   the server said "task <run-id>"
+#   remotehound-tasks.ps1 flush          after every connect: re-send results,
+#                                        recover interrupted runs, fetch queued ones
+#
+# Every run has a folder tasks\runs\<run-id>\ whose "state" is written before
+# each step, so a crash, power loss or restart is noticed by the next flush:
+# a run found "running" is reported "interrupted" and not run again, unless
+# the task is idempotent. Results wait in tasks\outbox\ until the server
+# confirms them. Events are logged to tasks\tasks.log.
+$ErrorActionPreference = 'Stop'
+$Dir = $PSScriptRoot
+$Self = Join-Path $Dir 'remotehound-tasks.ps1'
+$Conf = Join-Path $Dir 'device.conf'
+$TConf = Join-Path $Dir 'tasks.conf'
+$Key = Join-Path $Dir 'id_ed25519'
+$KnownHosts = Join-Path $Dir 'known_hosts'
+$SshConfig = Join-Path $Dir 'ssh_config'
+$T = Join-Path $Dir 'tasks'
+$Runs = Join-Path $T 'runs'
+$Inbox = Join-Path $T 'inbox'
+$Outbox = Join-Path $T 'outbox'
+$TLog = Join-Path $T 'tasks.log'
+$LockRun = Join-Path $T 'lock.run'
+$LockFile = Join-Path $T 'lock'
+$MaxPart = 520000          # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
+$MaxSend = 262144          # output sent with a result: the last 256 KiB
+$MaxPayload = 307200       # a task-fetch answer
+$MaxRuns = 500             # run folders kept (oldest final ones are pruned first)
+$RunRe = '^run_[a-z0-9]{6,40}\z'
+$FinalRe = '^(done|failed|timed_out|refused|interrupted|expired|skipped)\z'
+$IsWin = ($env:OS -eq 'Windows_NT')
+$Utf8 = New-Object System.Text.UTF8Encoding $false
+$SidSystem = 'S-1-5-18'; $SidAdmins = 'S-1-5-32-544'
+$SidTrustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$ChocoInstallUrl = 'https://community.chocolatey.org/install.ps1'
+# The signer of install.ps1 (its certificate's CN, checked 2026-11-30: DigiCert-issued,
+# C=US, ST=Kansas, L=Topeka, O=Chocolatey Software, Inc, CN=Chocolatey Software, Inc).
+$ChocoSigners = @('Chocolatey Software, Inc', 'Chocolatey Software, Inc.')
+$script:LockStream = $null; $script:HaveLock = $false; $script:FetchFailed = $false
+
+# ---- the Windows catalog (protocol 12.6, 12.8, 12.9) ------------------------------
+# Bundles and the package allowlist of protocol 12.8 (the keys of ChocoMap:
+# every bundle's IDs plus standalone ones). Each ID maps to its Chocolatey
+# package ID; '' = not available on Windows (skipped, not failed).
+$Bundles = [ordered]@{
+    'admin-tools'   = @('chrome', 'putty', 'sysinternals', 'powershell', 'vscode', '7zip', 'notepadplusplus', 'winscp', 'wireshark', 'git')
+    'network-tools' = @('mtr', 'traceroute', 'tcptraceroute', 'tracepath', 'arping', 'iperf3', 'speedtest', 'iftop', 'nload', 'bmon',
+        'nethogs', 'iptraf-ng', 'vnstat', 'termshark', 'ngrep', 'tcpflow', 'socat', 'net-tools', 'conntrack', 'ethtool',
+        'ipcalc', 'drill', 'lsof', 'httpie', 'swaks', 'nmap', 'tcpdump', 'dig', 'whois', 'netcat')
+}
+$ChocoMap = @{
+    'chrome' = 'googlechrome'; 'putty' = 'putty'; 'sysinternals' = 'sysinternals'; 'powershell' = 'powershell-core'
+    'vscode' = 'vscode'; '7zip' = '7zip'; 'notepadplusplus' = 'notepadplusplus'; 'winscp' = 'winscp'
+    'wireshark' = 'wireshark'; 'git' = 'git'
+    'mtr' = ''; 'traceroute' = ''; 'tcptraceroute' = ''; 'tracepath' = ''; 'arping' = ''; 'iperf3' = 'iperf3'
+    'speedtest' = 'speedtest'; 'iftop' = ''; 'nload' = ''; 'bmon' = ''; 'nethogs' = ''; 'iptraf-ng' = ''; 'vnstat' = ''
+    'termshark' = ''; 'ngrep' = ''; 'tcpflow' = ''; 'socat' = ''; 'net-tools' = ''; 'conntrack' = ''; 'ethtool' = ''
+    'ipcalc' = ''; 'drill' = ''; 'lsof' = ''; 'httpie' = 'httpie'; 'swaks' = ''; 'nmap' = 'nmap'; 'tcpdump' = ''
+    'dig' = 'bind-toolsonly'; 'whois' = 'whois'; 'netcat' = ''
+    # Standalone (in no bundle). Chocolatey's WhatsApp package is deprecated and
+    # was rejected (2023-07-27); WhatsApp for Windows ships through the Microsoft Store.
+    'whatsapp' = ''
+}
+# A set: at most 64 IDs, each at most 31 characters (protocol 12.8).
+$SetRe = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}\z'
+# Task -> parameters it accepts. Anything else is unknown here (refused).
+$TaskParams = @{
+    'software.install' = @('bundles', 'packages')
+    'software.update'  = @()
+    'system.restart'   = @('delay_minutes', 'force')
+}
+$CustomTasks = @('script', 'client.update')
+
+# ---- small helpers ------------------------------------------------------------------
+function Clean([string]$Text, [int]$Max) {
+    if ($null -eq $Text) { return '' }
+    $t = $Text -replace '[\x00-\x1f\x7f]', ''
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) }
+    return $t
+}
+function Test-Value([string]$Pattern, $Value) { return ($Value -is [string]) -and ($Value -cmatch $Pattern) }
+function Write-TLog([string]$Level, [string]$Message) {
+    try {
+        if (-not (Test-Path -LiteralPath $T)) { return }
+        if ((Test-Path -LiteralPath $TLog) -and ((Get-Item -LiteralPath $TLog).Length -gt 1MB)) {
+            Move-Item -LiteralPath $TLog -Destination "$TLog.1" -Force
+        }
+        $stamp = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        [IO.File]::AppendAllText($TLog, ('{0} {1} {2}' -f $stamp, $Level, $Message) + "`n", $Utf8)
+    } catch { }
+}
+# Command output for the person at the console (never part of a return value).
+function Say([string]$Line) { [Console]::Out.WriteLine($Line) }
+function Stop-Runner([string]$Message) { throw (New-Object System.Exception ('RHT:' + $Message)) }
+function Get-RhNow { return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+function Write-Text([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $Utf8) }
+function Read-Text([string]$Path) {
+    try { if (Test-Path -LiteralPath $Path) { return ([IO.File]::ReadAllText($Path)).Trim() } } catch { }
+    return ''
+}
+# Write a file by temp file + replace, so a crash leaves the old or the new one.
+function Write-Atomic([string]$Path, [string]$Text) {
+    $tmp = "$Path.tmp"
+    [IO.File]::WriteAllText($tmp, $Text, $Utf8)
+    # [NullString]::Value: a plain $null would reach .NET as '' (no backup file wanted).
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+}
+function Set-RunState([string]$D, [string]$State) { Write-Atomic (Join-Path $D 'state') "$State`n" }
+function Get-RunState([string]$D) { return Read-Text (Join-Path $D 'state') }
+# name=value lines (never evaluated).
+function Read-KV([string]$Path) {
+    $kv = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $Path)) { return $kv }
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $i = $line.IndexOf('=')
+        if ($i -gt 0) { $kv[$line.Substring(0, $i)] = $line.Substring($i + 1) }
+    }
+    return $kv
+}
+# Windows command-line quoting for one argument (CommandLineToArgvW rules).
+function Quote([string]$s) {
+    if ($s -notmatch '[\s"]') { return $s }
+    $s = $s -replace '(\\*)"', '$1$1\"'
+    $s = $s -replace '(\\+)$', '$1$1'
+    return '"' + $s + '"'
+}
+function Test-RhAdmin {
+    if (-not $IsWin) { return $false }
+    try {
+        $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($id.User.Value -eq $SidSystem) { return $true }
+        return (New-Object System.Security.Principal.WindowsPrincipal $id).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+# The last boot as unix seconds (Win32_OperatingSystem.LastBootUpTime). It is
+# derived from the uptime and can move by a second between reads, so two
+# values within 120 s are the same boot (Test-SameBoot).
+function Get-BootId {
+    try {
+        $b = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        return [string]([DateTimeOffset]$b.ToUniversalTime()).ToUnixTimeSeconds()
+    } catch { return '' }
+}
+function Test-SameBoot([string]$A, [string]$B) {
+    if (-not (Test-Value '^[0-9]{1,12}\z' $A) -or -not (Test-Value '^[0-9]{1,12}\z' $B)) { return ($A -eq $B) }
+    return ([Math]::Abs([long]$A - [long]$B) -le 120)
+}
+function Get-PsExe {
+    $p = Join-Path $PSHOME 'powershell.exe'
+    if (Test-Path -LiteralPath $p) { return $p }
+    return Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+}
+function Find-Ssh {
+    $p = Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path $p)) { $p = Join-Path $env:WINDIR 'Sysnative\OpenSSH\ssh.exe' }
+    return $p
+}
+
+# ---- configuration --------------------------------------------------------------------
+# device.conf: parsed, never run; the same rules as tunnel.ps1.
+function Read-DeviceConf {
+    $c = Read-KV $Conf
+    if (-not (Test-Value '^dev_[a-z0-9]{6,40}\z' $c['RH_DEVICE_ID'])) { return $null }
+    if (-not (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z' $c['RH_SSH_HOST'])) { return $null }
+    if (-not (Test-Value '^[0-9]{1,5}\z' $c['RH_SSH_PORT'])) { return $null }
+    if (-not (Test-Path -LiteralPath $Key) -or -not (Test-Path -LiteralPath $KnownHosts)) { return $null }
+    return $c
+}
+# tasks.conf: RH_TASKS (off|catalog) and RH_TASKS_PAUSED (0|1). Anything else
+# is off: Windows has no level custom.
+function Read-Level {
+    $k = Read-KV $TConf
+    $lvl = 'off'; $paused = $false
+    if ($k['RH_TASKS'] -ceq 'catalog') { $lvl = 'catalog' }
+    if ($k['RH_TASKS_PAUSED'] -ceq '1') { $paused = $true }
+    return @{ Level = $lvl; Paused = $paused }
+}
+function Write-Level([string]$Level, [bool]$Paused) {
+    $p = '0'; if ($Paused) { $p = '1' }
+    Write-Atomic $TConf ("RH_TASKS={0}`nRH_TASKS_PAUSED={1}`n" -f $Level, $p)
+}
+
+# ---- folders and the lock ------------------------------------------------------------------
+# tasks\ gets a protected DACL (SYSTEM + Administrators, inherited by every run
+# folder), like the install folder it is in.
+function Initialize-TaskDirs {
+    foreach ($d in @($T, $Runs, $Inbox, $Outbox)) {
+        if (-not (Test-Path -LiteralPath $d)) { [void][IO.Directory]::CreateDirectory($d) }
+    }
+    if ($IsWin) {
+        $sec = New-Object System.Security.AccessControl.DirectorySecurity
+        $sec.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @($SidSystem, $SidAdmins)) {
+            $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                        (New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl',
+                        ([System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'), 'None', 'Allow')))
+        }
+        Set-Acl -LiteralPath $T -AclObject $sec
+    }
+}
+# One run at a time: tasks\lock held open with FileShare.None. It lives in the
+# SYSTEM + Administrators folder, so no other account can hold or squat it (a
+# named mutex could be: any user may create Global\ mutexes). Windows closes
+# the handle when its holder dies, so a stale lock is taken over by exactly one
+# runner, the next to open it. lock.run names the holder (for status); it is
+# deleted on a clean exit, so finding it on taking the lock means a takeover.
+function Enter-RunLock {
+    if ($script:HaveLock) { return $true }
+    try { $script:LockStream = [IO.File]::Open($LockFile, 'OpenOrCreate', 'ReadWrite', 'None') } catch { return $false }
+    $script:HaveLock = $true
+    if (Test-Path -LiteralPath $LockRun) { Write-TLog 'WARN' ("taking over the lock of a runner that stopped ({0})" -f (Clean (Read-Text $LockRun) 80)) }
+    try { Write-Text $LockRun ("- {0}`n" -f $PID) } catch { }
+    return $true
+}
+function Exit-RunLock {
+    if ($script:HaveLock) {
+        Remove-Item -LiteralPath $LockRun -Force -ErrorAction SilentlyContinue
+        try { $script:LockStream.Close() } catch { }
+        $script:LockStream = $null
+        $script:HaveLock = $false
+    }
+}
+
+# ---- the task login (protocol 12.4): its own connection, never the tunnel ----------------
+# Reads a process's stdout and stderr as they arrive, one buffer at a time,
+# handing each chunk to $Sink (stream 0 = stdout, 1 = stderr). $Tick runs
+# while nothing arrives. Returns 'eof', or 'held' when the process has
+# exited but something it started still holds the pipes after 3 s.
+function Invoke-Pump($Proc, [scriptblock]$Sink, [scriptblock]$Tick) {
+    $readers = @($Proc.StandardOutput, $Proc.StandardError)
+    $bufs = @((New-Object char[] 8192), (New-Object char[] 8192))
+    $pending = @($null, $null); $open = @($true, $true)
+    $exitedAt = $null
+    while ($open[0] -or $open[1]) {
+        $progress = $false
+        for ($i = 0; $i -lt 2; $i++) {
+            if (-not $open[$i]) { continue }
+            if ($null -eq $pending[$i]) { $pending[$i] = $readers[$i].ReadAsync($bufs[$i], 0, 8192) }
+            if ($pending[$i].IsCompleted) {
+                $n = 0
+                try { $n = $pending[$i].Result } catch { $n = 0 }
+                $pending[$i] = $null
+                if ($n -le 0) { $open[$i] = $false }
+                else { & $Sink $i ([string]::new($bufs[$i], 0, $n)); $progress = $true }
+            }
+        }
+        if (-not $progress) {
+            if ($Tick) { & $Tick }
+            if ($Proc.HasExited) {
+                if ($null -eq $exitedAt) { $exitedAt = [DateTime]::UtcNow }
+                elseif (([DateTime]::UtcNow - $exitedAt).TotalSeconds -gt 3) { return 'held' }
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    return 'eof'
+}
+
+# A process with stdin, stdout and stderr redirected (UTF-8), no window.
+function New-RedirectedProcess([string]$File, [string]$Arguments, [string]$WorkDir) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $WorkDir
+    return [System.Diagnostics.Process]::Start($psi)
+}
+
+# ssh <device>+task@<host> <command...>, the options of protocol section 4 (no
+# -R). $Stdin (bytes) goes to the server, then EOF. At most $MaxOut characters
+# of answer are read: more kills ssh and sets TooBig.
+function Invoke-TaskSsh([string[]]$Command, [byte[]]$Stdin, [int]$MaxOut, $C) {
+    $known = $KnownHosts.Replace('\', '/')
+    $a = @('-T', '-F', (Quote $SshConfig), '-i', (Quote $Key),
+        '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+        '-o', (Quote ('UserKnownHostsFile="' + $known + '"')),
+        '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'LogLevel=ERROR',
+        '-p', $C['RH_SSH_PORT'], ('{0}+task@{1}' -f $C['RH_DEVICE_ID'], $C['RH_SSH_HOST'])) + $Command
+    $p = New-RedirectedProcess (Find-Ssh) ($a -join ' ') $Dir
+    $st = @{ Out = New-Object System.Text.StringBuilder; Err = New-Object System.Text.StringBuilder; TooBig = $false }
+    try {
+        if ($Stdin -and $Stdin.Length -gt 0) { $p.StandardInput.BaseStream.Write($Stdin, 0, $Stdin.Length) }
+        $p.StandardInput.Close()
+    } catch { }
+    [void](Invoke-Pump $p {
+            param($s, $chunk)
+            if ($s -eq 0) {
+                if ($st.Out.Length + $chunk.Length -gt $MaxOut) {
+                    $st.TooBig = $true
+                    try { $p.Kill() } catch { }
+                } else { [void]$st.Out.Append($chunk) }
+            } elseif ($st.Err.Length -lt 4096) { [void]$st.Err.Append($chunk) }
+        } $null)
+    $p.WaitForExit()
+    return @{ Rc = $p.ExitCode; Out = $st.Out.ToString(); Err = $st.Err.ToString(); TooBig = $st.TooBig }
+}
+
+# ---- parameters (protocol 12.8, 12.9): this file's rules are the authority -----------------
+# $Params: name -> string from the payload. Returns @{ Err = ''|why; Ok = checked values }.
+function Test-TaskParams([string]$Task, $Params) {
+    $ok = [ordered]@{}
+    $allowed = $TaskParams[$Task]
+    foreach ($n in @($Params.Keys)) {
+        if (-not (Test-Value '^[a-z_]{1,32}\z' $n)) { return @{ Err = 'a parameter name is not valid'; Ok = $ok } }
+        if ($allowed -cnotcontains $n) { return @{ Err = ("unknown parameter '{0}' for {1}" -f $n, $Task); Ok = $ok } }
+        if ($Params[$n] -isnot [string]) { return @{ Err = ("parameter '{0}' is not a string" -f $n); Ok = $ok } }
+    }
+    switch ($Task) {
+        'software.install' {
+            foreach ($n in @('bundles', 'packages')) {
+                $v = [string]$Params[$n]
+                if ($v -eq '') { continue }
+                if (-not (Test-Value $SetRe $v)) { return @{ Err = ("parameter '{0}' must be a comma-separated list of IDs" -f $n); Ok = $ok } }
+                $seen = @{}
+                foreach ($e in ($v -split ',')) {
+                    if ($seen.ContainsKey($e)) { return @{ Err = ("parameter '{0}' names {1} twice" -f $n, $e); Ok = $ok } }
+                    $seen[$e] = 1
+                    if ($n -eq 'bundles' -and -not $Bundles.Contains($e)) { return @{ Err = ("unknown bundle '{0}'" -f $e); Ok = $ok } }
+                    if ($n -eq 'packages' -and -not $ChocoMap.ContainsKey($e)) { return @{ Err = ("unknown package '{0}' (this client does not have it)" -f $e); Ok = $ok } }
+                }
+                $ok[$n] = $v
+            }
+            if ($ok.Count -eq 0) { return @{ Err = 'give at least one of bundles, packages'; Ok = $ok } }
+        }
+        'system.restart' {
+            $dm = '1'; if ($Params.Contains('delay_minutes')) { $dm = [string]$Params['delay_minutes'] }
+            if (-not (Test-Value '^[0-9]{1,6}\z' $dm) -or [int]$dm -lt 1 -or [int]$dm -gt 60) { return @{ Err = "parameter 'delay_minutes' must be a whole number from 1 to 60"; Ok = $ok } }
+            $ok['delay_minutes'] = [string][int]$dm
+            $f = 'false'; if ($Params.Contains('force')) { $f = [string]$Params['force'] }
+            if ($f -cne 'true' -and $f -cne 'false') { return @{ Err = "parameter 'force' must be one of: true false"; Ok = $ok } }
+            $ok['force'] = $f
+        }
+    }
+    return @{ Err = ''; Ok = $ok }
+}
+# The packages a software.install run asks for, in order, without repeats.
+function Get-InstallSet($Ok) {
+    $ids = New-Object System.Collections.ArrayList
+    if ($Ok['bundles']) { foreach ($b in ($Ok['bundles'] -split ',')) { foreach ($i in $Bundles[$b]) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } } }
+    if ($Ok['packages']) { foreach ($i in ($Ok['packages'] -split ',')) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } }
+    return , $ids.ToArray()
+}
+function Test-Idempotent([string]$Task) { return ($Task -eq 'software.install' -or $Task -eq 'software.update') }
+function Get-Ceiling([string]$Task) { if ($Task -eq 'software.install') { return 3600 } return 1800 }
+function Get-StartState([string]$Task) { if ($Task -eq 'system.restart') { return 'reboot_pending' } return 'running' }
+
+# ---- results -------------------------------------------------------------------------------
+function Add-Output([string]$D, [string]$Line) { [IO.File]::AppendAllText((Join-Path $D 'output.log'), $Line + "`n", $Utf8) }
+# Complete-Run: final state, then queue the result.
+function Complete-Run([string]$D, [string]$Id, [string]$Status, [string]$Exit, [string]$Message) {
+    if ($Message) { Add-Output $D $Message }
+    Write-Text (Join-Path $D 'exit') "$Exit`n"
+    Write-Text (Join-Path $D 'finished') ("{0}`n" -f (Get-RhNow))
+    Set-RunState $D $Status
+    Write-Atomic (Join-Path $Outbox $Id) "$Status $Exit`n"
+    Write-TLog 'INFO' ("run {0}: {1} (exit {2})" -f $Id, $Status, $Exit)
+}
+# The captured parts become output.log (after any earlier lines).
+function Join-Output([string]$D) {
+    $o1 = Join-Path $D 'out.1'; $o0 = Join-Path $D 'out.0'
+    if ((Test-Path -LiteralPath $o1) -or (Test-Path -LiteralPath $o0)) {
+        $fs = [IO.File]::Open((Join-Path $D 'output.log'), 'Append', 'Write')
+        try {
+            foreach ($f in @($o1, $o0)) {
+                if (Test-Path -LiteralPath $f) { $b = [IO.File]::ReadAllBytes($f); $fs.Write($b, 0, $b.Length) }
+            }
+        } finally { $fs.Close() }
+        Remove-Item -LiteralPath $o1, $o0 -Force -ErrorAction SilentlyContinue
+    }
+}
+# The last $Max bytes of a file.
+function Get-Tail([string]$Path, [int]$Max) {
+    if (-not (Test-Path -LiteralPath $Path)) { return [byte[]]@() }
+    $fs = [IO.File]::OpenRead($Path)
+    try {
+        $n = [int][Math]::Min($fs.Length, [long]$Max)
+        [void]$fs.Seek(-$n, 'End')
+        $b = New-Object byte[] $n
+        $r = 0; while ($r -lt $n) { $k = $fs.Read($b, $r, $n - $r); if ($k -le 0) { break }; $r += $k }
+        return , $b
+    } finally { $fs.Close() }
+}
+function Send-Outbox($C) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $Outbox -File -ErrorAction SilentlyContinue)) {
+        $id = $f.Name
+        if ($id.EndsWith('.tmp')) { continue }
+        if (-not (Test-Value $RunRe $id)) { Remove-Item -LiteralPath $f.FullName -Force; continue }
+        $parts = (Read-Text $f.FullName) -split ' '
+        if ($parts.Count -ne 2 -or -not (Test-Value $FinalRe $parts[0]) -or -not (Test-Value '^-?[0-9]{1,3}\z' $parts[1])) {
+            Write-TLog 'WARN' "run ${id}: queued result unreadable; dropped"; Remove-Item -LiteralPath $f.FullName -Force; continue
+        }
+        $out = Get-Tail (Join-Path (Join-Path $Runs $id) 'output.log') $MaxSend
+        $r = Invoke-TaskSsh @('task-result', 'v1', $id, $parts[0], $parts[1]) $out 64 $C
+        if ($r.Out.Trim() -eq 'ok') {
+            Remove-Item -LiteralPath $f.FullName -Force; Write-TLog 'INFO' ("run {0}: result {1} delivered" -f $id, $parts[0])
+        } elseif ($r.Err -match 'not-found') {
+            Remove-Item -LiteralPath $f.FullName -Force; Write-TLog 'WARN' "run ${id}: the server does not expect this result any more; dropped"
+        } else {
+            Write-TLog 'WARN' ("run {0}: result not delivered (ssh rc={1}); kept for the next connect" -f $id, $r.Rc)
+            if ($r.Rc -eq 255) { break }     # no connection: try them all later
+        }
+    }
+}
+
+# Consent is read again right before anything runs. Level off, paused, or a
+# task that needs level custom -> the run is finished as refused, $false.
+function Test-Consent([string]$D, [string]$Id, [string]$Task) {
+    $l = Read-Level
+    if ($l.Level -eq 'off') {
+        Complete-Run $D $Id 'refused' '-1' 'refused: device tasks are off on this computer (level off). An Administrator at the computer can turn them on: remotehound-tasks.ps1 enable catalog'
+        return $false
+    }
+    if ($l.Paused) {
+        Complete-Run $D $Id 'refused' '-1' 'refused: device tasks are paused on this computer (as Administrator: remotehound-tasks.ps1 resume)'
+        return $false
+    }
+    if ($CustomTasks -contains $Task) {
+        Complete-Run $D $Id 'refused' '-1' ("refused: {0} needs task level custom; this computer is at level {1} (Windows runs catalog tasks only)" -f $Task, $l.Level)
+        return $false
+    }
+    return $true
+}
+
+# ---- pre-checks (reported as "skipped: <reason>") -------------------------------------------
+# The accounts with a desktop open (console or Remote Desktop): explorer.exe owners.
+function Get-SignedInUsers {
+    $users = @()
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)) {
+            $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($o -and $o.User) { $u = Clean ([string]$o.User -replace '[^A-Za-z0-9._ -]', '') 32; if ($u -and $users -notcontains $u) { $users += $u } }
+        }
+    } catch { }
+    return , $users
+}
+function Get-Precheck([string]$Task, $Ok) {
+    if ($Task -eq 'system.restart' -and $Ok['force'] -ne 'true') {
+        $u = Get-SignedInUsers
+        if ($u.Count -gt 0) { return ("someone is signed in ({0}); force=true restarts anyway" -f ($u -join ', ')) }
+    }
+    return ''
+}
+
+# ---- running a task: its own process, timeout, capped output ----------------------------------
+# Stops a process and everything it started: taskkill /T, then every
+# descendant still found by parent process ID.
+function Stop-RhTree([int]$Root) {
+    if ($IsWin) {
+        $kids = @{}
+        try { foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction Stop)) { $kids[[int]$p.ProcessId] = [int]$p.ParentProcessId } } catch { }
+        $all = New-Object System.Collections.ArrayList; [void]$all.Add($Root)
+        for ($i = 0; $i -lt $all.Count; $i++) {
+            foreach ($k in @($kids.Keys)) { if ($kids[$k] -eq $all[$i] -and $k -ne $all[$i] -and -not $all.Contains($k)) { [void]$all.Add($k) } }
+        }
+        try { [void](& (Join-Path $env:WINDIR 'System32\taskkill.exe') /PID $Root /T /F 2>&1) } catch { }
+        foreach ($k in $all) { Stop-Process -Id $k -Force -ErrorAction SilentlyContinue }
+    } else {
+        foreach ($k in @(& pgrep -P $Root 2>$null)) { if ($k -match '^[0-9]+$') { Stop-RhTree ([int]$k) } }
+        Stop-Process -Id $Root -Force -ErrorAction SilentlyContinue
+    }
+}
+# "pid starttime-ticks": a PID is reused on Windows, the pair is not.
+function Get-ProcStamp($P) { try { return '{0} {1}' -f $P.Id, $P.StartTime.ToUniversalTime().Ticks } catch { return '{0} 0' -f $P.Id } }
+function Test-ProcAlive([string]$Stamp) {
+    $parts = $Stamp -split ' '
+    if ($parts.Count -ne 2 -or $parts[0] -notmatch '^[0-9]{1,10}$') { return $false }
+    $p = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+    if (-not $p) { return $false }
+    return ((Get-ProcStamp $p) -eq $Stamp)
+}
+# The task runs as "remotehound-tasks.ps1 _exec <run-id>", stdin closed.
+function Start-TaskProcess([string]$Id) {
+    $p = New-RedirectedProcess (Get-PsExe) ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {0} _exec {1}' -f (Quote $Self), $Id) (Join-Path (Join-Path $Runs $Id) 'work')
+    try { $p.StandardInput.Close() } catch { }
+    return $p
+}
+function Invoke-RunTask([string]$D, [string]$Id, [string]$State) {
+    Write-Text (Join-Path $D 'started') ("{0}`n" -f (Get-RhNow))
+    Set-RunState $D $State
+    foreach ($f in 'timedout', 'restarting') { Remove-Item -LiteralPath (Join-Path $D $f) -Force -ErrorAction SilentlyContinue }
+    $to = Read-Text (Join-Path $D 'timeout'); if (-not (Test-Value '^[0-9]{1,6}\z' $to)) { $to = '1800' }
+    $to = [int]$to
+    $p = Start-TaskProcess $Id
+    Write-Text (Join-Path $D 'pid') ((Get-ProcStamp $p) + "`n")
+    Write-TLog 'INFO' ("run {0}: started (pid {1}, timeout {2}s)" -f $Id, $p.Id, $to)
+    # Output: at most two parts of $MaxPart bytes on disk, so the end is kept.
+    $cap = @{ Part = (Join-Path $D 'out.0'); Old = (Join-Path $D 'out.1'); N = 0; TimedOut = $false; Start = [DateTime]::UtcNow }
+    $sink = {
+        param($s, $chunk)
+        $b = $Utf8.GetBytes($chunk)
+        $fs = [IO.File]::Open($cap.Part, 'Append', 'Write')
+        try { $fs.Write($b, 0, $b.Length) } finally { $fs.Close() }
+        $cap.N += $b.Length
+        if ($cap.N -ge $MaxPart) { Move-Item -LiteralPath $cap.Part -Destination $cap.Old -Force; $cap.N = 0 }
+    }
+    $tick = {
+        if (-not $cap.TimedOut -and ([DateTime]::UtcNow - $cap.Start).TotalSeconds -ge $to) {
+            $cap.TimedOut = $true
+            Write-Text (Join-Path $D 'timedout') ''
+            Stop-RhTree $p.Id
+        }
+    }
+    $how = Invoke-Pump $p $sink $tick
+    if (-not $p.HasExited) { [void]$p.WaitForExit(5000) }
+    if ($cap.TimedOut -or $how -eq 'held') { Stop-RhTree $p.Id }
+    $rc = 255; try { $rc = $p.ExitCode } catch { }
+    if ($rc -lt 0 -or $rc -gt 255) { $rc = 255 }
+    Join-Output $D
+    if ($cap.TimedOut) {
+        Complete-Run $D $Id 'timed_out' ([string]$rc) ("timed out after {0}s: the task's processes were stopped" -f $to)
+    } elseif ($rc -eq 0 -and (Test-Path -LiteralPath (Join-Path $D 'restarting'))) {
+        Write-Text (Join-Path $D 'exit') "0`n"; Set-RunState $D 'reboot_pending'
+        Write-TLog 'INFO' "run ${Id}: the computer restarts; the result is sent after the restart"
+    } elseif ($rc -eq 0) { Complete-Run $D $Id 'done' '0' '' }
+    else { Complete-Run $D $Id 'failed' ([string]$rc) '' }
+}
+
+# ---- one run: checks in the order of protocol 12.5 ---------------------------------------------
+function Invoke-ProcessRun([string]$Id, $C) {
+    $D = Join-Path $Runs $Id
+    Remove-Item -LiteralPath (Join-Path $Inbox $Id) -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $D) { return }
+    [void][IO.Directory]::CreateDirectory((Join-Path $D 'work'))
+    Write-Text (Join-Path $D 'output.log') ''
+    Set-RunState $D 'received'
+    Write-Text (Join-Path $D 'boot') ((Get-BootId) + "`n")
+    try { Write-Text $LockRun ("{0} {1}`n" -f $Id, $PID) } catch { }
+    if (-not (Test-Consent $D $Id '')) { return }      # off or paused: refused without fetching
+    # The answer is held in memory only; a blanked copy is written below.
+    $r = Invoke-TaskSsh @('task-fetch', 'v1', $Id) $null $MaxPayload $C
+    if ($r.TooBig) { Complete-Run $D $Id 'refused' '-1' 'refused: the task payload is too large'; return }
+    if ($r.Rc -ne 0) {
+        if ($r.Err -match 'not-found') {
+            Write-TLog 'WARN' "run ${Id}: the server has no such run for this device; dropped"
+            Set-RunState $D 'dropped'
+        } else {
+            Write-TLog 'WARN' ("run {0}: fetch failed (ssh rc={1}: {2}); retried at the next connect" -f $Id, $r.Rc, (Clean (($r.Err -split "`n")[0]) 200))
+            Remove-Item -LiteralPath $D -Recurse -Force
+            Write-Text (Join-Path $Inbox $Id) ''
+            $script:FetchFailed = $true
+        }
+        return
+    }
+    $p = $null
+    try { $p = $r.Out | ConvertFrom-Json } catch { $p = $null }
+    $r = $null
+    if ($null -eq $p -or $p -isnot [System.Management.Automation.PSCustomObject]) {
+        Complete-Run $D $Id 'refused' '-1' 'refused: the server sent a payload that is not valid JSON'; return
+    }
+    # Windows has no task that takes a password or a script: blank both anyway.
+    foreach ($n in 'secret_b64', 'script_b64') { if ($p.PSObject.Properties[$n]) { $p.$n = '' } }
+    Write-Text (Join-Path $D 'payload.json') (ConvertTo-Json -InputObject $p -Depth 4 -Compress)
+    if (-not ($p.run_id -is [string]) -or $p.run_id -cne $Id) {
+        Write-TLog 'WARN' "run ${Id}: the payload names another run; dropped"; Set-RunState $D 'dropped'; return
+    }
+    $task = [string]$p.task
+    if (-not $TaskParams.ContainsKey($task) -and $CustomTasks -notcontains $task) {
+        Complete-Run $D $Id 'refused' '-1' ("refused: unknown task '{0}' (this client does not have it on Windows)" -f (Clean $task 40)); return
+    }
+    Write-TLog 'INFO' "run ${Id}: task $task"
+    if (-not (Test-Consent $D $Id $task)) { return }
+    $params = [ordered]@{}
+    if ($null -ne $p.params) {
+        if ($p.params -isnot [System.Management.Automation.PSCustomObject]) { Complete-Run $D $Id 'refused' '-1' 'refused: params is not an object'; return }
+        foreach ($prop in $p.params.PSObject.Properties) { $params[$prop.Name] = $prop.Value }
+    }
+    $chk = Test-TaskParams $task $params
+    if ($chk.Err) { Complete-Run $D $Id 'refused' '-1' ('refused: ' + $chk.Err); return }
+    Write-Text (Join-Path $D 'params.ok') ((@($chk.Ok.Keys | ForEach-Object { '{0}={1}' -f $_, $chk.Ok[$_] }) -join "`n") + "`n")
+    $dl = [string]$p.deadline_unix
+    if (-not (Test-Value '^[0-9]{1,12}\z' $dl)) { Complete-Run $D $Id 'refused' '-1' 'refused: the payload has no valid deadline'; return }
+    if ((Get-RhNow) -gt [long]$dl) {
+        Complete-Run $D $Id 'expired' '-1' 'expired: the deadline passed before this computer got the task, so it did not run'; return
+    }
+    $to = [string]$p.timeout_seconds
+    if (-not (Test-Value '^[0-9]{1,6}\z' $to) -or [int]$to -le 0) { $to = '1800' }
+    $ceil = Get-Ceiling $task
+    if ([int]$to -gt $ceil) { $to = [string]$ceil }
+    Write-Text (Join-Path $D 'timeout') "$to`n"
+    $why = Get-Precheck $task $chk.Ok
+    if ($why) { Complete-Run $D $Id 'skipped' '-1' ('skipped: ' + $why); return }
+    if (-not (Test-Consent $D $Id $task)) { return }   # again, right before it runs
+    Invoke-RunTask $D $Id (Get-StartState $task)
+}
+
+function Invoke-Drain($C) {
+    $script:FetchFailed = $false
+    while (-not $script:FetchFailed) {
+        $next = @(Get-ChildItem -LiteralPath $Inbox -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc | Select-Object -First 1)
+        if ($next.Count -eq 0) { break }
+        $id = $next[0].Name
+        if (Test-Value $RunRe $id) { Invoke-ProcessRun $id $C; Send-Outbox $C }
+        else { Remove-Item -LiteralPath $next[0].FullName -Force }
+    }
+}
+
+# flush: runs left behind by a crash, power loss or restart (protocol 12.5).
+function Invoke-Recover {
+    $cur = Get-BootId
+    foreach ($dd in @(Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue)) {
+        $id = $dd.Name; $D = $dd.FullName
+        if (-not (Test-Value $RunRe $id)) { continue }
+        $st = Get-RunState $D
+        $old = Read-Text (Join-Path $D 'boot')
+        if ($st -eq 'received') {
+            Complete-Run $D $id 'interrupted' '-1' 'interrupted before the task started (the runner stopped); not run'
+            continue
+        }
+        if ($st -ne 'running' -and $st -ne 'reboot_pending') { continue }
+        $same = Test-SameBoot $cur $old
+        if ($same -and (Test-ProcAlive (Read-Text (Join-Path $D 'pid')))) { continue }
+        Join-Output $D
+        $ex = Read-Text (Join-Path $D 'exit'); if (-not (Test-Value '^-?[0-9]{1,3}\z' $ex)) { $ex = '-1' }
+        $restarting = Test-Path -LiteralPath (Join-Path $D 'restarting')
+        if ($st -eq 'reboot_pending' -and -not $same) {
+            if (-not $restarting) { $ex = '0' }
+            Complete-Run $D $id 'done' $ex 'the computer restarted as the task allowed; finished after the restart'
+            continue
+        }
+        if ($st -eq 'reboot_pending' -and $restarting) { continue }   # restart still to come
+        $task = ''; $dl = ''
+        try { $pj = [IO.File]::ReadAllText((Join-Path $D 'payload.json')) | ConvertFrom-Json; $task = [string]$pj.task; $dl = [string]$pj.deadline_unix } catch { }
+        if ((Test-Idempotent $task) -and (Test-Value '^[0-9]{1,12}\z' $dl) -and ((Get-RhNow) -le [long]$dl)) {
+            if (-not (Test-Consent $D $id $task)) { continue }   # the level may have been lowered meanwhile
+            Add-Output $D "--- interrupted; $task is idempotent, so it runs again ---"
+            Write-TLog 'INFO' "run ${id}: interrupted; running the idempotent task $task again"
+            Invoke-RunTask $D $id (Get-StartState $task)
+        } else {
+            Complete-Run $D $id 'interrupted' $ex 'interrupted: the runner stopped while the task ran (crash, power loss or restart); not run again'
+        }
+    }
+}
+# Final and its result delivered (or never to be sent).
+function Test-FinalRun([string]$D) {
+    $st = Get-RunState $D
+    if (-not (Test-Value $FinalRe $st) -and $st -ne 'dropped') { return $false }
+    return -not (Test-Path -LiteralPath (Join-Path $Outbox (Split-Path -Leaf $D)))
+}
+# Final runs older than 30 days, "dropped" ones (a server can make many)
+# after a day, and beyond $MaxRuns folders the oldest final ones.
+function Invoke-Prune {
+    $now = [DateTime]::UtcNow
+    foreach ($dd in @(Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue)) {
+        if (-not (Test-Value $RunRe $dd.Name) -or -not (Test-FinalRun $dd.FullName)) { continue }
+        $days = 30; if ((Get-RunState $dd.FullName) -eq 'dropped') { $days = 1 }
+        if (($now - $dd.LastWriteTimeUtc).TotalDays -gt $days) { Remove-Item -LiteralPath $dd.FullName -Recurse -Force }
+    }
+    $all = @(Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc)
+    $n = $all.Count
+    foreach ($dd in $all) {
+        if ($n -le $MaxRuns) { break }
+        if (-not (Test-Value $RunRe $dd.Name) -or -not (Test-FinalRun $dd.FullName)) { continue }
+        Remove-Item -LiteralPath $dd.FullName -Recurse -Force; $n--
+    }
+}
+
+# ---- commands ----------------------------------------------------------------------------------
+function Assert-Admin([string]$What) {
+    if (-not (Test-RhAdmin)) { Stop-Runner ("run this from an Administrator PowerShell: powershell -ExecutionPolicy Bypass -File `"{0}`" {1}" -f $Self, $What) }
+}
+function Get-Conf {
+    $c = Read-DeviceConf
+    if (-not $c) { Stop-Runner "device.conf, the key or known_hosts in $Dir is missing or invalid" }
+    return $c
+}
+function Test-InboxWaiting { return (@(Get-ChildItem -LiteralPath $Inbox -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch $RunRe }).Count -gt 0) }
+
+function Invoke-CmdRun([string]$Id) {
+    if (-not (Test-Value $RunRe $Id)) { Stop-Runner ("not a run ID: {0}" -f (Clean $Id 60)) }
+    Assert-Admin 'run'
+    $c = Get-Conf
+    Initialize-TaskDirs
+    if (Test-Path -LiteralPath (Join-Path $Runs $Id)) { Write-TLog 'INFO' "run ${Id}: already received; ignored"; return }
+    Write-Text (Join-Path $Inbox $Id) ''
+    while ($true) {
+        if (-not (Enter-RunLock)) { Write-TLog 'INFO' "run ${Id}: another run is in progress; queued"; return }
+        try { Invoke-Drain $c; Invoke-Prune } finally { Exit-RunLock }
+        if ($script:FetchFailed -or -not (Test-InboxWaiting)) { break }
+    }
+}
+function Invoke-CmdFlush {
+    Assert-Admin 'flush'
+    $c = Get-Conf
+    Initialize-TaskDirs
+    if (-not (Enter-RunLock)) { Write-TLog 'INFO' 'flush: another run is in progress'; return }
+    try {
+        Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item -LiteralPath (Join-Path $_.FullName 'payload.raw') -Force -ErrorAction SilentlyContinue }
+        Invoke-Recover; Invoke-Prune; Send-Outbox $c; Invoke-Drain $c
+    } finally { Exit-RunLock }
+}
+function Invoke-CmdStatus {
+    $l = Read-Level
+    $pz = ''; if ($l.Paused) { $pz = ' (paused)' }
+    Say ("Device tasks: level {0}{1}" -f $l.Level, $pz)
+    $busy = $false
+    if (Test-Path -LiteralPath $T) {
+        if (Enter-RunLock) { Exit-RunLock } else { $busy = $true }
+    }
+    if ($busy) { Say ("Running: {0}" -f (Clean (Read-Text $LockRun) 80)) } else { Say 'Running: nothing' }
+    $q = @(Get-ChildItem -LiteralPath $Outbox -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch $RunRe }).Count
+    $w = @(Get-ChildItem -LiteralPath $Inbox -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch $RunRe }).Count
+    Say ("Results waiting to be sent: {0}" -f $q)
+    Say ("Runs waiting: {0}" -f $w)
+    Say ("Change it (as Administrator): powershell -ExecutionPolicy Bypass -File `"{0}`" enable catalog | disable | pause | resume" -f $Self)
+}
+function Invoke-CmdHistory {
+    $all = @(Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch $RunRe } |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 20)
+    if ($all.Count -eq 0) { Say 'No runs yet.'; return }
+    foreach ($dd in $all) {
+        $task = ''
+        try { $task = Clean ([string](([IO.File]::ReadAllText((Join-Path $dd.FullName 'payload.json')) | ConvertFrom-Json).task)) 24 } catch { }
+        $ts = Read-Text (Join-Path $dd.FullName 'started'); if (-not $ts) { $ts = Read-Text (Join-Path $dd.FullName 'finished') }
+        $when = ''
+        if (Test-Value '^[0-9]{1,12}\z' $ts) { $when = [DateTimeOffset]::FromUnixTimeSeconds([long]$ts).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture) }
+        Say ('{0}  {1,-16} {2,-14} exit {3,-4} {4}' -f $dd.Name, $task, (Get-RunState $dd.FullName), (Read-Text (Join-Path $dd.FullName 'exit')), $when)
+    }
+}
+# Ends the tunnel's ssh (not a task login): the watchdog reconnects within
+# seconds and reports the new level.
+function Invoke-Reconnect {
+    $n = 0
+    if ($IsWin) {
+        try {
+            Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction Stop |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Key) -and $_.CommandLine.Contains(' agent v') } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }
+        } catch { }
+    }
+    if ($n -gt 0) { Say 'The tunnel reconnects now, so RemoteHound sees the change in a few seconds.' }
+    else { Say 'RemoteHound sees the change the next time the tunnel connects.' }
+}
+function Invoke-CmdSet([string]$Verb, [string]$Arg) {
+    Assert-Admin $Verb
+    $l = Read-Level
+    $lvl = $l.Level; $paused = $l.Paused
+    switch ($Verb) {
+        'enable' {
+            if ($Arg -ceq 'custom') { Stop-Runner 'level custom is not available on Windows: Windows runs catalog tasks only (enable catalog)' }
+            if ($Arg -cne 'catalog') { Stop-Runner 'usage: enable catalog' }
+            $lvl = 'catalog'; $paused = $false
+        }
+        'disable' { $lvl = 'off'; $paused = $false }
+        'pause' { $paused = $true }
+        'resume' { $paused = $false }
+    }
+    Initialize-TaskDirs
+    Write-Level $lvl $paused
+    Write-TLog 'INFO' ("level set to {0} (paused={1}) by an Administrator on this computer" -f $lvl, [int]$paused)
+    $pz = ''; if ($paused) { $pz = ', paused' }
+    Say ("Device tasks: level {0}{1}." -f $lvl, $pz)
+    Invoke-Reconnect
+}
+
+# ---- the task itself (runs as "_exec <run-id>" in its own process) ----------------------------
+function Write-Out([string]$Line) { [Console]::Out.WriteLine($Line) }
+# Runs a native program, its output (stdout + stderr) as task output; returns its exit code.
+function Invoke-Logged([string]$File, [string[]]$Arguments) {
+    Write-Out ('+ {0} {1}' -f (Split-Path -Leaf $File), ($Arguments -join ' '))
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & $File @Arguments 2>&1 | ForEach-Object { Write-Out ([string]$_) }
+        $rc = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $eap }
+    if ($null -eq $rc) { $rc = 0 }
+    return [int]$rc
+}
+# The folders Chocolatey runs from must be private to SYSTEM / Administrators /
+# TrustedInstaller: %ProgramData% lets any user create a folder, so a
+# chocolatey folder made by someone else would let them run code as SYSTEM.
+# $true only if every existing path is owned by one of them, is no link, and
+# no Allow entry gives write-type rights to any other SID.
+function Test-RhTrustedPath([string[]]$Paths) {
+    if (-not $IsWin) { return $true }
+    $trusted = @($SidSystem, $SidAdmins, $SidTrustedInstaller)
+    $writeMask = 0x500D0156
+    try {
+        foreach ($path in $Paths) {
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+            if ($trusted -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne 'Allow') { continue }
+                $sid = $rule.IdentityReference.Value
+                if ($trusted -contains $sid) { continue }
+                if ($sid -eq 'S-1-3-0' -and ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+                if (([int]$rule.FileSystemRights -band $writeMask) -ne 0) { return $false }
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+function Get-ChocoRoot {
+    $r = [Environment]::GetEnvironmentVariable('ChocolateyInstall', 'Machine')
+    if (-not $r) { $r = Join-Path $env:ProgramData 'chocolatey' }
+    return $r
+}
+function Test-ChocoRootTrusted([string]$Root) {
+    $paths = @($Root, (Join-Path $Root 'choco.exe'))
+    foreach ($s in 'bin', 'lib', 'helpers', 'extensions', 'tools', 'config') { $paths += (Join-Path $Root $s) }
+    return Test-RhTrustedPath $paths
+}
+# choco.exe, $null when Chocolatey is not installed; throws when it is but its
+# folder is not private.
+function Get-Choco {
+    $root = Get-ChocoRoot
+    $exe = Join-Path $root 'choco.exe'
+    if (-not (Test-Path -LiteralPath $root)) { return $null }
+    if (-not (Test-ChocoRootTrusted $root)) { throw ("{0} is owned by or writable for an account other than SYSTEM and Administrators, so it is not run" -f $root) }
+    if (-not (Test-Path -LiteralPath $exe)) { return $null }
+    return $exe
+}
+# Downloads install.ps1 into the run's own work folder (private to SYSTEM and
+# Administrators, so it cannot be swapped between the check and the run).
+function Save-ChocoInstaller([string]$Path) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    (New-Object System.Net.WebClient).DownloadFile($ChocoInstallUrl, $Path)
+}
+# Installs Chocolatey: install.ps1 over HTTPS (TLS 1.2), run only when its
+# Authenticode signature is Valid and was made by Chocolatey Software, Inc.
+function Install-Chocolatey {
+    $root = Get-ChocoRoot
+    if ((Test-Path -LiteralPath $root) -and -not (Test-ChocoRootTrusted $root)) {
+        throw ("{0} exists but is owned by or writable for another account; delete it as Administrator first" -f $root)
+    }
+    Write-Out "Chocolatey is not installed: downloading $ChocoInstallUrl"
+    $dst = Join-Path (Get-Location).Path 'chocolatey-install.ps1'
+    try {
+        Save-ChocoInstaller $dst
+        $sig = Get-AuthenticodeSignature -LiteralPath $dst
+        $cn = ''
+        if ($sig.SignerCertificate) { $cn = $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) }
+        if ([string]$sig.Status -ne 'Valid' -or $ChocoSigners -cnotcontains $cn) {
+            throw ("the downloaded Chocolatey installer is not validly signed by Chocolatey Software, Inc (signature {0}, signer '{1}'); it was not run" -f $sig.Status, (Clean $cn 80))
+        }
+        Write-Out ("Signature valid, signed by {0}" -f $cn)
+        $rc = Invoke-Logged (Get-PsExe) @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $dst)
+        if ($rc -ne 0) { throw "the Chocolatey installer failed (exit $rc)" }
+    } finally { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+}
+function Test-ChocoPresent([string]$Root, [string]$ChocoId) {
+    return (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $Root 'lib') $ChocoId) "$ChocoId.nupkg"))
+}
+$ChocoOk = @(0, 1641, 3010)      # 1641 / 3010: installed, a restart finishes it
+# choco's downloads go to the run's private temp folder (Invoke-Exec sets TEMP), never a shared one.
+function Get-ChocoCacheArg { return ('--cache-location=' + $env:TEMP) }
+function Invoke-SoftwareInstall($Ok) {
+    $ids = Get-InstallSet $Ok
+    $avail = @($ids | Where-Object { $ChocoMap[$_] })
+    $na = @($ids | Where-Object { -not $ChocoMap[$_] })
+    $installed = @(); $present = @(); $failed = @()
+    if ($avail.Count -gt 0) {
+        $choco = $null
+        try {
+            $choco = Get-Choco
+            if (-not $choco) { Install-Chocolatey; $choco = Get-Choco }
+            if (-not $choco) { throw 'Chocolatey is still not installed after running its installer' }
+        } catch { Write-Out ("Chocolatey: {0}" -f $_.Exception.Message); $choco = $null }
+        $root = Get-ChocoRoot
+        foreach ($id in $avail) {
+            $cid = $ChocoMap[$id]
+            if (-not $choco) { $failed += $id; continue }
+            if (Test-ChocoPresent $root $cid) { $present += $id; continue }
+            $rc = Invoke-Logged $choco @('install', $cid, '-y', '--no-progress', (Get-ChocoCacheArg))
+            if ($ChocoOk -contains $rc) { $installed += $id } else { $failed += $id }
+        }
+    }
+    if ($installed.Count) { Write-Out ('installed: ' + ($installed -join ' ')) }
+    if ($present.Count) { Write-Out ('already present: ' + ($present -join ' ')) }
+    if ($na.Count) { Write-Out ('not available on windows: ' + ($na -join ' ')) }
+    if ($failed.Count) { Write-Out ('failed: ' + ($failed -join ' ')); return 1 }
+    return 0
+}
+function Invoke-SoftwareUpdate {
+    try { $choco = Get-Choco } catch { Write-Out ("Chocolatey: {0}" -f $_.Exception.Message); return 1 }
+    if (-not $choco) { Write-Out 'Nothing to update with on this computer (Chocolatey is not installed).'; return 0 }
+    $rc = Invoke-Logged $choco @('upgrade', 'all', '-y', '--no-progress', (Get-ChocoCacheArg))
+    if ($ChocoOk -contains $rc) { return 0 }
+    return $rc
+}
+function Invoke-SystemRestart([string]$D, $Ok) {
+    $dm = [int]$Ok['delay_minutes']
+    $rc = Invoke-Logged (Join-Path $env:WINDIR 'System32\shutdown.exe') @('/r', '/t', [string]($dm * 60), '/d', 'p:4:1', '/c', ('RemoteHound: restarting in {0} minute(s)' -f $dm))
+    if ($rc -eq 0) { Write-Text (Join-Path $D 'restarting') '' }
+    return $rc
+}
+function Invoke-Exec([string]$Id) {
+    if (-not (Test-Value $RunRe $Id)) { return 1 }
+    if (-not (Read-DeviceConf)) { return 1 }
+    try { [Console]::OutputEncoding = $Utf8 } catch { }
+    $D = Join-Path $Runs $Id
+    $ok = Read-KV (Join-Path $D 'params.ok')
+    $task = ''
+    try { $task = [string](([IO.File]::ReadAllText((Join-Path $D 'payload.json')) | ConvertFrom-Json).task) } catch { return 1 }
+    Set-Location -LiteralPath (Join-Path $D 'work')
+    # A private temp folder for the task and everything it starts. SYSTEM's
+    # default, C:\Windows\Temp, lets ordinary users pre-create folders that
+    # Chocolatey's installer and choco's download cache would then unpack and
+    # run from as SYSTEM.
+    $tmp = Join-Path (Join-Path $D 'work') 'tmp'
+    [void][IO.Directory]::CreateDirectory($tmp)
+    $env:TEMP = $tmp; $env:TMP = $tmp
+    switch ($task) {
+        'software.install' { return Invoke-SoftwareInstall $ok }
+        'software.update' { return Invoke-SoftwareUpdate }
+        'system.restart' { return Invoke-SystemRestart $D $ok }
+    }
+    return 1
+}
+
+function Invoke-Main([string[]]$A) {
+    $verb = ''; $arg = ''
+    if ($A.Count -ge 1) { $verb = [string]$A[0] }
+    if ($A.Count -ge 2) { $arg = [string]$A[1] }
+    try {
+        switch -CaseSensitive ($verb) {
+            'run' { $null = Invoke-CmdRun $arg; return 0 }
+            'flush' { $null = Invoke-CmdFlush; return 0 }
+            'status' { $null = Invoke-CmdStatus; return 0 }
+            'history' { $null = Invoke-CmdHistory; return 0 }
+            { $_ -in 'enable', 'disable', 'pause', 'resume' } { $null = Invoke-CmdSet $verb $arg; return 0 }
+            '_exec' { $r = @(Invoke-Exec $arg); return [int]$r[-1] }
+        }
+        [Console]::Error.WriteLine('usage: remotehound-tasks.ps1 status | history | enable catalog | disable | pause | resume')
+        return 2
+    } catch {
+        $m = $_.Exception.Message
+        if ($m.StartsWith('RHT:')) { $m = $m.Substring(4) } else { Write-TLog 'ERROR' ("{0}: {1}" -f $verb, (Clean $m 300)) }
+        [Console]::Error.WriteLine('remotehound-tasks: ' + $m)
+        return 1
+    } finally { Exit-RunLock }
+}
+
+# Dot-sourced (the client tests): define everything, run nothing.
+if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-Main $args) }
+'@
+
 Invoke-RemoteHoundEnrol
 # Leave nothing behind in the PowerShell session that ran `| iex`.
-Remove-Variable -Name tunnelPs1, uninstallPs1 -ErrorAction SilentlyContinue
+Remove-Variable -Name tunnelPs1, uninstallPs1, tasksPs1 -ErrorAction SilentlyContinue
 Remove-Item -Path Function:\Invoke-RemoteHoundEnrol -ErrorAction SilentlyContinue

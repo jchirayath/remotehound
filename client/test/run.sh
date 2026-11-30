@@ -6,8 +6,11 @@
 #
 # (a) syntax: sh -n / dash -n / bash -n / zsh-as-sh -n on bootstrap.sh and the
 #     tunnel.sh / uninstall.sh it writes (extracted from their heredocs)
-# (b) PowerShell: parses bootstrap.ps1 and its embedded tunnel.ps1 / uninstall.ps1
-#     with the real parser (pwsh), and checks the file is pure ASCII (PS 5.1 safe)
+# (b) PowerShell: parses bootstrap.ps1 and its embedded tunnel.ps1 / uninstall.ps1 /
+#     remotehound-tasks.ps1 with the real parser (pwsh), checks the file is pure
+#     ASCII and uses no PowerShell 7-only syntax (PS 5.1 safe), and runs the
+#     Windows task runner's tests (tasks_ps1.ps1: parameters, package map, state
+#     machine, recovery, output cap, timeout, lock, the agent v2 line)
 # (c) functional: bootstrap.sh in RH_TEST_MODE against fake_server.py: files,
 #     permissions, the JSON it sent, hostile hostname, hostile server answers,
 #     refused code, re-enrolment, uninstall dry run; the diagnostics block and
@@ -158,6 +161,15 @@ if [ -f "$PS" ]; then
     check "ps1 knock: tunnel.ps1 sends the HMAC sequence, once per window (checked independently)" test "$(knocks)" = 1
     check "ps1 knock: logged 'knocked', never the secret" sh -c "
       test \$(grep -c ' INFO knocked 127.0.0.1 kn_adatest0001\$' '$WORK/psknock/tunnel.log') = 1 && ! grep -qF '$KSECRET' '$WORK/psknock/tunnel.log'"
+    # Windows device tasks (protocol 12.9): remotehound-tasks.ps1, tunnel.ps1's
+    # agent v2 line and control lines, RH_TASKS (tasks_ps1.ps1, stubbed ssh).
+    mkdir -p "$WORK/pstasks"
+    "$PWSH" -NoProfile -NonInteractive -File "$HERE/tasks_ps1.ps1" "$PS" "$WORK/pstasks" >"$WORK/pstasks.out" 2>&1
+    pst_rc=$?
+    while IFS= read -r l; do
+      case $l in OK*) tpass "ps1 tasks: ${l#OK }" ;; SKIP*) echo "SKIP @feature:tasks ps1 tasks: ${l#SKIP }" ;; *) tfail "ps1 tasks: $l" ;; esac
+    done <"$WORK/pstasks.out"
+    tcheck "ps1 tasks: test exit status 0" test "$pst_rc" = 0
   else
     echo "SKIP ps1 parse (pwsh not found)"
   fi
