@@ -1,8 +1,17 @@
 # Tasks
 
-The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: operating system patches, software updates, adding a user, power settings, restarts and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
+The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: installing and updating software, operating system patches, restarts, client updates, adding a user, power settings and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
 
-Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`). Windows comes later.
+Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`). On **Windows**, **Install software**, **Update software** and **Restart** come with the Windows client's task runner; until a Windows device runs it, the preview lists it as not eligible.
+
+The catalog is split into tabs by purpose, so installing software and keeping the platform current are easy to tell apart:
+
+- **Software**: install software from the packages the platform deploys, and update installed software.
+- **Platform updates**: operating system patches, restarts and RemoteHound client updates.
+- **Targeted**: changes to individual machines (power settings, adding a user) and health facts.
+- **Scripts** (admins): custom scripts.
+
+**Scheduled** and **History** follow every task, whatever its tab. Old links to the Catalog tab open **Software**.
 
 ## Each device decides what it runs
 
@@ -31,20 +40,42 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 
 | Task | Tab | What it does | Settings |
 |---|---|---|---|
-| **OS patches** (`os.patch`) | Catalog | macOS: `softwareupdate`; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
-| **Software updates** (`software.update`) | Catalog | macOS: Homebrew (as the signed-in user) and the App Store tool where present; Linux: apt, dnf, snap and flatpak where present. Safe to repeat. | — |
-| **Add a user** (`user.add`) | Catalog | macOS: `sysadminctl`; Linux: `useradd`. Skipped if the user exists. | User name, full name, administrator, password. |
-| **Restart** (`system.restart`) | Catalog | Restarts after a delay. | Delay in minutes; restart even if someone is logged in. |
-| **Update the client** (`client.update`) | Catalog | Installs this server's current RemoteHound client on the device, keeping its registration. Needs level custom. | — |
-| **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
+| **Install software** (`software.install`) | Software | Installs packages the platform deploys, chosen as bundles plus individual packages (see [Install software](#install-software)). macOS: Homebrew; Linux: apt or dnf; Windows: Chocolatey. Safe to repeat. | Bundles; packages (at least one of the two). |
+| **Update software** (`software.update`) | Software | macOS: Homebrew (as the signed-in user) and the App Store tool where present; Linux: apt, dnf, snap and flatpak where present; Windows: every Chocolatey package. Safe to repeat. | — |
+| **OS patches** (`os.patch`) | Platform updates | macOS: `softwareupdate`; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
+| **Restart** (`system.restart`) | Platform updates | Restarts after a delay (macOS, Linux and Windows). | Delay in minutes; restart even if someone is logged in. |
+| **Update the client** (`client.update`) | Platform updates | Installs this server's current RemoteHound client on the device, keeping its registration. Needs level custom. | — |
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
+| **Add a user** (`user.add`) | Targeted | Linux: `useradd`, the password on stdin. Not on Macs (macOS cannot set a password unattended without exposing it). Skipped if the user exists. | User name, full name, administrator, password. |
+| **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
 | **Custom script** | Scripts | An admin's sh script. Needs level custom. | — |
 
 A **user.add** password is sealed on the server, delivered to the device once, and wiped as soon as the device has fetched it. It is never shown again or written to any log.
 
+## Install software
+
+**Install software** installs the packages the VM-on-Demand platform deploys. In the Run dialog, tick:
+
+- **Bundles**: the platform's toolsets. Each bundle lists the packages it includes.
+  - **Admin tools** (the AVD session host's toolset): Google Chrome, PuTTY, Sysinternals, PowerShell, Visual Studio Code, 7-Zip, Notepad++, WinSCP, Wireshark, Git.
+  - **Network tools** (the AXA server's debugging toolkit): mtr, traceroute, tcptraceroute, tracepath, arping, iperf3, Speedtest CLI, iftop, nload, bmon, NetHogs, iptraf-ng, vnStat, termshark, ngrep, tcpflow, socat, net-tools, conntrack, ethtool, ipcalc, drill, lsof, HTTPie, Swaks, Nmap, tcpdump, dig, whois, netcat.
+- **Packages**: any of those packages on their own, on top of the bundles.
+
+Choose at least one bundle or package. A package that is in a chosen bundle and also ticked on its own is installed once. RemoteHound sends only the package IDs, never commands; the device decides how to install each one and never adds software sources.
+
+What happens on each kind of device:
+
+| Device | Package manager | Notes |
+|---|---|---|
+| **Mac** | Homebrew, run as the person signed in at the screen | If Homebrew is missing, the device downloads Homebrew's official installer package, checks that it is signed and notarized by Homebrew, and installs it first. If nobody is signed in at the screen, the run is **skipped**. |
+| **Linux** | apt (Debian, Ubuntu), else dnf (Fedora, RHEL) | Non-interactive, after refreshing the package lists. A machine with neither **fails**. |
+| **Windows** | Chocolatey | With the Windows client's task runner. |
+
+Packages already installed are left alone, so the task is safe to repeat and can run daily or weekly to keep a set of machines complete. A package that is **not available on a device's OS** (for example Notepad++ on Linux, or Sysinternals on a Mac) is **skipped, not failed**: the output lists it under `not available on <os>:`. The output also lists what was `installed:`, `already present:` and what `failed:`; the run fails only if an available package could not be installed. The time limit is 1 hour.
+
 ## Run a task
 
-1. Open **Tasks** and pick a task on **Catalog** or **Targeted**, or select **Run a task**. From a device's page, use its **Tasks** tab; on **Devices**, tick several devices and select **Run task on …**.
+1. Open **Tasks** and pick a task on **Software**, **Platform updates** or **Targeted**, or select **Run a task**. From a device's page, use its **Tasks** tab; on **Devices**, tick several devices and select **Run task on …**.
 2. Fill in the task's **settings**. The form checks them; the device checks them again.
 3. Choose the **target**: devices, a saved set, a group or a tag. A group, tag or set is resolved again at every run, so devices added later are included. You can save the chosen devices as a set.
 4. The **preview** lists the devices that would get the task and, for every other device, why not.
@@ -91,7 +122,7 @@ When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-
 | **Refused by device** | The device's own rules said no: its level does not allow the task, tasks are paused there, or a setting failed its check. | Read the output; raise the level at the device or fix the setting. |
 | **Expired** | The device fetched the run after its deadline, so it did not run. | Run it again or use a longer window. |
 | **Missed** | The device did not come online within the window. | Run it again when the device is online. |
-| **Interrupted** | The device restarted or lost power while the task ran. Patches, software updates and power settings run again by themselves; other tasks do not, so nothing runs twice. | Check the machine, then retry if needed. |
-| **Timed out** | The task ran longer than its limit (3 hours for OS patches, 30 minutes otherwise) and was stopped. | Read the output to see how far it got. |
-| **Skipped** | A pre-check said no: less than 2 GiB free or on battery (patches), someone logged in (restart, unless forced), or the user already exists. | The output names the reason. |
+| **Interrupted** | The device restarted or lost power while the task ran. Patches, software installs, software updates and power settings run again by themselves; other tasks do not, so nothing runs twice. | Check the machine, then retry if needed. |
+| **Timed out** | The task ran longer than its limit (3 hours for OS patches, 1 hour for software installs, 30 minutes otherwise) and was stopped. | Read the output to see how far it got. |
+| **Skipped** | A pre-check said no: less than 2 GiB free or on battery (patches), someone logged in (restart, unless forced), the user already exists, or nobody signed in at a Mac's screen (software installs). | The output names the reason. A package not available on the device's OS does not skip the run; it is listed in the output. |
 | **Failed** | The task ran and returned an error. | Read the output. |
