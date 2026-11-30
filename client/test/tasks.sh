@@ -547,6 +547,14 @@ tasks_suite() {
     ! grep -v '^sudo -u ada -H brew\$' '$TO/sudo.log' | grep -q . && test ! -e '$TO/curl.log' &&
     o='$TO/result-run_simac01.out' && grep -qx 'installed: wireshark 7zip chrome' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
     grep -qx 'not available on macos: sysinternals tracepath' \"\$o\""
+  # a brew another account could have planted (its folder writable by others) is never run
+  mkdir -p "$TR/hbw"; cp "$SISTUB/pm" "$TR/hbw/brew"; chmod 777 "$TR/hbw"
+  mkpay run_simacw software.install '"packages":"git"'
+  sirun run_simacw TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbw/brew"
+  tcheck "[$s] software.install (macOS): a brew in a folder others can write is refused, not run" sh -c "
+    grep -qx 'result run_simacw failed 1' '$TO/calls' && grep -q 'Homebrew: refused to run' '$TO/result-run_simacw.out' &&
+    grep -q 'writable by other accounts' '$TO/result-run_simacw.out' && grep -qx 'failed: git' '$TO/result-run_simacw.out'"
+  chmod 755 "$TR/hbw"
   mkpay run_simac02 software.install '"packages":"mtr"'
   sirun run_simac02 TR_OS=macos RH_TEST_CONSOLE_USER= "RH_TEST_BREW=$TR/hb1/brew"
   mkpay run_simac03 software.install '"packages":"mtr"'

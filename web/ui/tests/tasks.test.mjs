@@ -32,13 +32,13 @@ const USER = { name: 'user.add', tab: 'targeted', level: 'catalog', recurring: f
 ] }
 const PATCH = { name: 'os.patch', tab: 'platform', params: [{ name: 'restart', type: 'enum', enum: ['never', 'if-required'], default: 'never' }, { name: 'allow_battery', type: 'bool' }] }
 // software.install (CLIENT_PROTOCOL §12.8), trimmed: the real lists come from the server's catalog.
-const SET_PATTERN = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,39}$'
+const SET_PATTERN = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$'
 const PKGS = [['chrome', 'Google Chrome'], ['git', 'Git'], ['vscode', 'Visual Studio Code'], ['nmap', 'Nmap'], ['tcpdump', 'tcpdump'], ['net-tools', 'net-tools']]
 const SOFTWARE = { name: 'software.install', tab: 'software', level: 'catalog', os: ['macos', 'linux', 'windows'], at_least_one: ['bundles', 'packages'], params: [
-  { name: 'bundles', label: 'Bundles', type: 'set', pattern: SET_PATTERN, max_items: 40, choices: [
+  { name: 'bundles', label: 'Bundles', type: 'set', pattern: SET_PATTERN, max_items: 64, choices: [
     { value: 'admin-tools', label: 'Admin tools', packages: ['chrome', 'vscode', 'git'] },
     { value: 'network-tools', label: 'Network tools', packages: ['nmap', 'tcpdump', 'net-tools'] }] },
-  { name: 'packages', label: 'Packages', type: 'set', pattern: SET_PATTERN, max_items: 40, choices: PKGS.map(([value, label]) => ({ value, label })) },
+  { name: 'packages', label: 'Packages', type: 'set', pattern: SET_PATTERN, max_items: 64, choices: PKGS.map(([value, label]) => ({ value, label })) },
 ] }
 
 test('@feature:tasks route is gated by tasks.read and has help, columns, fields, empty states and a doc', () => {
@@ -98,13 +98,13 @@ test('@feature:tasks set parameters mirror the server rules (CLIENT_PROTOCOL §1
   assert.match(checkSet(packages, 'git,git'), /git is listed twice/)
   assert.match(checkSet(bundles, 'git'), /not on the list/, 'a package is not a bundle')
   for (const bad of ['Git', 'git, nmap', 'git,', ',git', '-git', 'git;id', 'a'.repeat(32)]) assert.ok(checkSet(packages, bad), `refuses ${bad}`)
-  assert.match(checkSet(packages, Array(41).fill('git').join(',')), /at most 40/)
+  assert.match(checkSet(packages, Array(65).fill("git").join(",")), /at most 64/)
   assert.equal(checkSet(packages, 'git,nmap,net-tools'), '')
   assert.ok(validateParams(SOFTWARE, { packages: 'git,git' }).errors.packages)
   assert.ok(!('bundles' in validateParams(SOFTWARE, { packages: 'git,git' }).errors), 'no at-least-one message on top of a real error')
   // The client check agrees with the protocol's whole-value pattern for well-formed input.
   const re = new RegExp(SET_PATTERN)
-  for (const v of ['git', 'git,nmap', 'git,', 'a b', Array(40).fill('git').join(','), Array(41).fill('git').join(',')]) {
+  for (const v of ['git', 'git,nmap', 'git,', 'a b', Array(64).fill("git").join(","), Array(65).fill("git").join(",")]) {
     assert.equal(re.test(v), !/use IDs|at most/.test(checkSet(packages, v)), `pattern agrees on ${v.slice(0, 20)}`)
   }
   // Bundles show which packages they include, by name.

@@ -114,7 +114,7 @@ export function defaultParams(task) {
 
 /** One entry of a set parameter (CLIENT_PROTOCOL §12.8): lower-case letters, digits and -, at most 31. */
 const SET_ITEM = /^[a-z0-9][a-z0-9-]{0,30}$/
-const SET_MAX_ITEMS = 40
+const SET_MAX_ITEMS = 64
 
 /**
  * A set parameter's value as the wire string: an array of chosen values (checkbox group) is put in
@@ -134,7 +134,7 @@ export const setItems = (v) => (String(v ?? '').trim() === '' ? [] : String(v).s
 
 /**
  * The server's set rules (CLIENT_PROTOCOL §12.8), for quick feedback: every entry well-formed and one of
- * the parameter's choices, no duplicates, at most max_items (40). Returns the message, or '' when valid.
+ * the parameter's choices, no duplicates, at most max_items (64). Returns the message, or '' when valid.
  * @param {{label?:string,name:string,choices?:Array<{value:string}>,max_items?:number}} p
  * @param {string} v a non-empty wire string
  */

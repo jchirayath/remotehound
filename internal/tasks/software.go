@@ -12,18 +12,18 @@ import "regexp"
 // SoftwareInstallTask is the catalog name of the package install task.
 const SoftwareInstallTask = "software.install"
 
-// setPattern is the §12.8 set rule: comma-separated IDs, at most 40. It is
+// setPattern is the §12.8 set rule: comma-separated IDs, at most 64. It is
 // sent to the console as the parameter's pattern; Go's RE2 refuses its nested
 // repeat counts, so the server checks setItemRe per entry and the count.
-const setPattern = `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,39}$`
+const setPattern = `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`
 
 // setItemRe is one entry of a set; setMaxItems is the most entries.
 var setItemRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
-const setMaxItems = 40
+const setMaxItems = 64
 
 // softwarePackages is the package allowlist, in the order of the §12.8 bundle
-// table (admin-tools, then network-tools).
+// table (admin-tools, then network-tools), then the standalone packages.
 var softwarePackages = []Choice{
 	// admin-tools
 	{Value: "chrome", Label: "Google Chrome"},
@@ -67,6 +67,8 @@ var softwarePackages = []Choice{
 	{Value: "dig", Label: "dig"},
 	{Value: "whois", Label: "whois"},
 	{Value: "netcat", Label: "netcat"},
+	// standalone (no bundle)
+	{Value: "whatsapp", Label: "WhatsApp"},
 }
 
 // softwareBundles are the platform's toolsets; Packages lists the package IDs

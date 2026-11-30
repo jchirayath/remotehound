@@ -21,7 +21,7 @@ func TestSoftwareInstallSetRules(t *testing.T) {
 		{"packages": "git,nmap,7zip"},
 		{"bundles": "admin-tools,network-tools", "packages": "git"}, // overlap with a bundle is fine: the union is installed
 		{"bundles": "", "packages": "net-tools"},
-		{"packages": strings.Join(choiceValues(softwarePackages), ",")}, // all 40
+		{"packages": strings.Join(choiceValues(softwarePackages), ",")}, // all 41
 	}
 	for _, p := range ok {
 		if out, fe := si.Validate(p, ""); fe != nil {
@@ -47,7 +47,7 @@ func TestSoftwareInstallSetRules(t *testing.T) {
 		{map[string]string{"packages": "-git"}, "INVALID"},
 		{map[string]string{"packages": "git;id"}, "INVALID"},
 		{map[string]string{"packages": strings.Repeat("a", 32)}, "INVALID"},
-		{map[string]string{"packages": strings.Repeat("git,", 40) + "git"}, "INVALID"}, // 41 entries
+		{map[string]string{"packages": strings.Repeat("git,", 64) + "git"}, "INVALID"}, // 65 entries
 		{map[string]string{"packages": "git", "extra": "x"}, "UNKNOWN"},
 	}
 	for _, c := range bad {
@@ -164,8 +164,16 @@ func TestSoftwareAllowlistMatchesProtocol(t *testing.T) {
 		}
 		all = append(all, bd.Packages...)
 	}
-	if !slices.Equal(all, choiceValues(softwarePackages)) || len(all) != 40 {
-		t.Errorf("package allowlist %v is not the bundles' packages %v", choiceValues(softwarePackages), all)
+	// Standalone packages: the "plus `x` … (a standalone package in no bundle)" clause.
+	sm := regexp.MustCompile("(?s)every ID of the two bundles below,\\s+plus (.*?) \\(a standalone").FindStringSubmatch(sec)
+	if sm == nil {
+		t.Fatal("§12.8 standalone packages clause not found")
+	}
+	for _, x := range tick.FindAllStringSubmatch(sm[1], -1) {
+		all = append(all, x[1])
+	}
+	if !slices.Equal(all, choiceValues(softwarePackages)) || len(all) != 41 {
+		t.Errorf("package allowlist %v is not the bundles' packages plus the standalone ones %v", choiceValues(softwarePackages), all)
 	}
 	if BundlePackages("nope") != nil {
 		t.Error("unknown bundle")

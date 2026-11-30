@@ -2335,6 +2335,37 @@ si_ids() {   # the union of the checked bundles and packages, in order
   for id in $(pv packages | tr ',' ' '); do sids=$(si_addw "$sids" "$id"); done
   printf '%s' "$sids"
 }
+# brew runs as the console user: refuse one that another account could have
+# planted. The brew found (followed through symlinks) and every folder from it
+# up to its Homebrew prefix must belong to the console user or root, and none
+# may be writable by group or others. (Tests: the test user also counts.)
+si_owner_ok() {   # PATH: prints a reason when PATH fails the rule
+  # ls -ld is the same on macOS and Linux: "<mode> <links> <owner> ..."
+  so=$(ls -ld "$1" 2>/dev/null) || { echo "cannot read $1"; return; }
+  md=$(printf '%s' "$so" | awk '{ print $1 }'); ow=$(printf '%s' "$so" | awk '{ print $3 }')
+  case $ow in "$CU"|root) ;; *) if [ "$TEST" != 1 ] || [ "$ow" != "$(id -un)" ]; then echo "$1 belongs to $ow"; return; fi ;; esac
+  # group (6th) or other (9th) write bit, e.g. drwxrwxr-x or -rwxr-xrwx
+  case $md in ?????w*|????????w*) echo "$1 is writable by other accounts ($md)" ;; esac
+}
+si_brew_trusted() {   # 0 when $BREW passes; prints the reason otherwise
+  p=$BREW; n=0
+  while [ -L "$p" ] && [ "$n" -lt 8 ]; do
+    l=$(readlink "$p") || break
+    case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+    n=$((n + 1))
+  done
+  [ -f "$p" ] || { echo "brew ($BREW) does not lead to a file"; return 1; }
+  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { echo "cannot resolve $p"; return 1; }
+  real="$rd/$(basename "$p")"
+  case $real in
+    */bin/brew) prefix=${real%/bin/brew} ;;
+    *) if [ "$TEST" = 1 ]; then prefix=$rd; else echo "brew resolves to $real, outside a Homebrew prefix"; return 1; fi ;;
+  esac
+  for x in "$real" "$rd" "$prefix"; do
+    r=$(si_owner_ok "$x"); [ -z "$r" ] || { echo "$r"; return 1; }
+  done
+  return 0
+}
 si_brew() { ( cd / && run_cmd sudo -u "$CU" -H "$BREW" "$@" ); }
 si_brew_has_formula() { ( cd / && sudo -u "$CU" -H "$BREW" list --formula "$1" ) >/dev/null 2>&1; }
 si_brew_has_cask() { ( cd / && sudo -u "$CU" -H "$BREW" list --cask "$1" ) >/dev/null 2>&1; }
@@ -2387,6 +2418,10 @@ si_mac() {   # IDS
   done
   [ -n "$want" ] || return 0
   if ! si_find_brew && ! si_get_brew; then
+    for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
+  fi
+  if ! why=$(si_brew_trusted); then
+    echo "Homebrew: refused to run $BREW as $CU: $why. Nothing was installed with it."
     for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
   fi
   forms=""; casks=""
