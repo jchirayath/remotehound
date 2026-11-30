@@ -1926,10 +1926,15 @@ function Test-RhTrustedPath([string[]]$Paths) {
         return $true
     } catch { return $false }
 }
+# Chocolatey's folder: the machine ChocolateyInstall variable (only
+# Administrators can set it; the installer sets it), else the folder this
+# runner installs into (Get-ChocoHome) if Chocolatey is there, else the default.
 function Get-ChocoRoot {
     $r = [Environment]::GetEnvironmentVariable('ChocolateyInstall', 'Machine')
-    if (-not $r) { $r = Join-Path $env:ProgramData 'chocolatey' }
-    return $r
+    if ($r) { return $r }
+    $h = Get-ChocoHome
+    if (Test-Path -LiteralPath (Join-Path $h 'choco.exe')) { return $h }
+    return Join-Path $env:ProgramData 'chocolatey'
 }
 function Test-ChocoRootTrusted([string]$Root) {
     $paths = @($Root, (Join-Path $Root 'choco.exe'))
@@ -1952,15 +1957,57 @@ function Save-ChocoInstaller([string]$Path) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     (New-Object System.Net.WebClient).DownloadFile($ChocoInstallUrl, $Path)
 }
-# Installs Chocolatey: install.ps1 over HTTPS (TLS 1.2), run only when its
-# Authenticode signature is Valid and was made by Chocolatey Software, Inc.
+# Where the runner installs Chocolatey when it is not installed anywhere:
+# %ProgramData%\RemoteHoundChocolatey\chocolatey. The parent is made by the
+# runner with a protected DACL, so no other account can create the
+# chocolatey folder itself. (Making the default %ProgramData%\chocolatey
+# first does not work: Chocolatey's install.ps1 treats any existing install
+# folder as "already installed" and stops.)
+function Get-ChocoHome { return Join-Path (Join-Path $env:ProgramData 'RemoteHoundChocolatey') 'chocolatey' }
+# A folder whose DACL is exactly SYSTEM + Administrators full control and
+# Users read & execute (so their PATH shims work), inherited, protected.
+function New-ChocoDirSecurity {
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($r in @(@($SidSystem, 'FullControl'), @($SidAdmins, 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    (New-Object System.Security.Principal.SecurityIdentifier $r[0]), $r[1], $inh, 'None', 'Allow')))
+    }
+    return $sec
+}
+# Creates $Path with that DACL in one step (no moment with %ProgramData%'s
+# inherited entries). If someone else made it first nothing is applied: the
+# caller checks the result with Test-RhTrustedPath and refuses.
+function New-RhProtectedDir([string]$Path) {
+    if (-not $IsWin) { [void][IO.Directory]::CreateDirectory($Path); return }
+    $sec = [System.Security.AccessControl.DirectorySecurity](New-ChocoDirSecurity).PSObject.BaseObject
+    $m = [System.IO.Directory].GetMethod('CreateDirectory', [type[]]@([string], [System.Security.AccessControl.DirectorySecurity]))
+    if ($m) { [void]$m.Invoke($null, [object[]]@($Path, $sec)); return }                       # .NET Framework (PS 5.1)
+    $ext = 'System.IO.FileSystemAclExtensions' -as [type]
+    if ($ext) { [void]$ext::Create((New-Object System.IO.DirectoryInfo $Path), $sec); return }  # .NET 5+ (PS 7)
+    throw 'cannot create a folder with a protected DACL on this system'
+}
+# Installs Chocolatey into Get-ChocoHome: install.ps1 over HTTPS (TLS 1.2),
+# run only when its Authenticode signature is Valid and was made by
+# Chocolatey Software, Inc, and only while the parent folder is private and
+# the install folder does not exist (checked again right before it runs).
 function Install-Chocolatey {
     $root = Get-ChocoRoot
-    if ((Test-Path -LiteralPath $root) -and -not (Test-ChocoRootTrusted $root)) {
-        throw ("{0} exists but is owned by or writable for another account; delete it as Administrator first" -f $root)
+    if (Test-Path -LiteralPath $root) {
+        throw ("{0} exists but has no choco.exe (Chocolatey's installer would not install over it); delete it as Administrator first" -f $root)
     }
+    $chHome = Get-ChocoHome
+    $parent = Split-Path -Parent $chHome
+    if (-not (Test-Path -LiteralPath $parent)) { New-RhProtectedDir $parent }
+    $ready = {
+        if (-not (Test-RhTrustedPath @($parent))) { throw ("{0} is owned by or writable for an account other than SYSTEM and Administrators; Chocolatey was not installed (delete it as Administrator)" -f $parent) }
+        if (Test-Path -LiteralPath $chHome) { throw ("{0} already exists; Chocolatey was not installed (delete it as Administrator)" -f $chHome) }
+    }
+    & $ready
     Write-Out "Chocolatey is not installed: downloading $ChocoInstallUrl"
     $dst = Join-Path (Get-Location).Path 'chocolatey-install.ps1'
+    $savedCi = $env:ChocolateyInstall
     try {
         Save-ChocoInstaller $dst
         $sig = Get-AuthenticodeSignature -LiteralPath $dst
@@ -1970,9 +2017,16 @@ function Install-Chocolatey {
             throw ("the downloaded Chocolatey installer is not validly signed by Chocolatey Software, Inc (signature {0}, signer '{1}'); it was not run" -f $sig.Status, (Clean $cn 80))
         }
         Write-Out ("Signature valid, signed by {0}" -f $cn)
+        & $ready                                   # again, immediately before it runs
+        $env:ChocolateyInstall = $chHome             # the installer installs here and records it machine-wide
+        Write-Out "Installing Chocolatey into $chHome"
         $rc = Invoke-Logged (Get-PsExe) @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $dst)
         if ($rc -ne 0) { throw "the Chocolatey installer failed (exit $rc)" }
-    } finally { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+        if (-not (Test-ChocoRootTrusted $chHome)) { throw ("{0} did not end up private to SYSTEM and Administrators; it is not run" -f $chHome) }
+    } finally {
+        $env:ChocolateyInstall = $savedCi
+        Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue
+    }
 }
 function Test-ChocoPresent([string]$Root, [string]$ChocoId) {
     return (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $Root 'lib') $ChocoId) "$ChocoId.nupkg"))
@@ -1992,11 +2046,13 @@ function Invoke-SoftwareInstall($Ok) {
             if (-not $choco) { Install-Chocolatey; $choco = Get-Choco }
             if (-not $choco) { throw 'Chocolatey is still not installed after running its installer' }
         } catch { Write-Out ("Chocolatey: {0}" -f $_.Exception.Message); $choco = $null }
-        $root = Get-ChocoRoot
+        $root = ''; if ($choco) { $root = Split-Path -Parent $choco }
         foreach ($id in $avail) {
             $cid = $ChocoMap[$id]
             if (-not $choco) { $failed += $id; continue }
             if (Test-ChocoPresent $root $cid) { $present += $id; continue }
+            # The folder is checked again before every choco.exe run.
+            if (-not (Test-ChocoRootTrusted $root)) { Write-Out ("Chocolatey: {0} is no longer private to SYSTEM and Administrators; not run" -f $root); $choco = $null; $failed += $id; continue }
             $rc = Invoke-Logged $choco @('install', $cid, '-y', '--no-progress', (Get-ChocoCacheArg))
             if ($ChocoOk -contains $rc) { $installed += $id } else { $failed += $id }
         }
@@ -2010,6 +2066,7 @@ function Invoke-SoftwareInstall($Ok) {
 function Invoke-SoftwareUpdate {
     try { $choco = Get-Choco } catch { Write-Out ("Chocolatey: {0}" -f $_.Exception.Message); return 1 }
     if (-not $choco) { Write-Out 'Nothing to update with on this computer (Chocolatey is not installed).'; return 0 }
+    if (-not (Test-ChocoRootTrusted (Split-Path -Parent $choco))) { Write-Out 'Chocolatey: its folder is no longer private to SYSTEM and Administrators; not run'; return 1 }
     $rc = Invoke-Logged $choco @('upgrade', 'all', '-y', '--no-progress', (Get-ChocoCacheArg))
     if ($ChocoOk -contains $rc) { return 0 }
     return $rc

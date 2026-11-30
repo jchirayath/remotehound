@@ -801,12 +801,22 @@ consent again; run.
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
 
 **Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
-`%ProgramData%\chocolatey`. Because `%ProgramData%` lets any user create a folder, the runner runs
-nothing from it unless the root and its `choco.exe`, `bin`, `lib`, `helpers`, `extensions`, `tools` and
+`%ProgramData%\RemoteHoundChocolatey\chocolatey` if `choco.exe` is there, else `%ProgramData%\chocolatey`.
+Because `%ProgramData%` lets any user create a folder, the runner runs nothing from it, checked again
+right before every `choco.exe` run, unless the root and its `choco.exe`, `bin`, `lib`, `helpers`, `extensions`, `tools` and
 `config` (where present) are each owned by SYSTEM, Administrators or TrustedInstaller, are no junction or
 symlink, and grant no write-type right to any other SID (Chocolatey's own installer sets exactly that
 on its default folder); otherwise every available package is `failed` with that reason. **Chocolatey
-missing:** the runner downloads `https://community.chocolatey.org/install.ps1` (TLS 1.2, .NET
+missing:** an existing root without `choco.exe` is refused (Chocolatey's installer treats any existing
+install folder as installed and does nothing). Otherwise Chocolatey goes to
+`%ProgramData%\RemoteHoundChocolatey\chocolatey`: the runner creates the parent
+`RemoteHoundChocolatey` itself, in one step, with a protected DACL (SYSTEM + Administrators full control,
+Users read & execute, inherited; no other entries), so no other account can create the `chocolatey`
+folder in it. A parent that already exists and is not that private, or a `chocolatey` folder that is
+already there, is refused before the download and again immediately before the installer runs; the
+installer runs with `ChocolateyInstall` set to that folder (it records it machine-wide), and the
+result is checked once more. (Making the default folder first would not work, for the reason above.)
+The runner downloads `https://community.chocolatey.org/install.ps1` (TLS 1.2, .NET
 `WebClient`) into the run's `work\` folder, refuses to run it unless `Get-AuthenticodeSignature` reports
 `Valid` **and** the signer certificate's CN is `Chocolatey Software, Inc` (checked 2026-11-30: DigiCert
 "Trusted G4 Code Signing RSA4096 SHA384 2021 CA1"-issued, `C=US, ST=Kansas, L=Topeka, O=Chocolatey

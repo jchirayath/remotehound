@@ -422,8 +422,10 @@ $twChoco = Join-Path $twWork 'chocolatey'
 function Get-ChocoRoot { return $twChoco }
 $script:LoggedT = New-Object System.Collections.ArrayList
 $script:LoggedRc = @{}
+$script:CiT = $null
 function Invoke-Logged([string]$File, [string[]]$Arguments) {
     [void]$script:LoggedT.Add(((Split-Path -Leaf $File) + ' ' + ($Arguments -join ' ')))
+    $script:CiT = $env:ChocolateyInstall
     foreach ($k in $script:LoggedRc.Keys) { if ($Arguments -contains $k) { return $script:LoggedRc[$k] } }
     return 0
 }
@@ -436,15 +438,46 @@ function Get-AuthenticodeSignature([string]$LiteralPath) {
     return [pscustomobject]@{ Status = $script:SigT.Status; SignerCertificate = $cert }
 }
 $twExecDir = Join-Path $twWork 'exec'; [void][IO.Directory]::CreateDirectory($twExecDir); Set-Location -LiteralPath $twExecDir
+# Folder trust without Windows ACLs: a folder holding a file ".untrusted" stands for one
+# another account owns or can write; New-RhProtectedDir is recorded.
+$env:ProgramData = Join-Path $twWork 'ProgramData'; [void][IO.Directory]::CreateDirectory($env:ProgramData)
+$twParent = Join-Path $env:ProgramData 'RemoteHoundChocolatey'; $twHome = Join-Path $twParent 'chocolatey'
+function Test-RhTrustedPath([string[]]$Paths) { foreach ($x in $Paths) { if (Test-Path -LiteralPath (Join-Path $x '.untrusted')) { return $false } }; return $true }
+$script:ProtT = New-Object System.Collections.ArrayList
+function New-RhProtectedDir([string]$Path) { [void]$script:ProtT.Add($Path); [void][IO.Directory]::CreateDirectory($Path) }
+function Reset-ChocoT { if (Test-Path $twParent) { Remove-Item -LiteralPath $twParent -Recurse -Force }; $script:ProtT.Clear(); $script:LoggedT.Clear(); $script:CiT = $null }
 function Get-PsExe { return 'powershell.exe' }
 foreach ($c in @(@('NotSignatureValid', 'Chocolatey Software, Inc', 'not validly signed'), @('Valid', 'Evil Corp', 'not validly signed'), @('HashMismatch', 'Chocolatey Software, Inc', 'not validly signed'))) {
     $script:SigT = @{ Status = $c[0]; Signer = $c[1] }; $script:LoggedT.Clear(); $msg = ''
     try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
     Check ("chocolatey installer: status {0}, signer '{1}' -> not run, deleted" -f $c[0], $c[1]) ($msg -match $c[2] -and $script:LoggedT.Count -eq 0 -and -not (Test-Path (Join-Path $twExecDir 'chocolatey-install.ps1')))
 }
-$script:SigT = @{ Status = 'Valid'; Signer = 'Chocolatey Software, Inc' }; $script:LoggedT.Clear(); $msg = ''
+$script:SigT = @{ Status = 'Valid'; Signer = 'Chocolatey Software, Inc' }; Reset-ChocoT; $msg = ''
+$env:ChocolateyInstall = ''
 try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
 Check 'chocolatey installer: Valid + Chocolatey Software, Inc -> run with -File, then deleted' ($msg -eq '' -and $script:LoggedT.Count -eq 1 -and $script:LoggedT[0] -match '-ExecutionPolicy Bypass -File .*chocolatey-install\.ps1$' -and -not (Test-Path (Join-Path $twExecDir 'chocolatey-install.ps1'))) "$msg $($script:LoggedT -join ';')"
+Check 'chocolatey root absent: the parent is created protected first, the installer is pinned to <parent>\chocolatey' ((($script:ProtT -join ';') -eq $twParent) -and $script:CiT -eq $twHome -and -not $env:ChocolateyInstall) "prot=$($script:ProtT -join ';') ci=$($script:CiT)"
+Reset-ChocoT; [void][IO.Directory]::CreateDirectory($twParent); [IO.File]::WriteAllText((Join-Path $twParent '.untrusted'), ''); $msg = ''
+try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
+Check 'chocolatey parent pre-created by another account: refused before downloading, installer not run' ($msg -match 'owned by or writable' -and $script:LoggedT.Count -eq 0 -and $script:ProtT.Count -eq 0 -and -not (Test-Path (Join-Path $twExecDir 'chocolatey-install.ps1'))) $msg
+Reset-ChocoT; $msg = ''
+function Save-ChocoInstaller([string]$Path) { [IO.File]::WriteAllText($Path, "x`n"); [IO.File]::WriteAllText((Join-Path $twParent '.untrusted'), '') }
+try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
+Check 'chocolatey parent taken over after the download: refused right before the installer runs' ($msg -match 'owned by or writable' -and $script:LoggedT.Count -eq 0 -and -not (Test-Path (Join-Path $twExecDir 'chocolatey-install.ps1'))) $msg
+Reset-ChocoT; $msg = ''
+function Save-ChocoInstaller([string]$Path) { [IO.File]::WriteAllText($Path, "x`n"); [void][IO.Directory]::CreateDirectory($twHome) }
+try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
+Check 'chocolatey install folder appearing before the installer runs: refused' ($msg -match 'already exists' -and $script:LoggedT.Count -eq 0) $msg
+function Save-ChocoInstaller([string]$Path) { [IO.File]::WriteAllText($Path, "Write-Host 'installer'`n") }
+Reset-ChocoT; [void][IO.Directory]::CreateDirectory($twChoco); $msg = ''
+try { Install-Chocolatey } catch { $msg = $_.Exception.Message }
+Check 'an existing Chocolatey folder without choco.exe: refused (its installer would not install over it)' ($msg -match 'has no choco.exe' -and $script:LoggedT.Count -eq 0) $msg
+Remove-Item -LiteralPath $twChoco -Recurse -Force
+if ($IsWindows) {
+    $sd = New-ChocoDirSecurity
+    $rules = (@($sd.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}:{1}' -f $_.IdentityReference.Value, $_.FileSystemRights }) | Sort-Object) -join ','
+    Check 'chocolatey parent DACL: protected, SYSTEM + Administrators full, Users read & execute only' ($sd.AreAccessRulesProtected -and $rules -match 'S-1-5-18:FullControl' -and $rules -match 'S-1-5-32-544:FullControl' -and $rules -match 'S-1-5-32-545:ReadAndExecute') $rules
+} else { [Console]::Out.WriteLine('SKIP chocolatey parent DACL: needs Windows ACL types') }
 
 [void][IO.Directory]::CreateDirectory((Join-Path $twChoco 'lib/putty'))
 [IO.File]::WriteAllText((Join-Path $twChoco 'lib/putty/putty.nupkg'), '')
@@ -471,6 +504,13 @@ $rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'git' })
 Check 'software.install with an untrusted chocolatey folder: nothing run, failed' ($rc -eq 1 -and ($script:OutT -contains 'failed: git') -and ($script:OutT -join ' ') -match 'not run')
 $rc = Invoke-SoftwareUpdate
 Check 'software.update with an untrusted chocolatey folder: failed, nothing run' ($rc -eq 1)
+function Get-Choco { return (Join-Path $twChoco 'choco.exe') }
+[void][IO.Directory]::CreateDirectory($twChoco); [IO.File]::WriteAllText((Join-Path $twChoco '.untrusted'), '')
+$script:OutT.Clear(); $script:LoggedT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'vscode' })
+$rc2 = Invoke-SoftwareUpdate
+Check 'the Chocolatey folder is checked before every choco.exe run (untrusted -> nothing run)' ($rc -eq 1 -and $rc2 -eq 1 -and $script:LoggedT.Count -eq 0 -and ($script:OutT -contains 'failed: vscode'))
+Remove-Item -LiteralPath (Join-Path $twChoco '.untrusted') -Force
 function Get-Choco { return $null }
 $script:OutT.Clear()
 $rc = Invoke-SoftwareUpdate
