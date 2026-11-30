@@ -656,3 +656,62 @@ instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, fo
 `_lock-probe` (take the lock and hold it 2 s),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
 them), and stubbed OS commands on `PATH`.
+
+### 12.8 `software.install`: install packages from the allowlist (client v3)
+
+Level `catalog`; macOS, Linux and Windows (§12.9); idempotent (a package already present is left alone);
+server time limit 3600 s, which is also the runner's ceiling for this task. The server sends **package
+IDs**, never package-manager names or commands: each client maps an ID to its own package manager's name
+(the table below is the contract; a client that does not know an ID refuses the run, §12.5). A package
+with no mapping on the device's OS or package manager is **not a failure**: it is listed as
+`not available on <os>: <ids>` and skipped.
+
+**Parameters** (strings; at least one of the two must be non-empty):
+- `bundles`: a comma-separated set of bundle IDs: `admin-tools`, `network-tools`.
+- `packages`: a comma-separated set of package IDs from the allowlist below.
+
+Set rules (server and runner): `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,39}$`, every entry
+known, no duplicates. The task installs the union of the bundles' packages and `packages`.
+
+**Bundles.** The packages the VM-on-Demand platform deploys:
+
+| Bundle | Package IDs |
+|---|---|
+| `admin-tools` (the AVD session host's toolset) | `chrome` `putty` `sysinternals` `powershell` `vscode` `7zip` `notepadplusplus` `winscp` `wireshark` `git` |
+| `network-tools` (the AXA server's debugging toolkit) | `mtr` `traceroute` `tcptraceroute` `tracepath` `arping` `iperf3` `speedtest` `iftop` `nload` `bmon` `nethogs` `iptraf-ng` `vnstat` `termshark` `ngrep` `tcpflow` `socat` `net-tools` `conntrack` `ethtool` `ipcalc` `drill` `lsof` `httpie` `swaks` `nmap` `tcpdump` `dig` `whois` `netcat` |
+
+**Package managers.**
+- macOS: Homebrew, run as the console user (`sudo -u <user> -H brew install …`; casks with `--cask`).
+  Nobody signed in at the screen (or root at the login window) → `skipped`. **Homebrew missing:** the
+  runner downloads the latest `Homebrew-<version>.pkg` from `https://github.com/Homebrew/brew/releases`
+  over HTTPS, refuses it unless `pkgutil --check-signature` reports a valid Developer ID Installer
+  signature, notarized, from Homebrew's Apple team ID, then installs it with `installer -pkg … -target /`
+  (as root; Homebrew's package installs for the console user) and deletes the download.
+- Linux: `apt-get install -y --no-install-recommends` (non-interactive, after `apt-get update`), else
+  `dnf -y install`. Neither present → `failed`. Never adds repositories.
+- Windows: Chocolatey (§12.9).
+
+**Result.** Output lists `installed:`, `already present:`, `not available on <os>:` and `failed:` lines
+(package IDs). Exit 0 when every available package is installed or present; 1 when any install failed.
+
+**Package map** (`—` = not available; macOS `cask:` = a Homebrew cask):
+
+| ID | Windows (choco) | macOS (brew) | Debian/Ubuntu (apt) | Fedora/RHEL (dnf) |
+|---|---|---|---|---|
+| _filled in by the client implementations; every ID above has a row_ | | | | |
+
+### 12.9 Windows tasks (client v3)
+
+_Specified with the Windows runner: the PowerShell equivalent of §12.1–12.5 (consent level in the install
+folder, `agent v2` from `tunnel.ps1`, `task <run-id>` control lines, `task-fetch v1` / `task-result v1`
+over the task login, one run at a time, at-least-once results, at-most-once execution). Windows catalog:
+`software.install` (Chocolatey), `software.update` (`choco upgrade all`), `system.restart`. Every other
+task is refused as unknown on Windows._
+
+### 12.10 Catalog groups in the console
+
+The console shows catalog tasks in tabs by purpose (`tab` in the catalog API): **Software**
+(`software.install`, `software.update`), **Platform updates** (`os.patch`, `system.restart`,
+`client.update`), **Targeted** (per-machine settings and facts: `power.set`, `user.add`,
+`system.inventory`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
+device.
