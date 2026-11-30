@@ -21,22 +21,37 @@ import (
 type Param struct {
 	Name     string   `json:"name"`
 	Label    string   `json:"label"`
-	Type     string   `json:"type"` // enum | int | bool | string | secret
+	Type     string   `json:"type"` // enum | int | bool | string | secret | set
 	Enum     []string `json:"enum,omitempty"`
 	Min      *int     `json:"min,omitempty"`
 	Max      *int     `json:"max,omitempty"`
 	Pattern  string   `json:"pattern,omitempty"`
 	Required bool     `json:"required"`
 	Default  string   `json:"default,omitempty"`
+	// Choices are the allowed values of a set: a comma-separated subset,
+	// every entry known, no duplicates, at most MaxItems (CLIENT_PROTOCOL §12.8).
+	Choices  []Choice `json:"choices,omitempty"`
+	MaxItems int      `json:"max_items,omitempty"`
 	re       *regexp.Regexp
+}
+
+// Choice is one allowed value of a set parameter and what the console shows
+// for it. Packages is set for a software bundle: the package IDs it installs.
+type Choice struct {
+	Value    string   `json:"value"`
+	Label    string   `json:"label"`
+	Packages []string `json:"packages,omitempty"`
 }
 
 // Def is a catalog task as the server knows it (docs/specs/CLIENT_PROTOCOL.md §12.6).
 type Def struct {
-	Name           string   `json:"name"`
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	Tab            string   `json:"tab"`   // catalog | targeted | scripts
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Tab groups the task in the console (CLIENT_PROTOCOL §12.10): software
+	// (installs and updates) | platform (OS patches, restarts, client updates) |
+	// targeted (per-machine settings and facts) | scripts. Presentation only.
+	Tab            string   `json:"tab"`
 	Level          string   `json:"level"` // catalog | custom
 	OS             []string `json:"os"`
 	Idempotent     bool     `json:"idempotent"`
@@ -46,8 +61,9 @@ type Def struct {
 	// ReadOnly: the task only reads facts and changes nothing (system.inventory).
 	ReadOnly bool    `json:"read_only,omitempty"`
 	Params   []Param `json:"params"`
-	// AtLeastOne: at least one of these parameters must be given (power.set).
-	AtLeastOne []string `json:"-"`
+	// AtLeastOne: at least one of these parameters must be non-empty
+	// (power.set's timers, software.install's bundles and packages).
+	AtLeastOne []string `json:"at_least_one,omitempty"`
 }
 
 func ip(n int) *int { return &n }
@@ -55,38 +71,40 @@ func ip(n int) *int { return &n }
 // InventoryTask is the read-only health facts task (ADR-0010).
 const InventoryTask = "system.inventory"
 
-var unixOS = []string{"macos", "linux"}
+var (
+	unixOS = []string{"macos", "linux"}
+	allOS  = []string{"macos", "linux", "windows"}
+)
 
 const minutes = "0–180 minutes; 0 = never"
 
 // Catalog is the server's copy of the client catalog, in display order.
 var Catalog = []Def{
+	// ── software: installs and updates ──
+	{Name: SoftwareInstallTask, Title: "Install software", Description: "Installs packages the VM-on-Demand platform deploys, as bundles plus individual packages: Homebrew on macOS (installed from its signed package if missing), apt or dnf on Linux, Chocolatey on Windows. Packages already present are left alone; a package not available on a device's OS is skipped, not failed.",
+		Tab: "software", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, TimeoutSeconds: 3600, Recurring: true,
+		Params: []Param{
+			{Name: "bundles", Label: "Bundles", Type: "set", Pattern: setPattern, Choices: softwareBundles, MaxItems: setMaxItems},
+			{Name: "packages", Label: "Packages", Type: "set", Pattern: setPattern, Choices: softwarePackages, MaxItems: setMaxItems},
+		}, AtLeastOne: []string{"bundles", "packages"}},
+	{Name: "software.update", Title: "Update software", Description: "Updates installed software: Homebrew (as the signed-in user) and the App Store CLI on macOS; apt, dnf, snap and flatpak on Linux, where present; every Chocolatey package on Windows.",
+		Tab: "software", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, TimeoutSeconds: 1800, Recurring: true},
+	// ── platform: the operating system and the RemoteHound client ──
 	{Name: "os.patch", Title: "Install OS updates", Description: "Installs operating system updates (softwareupdate on macOS; apt-get or dnf on Linux). Needs 2 GiB free and, on laptops, AC power.",
-		Tab: "catalog", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, Restarts: true, TimeoutSeconds: 3 * 3600, Recurring: true,
+		Tab: "platform", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, Restarts: true, TimeoutSeconds: 3 * 3600, Recurring: true,
 		Params: []Param{
 			{Name: "restart", Label: "Restart", Type: "enum", Enum: []string{"never", "if-required"}, Default: "never"},
 			{Name: "allow_battery", Label: "Also on battery", Type: "bool", Default: "false"},
 		}},
-	{Name: "software.update", Title: "Update software", Description: "Updates installed software: Homebrew (as the signed-in user) and the App Store CLI on macOS; apt, dnf, snap and flatpak on Linux, where present.",
-		Tab: "catalog", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, TimeoutSeconds: 1800, Recurring: true},
-	// Linux only: macOS has no way to set a password unattended without putting
-	// it on a command line other local users can read (CLIENT_PROTOCOL §12.6).
-	{Name: "user.add", Title: "Add a user", Description: "Creates a local account on Linux (useradd; the password goes to chpasswd on stdin). Skipped if the user exists. Not on Macs: macOS cannot set a password unattended without exposing it. The password is delivered once and never shown again.",
-		Tab: "catalog", Level: model.TaskLevelCatalog, OS: []string{"linux"}, TimeoutSeconds: 1800,
-		Params: []Param{
-			{Name: "username", Label: "Username", Type: "string", Pattern: `^[a-z_][a-z0-9_-]{0,30}$`, Required: true},
-			{Name: "full_name", Label: "Full name", Type: "string", Pattern: `^[A-Za-z0-9 .,'-]{0,64}$`},
-			{Name: "admin", Label: "Administrator", Type: "bool", Default: "false"},
-			{Name: "password", Label: "Password", Type: "secret", Required: true},
-		}},
-	{Name: "system.restart", Title: "Restart", Description: "Restarts the machine after a delay. Skipped while someone is signed in at the screen unless forced.",
-		Tab: "catalog", Level: model.TaskLevelCatalog, OS: unixOS, Restarts: true, TimeoutSeconds: 1800, Recurring: true,
+	{Name: "system.restart", Title: "Restart", Description: "Restarts the machine after a delay (macOS, Linux and Windows). Skipped while someone is signed in at the screen unless forced.",
+		Tab: "platform", Level: model.TaskLevelCatalog, OS: allOS, Restarts: true, TimeoutSeconds: 1800, Recurring: true,
 		Params: []Param{
 			{Name: "delay_minutes", Label: "Delay", Type: "int", Min: ip(1), Max: ip(60), Default: "1"},
 			{Name: "force", Label: "Even if someone is signed in", Type: "bool", Default: "false"},
 		}},
 	{Name: "client.update", Title: "Update the RemoteHound client", Description: "Replaces the device's watchdog and task runner with this server's version, keeping its key and registration. Needs task level custom.",
-		Tab: "catalog", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800},
+		Tab: "platform", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800},
+	// ── targeted: per-machine settings and facts ──
 	{Name: "power.set", Title: "Power settings", Description: "Sets sleep timers (pmset on macOS; systemd-logind and GNOME settings on Linux).",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, TimeoutSeconds: 1800, Recurring: true,
 		Params: []Param{
@@ -95,10 +113,21 @@ var Catalog = []Def{
 			{Name: "display_sleep_minutes", Label: "Display sleep (" + minutes + ")", Type: "int", Min: ip(0), Max: ip(180)},
 			{Name: "disk_sleep_minutes", Label: "Disk sleep (" + minutes + ")", Type: "int", Min: ip(0), Max: ip(180)},
 		}, AtLeastOne: []string{"sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"}},
+	// Linux only: macOS has no way to set a password unattended without putting
+	// it on a command line other local users can read (CLIENT_PROTOCOL §12.6).
+	{Name: "user.add", Title: "Add a user", Description: "Creates a local account on Linux (useradd; the password goes to chpasswd on stdin). Skipped if the user exists. Not on Macs: macOS cannot set a password unattended without exposing it. The password is delivered once and never shown again.",
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: []string{"linux"}, TimeoutSeconds: 1800,
+		Params: []Param{
+			{Name: "username", Label: "Username", Type: "string", Pattern: `^[a-z_][a-z0-9_-]{0,30}$`, Required: true},
+			{Name: "full_name", Label: "Full name", Type: "string", Pattern: `^[A-Za-z0-9 .,'-]{0,64}$`},
+			{Name: "admin", Label: "Administrator", Type: "bool", Default: "false"},
+			{Name: "password", Label: "Password", Type: "secret", Required: true},
+		}},
 	// Read-only (ADR-0010): facts for the Health view; every probe has a
 	// timeout and the output is one capped JSON line (CLIENT_PROTOCOL §12.7).
 	{Name: InventoryTask, Title: "Collect health facts", Description: "Reads OS version, pending updates, disk space, uptime, battery, sleep, encryption, firewall and sharing settings for the Health view. Reads only; changes nothing.",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 600, Recurring: true},
+	// ── scripts ──
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},
 }
@@ -106,7 +135,9 @@ var Catalog = []Def{
 func init() {
 	for i := range Catalog {
 		for j := range Catalog[i].Params {
-			if p := &Catalog[i].Params[j]; p.Pattern != "" {
+			// A set's pattern exceeds RE2's repeat limit; checkSet applies
+			// the same rule per entry (setItemRe) plus the count.
+			if p := &Catalog[i].Params[j]; p.Pattern != "" && p.Type != "set" {
 				p.re = regexp.MustCompile(p.Pattern)
 			}
 		}
@@ -197,6 +228,11 @@ func (d *Def) Validate(params map[string]string, secret string) (map[string]stri
 				add(p.Name, "INVALID", p.Label+" has characters or a length the device will refuse.")
 				continue
 			}
+		case "set":
+			if code, detail := p.checkSet(v); code != "" {
+				add(p.Name, code, detail)
+				continue
+			}
 		}
 		out[p.Name] = v
 	}
@@ -207,10 +243,61 @@ func (d *Def) Validate(params map[string]string, secret string) (map[string]stri
 			any = any || (ok && params[n] != "")
 		}
 		if !any {
-			add(d.AtLeastOne[0], "REQUIRED", "Set at least one of the sleep timers.")
+			add(d.AtLeastOne[0], "REQUIRED", "Set at least one of: "+strings.Join(d.atLeastOneLabels(), ", ")+".")
 		}
 	}
 	return out, fe
+}
+
+// checkSet applies the set rules (CLIENT_PROTOCOL §12.8) to a non-empty value:
+// the pattern (as setItemRe per entry, which is the same rule), every entry
+// one of Choices, no duplicates, at most MaxItems. It returns an error code
+// and detail, or "" when the value is valid.
+func (p *Param) checkSet(v string) (string, string) {
+	items := strings.Split(v, ",")
+	for _, it := range items {
+		if !setItemRe.MatchString(it) {
+			return "INVALID", p.Label + ": comma-separated IDs (lower-case letters, digits and -), with no spaces."
+		}
+	}
+	if len(items) > p.MaxItems {
+		return "INVALID", p.Label + ": at most " + strconv.Itoa(p.MaxItems) + "."
+	}
+	known := map[string]bool{}
+	for _, c := range p.Choices {
+		known[c.Value] = true
+	}
+	seen := map[string]bool{}
+	var unknown []string
+	for _, it := range items {
+		if seen[it] {
+			return "DUPLICATE", p.Label + ": " + strconv.Quote(it) + " is listed twice."
+		}
+		seen[it] = true
+		if !known[it] {
+			unknown = append(unknown, it)
+		}
+	}
+	if len(unknown) > 0 {
+		return "UNKNOWN", p.Label + ": not on the allowlist: " + strings.Join(unknown, ", ") + "."
+	}
+	return "", ""
+}
+
+// atLeastOneLabels names the AtLeastOne parameters for a message, without
+// the explanation some labels carry in parentheses.
+func (d *Def) atLeastOneLabels() []string {
+	var out []string
+	for _, n := range d.AtLeastOne {
+		label := n
+		for _, p := range d.Params {
+			if p.Name == n {
+				label, _, _ = strings.Cut(p.Label, " (")
+			}
+		}
+		out = append(out, label)
+	}
+	return out
 }
 
 // IdempotentScript reports whether a custom script declares itself safe to
