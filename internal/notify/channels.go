@@ -178,7 +178,7 @@ func headerText(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	return truncate(b.String(), 200)
+	return truncate(strings.TrimSpace(b.String()), 200)
 }
 
 // request builds the HTTP request a channel sends for one message.

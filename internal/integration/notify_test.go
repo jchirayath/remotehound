@@ -17,7 +17,7 @@ type capMailer struct {
 	msgs []struct{ to, subject, body string }
 }
 
-func (c *capMailer) Send(_ context.Context, to, subject, body string) error {
+func (c *capMailer) Send(_ context.Context, to, subject, body, _ string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.msgs = append(c.msgs, struct{ to, subject, body string }{to, subject, body})

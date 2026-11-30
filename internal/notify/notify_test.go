@@ -22,17 +22,17 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 )
 
-type sent struct{ to, subject, body string }
+type sent struct{ to, subject, body, html string }
 
 type fakeMailer struct {
 	mu   sync.Mutex
 	msgs []sent
 }
 
-func (f *fakeMailer) Send(_ context.Context, to, subject, body string) error {
+func (f *fakeMailer) Send(_ context.Context, to, subject, body, html string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.msgs = append(f.msgs, sent{to, subject, body})
+	f.msgs = append(f.msgs, sent{to, subject, body, html})
 	return nil
 }
 
@@ -49,13 +49,13 @@ func newN(now *time.Time) (*Notifier, *fakeMailer) {
 }
 
 func TestMessageRefusesHeaderInjection(t *testing.T) {
-	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "hi\r\nBcc: x@evil.example", "body", time.Now()); err == nil {
+	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "hi\r\nBcc: x@evil.example", "body", "", time.Now()); err == nil {
 		t.Fatal("CRLF in the subject was accepted")
 	}
-	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com\nBcc: x@evil.example", "s", "b", time.Now()); err == nil {
+	if _, err := Message("RemoteHound <rh@example.com>", "ada@example.com\nBcc: x@evil.example", "s", "b", "", time.Now()); err == nil {
 		t.Fatal("LF in the recipient was accepted")
 	}
-	m, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "Gerät beigetreten", "a\nb", time.Now())
+	m, err := Message("RemoteHound <rh@example.com>", "ada@example.com", "Gerät beigetreten", "a\nb", "", time.Now())
 	if err != nil || !strings.Contains(string(m), "Subject: =?utf-8?q?") || !strings.Contains(string(m), "a\r\nb\r\n") || !strings.Contains(string(m), "Auto-Submitted: auto-generated") {
 		t.Fatalf("message: %v\n%s", err, m)
 	}
@@ -281,7 +281,7 @@ func TestSMTPSendsOverSTARTTLS(t *testing.T) {
 	cert, pool := selfSigned(t)
 	port, got := smtpServer(t, true, cert)
 	m := &SMTP{Host: "localhost", Port: port, User: "rh", Password: "pw", From: "RemoteHound <rh@example.com>", RootCAs: pool, Timeout: 5 * time.Second}
-	if err := m.Send(context.Background(), "ada@example.com", "Hello", ".leading dot\nsecond"); err != nil {
+	if err := m.Send(context.Background(), "ada@example.com", "Hello", ".leading dot\nsecond", ""); err != nil {
 		t.Fatal(err)
 	}
 	data := <-got
@@ -294,7 +294,7 @@ func TestSMTPRefusesClearText(t *testing.T) {
 	cert, _ := selfSigned(t)
 	port, _ := smtpServer(t, false, cert)
 	m := &SMTP{Host: "localhost", Port: port, User: "rh", Password: "pw", From: "RemoteHound <rh@example.com>", Timeout: 5 * time.Second}
-	err := m.Send(context.Background(), "ada@example.com", "Hello", "x")
+	err := m.Send(context.Background(), "ada@example.com", "Hello", "x", "")
 	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Fatalf("sent without TLS: %v", err)
 	}

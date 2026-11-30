@@ -83,7 +83,8 @@ type Notifier struct {
 }
 
 type instant struct {
-	resource, category, subject, body string // {{DEVICE}} and {{URL}} are filled at send time
+	resource, category string
+	msg                message // {{DEVICE}} and {{URL}} are filled at send time
 }
 
 // urlRef is a console link resolved at send time (OnAudit may run under the
@@ -91,13 +92,12 @@ type instant struct {
 func urlRef(path string) string { return "{{URL}}" + path }
 
 // render fills the placeholders (send time: no locks held).
-func (n *Notifier) render(it instant) (string, string) {
+func (n *Notifier) render(it instant) message {
 	base := ""
 	if n.PublicURL != nil {
 		base = strings.TrimRight(n.PublicURL(), "/")
 	}
-	r := strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base)
-	return r.Replace(it.subject), r.Replace(it.body)
+	return it.msg.fill(strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base))
 }
 
 // Stats is the notifier's own health, for the Settings screen.
@@ -190,8 +190,9 @@ func (n *Notifier) sendChannel(ctx context.Context, c Channel, subject, body str
 
 // TestChannel sends a test message to one channel (Settings → Test).
 func (n *Notifier) TestChannel(ctx context.Context, c Channel) error {
-	return n.sendChannel(ctx, c, "[RemoteHound] Test message",
-		"This is a test from RemoteHound. If you can read it, notifications can reach this channel.\n"+n.link("/settings"))
+	m := message{kind: kindNotice, title: "Test message", lead: "This is a test from RemoteHound. If you can read it, notifications can reach this channel.",
+		action: "Open settings", url: n.link("/settings")}
+	return n.sendChannel(ctx, c, m.subject(), m.text())
 }
 
 // Security digest kinds: audit event (+ outcome) → a line in the digest.
@@ -250,30 +251,32 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	if e.Outcome != audit.Success {
 		return
 	}
+	devURL := urlRef("/devices/" + strings.TrimPrefix(e.Resource, "device:"))
 	switch e.Event {
 	case "enrollment.redeem":
-		n.queueLocked(e.Resource, CatDevices, "New device joined: "+"{{DEVICE}}",
-			"A device was enrolled and can now be reached through RemoteHound.\n\n"+
-				"Device: "+"{{DEVICE}}"+"\n"+field("Method", e.Attrs["method"])+field("From", e.Attrs["client_ip"])+
-				"\nIf you did not expect this device, disable it now: "+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "New device joined: {{DEVICE}}",
+			lead:  "A device was enrolled and can now be reached through RemoteHound.",
+			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Method", e.Attrs["method"]), factOf("From", e.Attrs["client_ip"])),
+			note:  "If you did not expect this device, disable it now.", action: "Review the device", url: devURL})
 	case "device.create":
-		n.queueLocked(e.Resource, CatDevices, "Device created: "+"{{DEVICE}}",
-			"A device was created by hand.\n\nDevice: "+"{{DEVICE}}"+"\n"+field("By", e.UserEmail)+
-				"\n"+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "Device created: {{DEVICE}}",
+			lead:  "A device was created by hand.",
+			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("By", e.UserEmail)), action: "Open the device", url: devURL})
 	case "device.new_address":
 		// Raised once per device and address (the device's history), never for
 		// the first login after enrolment; folded into the digest over the cap.
-		n.queueLocked(e.Resource, CatDevices, fmt.Sprintf("Device connected from a new address: {{DEVICE}} from %v", e.Attrs["client_ip"]),
-			"A device's tunnel connected from an address it has not used before.\n\n"+
-				"Device: "+"{{DEVICE}}"+"\n"+field("New address", e.Attrs["client_ip"])+field("Previous address", e.Attrs["previous_ip"])+
-				"\nThis is normal when a laptop travels or a home connection gets a new address. If it is not expected, "+
-				"disable the device: "+urlRef("/devices/"+strings.TrimPrefix(e.Resource, "device:")))
+		n.queueLocked(e.Resource, CatDevices, message{kind: kindAddress, title: fmt.Sprintf("Device connected from a new address: {{DEVICE}} from %v", e.Attrs["client_ip"]),
+			lead:   "A device's tunnel connected from an address it has not used before.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
+			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
+			action: "Review the device", url: devURL})
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
-		n.queueLocked(e.Resource, CatFirewall, fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
-			"An address was "+verb+" on the host firewall's allowlist.\n\n"+field("Address", e.Attrs["cidr"])+field("Ports", e.Attrs["profiles"])+
-				field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+field("Added by", e.Attrs["by"])+
-				field("Reason", e.Attrs["reason"])+field("Expires", e.Attrs["expires_at"])+"\n"+urlRef("/firewall"))
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindFirewall, title: fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
+			lead: "An address was " + verb + " on the host firewall's allowlist.",
+			facts: facts(factOf("Address", e.Attrs["cidr"]), factOf("Ports", e.Attrs["profiles"]), factOf("Device", e.Attrs["device_id"]),
+				factOf("By", e.UserEmail), factOf("Added by", e.Attrs["by"]), factOf("Reason", e.Attrs["reason"]), factOf("Expires", e.Attrs["expires_at"])),
+			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_create":
 		if auto, _ := e.Attrs["auto"].(bool); auto {
 			// A device's own credential, made at enrolment (auto-knock): the
@@ -281,9 +284,10 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			// refetches must not be able to spend the instant-mail budget.
 			return
 		}
-		n.queueLocked(e.Resource, CatFirewall, "Knock command created",
-			"A knock command was created: whoever holds it can open their own address on the protected ports for a while.\n\n"+
-				field("Ports", e.Attrs["profiles"])+field("Device", e.Attrs["device_id"])+field("By", e.UserEmail)+"\n"+urlRef("/firewall"))
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Knock command created",
+			lead:   "A knock command was created: whoever holds it can open their own address on the protected ports for a while.",
+			facts:  facts(factOf("Ports", e.Attrs["profiles"]), factOf("Device", e.Attrs["device_id"]), factOf("By", e.UserEmail)),
+			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_open":
 		addr, _ := e.Attrs["addr"].(string)
 		key := e.Resource + "|" + addr
@@ -294,10 +298,12 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		if len(n.knockSeen) > 4096 {
 			n.knockSeen = map[string]time.Time{key: n.now()}
 		}
-		n.queueLocked(e.Resource, CatFirewall, "Address opened by knock: "+addr,
-			"A knock command opened an address on the host firewall.\n\n"+field("Address", addr)+field("Ports", e.Attrs["profiles"])+
-				field("Until", e.Attrs["expires_at"])+field("Knock command", strings.TrimPrefix(e.Resource, "knock:"))+
-				"\nIf this address is not one you expect for this command, close it and delete the command: "+urlRef("/firewall"))
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Address opened by knock: " + addr,
+			lead: "A knock command opened an address on the host firewall.",
+			facts: facts(factOf("Address", addr), factOf("Ports", e.Attrs["profiles"]), factOf("Until", e.Attrs["expires_at"]),
+				factOf("Knock command", strings.TrimPrefix(e.Resource, "knock:"))),
+			note:   "If this address is not one you expect for this command, close it and delete the command.",
+			action: "Open the firewall", url: urlRef("/firewall")})
 	}
 }
 
@@ -313,18 +319,12 @@ func (n *Notifier) taskFailedLocked(e audit.Event) {
 	}
 	n.knockSeen[key] = n.now()
 	dev, _ := e.Attrs["device_id"].(string)
-	n.queueLocked("device:"+dev, CatTasks, fmt.Sprintf("Task %v %v on {{DEVICE}}", e.Attrs["task"], e.Attrs["status"]),
-		"A device task did not succeed.\n\nDevice: {{DEVICE}}\n"+field("Task", e.Attrs["task"])+field("Status", e.Attrs["status"])+
-			field("Exit code", e.Attrs["exit"])+field("Run", strings.TrimPrefix(e.Resource, "task_run:"))+
-			"\nFurther failures of this task in the next hour are counted in the digest instead.\n"+urlRef("/tasks?tab=history"))
-}
-
-func field(label string, v any) string {
-	s := strings.TrimSpace(fmt.Sprint(v))
-	if v == nil || s == "" || s == "<nil>" || s == "[]" {
-		return ""
-	}
-	return label + ": " + s + "\n"
+	n.queueLocked("device:"+dev, CatTasks, message{kind: kindTask, title: fmt.Sprintf("Task %v %v on {{DEVICE}}", e.Attrs["task"], e.Attrs["status"]),
+		lead: "A device task did not succeed.",
+		facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Task", e.Attrs["task"]), factOf("Status", e.Attrs["status"]),
+			factOf("Exit code", e.Attrs["exit"]), factOf("Run", strings.TrimPrefix(e.Resource, "task_run:"))),
+		note:   "Further failures of this task in the next hour are counted in the digest instead.",
+		action: "Open task history", url: urlRef("/tasks?tab=history")})
 }
 
 func (n *Notifier) describe(resource string) string {
@@ -369,7 +369,7 @@ func (n *Notifier) countLocked(kind, src string) {
 
 // queueLocked adds an instant e-mail, or folds it into the digest when the
 // hourly cap or the queue is full (a burst of real events stays readable).
-func (n *Notifier) queueLocked(resource, category, subject, body string) {
+func (n *Notifier) queueLocked(resource, category string, m message) {
 	now := n.now()
 	keep := n.sentTimes[:0]
 	for _, t := range n.sentTimes {
@@ -385,7 +385,7 @@ func (n *Notifier) queueLocked(resource, category, subject, body string) {
 		return
 	}
 	n.sentTimes = append(n.sentTimes, now)
-	n.queue = append(n.queue, instant{resource: resource, category: category, subject: subject, body: body})
+	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 }
 
 // SendQueued sends waiting instant e-mails (job notify-send, every 10 s).
@@ -399,8 +399,7 @@ func (n *Notifier) SendQueued(ctx context.Context) error {
 	n.mu.Unlock()
 	var firstErr error
 	for _, it := range q {
-		subject, body := n.render(it)
-		if err := n.deliver(ctx, it.category, "[RemoteHound] "+subject, body); err != nil && firstErr == nil {
+		if err := n.deliver(ctx, it.category, n.render(it)); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -433,23 +432,22 @@ func (n *Notifier) Digest(ctx context.Context) error {
 
 	var firstErr error
 	if len(hl) > 0 && healthOK {
-		lines := make([]string, 0, len(hl))
+		items := make([]item, 0, len(hl)+1)
 		for _, l := range hl {
-			lines = append(lines, "- "+n.describe(l.resource)+": "+l.title+" — "+l.reason+"\n  "+n.link("/devices/"+strings.TrimPrefix(l.resource, "device:")+"?tab=health"))
+			items = append(items, item{n.describe(l.resource) + ": " + l.title + " — " + l.reason, n.link("/devices/" + strings.TrimPrefix(l.resource, "device:") + "?tab=health")})
 		}
 		if more > 0 {
-			lines = append(lines, fmt.Sprintf("- and %d more (see Overview → Health)", more))
+			items = append(items, item{text: fmt.Sprintf("and %d more (see Overview → Health)", more)})
 		}
-		subject := fmt.Sprintf("Device health: %d newly critical", len(hl)+more)
-		body := "These devices newly turned critical on a health rule (each device and rule is mailed at most once a day):\n\n" +
-			strings.Join(lines, "\n") + "\n\nFleet health: " + n.link("/") + "\n"
-		firstErr = n.deliver(ctx, CatHealth, "[RemoteHound] "+subject, body)
+		firstErr = n.deliver(ctx, CatHealth, message{kind: kindHealth, title: fmt.Sprintf("Device health: %d newly critical", len(hl)+more),
+			lead:  "These devices newly turned critical on a health rule (each device and rule is mailed at most once a day).",
+			items: items, action: "Open fleet health", url: n.link("/")})
 	}
-	subject, body, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
+	msg, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
 	if !any {
 		return firstErr
 	}
-	if err := n.deliver(ctx, CatSecurity, "[RemoteHound] "+subject, body); err != nil {
+	if err := n.deliver(ctx, CatSecurity, msg); err != nil {
 		return err
 	}
 	return firstErr
@@ -480,7 +478,7 @@ type healthLine struct{ resource, title, reason string }
 // is worth an e-mail on its own (a scan or a flood, not background noise).
 const blockedAlarm = 500
 
-func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewallURL string) (string, string, bool) {
+func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewallURL string) (message, bool) {
 	var lines []string
 	alarm := false
 	kinds := make([]string, 0, len(dg.counts))
@@ -537,18 +535,23 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 		alarm = true
 	}
 	if !alarm || len(lines) == 0 {
-		return "", "", false
+		return message{}, false
 	}
 	subject := "Security digest: " + strings.SplitN(strings.TrimPrefix(lines[0], "- "), ":", 2)[0]
 	if len(lines) > 1 {
 		subject += fmt.Sprintf(" and %d more", len(lines)-1)
 	}
-	body := fmt.Sprintf("Security events between %s and %s (UTC):\n\n%s\n\nAudit: %s\nFirewall: %s\n\n"+
-		"Many refused or junk knocks from changing addresses usually mean someone is guessing or replaying; "+
-		"a jump in blocked packets is a scan or a flood. Neither gets in on its own — devices still need their keys — "+
-		"but check that the sources are not your own devices.\n",
-		dg.since.UTC().Format("2006-01-02 15:04"), now.UTC().Format("2006-01-02 15:04"), strings.Join(lines, "\n"), auditURL, firewallURL)
-	return subject, body, true
+	items := make([]item, len(lines))
+	for i, l := range lines {
+		items[i] = item{text: strings.TrimPrefix(l, "- ")}
+	}
+	return message{kind: kindSecurity, title: subject,
+		lead:  fmt.Sprintf("Security events between %s and %s (UTC).", dg.since.UTC().Format("2006-01-02 15:04"), now.UTC().Format("2006-01-02 15:04")),
+		items: items,
+		note: "Many refused or junk knocks from changing addresses usually mean someone is guessing or replaying; " +
+			"a jump in blocked packets is a scan or a flood. Neither gets in on its own — devices still need their keys — " +
+			"but check that the sources are not your own devices.",
+		action: "Open the audit log", url: auditURL, after: "Firewall: " + firewallURL}, true
 }
 
 func topSources(m map[string]int) string {
@@ -588,7 +591,8 @@ func topSources64(m map[string]int64) string {
 
 // deliver sends one message to every recipient of category: each admin's
 // e-mail (when SMTP is set up) and each channel that takes the category.
-func (n *Notifier) deliver(ctx context.Context, category, subject, body string) error {
+func (n *Notifier) deliver(ctx context.Context, category string, m message) error {
+	subject, body := m.subject(), m.text()
 	n.mu.Lock()
 	chs := append([]Channel(nil), n.channels...)
 	n.mu.Unlock()
@@ -608,9 +612,11 @@ func (n *Notifier) deliver(ctx context.Context, category, subject, body string) 
 	if len(to) == 0 {
 		return firstErr
 	}
-	body += "\n--\nYou get this because you are a RemoteHound admin. Choose which notifications you get on your Profile: " + n.link("/profile") + "\n"
+	const footer = "You get this because you are a RemoteHound admin. Choose which notifications you get on your Profile."
+	body += "\n--\n" + footer + " " + n.link("/profile") + "\n"
+	htmlBody := m.html(footer, n.link("/profile"))
 	for _, addr := range to {
-		err := n.Mailer.Send(ctx, addr, subject, body)
+		err := n.Mailer.Send(ctx, addr, subject, body, htmlBody)
 		n.mu.Lock()
 		if err != nil {
 			n.stats.Failed++
@@ -637,8 +643,9 @@ func (n *Notifier) Test(ctx context.Context, to string) error {
 	if !n.EmailConfigured() {
 		return fmt.Errorf("e-mail is not configured (RH_SMTP_HOST is empty)")
 	}
-	err := n.Mailer.Send(ctx, to, "[RemoteHound] Test e-mail",
-		"This is a test from RemoteHound. If you can read it, notifications can reach you.\n\n"+n.link("/settings")+"\n")
+	m := message{kind: kindNotice, title: "Test e-mail", lead: "This is a test from RemoteHound. If you can read it, notifications can reach you.",
+		action: "Open settings", url: n.link("/settings")}
+	err := n.Mailer.Send(ctx, to, m.subject(), m.text(), m.html("Sent from Settings → Send test e-mail.", ""))
 	n.mu.Lock()
 	if err != nil {
 		n.stats.Failed++
