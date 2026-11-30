@@ -2,7 +2,7 @@
 
 The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: operating system patches, software updates, adding a user, power settings, restarts and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
 
-Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`). Windows comes later.
+Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`) and on **Windows** devices installed from an Administrator PowerShell. Windows devices run the software tasks (install and update, with Chocolatey) and restarts, at level catalog at most.
 
 ## Each device decides what it runs
 
@@ -18,14 +18,15 @@ A task runs as root on the device, so the device, not RemoteHound, decides what 
 
 - macOS: `sudo sh "/Library/Application Support/RemoteHound/remotehound-tasks" enable catalog`
 - Linux: `sudo sh /etc/remotehound/remotehound-tasks enable catalog`
+- Windows, in an Administrator PowerShell: `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-tasks.ps1" enable catalog`
 
-Use `custom` instead of `catalog` to allow custom scripts too. `disable` turns tasks off again; `pause` and `resume` stop and restart them without changing the level; `status` and `history` show what the device has run. The device reconnects at once and reports its new level.
+Use `custom` instead of `catalog` to allow custom scripts too (not on Windows: Windows has no level custom). `disable` turns tasks off again; `pause` and `resume` stop and restart them without changing the level; `status` and `history` show what the device has run. The device reconnects at once and reports its new level.
 
-A device can also be given a level when it is enrolled: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the enrol command, run as root, for example `curl -fsSL https://rh.example.com/e/CODE | sudo sh -s -- --tasks=catalog`.
+A device can also be given a level when it is enrolled: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the enrol command, run as root, for example `curl -fsSL https://rh.example.com/e/CODE | sudo sh -s -- --tasks=catalog`. On Windows, set it first in the same Administrator PowerShell: `$env:RH_TASKS = 'catalog'`, then run the enrol command.
 
 The console can only **lower** a device's level: on the device's **Tasks** tab, **Pause tasks on this device** stops all tasks from RemoteHound, and **Allow catalog tasks only** stops custom scripts. **Lift the console limit** removes that limit again; the device's own level still applies.
 
-Devices that can never run tasks: typed connections (an `ssh` command typed by hand, until it is made permanent with the install command), one-time sessions, per-user installs (run without `sudo`), Windows, and devices whose client is too old (they need the client from this release; run the enrol command again with `sudo`).
+Devices that can never run tasks: typed connections (an `ssh` command typed by hand, until it is made permanent with the install command), one-time sessions, per-user installs (run without `sudo`, or on Windows without Administrator rights), and devices whose client is too old (they need the client from this release; run the enrol command again with `sudo`).
 
 ## The catalog
 
@@ -86,7 +87,7 @@ When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-
 
 | Status | What it means | What to do |
 |---|---|---|
-| **Not eligible** | The device could not take the task when the run was created. The reason says why: tasks off on the device, needs level custom, per-user install, typed or one-time connection, client too old, Windows, disabled, or paused from the console. | Fix the reason (for the level: someone at the device runs the enable command above), then run it again. |
+| **Not eligible** | The device could not take the task when the run was created. The reason says why: tasks off on the device, needs level custom, per-user install, typed or one-time connection, client too old, a task that does not run on the device's OS, disabled, or paused from the console. | Fix the reason (for the level: someone at the device runs the enable command above), then run it again. |
 | **Waiting** | The device is offline, or the rollout's devices-at-a-time limit is reached. | It is sent when the device reconnects within the window. |
 | **Refused by device** | The device's own rules said no: its level does not allow the task, tasks are paused there, or a setting failed its check. | Read the output; raise the level at the device or fix the setting. |
 | **Expired** | The device fetched the run after its deadline, so it did not run. | Run it again or use a longer window. |

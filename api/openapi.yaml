@@ -610,7 +610,7 @@ components:
         agent_protocol: { type: integer, description: "1 or 2: the agent line the watchdog last logged in with (0 = typed or never connected); tasks need 2 (ADR-0007)" }
         task_level: { type: string, enum: ["off", catalog, custom], description: "the task level the device itself reported (set on the device by root)" }
         task_cap: { type: string, enum: ["", catalog, "off"], description: "the console's own limit (it can only lower the level)" }
-        task_effective: { type: string, enum: ["off", catalog, custom], description: "what the server will send: the lower of task_level and task_cap; off for typed, attended, user-scope and Windows devices" }
+        task_effective: { type: string, enum: ["off", catalog, custom], description: "what the server will send: the lower of task_level and task_cap; off for typed, attended, user-scope and agent v1 devices; at most catalog for Windows devices" }
         health: { $ref: "#/components/schemas/HealthBrief" }
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }

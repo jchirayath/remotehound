@@ -88,7 +88,7 @@ func TestEligibility(t *testing.T) {
 		{dev(func(d *model.Device) { d.Transport = model.TransportManual }), ps, "typed connection"},
 		{dev(func(d *model.Device) { d.Transport = model.TransportAttended }), ps, "typed connection"},
 		{dev(func(d *model.Device) { d.InstallScope = "user" }), ps, "one user only"},
-		{dev(func(d *model.Device) { d.OS = "windows" }), ps, "Windows"},
+		{dev(func(d *model.Device) { d.OS = "windows" }), ps, "does not run on windows"},
 		{dev(func(d *model.Device) { d.Status = model.DeviceDisabled }), ps, "disabled"},
 		{dev(func(d *model.Device) { d.OS = "macos" }), Lookup("user.add"), "does not run on macos"},
 		{nil, ps, "deleted"},
@@ -102,6 +102,49 @@ func TestEligibility(t *testing.T) {
 	// The console can never raise a level.
 	if l := dev(func(d *model.Device) { d.TaskCap = "custom" }).TaskEffective(); l != "catalog" {
 		t.Fatalf("cap raised the level to %s", l)
+	}
+}
+
+// Windows devices run tasks (CLIENT_PROTOCOL §12.9) when installed
+// system-wide by the script with an agent v2 watchdog, and only tasks whose
+// catalog entry lists windows. Everything else stays refused.
+func TestWindowsEligibility(t *testing.T) {
+	win := &Def{Name: "software.install", Level: model.TaskLevelCatalog, OS: []string{"linux", "macos", "windows"}}
+	winCustom := &Def{Name: "script", Level: model.TaskLevelCustom, OS: []string{"linux", "macos", "windows"}}
+	wdev := func(mut func(*model.Device)) *model.Device {
+		return dev(func(d *model.Device) {
+			d.OS = "windows"
+			if mut != nil {
+				mut(d)
+			}
+		})
+	}
+	cases := []struct {
+		name string
+		d    *model.Device
+		def  *Def
+		want string
+	}{
+		{"system-wide, script, agent v2, catalog", wdev(nil), win, ""},
+		{"per-user install", wdev(func(d *model.Device) { d.InstallScope = "user" }), win, "one user only"},
+		{"install scope not reported", wdev(func(d *model.Device) { d.InstallScope = "" }), win, "not reported as system-wide"},
+		{"agent v1 watchdog (client 2)", wdev(func(d *model.Device) { d.AgentProtocol = 1 }), win, "agent v2 needed"},
+		{"typed connection", wdev(func(d *model.Device) { d.Transport = model.TransportManual }), win, "typed connection"},
+		{"level off", wdev(func(d *model.Device) { d.TaskLevel = "off" }), win, "task level is off"},
+		{"a task that does not list windows", wdev(nil), Lookup("power.set"), "does not run on windows"},
+		{"custom reported: capped at catalog", wdev(func(d *model.Device) { d.TaskLevel = "custom" }), winCustom, "needs task level custom (the device is at catalog)"},
+	}
+	for _, c := range cases {
+		ok, why := Eligible(c.d, c.def)
+		if (c.want == "") != ok || !strings.Contains(why, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, ok, why, c.want)
+		}
+	}
+	if l := wdev(func(d *model.Device) { d.TaskLevel = "custom" }).TaskEffective(); l != model.TaskLevelCatalog {
+		t.Fatalf("a Windows device reporting custom is effective %q, want catalog", l)
+	}
+	if l := wdev(func(d *model.Device) { d.InstallScope = "user" }).TaskEffective(); l != model.TaskLevelOff {
+		t.Fatalf("a per-user Windows install is effective %q, want off", l)
 	}
 }
 

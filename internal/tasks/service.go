@@ -108,8 +108,6 @@ func Eligible(d *model.Device, def *Def) (bool, string) {
 		return false, "the device is disabled"
 	case d.Transport == model.TransportManual || d.Transport == model.TransportAttended:
 		return false, "typed connection: no task runner (install the client with the enrol command to run tasks)"
-	case d.OS == "windows":
-		return false, "Windows devices cannot run tasks yet"
 	case d.InstallScope == "user":
 		return false, "installed for one user only: tasks need a system-wide (sudo) install"
 	case d.InstallScope != "system":
