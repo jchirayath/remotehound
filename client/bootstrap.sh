@@ -1393,7 +1393,12 @@ DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
 CONF="$DIR/device.conf"; TCONF="$DIR/tasks.conf"; T="$DIR/tasks"
 RUNS="$T/runs"; INBOX="$T/inbox"; OUTBOX="$T/outbox"; LOCK="$T/lock"; TLOG="$T/tasks.log"
 TEST=${RH_TEST_MODE:-0}
-MAX_PART=520000          # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
+# A fixed PATH: everything below runs as root, so a command must never resolve
+# to a folder another account can write (/usr/local/bin is often the console
+# user's on a Mac with Homebrew). Tests put their stub commands first on PATH.
+if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
+export PATH
+MAX_PART=520000         # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
 MAX_SEND=262144          # output sent with a result: the last 256 KiB
 MAX_SCRIPT=65536         # custom scripts
 MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode)
@@ -1778,10 +1783,16 @@ precheck() {   # TASK: prints a reason to skip, or nothing
           echo "nobody is signed in at the screen; Homebrew installs as that person, so nothing was installed"
           return
         fi
+        # Homebrew installs for, belongs to and runs as that person: only an
+        # administrator (who can become root with sudo anyway) may get that.
         # shellcheck disable=SC2046 # allowlist IDs only
-        if ! si_find_brew && si_needs_brew $(si_ids); then
-          un=$(si_mac_unsupported)
-          [ -n "$un" ] && echo "Homebrew does not support this Mac ($un)"
+        if si_needs_brew $(si_ids); then
+          CU=$cu
+          if ! si_cu_admin; then echo "$(si_not_admin_why)"; return; fi
+          if ! si_find_brew; then
+            un=$(si_mac_unsupported)
+            [ -n "$un" ] && echo "Homebrew does not support this Mac ($un)"
+          fi
         fi
       fi ;;
   esac
@@ -2128,15 +2139,29 @@ t_os_patch() {
 t_software_update() {
   rc=0; did=0
   if [ "$OS" = macos ]; then
-    cu=$(console_user); brew=""
-    tb=""; [ "$TEST" = 1 ] && tb=${RH_TEST_BREW:-}   # the test hook only in test mode
-    for b in $tb /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { brew=$b; break; }; done
-    if [ -n "$brew" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then
-      did=1; run_cmd sudo -u "$cu" -H "$brew" update && run_cmd sudo -u "$cu" -H "$brew" upgrade || rc=1
-    elif [ -n "$brew" ]; then
-      echo "Homebrew is installed but nobody is signed in at the screen; brew runs as that user, so it was skipped."
+    # Homebrew (and mas, only from inside the same checked Homebrew prefix) run
+    # as the console user, under the same rules as software.install: an
+    # administrator, and a brew no other account could have planted.
+    CU=$(console_user)
+    if si_find_brew; then
+      did=1
+      if ! valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" || [ "$CU" = root ]; then
+        echo "Homebrew is installed but nobody is signed in at the screen; brew runs as that user, so it was skipped."
+      elif ! si_cu_admin; then
+        echo "Homebrew is installed but $CU, signed in at the screen, is not an administrator; brew runs as that user, so it was skipped."
+      else
+        BREW_WHY=""
+        if ! si_brew_trusted; then
+          echo "Homebrew: refused to run $BREW as $CU: $BREW_WHY. Nothing was updated with it."; rc=1
+        else
+          si_brew update && si_brew upgrade || rc=1
+          if [ -e "$BREW_PREFIX/bin/mas" ] || [ -L "$BREW_PREFIX/bin/mas" ]; then
+            if si_mas_trusted; then ( cd / && run_cmd sudo -u "$CU" -H "$MAS" upgrade ) || rc=1
+            else echo "mas: refused to run it as $CU: $BREW_WHY."; rc=1; fi
+          fi
+        fi
+      fi
     fi
-    if have mas && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then did=1; run_cmd sudo -u "$cu" -H mas upgrade || rc=1; fi
   else
     if have apt-get; then
       did=1; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
@@ -2337,19 +2362,42 @@ si_ids() {   # the union of the checked bundles and packages, in order
 }
 # brew runs as the console user: refuse one that another account could have
 # planted. The brew found (followed through symlinks) and every folder from it
-# up to its Homebrew prefix must belong to the console user or root, and none
-# may be writable by group or others. (Tests: the test user also counts.)
+# up to its Homebrew prefix and above must belong to the console user or root
+# and not be writable by others. Group write is allowed only for the group
+# admin (gid 80) on macOS: Homebrew's own folders are drwxrwxr-x <user> admin,
+# and admin members can already become root with sudo. On macOS no access
+# control entry may allow anyone else to write; "ls -lde" lists the entries
+# (the mode's "+" cannot be relied on: it shows "@" instead when the file also
+# has extended attributes). (Tests: the test user also counts as an owner.)
 si_owner_ok() {   # PATH: prints a reason when PATH fails the rule
-  # ls -ld is the same on macOS and Linux: "<mode> <links> <owner> ..."
-  so=$(ls -ld "$1" 2>/dev/null) || { echo "cannot read $1"; return; }
-  md=$(printf '%s' "$so" | awk '{ print $1 }'); ow=$(printf '%s' "$so" | awk '{ print $3 }')
+  # "<mode> <links> <owner> <group> ...", then (macOS -e) one line per ACL entry
+  if [ "$OS" = macos ]; then
+    so=$(ls -lde "$1" 2>/dev/null) || { [ "$TEST" = 1 ] && so=$(ls -ld "$1" 2>/dev/null); } || { echo "cannot read $1"; return; }
+  else
+    so=$(ls -ld "$1" 2>/dev/null) || { echo "cannot read $1"; return; }
+  fi
+  hd=$(printf '%s\n' "$so" | head -n 1)
+  md=$(printf '%s' "$hd" | awk '{ print $1 }'); ow=$(printf '%s' "$hd" | awk '{ print $3 }'); gr=$(printf '%s' "$hd" | awk '{ print $4 }')
   case $ow in "$CU"|root) ;; *) if [ "$TEST" != 1 ] || [ "$ow" != "$(id -un)" ]; then echo "$1 belongs to $ow"; return; fi ;; esac
-  # group (6th) or other (9th) write bit, e.g. drwxrwxr-x or -rwxr-xrwx; a
-  # trailing + is an ACL (macOS), which can grant writes the bits do not show
-  case $md in
-    ?????w*|????????w*) echo "$1 is writable by other accounts ($md)" ;;
-    *+) echo "$1 has an access control list" ;;
+  # other (9th) and group (6th) write bits, e.g. -rwxr-xrwx, drwxrwxr-x
+  case $md in ????????w*) echo "$1 is writable by other accounts ($md)"; return ;; esac
+  case $md in ?????w*)
+    if [ "$OS" != macos ] || [ "$gr" != admin ] || { [ "$TEST" != 1 ] && [ "$(stat -f %g "$1" 2>/dev/null)" != 80 ]; }; then
+      echo "$1 is writable by other accounts (group $gr, $md)"; return
+    fi ;;
   esac
+  if [ "$OS" = macos ]; then
+    # entries look like " 0: group:staff allow add_file,delete_child" (or
+    # "... inherited allow ..."); deny entries take rights away, so they are fine
+    ab=$(printf '%s\n' "$so" | sed 1d | awk -v cu="$CU" '
+      /^ *[0-9]+: / {
+        s = $2; if (s == "user:" cu || s == "user:root") next
+        if ($0 ~ / allow / && $0 ~ /(write|append|add_file|add_subdirectory|delete|chown)/) { print s; exit }
+      }')
+    [ -z "$ab" ] || echo "$1 has an access control entry that lets $ab change it"
+  else
+    case $md in *+) echo "$1 has an access control list" ;; esac   # Linux: no ACL tools assumed
+  fi
 }
 si_brew_trusted() {   # 0 when $BREW passes (then BREW = the checked file); otherwise BREW_WHY says why
   p=$BREW; n=0
@@ -2377,8 +2425,69 @@ si_brew_trusted() {   # 0 when $BREW passes (then BREW = the checked file); othe
     r=$(si_owner_ok "$x"); [ -z "$r" ] || { BREW_WHY=$r; return 1; }
   done
   BREW=$real   # run exactly the file that was checked, not the link
+  BREW_PREFIX=$prefix
   return 0
 }
+# mas (software.update) only from the checked Homebrew prefix: $BREW_PREFIX/bin/mas
+# must lead to a file inside that prefix, and the file and every folder from it
+# up to the prefix pass si_owner_ok. A mas installed anywhere else is not run.
+si_mas_trusted() {   # after si_brew_trusted; 0 = MAS is the checked file, else BREW_WHY says why
+  MAS=""; p="$BREW_PREFIX/bin/mas"; n=0
+  while [ -L "$p" ] && [ "$n" -lt 8 ]; do
+    l=$(readlink "$p") || break
+    case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+    n=$((n + 1))
+  done
+  [ -f "$p" ] || { BREW_WHY="$BREW_PREFIX/bin/mas does not lead to a file"; return 1; }
+  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
+  m="$rd/$(basename "$p")"
+  case $m in "$BREW_PREFIX"/*) ;; *) BREW_WHY="mas resolves to $m, outside the Homebrew prefix $BREW_PREFIX"; return 1 ;; esac
+  x=$m
+  while :; do
+    r=$(si_owner_ok "$x"); [ -z "$r" ] || { BREW_WHY=$r; return 1; }
+    [ "$x" = "$BREW_PREFIX" ] && break
+    x=$(dirname "$x")
+  done
+  MAS=$m
+}
+# Homebrew belongs to and runs as the console user, so that user must be an
+# administrator: an admin can already become root with sudo, so owning
+# software that root installs gives them nothing new. A standard user must not
+# get a Homebrew that installs software for everyone (/etc/paths.d/homebrew
+# puts it on every account's PATH).
+si_cu_admin() { valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" && dseditgroup -o checkmember -m "$CU" admin >/dev/null 2>&1; }
+si_not_admin_why() { echo "$CU, signed in at the screen, is not an administrator; Homebrew installs as, belongs to and runs as that person, so it is used only for administrators and nothing was installed"; }
+# Homebrew's package installs for the account named in this plist when it is
+# a root-owned, mode 600, single-link regular file without ACLs (otherwise for
+# whoever is at the console when its scripts run): Homebrew/brew
+# Library/Homebrew/utils/macos_user.sh, homebrew-package-user (2026-11).
+# Naming $CU there means a fast user switch between the checks above and the
+# installer cannot hand the installation to another account.
+PKG_USER_PLIST=/var/tmp/.homebrew_pkg_user.plist
+PKG_PINNED=""
+si_pin_pkg_user() {   # 0 = the plist names $CU; otherwise prints why (nothing is installed)
+  pf=$PKG_USER_PLIST
+  [ "$TEST" = 1 ] && pf=${RH_TEST_PKG_USER_PLIST:-$T/test-pkg-user.plist}
+  tp="$D/work/pkg-user.plist"; rm -f "$tp"   # the run's folder: root-only
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>HOMEBREW_PKG_USER</key>\n\t<string>%s</string>\n</dict>\n</plist>\n' "$CU" >"$tp" \
+    && chmod 600 "$tp" || { rm -f "$tp"; echo "Homebrew: could not write the install-user setting; Homebrew was not installed."; return 1; }
+  [ "$TEST" = 1 ] || chown 0:0 "$tp" || { rm -f "$tp"; echo "Homebrew: could not write the install-user setting; Homebrew was not installed."; return 1; }
+  if [ -d "$pf" ] && [ ! -L "$pf" ]; then
+    rm -f "$tp"; echo "Homebrew: $pf is a folder, so Homebrew's install user cannot be set; Homebrew was not installed."; return 1
+  fi
+  # one we own already (an administrator or MDM put it there) naming someone else is left alone
+  if [ -f "$pf" ] && [ ! -L "$pf" ] && [ -O "$pf" ] && ! cmp -s "$tp" "$pf"; then
+    rm -f "$tp"; echo "Homebrew: $pf (Homebrew's install-user setting, owned by root) is already set; it was left alone and Homebrew was not installed."; return 1
+  fi
+  # rename(2) replaces whatever another account put there (a file, or a
+  # symlink, which it does not follow) and fails on a folder; mv would move
+  # the file into a folder that a symlink points at.
+  if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tp" "$pf" 2>/dev/null; then
+    rm -f "$tp"; echo "Homebrew: could not put the install-user setting at $pf; Homebrew was not installed."; return 1
+  fi
+  PKG_PINNED=$pf
+}
+si_unpin_pkg_user() { [ -z "$PKG_PINNED" ] || rm -f "$PKG_PINNED"; PKG_PINNED=""; }
 si_brew() { ( cd / && run_cmd sudo -u "$CU" -H "$BREW" "$@" ); }
 si_brew_has_formula() { ( cd / && sudo -u "$CU" -H "$BREW" list --formula "$1" ) >/dev/null 2>&1; }
 si_brew_has_cask() { ( cd / && sudo -u "$CU" -H "$BREW" list --cask "$1" ) >/dev/null 2>&1; }
@@ -2410,10 +2519,20 @@ si_get_brew() {   # downloads, checks and installs Homebrew's package; 1 = refus
     echo "Homebrew: refused the installer package: it is not signed with a Developer ID Installer certificate of Homebrew's team ($HOMEBREW_TEAM_ID) and notarized by Apple. Nothing was installed."
     return 1
   fi
+  # the installer installs for, and hands the prefix to, $CU only (checked again: an administrator)
+  si_cu_admin || { rm -f "$hb"; echo "Homebrew: $(si_not_admin_why)."; return 1; }
+  si_pin_pkg_user || { rm -f "$hb"; return 1; }
+  trap 'si_unpin_pkg_user; rm -f "$hb"; exit 143' TERM INT HUP   # (the timeout kills the task: leave no setting behind)
   run_cmd installer -pkg "$hb" -target /; irc=$?
-  rm -f "$hb"
+  trap - TERM INT HUP
+  rm -f "$hb"; si_unpin_pkg_user
   [ "$irc" = 0 ] || { echo "Homebrew: the installer failed (exit $irc)."; return 1; }
   si_find_brew || { echo "Homebrew: installed, but brew was not found afterwards."; return 1; }
+  case $BREW in */bin/brew) bp=${BREW%/bin/brew} ;; *) bp=$(dirname "$BREW") ;; esac   # (tests: the stub's folder)
+  bo=$(ls -ld "$bp" 2>/dev/null | awk '{ print $3 }')
+  if [ "$bo" != "$CU" ] && { [ "$TEST" != 1 ] || [ "$bo" != "$(id -un)" ]; }; then
+    echo "Homebrew: installed, but its folder $bp belongs to ${bo:-nobody}, not $CU; brew was not run."; return 1
+  fi
 }
 si_mac() {   # IDS
   CU=$(console_user)
@@ -2430,6 +2549,10 @@ si_mac() {   # IDS
     esac
   done
   [ -n "$want" ] || return 0
+  if ! si_cu_admin; then   # (the pre-check skips these runs; a re-run after a crash gets here)
+    echo "Homebrew: $(si_not_admin_why)."
+    for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
+  fi
   if ! si_find_brew && ! si_get_brew; then
     for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
   fi

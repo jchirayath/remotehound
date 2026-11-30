@@ -14,6 +14,7 @@ tcheck() { tn=$1; shift; if "$@"; then tpass "$tn"; else tfail "$tn"; fi; }
 
 TSTUB="$WORK/tstub"
 SISTUB="$WORK/sistub"   # software.install package managers (only on PATH for those runs)
+LSSTUB="$WORK/lsstub"   # a stub ls that shows a chosen macOS listing (ACLs, groups, owners)
 
 tasks_setup() {
   mkdir -p "$TSTUB"
@@ -73,6 +74,14 @@ EOF
 case ${1:-} in -*) exec /usr/bin/id "$@" ;; esac
 case " ${TS_USERS:-} " in *" $1 "*) echo "uid=501($1)"; exit 0 ;; esac
 exit 1
+EOF
+  cat >"$TSTUB/dseditgroup" <<'EOF'
+#!/bin/sh
+# dseditgroup -o checkmember -m USER admin: a member unless USER is in TS_NOTADMIN
+[ "$1 $2 $3 $5" = "-o checkmember -m admin" ] || exit 64
+printf '%s\n' "$4" >>"$TS_OUT/admincheck.log"
+case " ${TS_NOTADMIN:-} " in *" $4 "*) echo "no $4 is NOT a member of admin"; exit 67 ;; esac
+echo "yes $4 is a member of admin"
 EOF
   cat >"$TSTUB/getent" <<'EOF'
 #!/bin/sh
@@ -166,9 +175,24 @@ EOF
 # installer -pkg FILE -target /: "installs" Homebrew = puts the brew stub at $TS_BREW_AT.
 printf 'installer %s\n' "$*" >>"$TS_OUT/os.log"
 test -f "$2" || exit 1
+# what Homebrew's package scripts would read: the install-user plist, as it is now
+if [ -n "${TS_PKG_PLIST:-}" ] && [ -f "$TS_PKG_PLIST" ] && [ ! -L "$TS_PKG_PLIST" ]; then
+  cp "$TS_PKG_PLIST" "$TS_OUT/pkguser.at-install"; ls -l "$TS_PKG_PLIST" | cut -c1-10 >"$TS_OUT/pkguser.mode"
+fi
 mkdir -p "$(dirname "$TS_BREW_AT")" && cp "$(dirname "$0")/pm" "$TS_BREW_AT" && chmod 755 "$TS_BREW_AT"
 EOF
   chmod 755 "$SISTUB"/*
+  # ls: a macOS listing ($TS_LS_OUT) for the path ending in $TS_LS_SUFFIX, the real ls for
+  # everything else (only on PATH for the runs that ask for it)
+  mkdir -p "$LSSTUB"
+  cat >"$LSSTUB/ls" <<'EOF'
+#!/bin/sh
+last=""; for a in "$@"; do last=$a; done
+if [ -n "${TS_LS_SUFFIX:-}" ]; then case $last in *"$TS_LS_SUFFIX") cat "$TS_LS_OUT"; exit 0 ;; esac; fi
+for l in /bin/ls /usr/bin/ls; do [ -x "$l" ] && exec "$l" "$@"; done
+exit 127
+EOF
+  chmod 755 "$LSSTUB/ls"
 }
 
 tb64() { base64 | tr -d '\n'; }
@@ -491,7 +515,7 @@ tasks_suite() {
   # results go to calls/result-*.out as for every run, the stubs log to os.log.
   sirun() {
     sid=$1; shift
-    rm -f "$TO/pkgdb.tmp" "$TO/curl.log" "$TO/sudo.log" "$TO/curl.saved" "$TO/pkgutil.file" "$TO/apt.env"; : >"$TO/os.log"
+    rm -f "$TO/pkgdb.tmp" "$TO/curl.log" "$TO/sudo.log" "$TO/curl.saved" "$TO/pkgutil.file" "$TO/apt.env" "$TO/pkguser.at-install" "$TO/pkguser.mode"; : >"$TO/os.log"
     ( TR_PRE=$SISTUB; export TR_PRE; for kv in "$@"; do export "${kv?}"; done; trun run "$sid" )
   }
   : >"$TO/pkgdb"; printf 'git\n' >"$TO/pkgdb"
@@ -565,7 +589,12 @@ tasks_suite() {
   # macOS without Homebrew: Homebrew's package, checked with pkgutil, then installer
   : >"$TO/pkgdb"; rm -rf "$TR/hb2"
   mkpay run_simac04 software.install '"packages":"mtr"'
-  sirun run_simac04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew" "TS_BREW_AT=$TR/hb2/brew" TS_PKGSIG=good TS_BREW_TAG=4.9.1
+  rm -f "$TO/pkguser.at-install" "$TO/pkguser.mode"
+  sirun run_simac04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew" "TS_BREW_AT=$TR/hb2/brew" TS_PKGSIG=good TS_BREW_TAG=4.9.1 \
+    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
+  tcheck "[$s] software.install (macOS, no brew): Homebrew's install-user plist names the console user (mode 600) while the installer runs, and is removed after" sh -c "
+    grep -q '<key>HOMEBREW_PKG_USER</key>' '$TO/pkguser.at-install' && grep -q '<string>ada</string>' '$TO/pkguser.at-install' &&
+    test \"\$(cat '$TO/pkguser.mode')\" = -rw------- && test ! -e '$TR/pkguser.plist' && test ! -e '$R/tasks/runs/run_simac04/work/pkg-user.plist'"
   tcheck "[$s] software.install (macOS, no brew): latest Homebrew.pkg over HTTPS only, signature checked, installed, deleted, then brew" sh -c "
     grep -qx 'result run_simac04 done 0' '$TO/calls' &&
     grep -q 'curl .*--proto =https --proto-redir =https --tlsv1.2 --fail .*https://github.com/Homebrew/brew/releases/download/4.9.1/Homebrew.pkg\$' '$TO/curl.log' &&
@@ -587,6 +616,88 @@ tasks_suite() {
   tcheck "[$s] software.install (macOS, no brew): the download fails -> failed 1, no leftover file" sh -c "
     grep -qx 'result run_sicurl1 failed 1' '$TO/calls' && grep -q 'could not be downloaded' '$TO/result-run_sicurl1.out' &&
     test ! -e '$R/tasks/runs/run_sicurl1/work/Homebrew.pkg' && ! grep -q '^installer' '$TO/os.log'"
+  # the install-user plist: a symlink someone planted is replaced, never followed
+  : >"$TO/pkgdb"; rm -rf "$TR/hb5" "$TR/victim" "$TR/pkguser.plist"; mkdir -p "$TR/victim"; ln -s "$TR/victim" "$TR/pkguser.plist"
+  mkpay run_sipku01 software.install '"packages":"mtr"'
+  sirun run_sipku01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb5/brew" "TS_BREW_AT=$TR/hb5/brew" \
+    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
+  tcheck "[$s] software.install (macOS, no brew): a planted symlink at the install-user plist is replaced (not followed), done 0" sh -c "
+    grep -qx 'result run_sipku01 done 0' '$TO/calls' && test -z \"\$(ls -A '$TR/victim')\" && test ! -e '$TR/pkguser.plist' && test ! -L '$TR/pkguser.plist' &&
+    grep -q '<string>ada</string>' '$TO/pkguser.at-install'"
+  # ... one root already set (an administrator or MDM) naming someone else is left alone: nothing installed
+  : >"$TO/pkgdb"; rm -rf "$TR/hb5" "$TR/victim"; printf 'set by MDM\n' >"$TR/pkguser.plist"; chmod 600 "$TR/pkguser.plist"
+  mkpay run_sipku02 software.install '"packages":"mtr"'
+  sirun run_sipku02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb5/brew" "TS_BREW_AT=$TR/hb5/brew" \
+    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
+  tcheck "[$s] software.install (macOS, no brew): a root-owned install-user plist already set is left alone; installer not run, failed 1" sh -c "
+    grep -qx 'result run_sipku02 failed 1' '$TO/calls' && grep -q 'already set; it was left alone' '$TO/result-run_sipku02.out' &&
+    test \"\$(cat '$TR/pkguser.plist')\" = 'set by MDM' && ! grep -q '^installer' '$TO/os.log' && test ! -e '$TR/hb5/brew'"
+  rm -f "$TR/pkguser.plist"
+  # after the installer, the Homebrew prefix must belong to the console user
+  : >"$TO/pkgdb"; rm -rf "$TR/hb6"
+  printf 'drwxr-xr-x  3 mallory  admin  96 Nov 30 11:00 hb6\n' >"$TR/ls.out"
+  mkpay run_sipown1 software.install '"packages":"mtr"'
+  sirun run_sipown1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb6/brew" "TS_BREW_AT=$TR/hb6/brew" \
+    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TR_PRE=$LSSTUB:$SISTUB" TS_LS_SUFFIX=/hb6 "TS_LS_OUT=$TR/ls.out"
+  tcheck "[$s] software.install (macOS, no brew): a prefix that ends up owned by another account -> brew not run, failed 1" sh -c "
+    grep -qx 'result run_sipown1 failed 1' '$TO/calls' && grep -q 'belongs to mallory, not ada' '$TO/result-run_sipown1.out' &&
+    ! grep -q '^brew install' '$TO/os.log'"
+  # Homebrew only for an administrator at the screen (pre-check: skipped, nothing downloaded or run)
+  : >"$TO/pkgdb"; rm -rf "$TR/hb7"
+  mkpay run_sinadm1 software.install '"packages":"mtr"'
+  sirun run_sinadm1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" "TS_BREW_AT=$TR/hb7/brew" TS_NOTADMIN=ada
+  mkpay run_sinadm2 software.install '"packages":"git"'
+  sirun run_sinadm2 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.install (macOS): a console user who is not an administrator -> skipped -1, Homebrew neither installed nor run" sh -c "
+    grep -qx 'result run_sinadm1 skipped -1' '$TO/calls' && grep -qx 'result run_sinadm2 skipped -1' '$TO/calls' &&
+    grep -q '^skipped: ada, signed in at the screen, is not an administrator' '$TO/result-run_sinadm2.out' &&
+    test ! -e '$TO/curl.log' && ! grep -q '^installer' '$TO/os.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb7/brew'"
+  mkpay run_sinadm3 software.install '"packages":"traceroute,lsof"'
+  sirun run_sinadm3 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.install (macOS): not an administrator but nothing needs Homebrew -> not skipped, done 0" \
+    grep -qx 'result run_sinadm3 done 0' "$TO/calls"
+  # the trust check on macOS listings: group admin may write, other groups not; ACL entries are
+  # read with ls -le even when the mode shows "@" (extended attributes) instead of "+"
+  mkdir -p "$TR/hbacl"; cp "$SISTUB/pm" "$TR/hbacl/brew"
+  for c in "run_sigadm1|done 0|drwxrwxr-x  3 ada  admin  96 Nov 30 11:00 hbacl|" \
+           "run_sigstf1|failed 1|drwxrwxr-x  3 ada  staff  96 Nov 30 11:00 hbacl|writable by other accounts (group staff" \
+           "run_siacl01|failed 1|drwxr-xr-x@ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: group:everyone allow add_file,add_subdirectory,delete_child|access control entry that lets group:everyone change it" \
+           "run_siacl02|failed 1|drwxr-xr-x+ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: user:mallory inherited allow write,append|access control entry that lets user:mallory" \
+           "run_siacl03|done 0|drwxr-xr-x+ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: group:everyone deny delete\\n 1: user:ada allow add_file,delete_child|"; do
+    cid=${c%%|*}; rest=${c#*|}; cwant=${rest%%|*}; rest=${rest#*|}; clist=${rest%%|*}; cwhy=${rest#*|}
+    printf "$clist\\n" >"$TR/ls.out"; : >"$TO/pkgdb"
+    mkpay "$cid" software.install '"packages":"git"'
+    sirun "$cid" TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbacl/brew" "TR_PRE=$LSSTUB:$SISTUB" TS_LS_SUFFIX=/hbacl "TS_LS_OUT=$TR/ls.out"
+    tcheck "[$s] software.install (macOS) trust check: '$(head -n 1 "$TR/ls.out" | cut -c1-30)'$(sed -n 2p "$TR/ls.out") -> $cwant" sh -c "
+      grep -qx 'result $cid $cwant' '$TO/calls' && { test -z '$cwhy' || grep -qF '$cwhy' '$TO/result-$cid.out'; } &&
+      if [ '$cwant' = 'done 0' ]; then grep -qx 'brew install --formula git' '$TO/os.log'; else ! grep -q '^brew install' '$TO/os.log'; fi"
+  done
+  # software.update on macOS: the same rules; mas only from inside the checked Homebrew prefix
+  mkdir -p "$TR/hbu/bin"; cp "$SISTUB/pm" "$TR/hbu/brew"; cp "$SISTUB/pm" "$TR/hbu/bin/mas"
+  mkpay run_suupd01 software.update ''
+  sirun run_suupd01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): brew update + upgrade and the prefix's mas, as the admin console user, done 0" sh -c "
+    grep -qx 'result run_suupd01 done 0' '$TO/calls' && grep -qx 'brew update' '$TO/os.log' && grep -qx 'brew upgrade' '$TO/os.log' &&
+    grep -qx 'mas upgrade' '$TO/os.log' && grep -qx 'sudo -u ada -H mas' '$TO/sudo.log' && ! grep -Ev '^sudo -u ada -H (brew|mas)\$' '$TO/sudo.log' | grep -q ."
+  mkpay run_suupd02 software.update ''
+  sirun run_suupd02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.update (macOS): a console user who is not an administrator -> brew and mas not run, says why" sh -c "
+    grep -qx 'result run_suupd02 done 0' '$TO/calls' && grep -q 'ada, signed in at the screen, is not an administrator' '$TO/result-run_suupd02.out' &&
+    ! grep -Eq '^(brew|mas)' '$TO/os.log'"
+  chmod 777 "$TR/hbu"
+  mkpay run_suupd03 software.update ''
+  sirun run_suupd03 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  chmod 755 "$TR/hbu"
+  tcheck "[$s] software.update (macOS): a brew others could have planted is refused (failed 1), nothing run" sh -c "
+    grep -qx 'result run_suupd03 failed 1' '$TO/calls' && grep -q 'Homebrew: refused to run' '$TO/result-run_suupd03.out' && ! grep -Eq '^(brew|mas)' '$TO/os.log'"
+  mkdir -p "$TR/elsewhere"; cp "$SISTUB/pm" "$TR/elsewhere/mas"; rm -f "$TR/hbu/bin/mas"; ln -s "$TR/elsewhere/mas" "$TR/hbu/bin/mas"
+  mkpay run_suupd04 software.update ''
+  sirun run_suupd04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): a mas leading outside the Homebrew prefix is not run (failed 1); brew still updates" sh -c "
+    grep -qx 'result run_suupd04 failed 1' '$TO/calls' && grep -q 'outside the Homebrew prefix' '$TO/result-run_suupd04.out' &&
+    grep -qx 'brew upgrade' '$TO/os.log' && ! grep -q '^mas' '$TO/os.log'"
+  tcheck "[$s] runner: a fixed PATH as root outside test mode (no folder another account can write)" \
+    grep -qx 'if \[ "\$TEST" != 1 \]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi' "$R/remotehound-tasks"
   # Homebrew's package is Apple Silicon only: an Intel Mac without brew is skipped, with brew it is used
   rm -rf "$TR/hb4"
   mkpay run_siintl1 software.install '"packages":"mtr"'
@@ -625,7 +736,7 @@ tasks_suite() {
   trun status
   tcheck "[$s] runner status: level and queue" sh -c "test $RC = 0 && grep -q '^Device tasks: level catalog' '$TO/last.out' && grep -q 'Results waiting to be sent: 0' '$TO/last.out'"
   trun history
-  tcheck "[$s] runner history: lists runs with task and state" sh -c "test $RC = 0 && grep -q 'run_patchb2  os.patch' '$TO/last.out'"
+  tcheck "[$s] runner history: lists runs with task and state" sh -c "test $RC = 0 && grep -q 'run_sicrsh1  software.install' '$TO/last.out'"
   TR_ROOT=0; export TR_ROOT
   trun enable custom
   tcheck "[$s] runner enable: refused without root, level unchanged" sh -c "test $RC = 1 && grep -q 'run this as root' '$TO/last.out' && grep -qx 'RH_TASKS=catalog' '$R/tasks.conf'"
