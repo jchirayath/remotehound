@@ -6,6 +6,20 @@ $path = $args[0]
 $text = [IO.File]::ReadAllText($path)
 $bad = 0
 
+# pwsh 7 parses syntax Windows PowerShell 5.1 does not have; the scripts must run on 5.1.
+function Test-Ps51([string]$Name, $ast) {
+    $ps7 = @($ast.FindAll({ param($n)
+                $n.GetType().Name -in 'TernaryExpressionAst', 'PipelineChainAst' -or
+                ($n -is [System.Management.Automation.Language.BinaryExpressionAst] -and $n.Operator -eq 'QuestionQuestion') -or
+                ($n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Operator -eq 'QuestionQuestionEquals') -or
+                ($n -is [System.Management.Automation.Language.MemberExpressionAst] -and $n.NullConditional) -or
+                ($n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'ConvertFrom-Json' -and $n.Extent.Text -match '-(Depth|AsHashtable)') -or
+                ($n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'ForEach-Object' -and $n.Extent.Text -match '-Parallel')
+            }, $true))
+    if ($ps7.Count -gt 0) { Write-Output ("ERR {0}: PowerShell 7-only syntax at line {1}: {2}" -f $Name, $ps7[0].Extent.StartLineNumber, $ps7[0].Extent.Text) }
+    else { Write-Output "OK $Name uses only Windows PowerShell 5.1 syntax" }
+}
+
 function Test-Script([string]$Name, [string]$Source) {
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($Source, [ref]$tokens, [ref]$errors)
@@ -16,6 +30,7 @@ function Test-Script([string]$Name, [string]$Source) {
         return $null
     }
     Write-Output "OK $Name"
+    Test-Ps51 $Name $ast
     return $ast
 }
 
@@ -27,6 +42,9 @@ if ($errors.Count -gt 0) {
     exit 1
 }
 Write-Output ("OK " + (Split-Path -Leaf $path))
+$l51 = Test-Ps51 (Split-Path -Leaf $path) $ast
+$l51
+if ($l51 -like 'ERR*') { $bad = 1 }
 
 # The bootstrap runs under `irm | iex`: no `exit` (it would close the user's shell),
 # no script param() block and no $PSScriptRoot (both are meaningless under iex).
@@ -82,7 +100,7 @@ foreach ($a in $assigns) {
         Write-Output ("ERR {0} is not a single-quoted here-string" -f $a.Left.Extent.Text); $bad = 1; continue
     }
     $r = Test-Script $a.Left.Extent.Text $rhs.Value
-    if (-not ($r | Where-Object { $_ -is [string] -and $_.StartsWith('OK ') })) { $bad = 1 }
+    if (-not ($r | Where-Object { $_ -is [string] -and $_.StartsWith('OK ') }) -or ($r | Where-Object { $_ -is [string] -and $_.StartsWith('ERR ') })) { $bad = 1 }
     $r | Where-Object { $_ -is [string] }
     # Unit-check the Windows argument quoting used for ssh.exe's command line.
     $quote = $r | Where-Object { $_ -isnot [string] } | ForEach-Object {
@@ -96,7 +114,7 @@ foreach ($a in $assigns) {
             @('C:\dir with space\', '"C:\dir with space\\"'))
         $qok = $true
         foreach ($c in $cases) { if ((Quote $c[0]) -cne $c[1]) { $qok = $false; Write-Output ("ERR Quote({0}) = {1}, want {2}" -f $c[0], (Quote $c[0]), $c[1]) } }
-        if ($qok) { Write-Output 'OK tunnel.ps1 Quote() follows CommandLineToArgvW rules' } else { $bad = 1 }
+        if ($qok) { Write-Output ('OK {0} Quote() follows CommandLineToArgvW rules' -f $a.Left.Extent.Text) } else { $bad = 1 }
     }
     # Auto-knock (protocol section 11): run the watchdog's own Read-Knock and
     # Invoke-Knock against run.sh's UDP listener (RH_KNOCK_TEST_DIR holds a

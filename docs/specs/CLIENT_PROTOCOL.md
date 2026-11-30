@@ -4,7 +4,8 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **2**.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **3**.
+Version 3 adds `software.install` (§12.8) and, on Windows, the task runner and `agent v2` (§12.9).
 Version 2 adds the watchdog's own knock (§11) and the read-only `system.inventory` task (§12.7); the
 commands and control lines are unchanged, and the server keeps accepting version 1 clients (they get no
 knock credential, cannot run `system.inventory`, and work as before).
@@ -118,6 +119,7 @@ ACL on Windows, exactly like the private key) and `.knock_window` (the last wind
 Re-enrolment removes `knock.conf` when the new answer has no credential.
 Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
 `tasks.conf` (the task level, §12.1; `off` unless root chose otherwise) and, once tasks run, `tasks/`.
+Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and `tasks\` (§12.9).
 
 ## 4. The tunnel connection
 
@@ -130,7 +132,8 @@ Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
   tasks=<off|catalog|custom> [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
 ```
 (`agent v2` = the v1 facts plus `tasks=`, §12.2. Older watchdogs send `agent v1 …` without it; the
-server accepts both. Windows still sends `agent v1`.)
+server accepts both. Windows sends `agent v2 os=windows ver=… host=… services=… tasks=<off|catalog>`
+from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
 - Username = device id. Auth = public key only.
 - Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
   `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
@@ -151,7 +154,8 @@ server accepts both. Windows still sends `agent v1`.)
   - `task <run-id>` — (`agent v2`, level not `off`) a device task waits: a root watchdog starts
     `remotehound-tasks run <run-id>`, which fetches and checks it itself (§12.3). After `ok` a root
     watchdog also starts `remotehound-tasks flush`. The runner is started outside the tunnel's service
-    (a transient `systemd-run` unit, else a new process group), so stopping the tunnel never kills a task.
+    (a transient `systemd-run` unit, else a new process group; Windows: WMI `Win32_Process.Create`,
+    §12.9), so stopping the tunnel never kills a task.
 - The requested remote bind port is the **service identity**, not the server port. The server binds its
   own internal port. Allowed: the ports in the device's `services`. Anything else is refused (and with
   `ExitOnForwardFailure=yes` ssh exits — the watchdog logs it and retries with backoff).
@@ -422,9 +426,11 @@ replaces the watchdog's rate-limit window.
 
 ## 12. Device tasks (ADR-0007; protocol `agent v2`)
 
-macOS and Linux, **system-scope script installs only** (`ssh-r`, root). Typed (`ssh-manual`), attended and
-user-scope installs never run tasks; Windows later. The device decides what it will run: the server can
-ask, and the device refuses anything above its own level.
+macOS, Linux and Windows (§12.9; client v3), **system-scope script installs only** (`ssh-r`, root /
+SYSTEM). Typed (`ssh-manual`), attended and user-scope installs never run tasks. The device decides what
+it will run: the server can ask, and the device refuses anything above its own level. Windows runners
+have levels `off` and `catalog` only, and the server caps a Windows device's effective level at
+`catalog`; it still checks every task's OS list (a task that does not list `windows` is not eligible).
 
 ### 12.1 Consent: the task level (set on the device, never by the server)
 
@@ -783,11 +789,160 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 
 ### 12.9 Windows tasks (client v3)
 
-_Specified with the Windows runner: the PowerShell equivalent of §12.1–12.5 (consent level in the install
-folder, `agent v2` from `tunnel.ps1`, `task <run-id>` control lines, `task-fetch v1` / `task-result v1`
-over the task login, one run at a time, at-least-once results, at-most-once execution). Windows catalog:
-`software.install` (Chocolatey), `software.update` (`choco upgrade all`), `system.restart`. Every other
-task is refused as unknown on Windows._
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '3'`). Windows PowerShell
+5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
+watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
+reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
+
+**Files** (in `%ProgramData%\RemoteHound\`, the SYSTEM + Administrators folder of §3, protected DACL):
+`remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`) and,
+once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
+folder) with `runs\<run-id>\`, `inbox\`, `outbox\`, `tasks.log` (rotated at 1 MB) and `lock.run` (the
+current run, for `status`). `uninstall.ps1` also stops a running runner and deletes all of it.
+
+**Consent (§12.1).** Levels `off` (default) and `catalog` only: **Windows has no level `custom`**, so
+custom scripts and `client.update` are never run on Windows (refused as above the level), and anything
+other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administrator on the device:
+- at enrolment, through the environment of the PowerShell that runs the one-liner (the script runs under
+  `irm | iex`, so it takes no parameters):
+  ```powershell
+  $env:RH_TASKS = 'catalog'; irm https://rh.example.com/e/k7q2mx | iex
+  ```
+  `off` sets `off`; unset keeps an earlier choice on re-enrolment (a new install starts `off`).
+  `custom` or any other value stops the script before anything changes (failure line, exit status 1).
+  Without Administrator rights `catalog` is ignored with a warning (per-user install, level `off`).
+- later, from an Administrator PowerShell:
+  `powershell -ExecutionPolicy Bypass -File "%ProgramData%\RemoteHound\remotehound-tasks.ps1" enable catalog`
+  (`enable custom` is refused), `disable`, `pause`, `resume`; `status` and `history` as in §12.5. These
+  write `tasks.conf` (temp file + `ReplaceFile`) and end the tunnel's `ssh.exe` (the one running
+  `agent v…` with the device key), so the watchdog reconnects within seconds with the new level.
+  `run` and `flush` also need Administrator or SYSTEM.
+
+**Agent line (§12.2).** `tunnel.ps1` logs in with
+`agent v2 os=windows ver=<n> host=<COMPUTERNAME> services=<kind:port,…> tasks=<off|catalog>`, reading
+`tasks.conf` before each connect: `catalog` only when it runs as SYSTEM (SID `S-1-5-18`), the runner
+exists and the level is `catalog` and not paused; otherwise `off`.
+
+**Control lines (§12.3).** `ok <device_id>` → the watchdog starts `remotehound-tasks.ps1 flush`;
+`task run_…` (matched `^task (run_[a-z0-9]{6,40})$`) → `remotehound-tasks.ps1 run <run-id>`; nothing
+else starts anything, and at most 10 runners are started a minute (more lines are logged and skipped:
+the server re-sends a run not fetched, and the next `flush` fetches the inbox). The runner is started with WMI (`Win32_Process.Create`,
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File …`), so it
+is not part of the `RemoteHound Tunnel` Scheduled Task and stopping or restarting the tunnel never kills
+a task (fallback: `Start-Process`, logged).
+
+**Task login (§12.4).** Unchanged: `ssh.exe -T -F <dir>\ssh_config -i <dir>\id_ed25519` with
+`IdentitiesOnly`, `BatchMode`, `StrictHostKeyChecking=yes` against the pinned `known_hosts`,
+`ConnectTimeout=15`, no `-R`, user `<device_id>+task`, one command (`task-fetch v1 <run-id>` with stdin
+closed, `task-result v1 <run-id> <status> <exit>` with the output on stdin). At most 307200 characters of
+a fetch answer are read (more kills ssh and the run is `refused`); it is parsed with `ConvertFrom-Json`
+in memory.
+
+**Runner (§12.5), Windows differences** — everything else is as in §12.5 (states, check order,
+consent read before the fetch, before the start and before an idempotent re-run, outbox, recovery,
+pruning 30 days / 1 day for `dropped` / 500 folders):
+- **One run at a time**: `tasks\lock` held open with `FileShare.None`. It is inside the SYSTEM +
+  Administrators folder, so no other account can hold or squat it (unlike a named mutex: any user may
+  create `Global\` mutexes). Windows closes the handle when its holder dies, so the next runner takes
+  over; `lock.run` (deleted on a clean exit) still being there says so, and it is logged. A run ID
+  that arrives while busy waits in `tasks\inbox\`.
+- **Private temp**: `_exec` sets `TEMP` and `TMP` to the run's `work\tmp\` for the task and everything
+  it starts, and every `choco` call gets `--cache-location=<that folder>`: SYSTEM's default
+  `C:\Windows\Temp` lets ordinary users pre-create folders that Chocolatey's installer and choco's
+  download cache would unpack and run from as SYSTEM.
+- **Per run** `tasks\runs\<run-id>\`: `payload.json` (re-serialised from the parsed answer with
+  `secret_b64` and `script_b64` blanked; the answer itself is only in memory), `params.ok`, `state`
+  (temp file + `ReplaceFile`), `output.log`, `exit`, `started`, `finished`, `timeout`, `boot`, `pid`
+  (`<pid> <start time ticks>`: a PID that was reused is not the task), `work\` (the task's working
+  folder). `restarting` marks a `system.restart` whose `shutdown.exe` succeeded.
+- **Boot ID** = `Win32_OperatingSystem.LastBootUpTime` as unix seconds; it is derived from the uptime and
+  can move by a second between reads, so two values within 120 s are the same boot.
+- **Running**: the task runs as `powershell.exe … -File remotehound-tasks.ps1 _exec <run-id>` (stdin
+  closed, stdout and stderr read as they arrive, one 8 KiB buffer at a time). At the timeout — the
+  smaller of `timeout_seconds` and the ceiling (`software.install` 3600 s, every other task 1800 s) — the
+  whole process tree is killed (`taskkill /PID <pid> /T /F`, then every descendant found by parent
+  process ID; `taskkill` by its full path under `%WINDIR%\System32`) → `timed_out`. Output on disk: two rotating parts of 520000 bytes (at most about 1 MiB, the
+  end kept); the result carries the last 262144 bytes. If the task exited but something it started
+  still holds the pipes after 3 s, that tree is killed too.
+- Nothing receives a password: no Windows task takes one (`user.add` is unknown here).
+
+**Checks, in order** (§12.5): level `off` or paused → `refused` without fetching; fetch (`not-found` →
+`dropped`; no answer → back to the inbox); not JSON → `refused`; payload `run_id` ≠ requested →
+`dropped`; task not in the Windows catalog → `refused` ("unknown task … on Windows"); `script` /
+`client.update` → `refused` (needs `custom`); consent again; a parameter unknown, not a string, missing
+or invalid → `refused` (output names it); `deadline_unix` passed → `expired`; pre-checks → `skipped`;
+consent again; run.
+
+**Windows catalog** (the runner's schema is the authority; every other task is refused as unknown):
+
+| Task | Idempotent | Parameters | What runs |
+|---|---|---|---|
+| `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. Output lines `installed:`, `already present:`, `not available on windows:`, `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed |
+| `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
+| `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
+
+**Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
+`%ProgramData%\RemoteHoundChocolatey\chocolatey` if `choco.exe` is there, else `%ProgramData%\chocolatey`.
+Because `%ProgramData%` lets any user create a folder, the runner runs nothing from it, checked again
+right before every `choco.exe` run, unless the root and its `choco.exe`, `bin`, `lib`, `helpers`, `extensions`, `tools` and
+`config` (where present) are each owned by SYSTEM, Administrators or TrustedInstaller, are no junction or
+symlink, and grant no write-type right to any other SID (Chocolatey's own installer sets exactly that
+on its default folder); otherwise every available package is `failed` with that reason. **Chocolatey
+missing:** an existing root without `choco.exe` is refused (Chocolatey's installer treats any existing
+install folder as installed and does nothing). Otherwise Chocolatey goes to
+`%ProgramData%\RemoteHoundChocolatey\chocolatey`: the runner creates the parent
+`RemoteHoundChocolatey` itself, in one step, with a protected DACL (SYSTEM + Administrators full control,
+Users read & execute, inherited; no other entries), so no other account can create the `chocolatey`
+folder in it. A parent that already exists and is not that private, or a `chocolatey` folder that is
+already there, is refused before the download and again immediately before the installer runs; the
+installer runs with `ChocolateyInstall` set to that folder (it records it machine-wide), and the
+result is checked once more. (Making the default folder first would not work, for the reason above.)
+The runner downloads `https://community.chocolatey.org/install.ps1` (TLS 1.2, .NET
+`WebClient`) into the run's `work\` folder, refuses to run it unless `Get-AuthenticodeSignature` reports
+`Valid` **and** the signer certificate's CN is `Chocolatey Software, Inc` (checked 2026-11-30: DigiCert
+"Trusted G4 Code Signing RSA4096 SHA384 2021 CA1"-issued, `C=US, ST=Kansas, L=Topeka, O=Chocolatey
+Software, Inc, CN=Chocolatey Software, Inc`; `Chocolatey Software, Inc.` is also accepted for a renewed
+certificate), then runs it (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`)
+and deletes it. The installer itself downloads the Chocolatey package from community.chocolatey.org;
+packages come from the Chocolatey community repository (its moderation is the trust for package
+contents). Never adds sources.
+
+**Windows package map** (every ID of §12.8; `—` = not available on Windows: listed under
+`not available on windows:` and skipped, not a failure). Checked against the community repository
+(community.chocolatey.org, 2026-11-30):
+
+| ID | Windows (choco) | | ID | Windows (choco) |
+|---|---|---|---|---|
+| `chrome` | `googlechrome` | | `nethogs` | — |
+| `putty` | `putty` | | `iptraf-ng` | — |
+| `sysinternals` | `sysinternals` | | `vnstat` | — |
+| `powershell` | `powershell-core` | | `termshark` | — |
+| `vscode` | `vscode` | | `ngrep` | — |
+| `7zip` | `7zip` | | `tcpflow` | — |
+| `notepadplusplus` | `notepadplusplus` | | `socat` | — |
+| `winscp` | `winscp` | | `net-tools` | — |
+| `wireshark` | `wireshark` | | `conntrack` | — |
+| `git` | `git` | | `ethtool` | — |
+| `mtr` | — (WinMTR is a GUI, not mtr) | | `ipcalc` | — |
+| `traceroute` | — (`tracert` is built in) | | `drill` | — |
+| `tcptraceroute` | — | | `lsof` | — |
+| `tracepath` | — | | `httpie` | `httpie` |
+| `arping` | — | | `swaks` | — |
+| `iperf3` | `iperf3` | | `nmap` | `nmap` (includes `ncat`) |
+| `speedtest` | `speedtest` (Ookla CLI) | | `tcpdump` | — |
+| `iftop` | — | | `dig` | `bind-toolsonly` |
+| `nload` | — | | `whois` | `whois` (Sysinternals) |
+| `bmon` | — | | `netcat` | — |
+| `whatsapp` (standalone, in no bundle) | — (Chocolatey's `WhatsApp` package is deprecated and was rejected 2023-07-27; WhatsApp for Windows ships through the Microsoft Store) | | | |
+
+A client that does not know an ID (one added to §12.8 later) refuses the run (§12.8).
+
+**Tests** (`client/test/tasks_ps1.ps1`, run by `client/test/run.sh` under pwsh): the runner is
+dot-sourced (it runs nothing when dot-sourced) and its Windows-only calls are replaced by stubs — no test
+hook exists in the shipped code. Checked there: parameters and set rules, the package map, the state
+machine against a stub task login, recovery, the output cap, the timeout killing the tree, the lock, the
+Chocolatey installer's signature check, the `agent v2` line and control lines, and `RH_TASKS`.
+`parse_ps1.ps1` rejects PowerShell 7-only syntax in every embedded script.
 
 ### 12.10 Catalog groups in the console
 

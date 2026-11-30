@@ -21,6 +21,16 @@ maintenance tasks) or `custom` (also admin-written scripts). Only root on the de
 enrolment by passing `-s -- --tasks=catalog` to the `sudo sh` that runs the script, or later with
 `sudo sh "<folder>/remotehound-tasks" enable catalog|custom`, `disable`, `pause`, `resume`. The server
 can never raise it. `status` and `history` show what ran.
+
+### Device tasks on Windows (Administrator installs only)
+
+`bootstrap.ps1` (client v3) writes `remotehound-tasks.ps1` and `tasks.conf` for an Administrator
+install (protocol §12.9). Levels `off` (default) and `catalog` only: `software.install` and
+`software.update` with Chocolatey, and `system.restart`. Set at enrolment with
+`$env:RH_TASKS = 'catalog'` in the Administrator PowerShell before the `irm … | iex` line, or later
+with `powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-tasks.ps1" enable catalog`,
+`disable`, `pause`, `resume`, `status`, `history`. Tests: `test/tasks_ps1.ps1` (run by `run.sh` under
+pwsh; the runner dot-sourced with stubs for WMI, ACLs, ssh, Chocolatey and shutdown).
 | `embed.go` | Embeds the scripts into the server binary (owned by the server, not described here). |
 
 The server serves these files at `GET /e/{code}`. It replaces exactly two placeholders: the base URL

@@ -193,7 +193,12 @@ test('@feature:tasks raising the level is a command at the device, per OS', () =
 test('@feature:tasks the device page explains why a device cannot run tasks', () => {
   const base = { os: 'linux', transport: 'ssh-r', install_scope: 'system', agent_protocol: 2, task_level: 'catalog', task_effective: 'catalog', task_cap: '' }
   assert.deepEqual(taskCapability(base), { ok: true, reason: '', raisable: true })
-  assert.match(taskCapability({ ...base, os: 'windows' }).reason, /Windows/)
+  // Windows system installs run tasks (protocol 12.9); catalog is the highest level there.
+  assert.deepEqual(taskCapability({ ...base, os: 'windows' }), { ok: true, reason: '', raisable: false })
+  assert.match(taskCapability({ ...base, os: 'windows', install_scope: 'user' }).reason, /per-user.*Administrator PowerShell.*SYSTEM/)
+  assert.match(taskCapability({ ...base, os: 'windows', agent_protocol: 1 }).reason, /too old/)
+  const winOff = taskCapability({ ...base, os: 'windows', task_level: 'off', task_effective: 'off' })
+  assert.ok(!winOff.ok && winOff.raisable && /as Administrator/.test(winOff.reason))
   assert.match(taskCapability({ ...base, transport: 'ssh-manual' }).reason, /typed/)
   assert.match(taskCapability({ ...base, transport: 'ssh-attended' }).reason, /one-time/)
   assert.match(taskCapability({ ...base, install_scope: 'user' }).reason, /per-user/)

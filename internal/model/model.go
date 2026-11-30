@@ -498,14 +498,19 @@ const SystemHealth = "health"
 
 // TaskEffective is the level the server may send to d: the lower of the
 // level the device reported and the console's cap, and off for devices that
-// have no runner (typed, attended, user-scope, Windows) — ADR-0007.
+// have no runner (typed, attended, user-scope, agent v1) — ADR-0007. A
+// Windows runner has no level custom (CLIENT_PROTOCOL §12.9), so a Windows
+// device is capped at catalog whatever it reports.
 func (d *Device) TaskEffective() string {
-	if d.Status != DeviceActive || d.Transport != TransportScript || d.InstallScope != "system" || d.OS == "windows" || d.AgentProtocol < 2 {
+	if d.Status != DeviceActive || d.Transport != TransportScript || d.InstallScope != "system" || d.AgentProtocol < 2 {
 		return TaskLevelOff
 	}
 	lvl := d.TaskLevel
 	if TaskLevelRank(lvl) == 0 {
 		return TaskLevelOff
+	}
+	if d.OS == "windows" && TaskLevelRank(lvl) > TaskLevelRank(TaskLevelCatalog) {
+		lvl = TaskLevelCatalog
 	}
 	if d.TaskCap != "" && TaskLevelRank(d.TaskCap) < TaskLevelRank(lvl) {
 		lvl = d.TaskCap

@@ -73,17 +73,21 @@ export function raiseCommand(os, level = 'catalog') {
  */
 export function taskCapability(d) {
   if (!d) return { ok: false, reason: '', raisable: false }
-  if (d.os === 'windows') return { ok: false, reason: 'Windows devices cannot run tasks yet (macOS and Linux first).', raisable: false }
+  // Windows (protocol 12.9): the runner runs as SYSTEM from an Administrator install; level catalog at most.
+  const win = d.os === 'windows'
+  const admin = win ? 'from an Administrator PowerShell' : 'with sudo'
   if (d.transport === 'ssh-attended') return { ok: false, reason: 'A one-time session has no task runner: nothing was installed on the machine.', raisable: false }
   if (d.transport === 'ssh-manual') return { ok: false, reason: 'A typed connection has no task runner. Make it permanent with the install command (as an administrator) first.', raisable: false }
-  if (d.install_scope === 'user') return { ok: false, reason: 'This is a per-user install. Tasks need a system-wide install (the enrol command run with sudo), because the task runner runs as root.', raisable: false }
-  if (d.install_scope !== 'system') return { ok: false, reason: 'The device did not report a system-wide install. Run the enrol command again with sudo to run tasks.', raisable: false }
-  if (!d.agent_protocol || d.agent_protocol < 2) {
-    return { ok: false, reason: 'The client on this device is too old for tasks (or has not connected yet). Update the client: run the enrol command again with sudo.', raisable: false }
+  if (d.install_scope === 'user') {
+    return { ok: false, reason: `This is a per-user install. Tasks need a system-wide install (the enrol command run ${admin}), because the task runner runs as ${win ? 'SYSTEM' : 'root'}.`, raisable: false }
   }
-  if ((d.task_level || 'off') === 'off') return { ok: false, reason: 'Tasks are off on the device. Someone at the device turns them on as root.', raisable: true }
+  if (d.install_scope !== 'system') return { ok: false, reason: `The device did not report a system-wide install. Run the enrol command again ${admin} to run tasks.`, raisable: false }
+  if (!d.agent_protocol || d.agent_protocol < 2) {
+    return { ok: false, reason: `The client on this device is too old for tasks (or has not connected yet). Update the client: run the enrol command again ${admin}.`, raisable: false }
+  }
+  if ((d.task_level || 'off') === 'off') return { ok: false, reason: `Tasks are off on the device. Someone at the device turns them on as ${win ? 'Administrator' : 'root'}.`, raisable: true }
   if (d.task_effective === 'off') return { ok: false, reason: 'Tasks are paused from the console for this device.', raisable: false }
-  return { ok: true, reason: '', raisable: d.task_level !== 'custom' }
+  return { ok: true, reason: '', raisable: !win && d.task_level !== 'custom' }
 }
 
 /**
