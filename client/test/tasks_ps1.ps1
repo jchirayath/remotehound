@@ -513,6 +513,21 @@ foreach ($c in @(
     if ((Test-RhAncestorAcl $c[1] $c[2]) -ne $c[3]) { $bad += $c[0] }
 }
 Check 'chocolatey root ancestors: owner trusted and no other SID may delete, rename, re-permission or take them; create-only rights allowed' ($bad.Count -eq 0) ($bad -join ' | ')
+# The root's drive: a local fixed disk only (DriveInfo's type; SUBST drives, which DriveInfo reports
+# as the disk underneath, from subst.exe's list). Both lookups stubbed; an error fails closed.
+$twDriveTypes = @{ C = 'Fixed'; S = 'Fixed'; N = 'Network'; U = 'Removable'; R = 'CDRom' }
+function Get-RhDriveType([string]$Drive) { $t = $twDriveTypes[$Drive.Substring(0, 1)]; if (-not $t) { throw 'no such drive' }; return $t }
+function Get-RhSubstDrives { return @('S') }
+$bad = @()
+foreach ($c in @(@('C:\ProgramData\chocolatey', $true), @('c:\tools\chocolatey', $true), @('S:\chocolatey', $false), @('N:\chocolatey', $false),
+        @('U:\chocolatey', $false), @('R:\chocolatey', $false), @('\\server\share\chocolatey', $false), @('\\?\C:\chocolatey', $false), @('Z:\chocolatey', $false))) {
+    $r = $false; try { $r = Test-RhLocalFixedDrive $c[0] } catch { $r = $false }
+    if ($r -ne $c[1]) { $bad += $c[0] }
+}
+Check 'chocolatey root drive: local fixed disk only (network, removable, optical, SUBST, UNC, \\?\ and unknown drives refused)' ($bad.Count -eq 0) ($bad -join ' | ')
+function Get-RhSubstDrives { throw 'subst.exe failed' }
+$r = $true; try { $r = Test-RhLocalFixedDrive 'C:\ProgramData\chocolatey' } catch { $r = $false }
+Check 'chocolatey root drive: subst.exe failing -> refused (fails closed)' (-not $r)
 function Test-RhTrustedAncestors([string]$Path) { return -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Path) '.untrusted-above')) }
 [void][IO.Directory]::CreateDirectory($twChoco)
 $a1 = Test-ChocoRootTrusted $twChoco

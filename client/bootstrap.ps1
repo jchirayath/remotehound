@@ -1948,7 +1948,23 @@ function Get-ChocoRoot {
 # %ProgramData% (Users: create files / folders) and the volume root
 # (Authenticated Users: create folders) grant exactly those. Inherit-only
 # entries do not apply to the folder itself (they show up, and are checked,
-# on the folder below). A root that is not on a local drive is refused.
+# on the folder below). A root that is not on a local fixed disk is refused.
+# The root must be on a local fixed disk (X:\...): DriveInfo reports a mapped
+# network drive as Network (and removable, optical and RAM drives as such),
+# but a SUBST drive as the type of the disk underneath, so a drive letter that
+# subst.exe lists is refused as well. An error reading either fails closed.
+function Get-RhDriveType([string]$Drive) { return [string]([IO.DriveInfo]::new($Drive)).DriveType }
+function Get-RhSubstDrives {   # the drive letters subst.exe lists ("X:\: => C:\..."), as this account sees them
+    $out = @(& (Join-Path $env:WINDIR 'System32\subst.exe'))
+    return @($out | ForEach-Object { if ([string]$_ -cmatch '^([A-Za-z]):\\: =>') { $Matches[1].ToUpperInvariant() } })
+}
+function Test-RhLocalFixedDrive([string]$Full) {
+    if ($Full -cnotmatch '^[A-Za-z]:\\') { return $false }
+    $d = $Full.Substring(0, 1).ToUpperInvariant()
+    if ((Get-RhDriveType ($d + ':\')) -ne 'Fixed') { return $false }
+    if (@(Get-RhSubstDrives) -contains $d) { return $false }
+    return $true
+}
 $AncestorDenyMask = 0x100D0040    # DeleteChild 0x40, Delete 0x10000, WriteDAC 0x40000, WriteOwner 0x80000, GenericAll 0x10000000
 function Test-RhAncestorAcl([string]$OwnerSid, $Rules) {
     $trusted = @($SidSystem, $SidAdmins, $SidTrustedInstaller)
@@ -1965,7 +1981,7 @@ function Test-RhTrustedAncestors([string]$Path) {
     if (-not $IsWin) { return $true }
     try {
         $full = [IO.Path]::GetFullPath($Path)
-        if ($full -cnotmatch '^[A-Za-z]:\\') { return $false }           # no UNC, \\?\ or device paths
+        if (-not (Test-RhLocalFixedDrive $full)) { return $false }        # no UNC, \\?\, device, network, removable or SUBST paths
         $p = [IO.Path]::GetDirectoryName($full.TrimEnd('\'))
         while ($p) {
             $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
