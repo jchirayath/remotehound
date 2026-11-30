@@ -6,6 +6,7 @@ Security fixes are disclosed here once users can update (VULN-7).
 ## [Unreleased]
 
 ### Changed
+- **Notification e-mails are formatted by kind** ([ADR-0008](docs/adr/0008-email-notifications.md)). Each e-mail is now HTML with a plain-text alternative. It has a coloured strip, a badge and an icon for its kind, a details table, a callout saying what to do if the event is unexpected, and a button to the right screen. The icon also starts the subject: 🖥️ new device, 📍 new address, 🔓 knock, 🛡️ firewall, 🚨 security digest, ⚙️ task failed, 🩺 device health, ℹ️ notice. Colours are the design tokens (checked by a test) and follow dark mode where the mail client supports it. Chat channels get the same subject and the plain-text body.
 - Releases are created as drafts: GitHub releases here are immutable once published, so the release-gate results are uploaded before publishing ([docs/RELEASE.md](docs/RELEASE.md) step 6). v0.2.0 was published before this; its gate run was `rh-e2e-20261129-204124` (all 19 stages PASS on 2cfacb6).
 
 ## [0.2.0] — 2026-11-29

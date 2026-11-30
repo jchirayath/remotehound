@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -26,9 +27,10 @@ import (
 	"time"
 )
 
-// Mailer sends one plain-text e-mail to one recipient.
+// Mailer sends one e-mail to one recipient: a plain-text body and, when
+// htmlBody is set, an HTML alternative.
 type Mailer interface {
-	Send(ctx context.Context, to, subject, body string) error
+	Send(ctx context.Context, to, subject, body, htmlBody string) error
 }
 
 // SMTP is the real mailer: authenticated submission with TLS always
@@ -60,8 +62,9 @@ func ResolvePassword(value, file string) (string, error) {
 // headerSafe refuses CR/LF (header injection) and over-long values.
 func headerSafe(s string) bool { return !strings.ContainsAny(s, "\r\n") && len(s) <= 998 }
 
-// Message builds the RFC 5322 message. Exported for tests.
-func Message(from, to, subject, body string, now time.Time) ([]byte, error) {
+// Message builds the RFC 5322 message: plain text, or multipart/alternative
+// (text + HTML) when htmlBody is set. Exported for tests.
+func Message(from, to, subject, body, htmlBody string, now time.Time) ([]byte, error) {
 	if !headerSafe(from) || !headerSafe(to) || !headerSafe(subject) {
 		return nil, errors.New("header contains a line break")
 	}
@@ -81,22 +84,42 @@ func Message(from, to, subject, body string, now time.Time) ([]byte, error) {
 	b.WriteString("Subject: " + mimeHeader(subject) + "\r\n")
 	b.WriteString("Date: " + now.Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("Message-ID: <" + hex.EncodeToString(id) + "@" + domain + ">\r\n")
-	b.WriteString("Auto-Submitted: auto-generated\r\n")
-	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+	b.WriteString("Auto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n")
 	// Dot-stuffing is net/smtp's job (its DATA writer does it); lines here are
 	// only normalised to CRLF.
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	if htmlBody == "" {
+		b.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+		writeCRLF(&b, body)
+		return []byte(b.String()), nil
+	}
+	// text/plain first, text/html last: clients show the last part they can.
+	boundary := "rh-" + hex.EncodeToString(id)
+	b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
+	b.WriteString("--" + boundary + "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+	writeCRLF(&b, body)
+	// HTML lines can pass SMTP's 998-octet limit: quoted-printable wraps them.
+	b.WriteString("--" + boundary + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	var qp strings.Builder
+	w := quotedprintable.NewWriter(&qp)
+	_, _ = w.Write([]byte(htmlBody))
+	_ = w.Close()
+	writeCRLF(&b, qp.String())
+	b.WriteString("--" + boundary + "--\r\n")
+	return []byte(b.String()), nil
+}
+
+func writeCRLF(b *strings.Builder, s string) {
+	for _, line := range strings.Split(strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n"), "\n") {
 		b.WriteString(line + "\r\n")
 	}
-	return []byte(b.String()), nil
 }
 
 // mimeHeader encodes a non-ASCII subject (RFC 2047).
 func mimeHeader(s string) string { return mime.QEncoding.Encode("utf-8", s) }
 
 // Send implements Mailer.
-func (m *SMTP) Send(ctx context.Context, to, subject, body string) error {
-	msg, err := Message(m.From, to, subject, body, time.Now())
+func (m *SMTP) Send(ctx context.Context, to, subject, body, htmlBody string) error {
+	msg, err := Message(m.From, to, subject, body, htmlBody, time.Now())
 	if err != nil {
 		return err
 	}
