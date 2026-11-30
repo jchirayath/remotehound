@@ -625,9 +625,10 @@
     },
     "tasks": {
       "title": "Tasks",
-      "purpose": "Run maintenance and one-off changes on devices without opening a desktop session: OS patches, software updates, adding a user, power settings, restarts and (admins) custom scripts. For one device, a hand-picked set, a group or a tag, now or on a schedule. A device runs only what the person at that device allowed (its task level).",
+      "purpose": "Run maintenance and one-off changes on devices without opening a desktop session: installing and updating software, OS patches, restarts, client updates, adding a user, power settings and (admins) custom scripts. For one device, a hand-picked set, a group or a tag, now or on a schedule. A device runs only what the person at that device allowed (its task level).",
       "how_to": [
-        "Pick a task on **Catalog** (common maintenance) or **Targeted** (per-machine changes such as power settings) and select **Run …**.",
+        "Pick a task on **Software** (install software from the platform's bundles and packages, or update what is installed), **Platform updates** (OS patches, restarts, client updates) or **Targeted** (per-machine changes such as power settings or a new user) and select **Run …**.",
+        "For **Install software**, tick one or more **bundles** (each shows the packages it includes), extra **packages**, or both. Each device uses its own package manager: Homebrew on Macs, apt or dnf on Linux, Chocolatey on Windows. Packages not available on a device's OS are skipped, not failed.",
         "In the Run dialog fill in the task's settings, then choose the target: devices, a saved set, a group or a tag. The preview lists who gets it and, for everyone else, why not.",
         "Choose **When**: now, at a time, or daily / weekly at a time in a window. Devices that are offline get the task when they reconnect within the window; after that their run is **missed**.",
         "Optionally limit the rollout: **Devices at a time** and **Pause if more than this many fail**.",
@@ -658,7 +659,8 @@
         "The console can never turn tasks on or up: the level is set on each device by its administrator. The console can only pause tasks or allow catalog tasks only.",
         "Catalog tasks are code in the RemoteHound client: RemoteHound sends only the task name and its settings, and the device checks every setting again before running anything.",
         "A user.add password is delivered to the device once and then wiped; it is never shown again or logged.",
-        "Patches and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
+        "Patches, software installs and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
+        "Install software sends only package IDs from a fixed list, never commands; the device maps each ID to its own package manager and never adds repositories.",
         "Task failures are e-mailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
       ],
       "troubleshooting": [
@@ -853,6 +855,8 @@
     "tasks.param_disk_sleep_minutes": "Minutes before disks spin down (0 = never; macOS). Leave empty to keep it.",
     "tasks.param_delay_minutes": "Minutes before the restart, so people can save their work (1 to 60).",
     "tasks.param_force": "Restart even if someone is logged in at the machine.",
+    "tasks.param_bundles": "Toolsets the VM-on-Demand platform deploys. Each lists the packages it installs. Choose bundles, individual packages, or both: the device installs all of them once.",
+    "tasks.param_packages": "Individual packages from the platform's list, on top of any bundles. Packages already installed are left alone; a package not available on a device's OS (for example Notepad++ on Linux) is skipped, not failed.",
     "device.task_level": "The task level the device reported. It is set on the device by its administrator: off (nothing runs), catalog (built-in tasks) or custom (also admin-written scripts).",
     "device.task_cap": "A limit set here in the console. It can only lower the level: pause tasks, or allow catalog tasks only.",
     "device.task_effective": "What RemoteHound will send this device: the lower of its own level and the console limit.",
@@ -1123,10 +1127,15 @@
       "title": "No push or chat channels",
       "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
     },
-    "tasks.catalog": {
-      "title": "No catalog tasks",
-      "body": "This server sent no catalog tasks. Update RemoteHound.",
-      "icon": "domain.action.run"
+    "tasks.software": {
+      "title": "No software tasks",
+      "body": "This server sent no software install or update tasks. Update RemoteHound.",
+      "icon": "domain.action.bundle"
+    },
+    "tasks.platform": {
+      "title": "No platform update tasks",
+      "body": "This server sent no OS patch, restart or client update tasks. Update RemoteHound.",
+      "icon": "action.refresh"
     },
     "tasks.targeted": {
       "title": "No targeted tasks",
@@ -1140,7 +1149,7 @@
     },
     "tasks.scheduled": {
       "title": "Nothing scheduled",
-      "body": "Run a task from Catalog or Targeted, now or on a schedule. It then appears here.",
+      "body": "Run a task from Software, Platform updates or Targeted, now or on a schedule. It then appears here.",
       "icon": "object.calendar"
     },
     "tasks.history": {

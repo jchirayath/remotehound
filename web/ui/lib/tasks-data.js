@@ -112,10 +112,60 @@ export function defaultParams(task) {
   return out
 }
 
+/** One entry of a set parameter (CLIENT_PROTOCOL §12.8): lower-case letters, digits and -, at most 31. */
+const SET_ITEM = /^[a-z0-9][a-z0-9-]{0,30}$/
+const SET_MAX_ITEMS = 40
+
+/**
+ * A set parameter's value as the wire string: an array of chosen values (checkbox group) is put in
+ * the order of the parameter's choices; a string is kept as given.
+ * @param {{choices?:Array<{value:string}>}} p
+ * @param {string[]|string} v
+ */
+export function setValue(p, v) {
+  if (!Array.isArray(v)) return v === undefined || v === null ? '' : String(v).trim()
+  const order = (p?.choices || []).map(c => c.value)
+  const rank = (x) => (order.includes(x) ? order.indexOf(x) : order.length)
+  return [...v].sort((a, b) => rank(a) - rank(b)).join(',')
+}
+
+/** A set's wire string → its entries ('' → []). */
+export const setItems = (v) => (String(v ?? '').trim() === '' ? [] : String(v).split(','))
+
+/**
+ * The server's set rules (CLIENT_PROTOCOL §12.8), for quick feedback: every entry well-formed and one of
+ * the parameter's choices, no duplicates, at most max_items (40). Returns the message, or '' when valid.
+ * @param {{label?:string,name:string,choices?:Array<{value:string}>,max_items?:number}} p
+ * @param {string} v a non-empty wire string
+ */
+export function checkSet(p, v) {
+  const items = setItems(v)
+  const label = p.label || p.name
+  if (items.some(x => !SET_ITEM.test(x))) return `${label}: use IDs of lower-case letters, digits and -, separated by commas.`
+  if (items.length > (p.max_items || SET_MAX_ITEMS)) return `${label}: choose at most ${p.max_items || SET_MAX_ITEMS}.`
+  const dup = items.find((x, i) => items.indexOf(x) !== i)
+  if (dup) return `${label}: ${dup} is listed twice.`
+  const known = new Set((p.choices || []).map(c => c.value))
+  const unknown = items.filter(x => !known.has(x))
+  if (unknown.length) return `${label}: not on the list: ${unknown.join(', ')}.`
+  return ''
+}
+
+/**
+ * For a software bundle choice: the labels of the packages it installs, using the task's `packages`
+ * parameter for names (an unknown ID is shown as itself).
+ * @param {{params?:Array<{name:string,choices?:Array<{value:string,label:string}>}>}} task
+ * @param {{packages?:string[]}} bundle
+ */
+export function bundlePackageLabels(task, bundle) {
+  const names = new Map(((task?.params || []).find(p => p.name === 'packages')?.choices || []).map(c => [c.value, c.label]))
+  return (bundle?.packages || []).map(id => names.get(id) || id)
+}
+
 /**
  * Check form values against a catalog task's schema.
- * @param {{params?:Array<{name:string,label?:string,type:string,enum?:string[],min?:number,max?:number,pattern?:string,required?:boolean}>}} task
- * @param {Record<string, any>} values raw form values by parameter name
+ * @param {{params?:Array<{name:string,label?:string,type:string,enum?:string[],min?:number,max?:number,pattern?:string,required?:boolean,choices?:Array<{value:string}>,max_items?:number}>, at_least_one?:string[]}} task
+ * @param {Record<string, any>} values raw form values by parameter name (a set: an array of chosen values, or the wire string)
  * @param {string} [secret] the secret parameter's value (user.add password)
  * @returns {{params:Record<string,string>, errors:Record<string,string>, secret:string}}
  *   params: only non-secret values, all strings (the wire format); errors keyed by parameter name.
@@ -125,7 +175,7 @@ export function validateParams(task, values = {}, secret = '') {
   const errors = {}
   let sec = ''
   for (const p of task?.params || []) {
-    const raw = p.type === 'secret' ? secret : values[p.name]
+    const raw = p.type === 'secret' ? secret : p.type === 'set' ? setValue(p, values[p.name]) : values[p.name]
     const v = raw === undefined || raw === null ? '' : String(raw).trim()
     const label = p.label || p.name
     if (p.type === 'secret') {
@@ -156,13 +206,20 @@ export function validateParams(task, values = {}, secret = '') {
       case 'string':
         if (p.pattern && !new RegExp(p.pattern).test(v)) errors[p.name] = `${label} has characters that are not allowed.`
         break
+      case 'set': {
+        const m = checkSet(p, v)
+        if (m) errors[p.name] = m
+        break
+      }
     }
     if (!errors[p.name]) params[p.name] = v
   }
-  // power.set: at least one of its optional numbers (the runner refuses an empty change).
-  const optionalInts = (task?.params || []).filter(p => p.type === 'int' && !p.required).map(p => p.name)
-  if (task?.name === 'power.set' && optionalInts.length && !optionalInts.some(n => n in params) && !Object.keys(errors).length) {
-    errors[optionalInts[0]] = 'Set at least one of the sleep times.'
+  // at_least_one (power.set's timers, software.install's bundles and packages): the runner refuses an
+  // empty change, and so does the server.
+  const one = task?.at_least_one || []
+  if (one.length && !one.some(n => n in params) && !Object.keys(errors).length) {
+    const labels = one.map(n => String((task.params || []).find(p => p.name === n)?.label || n).split(' (')[0])
+    errors[one[0]] = `Set at least one of: ${labels.join(', ')}.`
   }
   return { params, errors, secret: sec }
 }
@@ -261,9 +318,30 @@ export function countsSummary(counts = {}) {
   return parts.join(' · ') || 'No runs yet'
 }
 
-/** Catalog tasks for one tab (catalog | targeted | scripts). */
+/** Catalog tasks for one tab (software | platform | targeted | scripts; CLIENT_PROTOCOL §12.10). */
 export function tasksForTab(catalog = [], tab) {
-  return catalog.filter(t => (t.tab || 'catalog') === tab)
+  return catalog.filter(t => (t.tab || 'platform') === tab)
+}
+
+/** The Tasks screen's tabs, in order (?tab=). */
+export const TASK_TABS = Object.freeze(['software', 'platform', 'targeted', 'scripts', 'scheduled', 'history'])
+
+/**
+ * The tab ?tab= opens: Software by default, and for links from before the split (?tab=catalog);
+ * Scripts only with tasks.manage_scripts.
+ * @param {string} [tab]
+ * @param {boolean} [canScripts]
+ */
+export function tabFromQuery(tab, canScripts = false) {
+  if (!TASK_TABS.includes(tab)) return 'software'
+  if (tab === 'scripts' && !canScripts) return 'software'
+  return tab
+}
+
+/** "macOS", "macOS and Linux", "macOS, Linux and Windows" (or another joining word). */
+export function listJoin(items = [], word = 'and') {
+  if (items.length < 2) return items.join('')
+  return `${items.slice(0, -1).join(', ')} ${word} ${items[items.length - 1]}`
 }
 
 /** UTF-8 size of a string in bytes (script bodies are limited to 64 KiB). */
