@@ -1389,15 +1389,16 @@ umask 077
 LC_ALL=C; export LC_ALL
 
 SELF=$0
+TEST=${RH_TEST_MODE:-0}
+# A fixed PATH, set before any other command runs: everything below runs as
+# root, so a command must never resolve to a folder another account can write
+# (/usr/local/bin is often the console user's on a Mac with Homebrew). Tests
+# put their stub commands first on PATH.
+if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
+export PATH
 DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
 CONF="$DIR/device.conf"; TCONF="$DIR/tasks.conf"; T="$DIR/tasks"
 RUNS="$T/runs"; INBOX="$T/inbox"; OUTBOX="$T/outbox"; LOCK="$T/lock"; TLOG="$T/tasks.log"
-TEST=${RH_TEST_MODE:-0}
-# A fixed PATH: everything below runs as root, so a command must never resolve
-# to a folder another account can write (/usr/local/bin is often the console
-# user's on a Mac with Homebrew). Tests put their stub commands first on PATH.
-if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
-export PATH
 MAX_PART=520000         # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
 MAX_SEND=262144          # output sent with a result: the last 256 KiB
 MAX_SCRIPT=65536         # custom scripts
@@ -1783,16 +1784,17 @@ precheck() {   # TASK: prints a reason to skip, or nothing
           echo "nobody is signed in at the screen; Homebrew installs as that person, so nothing was installed"
           return
         fi
-        # Homebrew installs for, belongs to and runs as that person: only an
-        # administrator (who can become root with sudo anyway) may get that.
+        # Homebrew belongs to and runs as that person: only an administrator
+        # (who can become root with sudo anyway) may get that. RemoteHound never
+        # installs Homebrew: without it, a run with nothing but Homebrew
+        # packages is skipped (one that also asks for tools macOS ships runs,
+        # and lists the Homebrew ones as not available).
         # shellcheck disable=SC2046 # allowlist IDs only
         if si_needs_brew $(si_ids); then
           CU=$cu
           if ! si_cu_admin; then echo "$(si_not_admin_why)"; return; fi
-          if ! si_find_brew; then
-            un=$(si_mac_unsupported)
-            [ -n "$un" ] && echo "Homebrew does not support this Mac ($un)"
-          fi
+          # shellcheck disable=SC2046
+          if ! si_find_brew && ! si_has_builtin $(si_ids); then echo "$SI_NOBREW_SKIP"; fi
         fi
       fi ;;
   esac
@@ -2261,12 +2263,13 @@ si_map() {
     *) ;;   # sysinternals, notepadplusplus, winscp everywhere; chrome, vscode, powershell on Linux (extra repositories); ...
   esac
 }
-SI_INST=""; SI_PRESENT=""; SI_NA=""; SI_FAILED=""; SI_TODO=""
+SI_INST=""; SI_PRESENT=""; SI_NA=""; SI_NOBREW=""; SI_FAILED=""; SI_TODO=""
 si_addw() { case " $1 " in *" $2 "*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1 }$2" ;; esac; }   # LIST WORD: LIST with WORD once
 si_report() {
   [ -n "$SI_INST" ] && echo "installed: $SI_INST"
   [ -n "$SI_PRESENT" ] && echo "already present: $SI_PRESENT"
   [ -n "$SI_NA" ] && echo "not available on $OS: $SI_NA"
+  [ -n "$SI_NOBREW" ] && echo "not available on $OS (Homebrew is not installed): $SI_NOBREW"
   [ -n "$SI_FAILED" ] && echo "failed: $SI_FAILED"
   return 0
 }
@@ -2326,9 +2329,9 @@ si_linux() {   # IDS
   si_settle "si_${pm}_has"
 }
 
-# macOS: Homebrew as the console user. Missing -> Homebrew's own signed and
-# notarized installer package, checked before it runs.
-HOMEBREW_TEAM_ID=927JGANW46   # Homebrew's Developer ID Installer team (pkgutil shows "Developer ID Installer: Patrick Linnane (927JGANW46)")
+# macOS: an existing Homebrew, run as the console user. RemoteHound never
+# installs Homebrew (Homebrew's own package could hand the installation to
+# another signed-in account); an administrator installs it from brew.sh.
 si_find_brew() {
   BREW=""
   if [ "$TEST" = 1 ]; then set -- "${RH_TEST_BREW:-$T/test-no-brew}"   # never the real one in tests
@@ -2336,19 +2339,13 @@ si_find_brew() {
   for b in "$@"; do [ -x "$b" ] && { BREW=$b; return 0; }; done
   return 1
 }
-# Homebrew's installer package supports Apple Silicon only (docs.brew.sh/Installation,
-# 2026-11: "The macOS .pkg installer supports only Apple Silicon"; macOS 10.15 and
-# older do not run Homebrew at all). Intel Macs with Homebrew already installed
-# keep using it; without it they are skipped, not failed.
-si_mac_unsupported() {   # prints "<arch>, macOS <version>" when the package cannot install Homebrew here
-  arm=$(sysctl -n hw.optional.arm64 2>/dev/null)   # 1 on Apple Silicon, even under Rosetta
-  mv=$(sw_vers -productVersion 2>/dev/null | tr -cd '0-9.' | cut -c1-16)
-  mj=${mv%%.*}
-  if [ "$arm" = 1 ]; then ar=arm64; else ar=x86_64; fi   # a Mac that runs this script is one or the other
-  if [ "$arm" != 1 ] || ! valid '^[0-9]{1,3}$' "${mj:-x}" || [ "$mj" -lt 11 ]; then echo "${ar:-unknown}, macOS ${mv:-unknown}"; fi
-}
+SI_NOBREW_SKIP="Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so nothing was installed"
 si_needs_brew() {   # IDS: 0 when one of them is a Homebrew formula or cask
   for id in "$@"; do case $(si_map brew "$id") in ''|builtin:*) ;; *) return 0 ;; esac; done
+  return 1
+}
+si_has_builtin() {   # IDS: 0 when one of them is a tool macOS ships
+  for id in "$@"; do case $(si_map brew "$id") in builtin:*) return 0 ;; esac; done
   return 1
 }
 si_ids() {   # the union of the checked bundles and packages, in order
@@ -2406,6 +2403,7 @@ si_brew_trusted() {   # 0 when $BREW passes (then BREW = the checked file); othe
     case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
     n=$((n + 1))
   done
+  [ -L "$p" ] && { BREW_WHY="brew ($BREW) is a chain of more than 8 symbolic links"; return 1; }
   [ -f "$p" ] || { BREW_WHY="brew ($BREW) does not lead to a file"; return 1; }
   rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
   real="$rd/$(basename "$p")"
@@ -2438,6 +2436,7 @@ si_mas_trusted() {   # after si_brew_trusted; 0 = MAS is the checked file, else 
     case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
     n=$((n + 1))
   done
+  [ -L "$p" ] && { BREW_WHY="$BREW_PREFIX/bin/mas is a chain of more than 8 symbolic links"; return 1; }
   [ -f "$p" ] || { BREW_WHY="$BREW_PREFIX/bin/mas does not lead to a file"; return 1; }
   rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
   m="$rd/$(basename "$p")"
@@ -2457,83 +2456,10 @@ si_mas_trusted() {   # after si_brew_trusted; 0 = MAS is the checked file, else 
 # puts it on every account's PATH).
 si_cu_admin() { valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" && dseditgroup -o checkmember -m "$CU" admin >/dev/null 2>&1; }
 si_not_admin_why() { echo "$CU, signed in at the screen, is not an administrator; Homebrew installs as, belongs to and runs as that person, so it is used only for administrators and nothing was installed"; }
-# Homebrew's package installs for the account named in this plist when it is
-# a root-owned, mode 600, single-link regular file without ACLs (otherwise for
-# whoever is at the console when its scripts run): Homebrew/brew
-# Library/Homebrew/utils/macos_user.sh, homebrew-package-user (2026-11).
-# Naming $CU there means a fast user switch between the checks above and the
-# installer cannot hand the installation to another account.
-PKG_USER_PLIST=/var/tmp/.homebrew_pkg_user.plist
-PKG_PINNED=""
-si_pin_pkg_user() {   # 0 = the plist names $CU; otherwise prints why (nothing is installed)
-  pf=$PKG_USER_PLIST
-  [ "$TEST" = 1 ] && pf=${RH_TEST_PKG_USER_PLIST:-$T/test-pkg-user.plist}
-  tp="$D/work/pkg-user.plist"; rm -f "$tp"   # the run's folder: root-only
-  printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>HOMEBREW_PKG_USER</key>\n\t<string>%s</string>\n</dict>\n</plist>\n' "$CU" >"$tp" \
-    && chmod 600 "$tp" || { rm -f "$tp"; echo "Homebrew: could not write the install-user setting; Homebrew was not installed."; return 1; }
-  [ "$TEST" = 1 ] || chown 0:0 "$tp" || { rm -f "$tp"; echo "Homebrew: could not write the install-user setting; Homebrew was not installed."; return 1; }
-  if [ -d "$pf" ] && [ ! -L "$pf" ]; then
-    rm -f "$tp"; echo "Homebrew: $pf is a folder, so Homebrew's install user cannot be set; Homebrew was not installed."; return 1
-  fi
-  # one we own already (an administrator or MDM put it there) naming someone else is left alone
-  if [ -f "$pf" ] && [ ! -L "$pf" ] && [ -O "$pf" ] && ! cmp -s "$tp" "$pf"; then
-    rm -f "$tp"; echo "Homebrew: $pf (Homebrew's install-user setting, owned by root) is already set; it was left alone and Homebrew was not installed."; return 1
-  fi
-  # rename(2) replaces whatever another account put there (a file, or a
-  # symlink, which it does not follow) and fails on a folder; mv would move
-  # the file into a folder that a symlink points at.
-  if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tp" "$pf" 2>/dev/null; then
-    rm -f "$tp"; echo "Homebrew: could not put the install-user setting at $pf; Homebrew was not installed."; return 1
-  fi
-  PKG_PINNED=$pf
-}
-si_unpin_pkg_user() { [ -z "$PKG_PINNED" ] || rm -f "$PKG_PINNED"; PKG_PINNED=""; }
 si_brew() { ( cd / && run_cmd sudo -u "$CU" -H "$BREW" "$@" ); }
 si_brew_has_formula() { ( cd / && sudo -u "$CU" -H "$BREW" list --formula "$1" ) >/dev/null 2>&1; }
 si_brew_has_cask() { ( cd / && sudo -u "$CU" -H "$BREW" list --cask "$1" ) >/dev/null 2>&1; }
 si_brew_has() { case $1 in cask:*) si_brew_has_cask "${1#cask:}" ;; *) si_brew_has_formula "$1" ;; esac; }
-si_get_brew() {   # downloads, checks and installs Homebrew's package; 1 = refused or failed
-  hb="$D/work/Homebrew.pkg"; rm -f "$hb"
-  un=$(si_mac_unsupported)   # (the pre-check skips these runs; a re-run after a crash gets here)
-  if [ -n "$un" ]; then echo "Homebrew does not support this Mac ($un): Homebrew is not installed, so nothing was installed with it."; return 1; fi
-  echo "Homebrew is not installed: getting Homebrew's installer package from GitHub."
-  loc=$(curl -sS --proto =https --tlsv1.2 --max-time 60 -o /dev/null -w '%{redirect_url}' https://github.com/Homebrew/brew/releases/latest 2>&1)
-  tag=${loc##*/tag/}
-  if ! valid '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$' "$tag"; then
-    echo "Homebrew: could not find the latest release ($(clean "$loc" 120))."; return 1
-  fi
-  got=""
-  for n in Homebrew.pkg "Homebrew-$tag.pkg"; do
-    printf '+ curl https://github.com/Homebrew/brew/releases/download/%s/%s\n' "$tag" "$n"
-    if curl -sSL --proto =https --proto-redir =https --tlsv1.2 --fail --max-time 1800 -o "$hb" \
-      "https://github.com/Homebrew/brew/releases/download/$tag/$n"; then got=1; break; fi
-  done
-  if [ -z "$got" ]; then rm -f "$hb"; echo "Homebrew: the installer package $tag could not be downloaded."; return 1; fi
-  sig=$(pkgutil --check-signature "$hb" 2>&1); src=$?
-  printf '%s\n' "$sig" | grep -E '^ *(Status:|Notarization:|1\. )' | sed 's/^ */  pkgutil: /'
-  if [ "$src" != 0 ] \
-    || ! printf '%s\n' "$sig" | grep -q '^ *Status: signed by a developer certificate issued by Apple for distribution' \
-    || ! printf '%s\n' "$sig" | grep -q '^ *Notarization: trusted by the Apple notary service' \
-    || ! printf '%s\n' "$sig" | grep -Eq "^ *1\. Developer ID Installer: .*\($HOMEBREW_TEAM_ID\)\$"; then
-    rm -f "$hb"
-    echo "Homebrew: refused the installer package: it is not signed with a Developer ID Installer certificate of Homebrew's team ($HOMEBREW_TEAM_ID) and notarized by Apple. Nothing was installed."
-    return 1
-  fi
-  # the installer installs for, and hands the prefix to, $CU only (checked again: an administrator)
-  si_cu_admin || { rm -f "$hb"; echo "Homebrew: $(si_not_admin_why)."; return 1; }
-  si_pin_pkg_user || { rm -f "$hb"; return 1; }
-  trap 'si_unpin_pkg_user; rm -f "$hb"; exit 143' TERM INT HUP   # (the timeout kills the task: leave no setting behind)
-  run_cmd installer -pkg "$hb" -target /; irc=$?
-  trap - TERM INT HUP
-  rm -f "$hb"; si_unpin_pkg_user
-  [ "$irc" = 0 ] || { echo "Homebrew: the installer failed (exit $irc)."; return 1; }
-  si_find_brew || { echo "Homebrew: installed, but brew was not found afterwards."; return 1; }
-  case $BREW in */bin/brew) bp=${BREW%/bin/brew} ;; *) bp=$(dirname "$BREW") ;; esac   # (tests: the stub's folder)
-  bo=$(ls -ld "$bp" 2>/dev/null | awk '{ print $3 }')
-  if [ "$bo" != "$CU" ] && { [ "$TEST" != 1 ] || [ "$bo" != "$(id -un)" ]; }; then
-    echo "Homebrew: installed, but its folder $bp belongs to ${bo:-nobody}, not $CU; brew was not run."; return 1
-  fi
-}
 si_mac() {   # IDS
   CU=$(console_user)
   if ! valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" || [ "$CU" = root ]; then   # the pre-check skips this
@@ -2553,8 +2479,9 @@ si_mac() {   # IDS
     echo "Homebrew: $(si_not_admin_why)."
     for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
   fi
-  if ! si_find_brew && ! si_get_brew; then
-    for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
+  if ! si_find_brew; then   # (the pre-check skips runs with nothing else to do)
+    echo "Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew."
+    for it in $want; do SI_NOBREW=$(si_addw "$SI_NOBREW" "${it%%:*}"); done; return
   fi
   BREW_WHY=""
   if ! si_brew_trusted; then

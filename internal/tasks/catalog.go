@@ -81,7 +81,7 @@ const minutes = "0–180 minutes; 0 = never"
 // Catalog is the server's copy of the client catalog, in display order.
 var Catalog = []Def{
 	// ── software: installs and updates ──
-	{Name: SoftwareInstallTask, Title: "Install software", Description: "Installs packages the VM-on-Demand platform deploys, as bundles plus individual packages: Homebrew on macOS (installed from its signed package if missing), apt or dnf on Linux, Chocolatey on Windows. Packages already present are left alone; a package not available on a device's OS is skipped, not failed.",
+	{Name: SoftwareInstallTask, Title: "Install software", Description: "Installs packages the VM-on-Demand platform deploys, as bundles plus individual packages: Homebrew on macOS (if an administrator installed it; RemoteHound does not install Homebrew), apt or dnf on Linux, Chocolatey on Windows. Packages already present are left alone; a package not available on a device's OS is skipped, not failed.",
 		Tab: "software", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, TimeoutSeconds: 3600, Recurring: true,
 		Params: []Param{
 			{Name: "bundles", Label: "Bundles", Type: "set", Pattern: setPattern, Choices: softwareBundles, MaxItems: setMaxItems},

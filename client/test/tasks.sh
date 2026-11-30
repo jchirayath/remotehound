@@ -135,52 +135,14 @@ EOF
 printf 'sudo %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$4")" >>"$TS_OUT/sudo.log"
 shift 3; exec "$@"
 EOF
-  cat >"$SISTUB/curl" <<'EOF'
+  # RemoteHound never downloads or installs Homebrew: these are tripwires that
+  # record any call (a test checks tripwire.log stays absent) and fail.
+  cat >"$SISTUB/tripwire" <<'EOF'
 #!/bin/sh
-printf 'curl %s\n' "$*" >>"$TS_OUT/curl.log"
-case " $* " in *" --proto =https "*) ;; *) echo "stub curl: not HTTPS-only" >&2; exit 2 ;; esac
-case " $* " in *" --tlsv1.2 "*) ;; *) echo "stub curl: no --tlsv1.2" >&2; exit 2 ;; esac
-case " $* " in *redirect_url*) printf 'https://github.com/Homebrew/brew/releases/tag/%s' "${TS_BREW_TAG:-4.9.1}"; exit 0 ;; esac
-case " $* " in *" --fail "*) ;; *) echo "stub curl: no --fail" >&2; exit 2 ;; esac
-out=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
-[ "${TS_CURL_FAIL:-0}" = 1 ] && exit 22
-printf 'xar! not a real package\n' >"$out"; printf '%s\n' "$out" >"$TS_OUT/curl.saved"
+printf '%s %s\n' "$(basename "$0")" "$*" >>"$TS_OUT/tripwire.log"
+exit 1
 EOF
-  cat >"$SISTUB/pkgutil" <<'EOF'
-#!/bin/sh
-# pkgutil --check-signature FILE, as macOS prints it; TS_PKGSIG picks the case.
-printf '%s\n' "$2" >"$TS_OUT/pkgutil.file"; test -f "$2" || { echo "Package does not exist: $2"; exit 1; }
-team=927JGANW46; st="signed by a developer certificate issued by Apple for distribution"; nt=1
-case ${TS_PKGSIG:-good} in
-  badteam) team=ABCDE12345 ;;
-  nonotary) nt=0 ;;
-  unsigned) printf 'Package "x.pkg":\n   Status: no signature\n'; exit 1 ;;
-esac
-printf 'Package "Homebrew.pkg":\n   Status: %s\n' "$st"
-[ "$nt" = 1 ] && printf '   Notarization: trusted by the Apple notary service\n'
-printf '   Certificate Chain:\n    1. Developer ID Installer: Some Maintainer (%s)\n    2. Developer ID Certification Authority\n    3. Apple Root CA\n' "$team"
-EOF
-  cat >"$SISTUB/sysctl" <<'EOF'
-#!/bin/sh
-# Only what software.install asks: Apple Silicon (TS_ARM64=1, the default) or Intel (empty).
-[ "$*" = "-n hw.optional.arm64" ] || exit 1
-[ -n "${TS_ARM64-1}" ] && echo "${TS_ARM64-1}"; exit 0
-EOF
-  cat >"$SISTUB/sw_vers" <<'EOF'
-#!/bin/sh
-[ "$1" = -productVersion ] && echo "${TS_MACVER:-15.1}"
-EOF
-  cat >"$SISTUB/installer" <<'EOF'
-#!/bin/sh
-# installer -pkg FILE -target /: "installs" Homebrew = puts the brew stub at $TS_BREW_AT.
-printf 'installer %s\n' "$*" >>"$TS_OUT/os.log"
-test -f "$2" || exit 1
-# what Homebrew's package scripts would read: the install-user plist, as it is now
-if [ -n "${TS_PKG_PLIST:-}" ] && [ -f "$TS_PKG_PLIST" ] && [ ! -L "$TS_PKG_PLIST" ]; then
-  cp "$TS_PKG_PLIST" "$TS_OUT/pkguser.at-install"; ls -l "$TS_PKG_PLIST" | cut -c1-10 >"$TS_OUT/pkguser.mode"
-fi
-mkdir -p "$(dirname "$TS_BREW_AT")" && cp "$(dirname "$0")/pm" "$TS_BREW_AT" && chmod 755 "$TS_BREW_AT"
-EOF
+  for c in curl pkgutil installer; do cp "$SISTUB/tripwire" "$SISTUB/$c"; done
   chmod 755 "$SISTUB"/*
   # ls: a macOS listing ($TS_LS_OUT) for the path ending in $TS_LS_SUFFIX, the real ls for
   # everything else (only on PATH for the runs that ask for it)
@@ -515,7 +477,7 @@ tasks_suite() {
   # results go to calls/result-*.out as for every run, the stubs log to os.log.
   sirun() {
     sid=$1; shift
-    rm -f "$TO/pkgdb.tmp" "$TO/curl.log" "$TO/sudo.log" "$TO/curl.saved" "$TO/pkgutil.file" "$TO/apt.env" "$TO/pkguser.at-install" "$TO/pkguser.mode"; : >"$TO/os.log"
+    rm -f "$TO/pkgdb.tmp" "$TO/tripwire.log" "$TO/sudo.log" "$TO/apt.env"; : >"$TO/os.log"
     ( TR_PRE=$SISTUB; export TR_PRE; for kv in "$@"; do export "${kv?}"; done; trun run "$sid" )
   }
   : >"$TO/pkgdb"; printf 'git\n' >"$TO/pkgdb"
@@ -568,7 +530,7 @@ tasks_suite() {
   tcheck "[$s] software.install (macOS, brew): formula and casks as the console user, done 0" sh -c "
     grep -qx 'result run_simac01 done 0' '$TO/calls' &&
     grep -qx 'brew install --formula sevenzip' '$TO/os.log' && grep -qx 'brew install --cask wireshark-app google-chrome' '$TO/os.log' &&
-    ! grep -v '^sudo -u ada -H brew\$' '$TO/sudo.log' | grep -q . && test ! -e '$TO/curl.log' &&
+    ! grep -v '^sudo -u ada -H brew\$' '$TO/sudo.log' | grep -q . && test ! -e '$TO/tripwire.log' &&
     o='$TO/result-run_simac01.out' && grep -qx 'installed: wireshark 7zip chrome' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
     grep -qx 'not available on macos: sysinternals tracepath' \"\$o\""
   # a brew another account could have planted (its folder writable by others) is never run
@@ -586,72 +548,48 @@ tasks_suite() {
   tcheck "[$s] software.install (macOS): nobody signed in (or the login window) -> skipped -1, brew not run" sh -c "
     grep -qx 'result run_simac02 skipped -1' '$TO/calls' && grep -qx 'result run_simac03 skipped -1' '$TO/calls' &&
     grep -q 'skipped: nobody is signed in at the screen' '$TO/result-run_simac02.out' && ! grep -q brew '$TO/os.log'"
-  # macOS without Homebrew: Homebrew's package, checked with pkgutil, then installer
+  # macOS without Homebrew: RemoteHound never installs it (no download, no package, no installer)
   : >"$TO/pkgdb"; rm -rf "$TR/hb2"
-  mkpay run_simac04 software.install '"packages":"mtr"'
-  rm -f "$TO/pkguser.at-install" "$TO/pkguser.mode"
-  sirun run_simac04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew" "TS_BREW_AT=$TR/hb2/brew" TS_PKGSIG=good TS_BREW_TAG=4.9.1 \
-    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
-  tcheck "[$s] software.install (macOS, no brew): Homebrew's install-user plist names the console user (mode 600) while the installer runs, and is removed after" sh -c "
-    grep -q '<key>HOMEBREW_PKG_USER</key>' '$TO/pkguser.at-install' && grep -q '<string>ada</string>' '$TO/pkguser.at-install' &&
-    test \"\$(cat '$TO/pkguser.mode')\" = -rw------- && test ! -e '$TR/pkguser.plist' && test ! -e '$R/tasks/runs/run_simac04/work/pkg-user.plist'"
-  tcheck "[$s] software.install (macOS, no brew): latest Homebrew.pkg over HTTPS only, signature checked, installed, deleted, then brew" sh -c "
-    grep -qx 'result run_simac04 done 0' '$TO/calls' &&
-    grep -q 'curl .*--proto =https --proto-redir =https --tlsv1.2 --fail .*https://github.com/Homebrew/brew/releases/download/4.9.1/Homebrew.pkg\$' '$TO/curl.log' &&
-    f=\$(cat '$TO/curl.saved') && test \"\$f\" = '$R/tasks/runs/run_simac04/work/Homebrew.pkg' && test \"\$(cat '$TO/pkgutil.file')\" = \"\$f\" &&
-    grep -qx \"installer -pkg \$f -target /\" '$TO/os.log' && test ! -e \"\$f\" &&
-    grep -qx 'brew install --formula mtr' '$TO/os.log' && grep -qx 'installed: mtr' '$TO/result-run_simac04.out'"
-  for sc in badteam nonotary unsigned; do
-    : >"$TO/pkgdb"; rm -rf "$TR/hb3"; sid=run_sisig$sc
-    mkpay "$sid" software.install '"packages":"mtr,sysinternals"'
-    sirun "$sid" TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb3/brew" "TS_BREW_AT=$TR/hb3/brew" "TS_PKGSIG=$sc"
-    tcheck "[$s] software.install (macOS, no brew): a package signed wrongly ($sc) is refused: failed 1, not installed, download removed" sh -c "
-      grep -qx 'result $sid failed 1' '$TO/calls' && o='$TO/result-$sid.out' &&
-      grep -q 'Homebrew: refused the installer package' \"\$o\" && grep -q '927JGANW46' \"\$o\" &&
-      grep -qx 'failed: mtr' \"\$o\" && grep -qx 'not available on macos: sysinternals' \"\$o\" &&
-      ! grep -q '^installer' '$TO/os.log' && test ! -e '$TR/hb3/brew' && test ! -e \"\$(cat '$TO/curl.saved')\""
-  done
-  mkpay run_sicurl1 software.install '"packages":"mtr"'
-  sirun run_sicurl1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb3/brew" "TS_BREW_AT=$TR/hb3/brew" TS_CURL_FAIL=1
-  tcheck "[$s] software.install (macOS, no brew): the download fails -> failed 1, no leftover file" sh -c "
-    grep -qx 'result run_sicurl1 failed 1' '$TO/calls' && grep -q 'could not be downloaded' '$TO/result-run_sicurl1.out' &&
-    test ! -e '$R/tasks/runs/run_sicurl1/work/Homebrew.pkg' && ! grep -q '^installer' '$TO/os.log'"
-  # the install-user plist: a symlink someone planted is replaced, never followed
-  : >"$TO/pkgdb"; rm -rf "$TR/hb5" "$TR/victim" "$TR/pkguser.plist"; mkdir -p "$TR/victim"; ln -s "$TR/victim" "$TR/pkguser.plist"
-  mkpay run_sipku01 software.install '"packages":"mtr"'
-  sirun run_sipku01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb5/brew" "TS_BREW_AT=$TR/hb5/brew" \
-    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
-  tcheck "[$s] software.install (macOS, no brew): a planted symlink at the install-user plist is replaced (not followed), done 0" sh -c "
-    grep -qx 'result run_sipku01 done 0' '$TO/calls' && test -z \"\$(ls -A '$TR/victim')\" && test ! -e '$TR/pkguser.plist' && test ! -L '$TR/pkguser.plist' &&
-    grep -q '<string>ada</string>' '$TO/pkguser.at-install'"
-  # ... one root already set (an administrator or MDM) naming someone else is left alone: nothing installed
-  : >"$TO/pkgdb"; rm -rf "$TR/hb5" "$TR/victim"; printf 'set by MDM\n' >"$TR/pkguser.plist"; chmod 600 "$TR/pkguser.plist"
-  mkpay run_sipku02 software.install '"packages":"mtr"'
-  sirun run_sipku02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb5/brew" "TS_BREW_AT=$TR/hb5/brew" \
-    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TS_PKG_PLIST=$TR/pkguser.plist"
-  tcheck "[$s] software.install (macOS, no brew): a root-owned install-user plist already set is left alone; installer not run, failed 1" sh -c "
-    grep -qx 'result run_sipku02 failed 1' '$TO/calls' && grep -q 'already set; it was left alone' '$TO/result-run_sipku02.out' &&
-    test \"\$(cat '$TR/pkguser.plist')\" = 'set by MDM' && ! grep -q '^installer' '$TO/os.log' && test ! -e '$TR/hb5/brew'"
-  rm -f "$TR/pkguser.plist"
-  # after the installer, the Homebrew prefix must belong to the console user
-  : >"$TO/pkgdb"; rm -rf "$TR/hb6"
-  printf 'drwxr-xr-x  3 mallory  admin  96 Nov 30 11:00 hb6\n' >"$TR/ls.out"
-  mkpay run_sipown1 software.install '"packages":"mtr"'
-  sirun run_sipown1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb6/brew" "TS_BREW_AT=$TR/hb6/brew" \
-    "RH_TEST_PKG_USER_PLIST=$TR/pkguser.plist" "TR_PRE=$LSSTUB:$SISTUB" TS_LS_SUFFIX=/hb6 "TS_LS_OUT=$TR/ls.out"
-  tcheck "[$s] software.install (macOS, no brew): a prefix that ends up owned by another account -> brew not run, failed 1" sh -c "
-    grep -qx 'result run_sipown1 failed 1' '$TO/calls' && grep -q 'belongs to mallory, not ada' '$TO/result-run_sipown1.out' &&
-    ! grep -q '^brew install' '$TO/os.log'"
+  mkpay run_sinob01 software.install '"packages":"mtr,whatsapp,sysinternals"'
+  sirun run_sinob01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew, only Homebrew packages): skipped -1, says an administrator can install it; nothing downloaded or run" sh -c "
+    grep -qx 'result run_sinob01 skipped -1' '$TO/calls' &&
+    grep -qx 'skipped: Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so nothing was installed' '$TO/result-run_sinob01.out' &&
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb2'"
+  mkpay run_sinob02 software.install '"packages":"mtr,traceroute,lsof,sysinternals,chrome"'
+  sirun run_sinob02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew, with tools macOS ships): runs, those checked, Homebrew ones 'not available (Homebrew is not installed)', done 0, nothing downloaded" sh -c "
+    grep -qx 'result run_sinob02 done 0' '$TO/calls' && o='$TO/result-run_sinob02.out' &&
+    grep -qx 'not available on macos (Homebrew is not installed): mtr chrome' \"\$o\" &&
+    grep -q '^not available on macos: .*sysinternals' \"\$o\" && grep -q 'an administrator can install it from brew.sh' \"\$o\" &&
+    grep -Eq '^(already present|not available on macos): .*traceroute' \"\$o\" && ! grep -q '^failed:' \"\$o\" &&
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log'"
+  mkpay run_sinob03 software.install '"packages":"traceroute,sysinternals"'
+  sirun run_sinob03 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew): nothing that needs Homebrew -> not skipped, done 0, no Homebrew line" sh -c "
+    grep -qx 'result run_sinob03 done 0' '$TO/calls' && ! grep -q 'Homebrew' '$TO/result-run_sinob03.out' &&
+    grep -q '^not available on macos: .*sysinternals' '$TO/result-run_sinob03.out' && test ! -e '$TO/tripwire.log'"
+  # a brew behind more symbolic links than the runner follows (8) is refused, not run
+  rm -rf "$TR/hbl"; mkdir -p "$TR/hbl"; cp "$SISTUB/pm" "$TR/hbl/brewfile"
+  ( cd "$TR/hbl" && ln -s brewfile l1 && for i in 2 3 4 5 6 7 8; do ln -s "l$((i - 1))" "l$i"; done && ln -s l8 brew )
+  mkpay run_sisym01 software.install '"packages":"git"'
+  sirun run_sisym01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbl/brew"
+  rm -f "$TR/hbl/brew"; ln -s l7 "$TR/hbl/brew"
+  mkpay run_sisym02 software.install '"packages":"git"'
+  sirun run_sisym02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbl/brew"
+  tcheck "[$s] software.install (macOS): brew behind 9 symbolic links -> refused (failed 1, not run); behind 8 -> used" sh -c "
+    grep -qx 'result run_sisym01 failed 1' '$TO/calls' && grep -q 'is a chain of more than 8 symbolic links' '$TO/result-run_sisym01.out' &&
+    grep -qx 'failed: git' '$TO/result-run_sisym01.out' && grep -qx 'result run_sisym02 done 0' '$TO/calls'"
   # Homebrew only for an administrator at the screen (pre-check: skipped, nothing downloaded or run)
   : >"$TO/pkgdb"; rm -rf "$TR/hb7"
   mkpay run_sinadm1 software.install '"packages":"mtr"'
-  sirun run_sinadm1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" "TS_BREW_AT=$TR/hb7/brew" TS_NOTADMIN=ada
+  sirun run_sinadm1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" TS_NOTADMIN=ada
   mkpay run_sinadm2 software.install '"packages":"git"'
   sirun run_sinadm2 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew" TS_NOTADMIN=ada
   tcheck "[$s] software.install (macOS): a console user who is not an administrator -> skipped -1, Homebrew neither installed nor run" sh -c "
     grep -qx 'result run_sinadm1 skipped -1' '$TO/calls' && grep -qx 'result run_sinadm2 skipped -1' '$TO/calls' &&
     grep -q '^skipped: ada, signed in at the screen, is not an administrator' '$TO/result-run_sinadm2.out' &&
-    test ! -e '$TO/curl.log' && ! grep -q '^installer' '$TO/os.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb7/brew'"
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb7/brew'"
   mkpay run_sinadm3 software.install '"packages":"traceroute,lsof"'
   sirun run_sinadm3 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" TS_NOTADMIN=ada
   tcheck "[$s] software.install (macOS): not an administrator but nothing needs Homebrew -> not skipped, done 0" \
@@ -696,27 +634,35 @@ tasks_suite() {
   tcheck "[$s] software.update (macOS): a mas leading outside the Homebrew prefix is not run (failed 1); brew still updates" sh -c "
     grep -qx 'result run_suupd04 failed 1' '$TO/calls' && grep -q 'outside the Homebrew prefix' '$TO/result-run_suupd04.out' &&
     grep -qx 'brew upgrade' '$TO/os.log' && ! grep -q '^mas' '$TO/os.log'"
+  rm -f "$TR/hbu/bin/mas"; cp "$SISTUB/pm" "$TR/hbu/bin/masfile"
+  ( cd "$TR/hbu/bin" && rm -f m1 m2 m3 m4 m5 m6 m7 m8 && ln -s masfile m1 && for i in 2 3 4 5 6 7 8; do ln -s "m$((i - 1))" "m$i"; done && ln -s m8 mas )
+  mkpay run_suupd05 software.update ''
+  sirun run_suupd05 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): a mas behind 9 symbolic links is refused (failed 1), not run; brew still updates" sh -c "
+    grep -qx 'result run_suupd05 failed 1' '$TO/calls' && grep -q 'mas is a chain of more than 8 symbolic links' '$TO/result-run_suupd05.out' &&
+    grep -qx 'brew upgrade' '$TO/os.log' && ! grep -q '^mas' '$TO/os.log'"
+  mkpay run_suupd06 software.update ''
+  sirun run_suupd06 TR_OS=macos
+  tcheck "[$s] software.update (macOS, no brew): nothing to update with, done 0, nothing downloaded" sh -c "
+    grep -qx 'result run_suupd06 done 0' '$TO/calls' && grep -q 'Nothing to update with' '$TO/result-run_suupd06.out' && test ! -e '$TO/tripwire.log'"
   tcheck "[$s] runner: a fixed PATH as root outside test mode (no folder another account can write)" \
     grep -qx 'if \[ "\$TEST" != 1 \]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi' "$R/remotehound-tasks"
-  # Homebrew's package is Apple Silicon only: an Intel Mac without brew is skipped, with brew it is used
-  rm -rf "$TR/hb4"
-  mkpay run_siintl1 software.install '"packages":"mtr"'
-  sirun run_siintl1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb4/brew" "TS_BREW_AT=$TR/hb4/brew" TS_ARM64= TS_MACVER=11.7.10
-  tcheck "[$s] software.install (Intel Mac, no brew): skipped -1, Homebrew does not support this Mac, nothing downloaded" sh -c "
-    grep -qx 'result run_siintl1 skipped -1' '$TO/calls' &&
-    grep -qx 'skipped: Homebrew does not support this Mac (x86_64, macOS 11.7.10)' '$TO/result-run_siintl1.out' &&
-    test ! -e '$TO/curl.log' && ! grep -q '^installer' '$TO/os.log'"
-  mkpay run_siintl2 software.install '"packages":"traceroute,sysinternals"'
-  sirun run_siintl2 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb4/brew" "TS_BREW_AT=$TR/hb4/brew" TS_ARM64= TS_MACVER=11.7.10
-  tcheck "[$s] software.install (Intel Mac, no brew): nothing that needs brew -> not skipped, no download" sh -c "
-    grep -qx 'result run_siintl2 done 0' '$TO/calls' && test ! -e '$TO/curl.log' &&
-    grep -q '^not available on macos: .*sysinternals' '$TO/result-run_siintl2.out'"
+  # ... set right after TEST and before DIR (whose dirname is the first external command)
+  path_first() {
+    pf=$1
+    pt=$(grep -n -m1 -F 'TEST=${RH_TEST_MODE:-0}' "$pf" | cut -d: -f1)
+    pp=$(grep -n -m1 -F 'then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi' "$pf" | cut -d: -f1)
+    pd=$(grep -n -m1 -F 'DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}' "$pf" | cut -d: -f1)
+    [ -n "$pt" ] && [ -n "$pp" ] && [ -n "$pd" ] && [ "$pt" -lt "$pp" ] && [ "$pp" -lt "$pd" ] &&
+      [ -z "$(sed -n "1,${pt}p" "$pf" | grep -v '^#' | grep -E '\$\(|`')" ]
+  }
+  tcheck "[$s] runner: the fixed PATH is set before any external command (after TEST, before DIR)" path_first "$R/remotehound-tasks"
   : >"$TO/pkgdb"
-  mkpay run_siintl3 software.install '"packages":"mtr,whatsapp"'
-  sirun run_siintl3 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew" TS_ARM64= TS_MACVER=11.7.10
-  tcheck "[$s] software.install (Intel Mac with brew): brew is used anyway; whatsapp is the cask whatsapp" sh -c "
-    grep -qx 'result run_siintl3 done 0' '$TO/calls' && grep -qx 'brew install --formula mtr' '$TO/os.log' &&
-    grep -qx 'brew install --cask whatsapp' '$TO/os.log' && grep -qx 'installed: mtr whatsapp' '$TO/result-run_siintl3.out'"
+  mkpay run_simac05 software.install '"packages":"mtr,whatsapp"'
+  sirun run_simac05 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS with brew): whatsapp is the cask whatsapp" sh -c "
+    grep -qx 'result run_simac05 done 0' '$TO/calls' && grep -qx 'brew install --formula mtr' '$TO/os.log' &&
+    grep -qx 'brew install --cask whatsapp' '$TO/os.log' && grep -qx 'installed: mtr whatsapp' '$TO/result-run_simac05.out'"
   # every allowlisted ID at once (41: both bundles + whatsapp) is accepted
   : >"$TO/pkgdb"
   allids=$(grep -E '^SI_(ADMIN|NET|OTHER)="' "$R/remotehound-tasks" | cut -d'"' -f2 | tr '\n' ' ' | sed 's/ *$//; s/ /,/g')

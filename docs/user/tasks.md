@@ -68,7 +68,7 @@ What happens on each kind of device:
 
 | Device | Package manager | Notes |
 |---|---|---|
-| **Mac** | Homebrew, run as the person signed in at the screen | If Homebrew is missing, the device downloads Homebrew's official installer package, checks that it is signed and notarized by Homebrew, and installs it first. If nobody is signed in at the screen, the run is **skipped**. |
+| **Mac** | Homebrew, run as the person signed in at the screen | Uses Homebrew if an administrator installed it; RemoteHound does not install Homebrew (an administrator can install it from brew.sh). Without Homebrew, a run that asks only for Homebrew packages is **skipped**; tools macOS ships (traceroute, lsof, whois) are still checked, and the Homebrew packages are listed as `not available on macos (Homebrew is not installed)`. The person signed in at the screen must be an administrator, and if nobody is signed in, the run is **skipped**. |
 | **Linux** | apt (Debian, Ubuntu), else dnf (Fedora, RHEL) | Non-interactive, after refreshing the package lists. A machine with neither **fails**. |
 | **Windows** | Chocolatey | With the Windows client's task runner. |
 

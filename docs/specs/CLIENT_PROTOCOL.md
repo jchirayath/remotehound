@@ -504,9 +504,12 @@ other command is refused (the session ends). The connection is closed after 60 s
 ### 12.5 The runner `remotehound-tasks` (sh, root; written by the bootstrap next to `tunnel.sh`)
 
 - **A fixed `PATH`**: the runner sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` when it starts (outside test
-  mode), so no command it or its tasks run as root resolves to a folder another account can write
-  (`/usr/local/bin` is often the console user's on a Mac with Homebrew). Custom scripts inherit it and
-  name anything else by its full path.
+  mode), before it runs any other command (even the `dirname` that finds its own folder), so no command
+  it or its tasks run as root resolves to a folder another account can write (`/usr/local/bin` is often
+  the console user's on a Mac with Homebrew). Custom scripts inherit it and name anything else by its
+  full path. Known limit: the runner's task login uses the `ssh` found on that `PATH` (the system's, in
+  `/usr/bin`); an `ssh` built by hand or installed elsewhere (`/usr/local/bin`, `/opt/…`) is used by
+  the tunnel but not by the runner.
 - **One run at a time**: a lock directory `tasks/lock` holding `pid`; a lock whose PID is gone (or is
   not a `remotehound-tasks` process) is stale and taken over — by one runner only: the one that creates
   `tasks/lock.takeover` and then still finds the same dead PID in the lock (a takeover marker older than
@@ -568,7 +571,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 |---|---|---|---|---|---|
 | `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -ia` (+ `--restart`) | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
 | `software.update` | catalog | yes | — | `brew update` + `brew upgrade` as the console user if Homebrew is present, under §12.8's rules (the console user an administrator, the trust check; otherwise a line says why and brew is not run); `mas upgrade` only for a `mas` inside that checked Homebrew prefix (`<prefix>/bin/mas`, leading to a file inside the prefix that passes the same check), never one elsewhere | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
-| `software.install` (client v3) | catalog | yes (present packages are left alone) | `bundles`, `packages`: comma-separated sets of allowlist IDs (at least one non-empty), §12.8 | Homebrew as the console user (installs Homebrew's signed package if missing), §12.8 | `apt-get install --no-install-recommends` or `dnf -y install`, §12.8 |
+| `software.install` (client v3) | catalog | yes (present packages are left alone) | `bundles`, `packages`: comma-separated sets of allowlist IDs (at least one non-empty), §12.8 | an existing Homebrew as the console user (RemoteHound never installs Homebrew), §12.8 | `apt-get install --no-install-recommends` or `dnf -y install`, §12.8 |
 | `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
@@ -581,7 +584,8 @@ Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC 
 the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user;
 `software.install` on macOS needs someone signed in at the screen (not `root`) and, when a wanted
 package needs Homebrew, that person to be an administrator (`skipped: <user>, signed in at the screen,
-is not an administrator; …`) and, when Homebrew is missing, a Mac its installer supports (§12.8).
+is not an administrator; …`) and, when Homebrew is missing and nothing else was asked for, is skipped
+(`skipped: Homebrew is not installed on this Mac …`, §12.8).
 On macOS `user.add` is always `skipped` ("macOS: the password cannot be set without exposing it on the
 command line"): `sysadminctl -addUser … -password` and `dscl -passwd` take it as an argument (visible
 in the process list) and their `-` / no-argument forms prompt on a terminal, so there is no unattended
@@ -668,8 +672,7 @@ bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (ep
 instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, found on `PATH`),
 `RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path; for
 `software.install` the only one looked at, so a test never finds the computer's real Homebrew),
-`RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_USER_PLIST`
-(the path written instead of `/var/tmp/.homebrew_pkg_user.plist`), `RH_TEST_PKG_MGR=apt|dnf|none`
+`RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_MGR=apt|dnf|none`
 (the Linux package manager `software.install` uses instead of looking for `apt-get` / `dnf`),
 `RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
 `_lock-probe` (take the lock and hold it 2 s),
@@ -708,9 +711,9 @@ entries), every entry known, no duplicates. The task installs the union of the b
   every account's `PATH` (`/etc/paths.d/homebrew`), so it is used only when the console user is in the
   group `admin` (`dseditgroup -o checkmember -m <user> admin`; an administrator can already become root
   with `sudo`); otherwise the pre-check reports `skipped: <user>, signed in at the screen, is not an
-  administrator; …` and nothing is downloaded, installed or run (packages that need no Homebrew, the
-  `builtin:` ones, still are reported). The check is repeated before Homebrew is installed and before
-  brew runs (a run re-started after a crash: every brew package `failed`, with that line).
+  administrator; …` and nothing is installed or run (a run that asks only for `builtin:` packages,
+  which need no Homebrew, is not skipped). The check is repeated before brew runs (a run re-started
+  after a crash: every brew package `failed`, with that line).
   **Trust check** (before every brew run, also for `software.update`): the brew found, followed through
   symlinks, must be `<prefix>/bin/brew`; that file, its folder, the prefix, `<prefix>/Library/Homebrew`
   and every folder above the prefix up to `/` must belong to the console user or root and not be
@@ -719,36 +722,19 @@ entries), every entry known, no duplicates. The task installs the union of the b
   shown as `@` when the file also has extended attributes), may allow any account other than the
   console user or root to write, append, add, delete or chown (deny entries are fine). Otherwise every
   brew package is `failed` with `Homebrew: refused to run <brew> as <user>: <reason>`, and brew is the
-  checked file itself (not the link). A package is present when `brew list --formula|--cask <name>` says so. **Homebrew
-  missing** (neither `/opt/homebrew/bin/brew` nor `/usr/local/bin/brew`): the runner reads the latest
-  release tag from the redirect of `https://github.com/Homebrew/brew/releases/latest` (tag
-  `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`), downloads
-  `https://github.com/Homebrew/brew/releases/download/<tag>/Homebrew.pkg` (else `Homebrew-<tag>.pkg`, the
-  older asset name) into the run's work folder with `curl --proto =https --proto-redir =https --tlsv1.2
-  --fail`, and refuses it unless `pkgutil --check-signature` exits 0 and reports `Status: signed by a
-  developer certificate issued by Apple for distribution`, `Notarization: trusted by the Apple notary
-  service` and, as certificate 1, `Developer ID Installer: … (927JGANW46)`, the team ID Homebrew signs
-  its package with (pinned in the runner; Homebrew's own release automation pins the same ID, and it has
-  changed once before, from `6248TWFRH6`: a new signer needs a client update). Then, with the console
-  user checked again to be an administrator, the runner names that user in Homebrew's install-user
-  setting — `/var/tmp/.homebrew_pkg_user.plist`, key `HOMEBREW_PKG_USER`, which Homebrew's package
-  scripts honour when it is a root-owned, mode 600, single-link regular file without ACLs
-  (`Library/Homebrew/utils/macos_user.sh`, `homebrew-package-user`, 2026-11) — so a user switch between
-  the checks and the installer cannot hand the installation to another account: the plist is written
-  in the run's root-only folder (mode 600, root) and moved into place with `rename(2)` (via `perl`),
-  which replaces a file or symlink another account put there without following it and fails on a
-  folder; a folder there, or a root-owned plist that already names someone (an administrator's or MDM's
-  setting), is left alone and Homebrew is not installed. Then `installer -pkg … -target /` (as root);
-  the plist is removed afterwards (also when the task is killed at its timeout), and the Homebrew prefix
-  must then belong to the console user, or brew is not run. The download is deleted on
-  every path. A refused or failed download/installation → every brew package `failed`, with a line saying
-  why. **Unsupported Macs:** Homebrew's package installs on Apple Silicon only (docs.brew.sh/Installation,
-  2026-11: "The macOS `.pkg` installer supports only Apple Silicon"; Intel Macs are Tier 3 and lose
-  Homebrew entirely in or after September 2027; macOS 10.15 and older never run it). So when Homebrew is
-  missing, a brew package is wanted, and the Mac is not Apple Silicon (`sysctl -n hw.optional.arm64` ≠
-  `1`, which also holds under Rosetta) or runs macOS older than 11 (`sw_vers -productVersion`), the
-  pre-check reports `skipped: Homebrew does not support this Mac (<arm64|x86_64>, macOS <version>)` and
-  nothing is downloaded. A Mac that already has Homebrew uses it whatever its hardware. Casks that need a password themselves (an installer of their own that asks for `sudo`) fail
+  checked file itself (not the link). Symbolic links are followed at most 8 deep: a `brew` (or `mas`)
+  that is still a link after 8 hops is refused (`… is a chain of more than 8 symbolic links`). A
+  package is present when `brew list --formula|--cask <name>` says so. **An existing Homebrew only:**
+  RemoteHound never downloads or installs Homebrew (dropped in client v3 before release: Homebrew's own
+  installer package could be redirected to another signed-in, non-admin account, leaving a prefix that
+  account owns on every account's `PATH`). An administrator installs it from brew.sh. **Homebrew
+  missing** (neither `/opt/homebrew/bin/brew` nor `/usr/local/bin/brew`) and a wanted package needs it:
+  if no requested package is a `builtin:` one, the pre-check reports `skipped: Homebrew is not installed
+  on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so
+  nothing was installed`; otherwise the run goes ahead, checks the `builtin:` packages, prints that
+  Homebrew is not installed, and lists the Homebrew packages as `not available on macos (Homebrew is
+  not installed): <ids>` (not a failure, like any unavailable package). Nothing is downloaded either
+  way. Casks that need a password themselves (an installer of their own that asks for `sudo`) fail
   unattended and are reported `failed`.
 - Linux: `apt-get update` (a failed update is reported and the lists on the computer are used), then
   `apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install
@@ -763,7 +749,8 @@ entries), every entry known, no duplicates. The task installs the union of the b
   rest.
 - Windows: Chocolatey (§12.9).
 
-**Result.** Output lists `installed:`, `already present:`, `not available on <os>:` and `failed:` lines
+**Result.** Output lists `installed:`, `already present:`, `not available on <os>:`, (macOS only) `not
+available on macos (Homebrew is not installed):` and `failed:` lines
 (package IDs separated by spaces; `<os>` = `macos` | `linux`; a line is left out when empty), after the
 package managers' own output. Exit 0 when every available package is installed or present; 1 when any
 install failed.
@@ -927,8 +914,12 @@ Delete, DeleteChild, ChangePermissions, TakeOwnership or generic all on itself (
 not apply to the folder itself and are checked on the folder below). Rights to create files and
 folders or write attributes are accepted — they cannot remove or replace an existing child, and the
 volume root (Authenticated Users: create folders) and `%ProgramData%` (Users: create files and
-folders) grant exactly those. A root that is not a local drive path (`X:\…`; no UNC or `\\?\` paths)
-is refused. Otherwise every available package is `failed` with that reason. **Chocolatey
+folders) grant exactly those. A root that is not on a local fixed disk is refused: it must be a drive
+path (`X:\…`; no UNC or `\\?\` paths) whose drive `[IO.DriveInfo]` reports as `Fixed` (not `Network`,
+`Removable`, `CDRom` or `Ram`), and since DriveInfo reports a `SUBST` drive as the disk underneath, a
+drive letter that `%WINDIR%\System32\subst.exe` lists is refused too (an error reading either fails
+closed). Mapped and `SUBST` drives are per logon session, so the runner (SYSTEM) sees only its own and
+global ones, which only an administrator can create. Otherwise every available package is `failed` with that reason. **Chocolatey
 missing:** an existing root without `choco.exe` is refused (Chocolatey's installer treats any existing
 install folder as installed and does nothing). Otherwise Chocolatey goes to
 `%ProgramData%\RemoteHoundChocolatey\chocolatey`: the runner creates the parent
