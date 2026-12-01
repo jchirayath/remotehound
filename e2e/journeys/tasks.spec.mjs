@@ -9,6 +9,15 @@ import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice } from '../fixtur
 
 const NAME = `e2e-tasks-${Date.now().toString(36)}`
 
+// The Run dialog paints its device list again once the devices and the catalog have loaded, and a
+// click that lands just before that repaint is lost: check until the box stays checked.
+async function checkSettled(box) {
+  await expect(async () => {
+    await box.check({ force: true, timeout: 2_000 })
+    await expect(box).toBeChecked({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+}
+
 async function auditCount(request, event) {
   const r = await api(request, ADMIN, 'GET', `/api/v1/audit?page_size=500&event=${encodeURIComponent(event)}`)
   return r.body.data.filter(e => e.event === event).length
@@ -33,7 +42,7 @@ test('@feature:tasks admin runs power.set on a device that cannot take it, and s
   const d = page.getByRole('dialog', { name: 'Run a task' })
   await expect(d.getByLabel('Task', { exact: true })).toHaveValue('power.set')
   await d.locator('#f-tasks-param_sleep_minutes').fill('10')
-  await d.getByRole('checkbox', { name: new RegExp(NAME) }).check({ force: true })
+  await checkSettled(d.getByRole('checkbox', { name: new RegExp(NAME) }))
   // Live preview: the device never connected (no agent v2), so it is not eligible, with a reason.
   const notEligible = d.getByRole('list', { name: 'Devices that are not eligible' })
   await expect(notEligible).toContainText(NAME)
@@ -71,7 +80,7 @@ test('@feature:tasks admin schedules a weekly task, pauses, resumes and stops it
   await page.getByRole('button', { name: 'Run a task' }).first().click()
   const d = page.getByRole('dialog', { name: 'Run a task' })
   await d.getByLabel('Task', { exact: true }).selectOption('os.patch')
-  await d.getByRole('checkbox').first().check({ force: true })
+  await checkSettled(d.getByRole('checkbox').first())
   await d.getByText('Weekly', { exact: true }).click()
   await d.getByLabel('Day of the week').selectOption('6')
   await d.getByLabel('Time of day').fill('03:30')
