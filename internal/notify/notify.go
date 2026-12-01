@@ -97,7 +97,17 @@ func (n *Notifier) render(it instant) message {
 	if n.PublicURL != nil {
 		base = strings.TrimRight(n.PublicURL(), "/")
 	}
-	return it.msg.fill(strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base))
+	r := strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base)
+	return it.msg.fill(func(s string) string {
+		return resRefRE.ReplaceAllStringFunc(r.Replace(s), func(m string) string {
+			res := resRefRE.FindStringSubmatch(m)[1]
+			if d := n.describe(res); d != res {
+				return d
+			}
+			_, id, _ := strings.Cut(res, ":")
+			return id + " (no longer exists)"
+		})
+	})
 }
 
 // Stats is the notifier's own health, for the Settings screen.
@@ -272,9 +282,15 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			action: "Review the device", url: devURL})
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
-		n.queueLocked(e.Resource, CatFirewall, message{kind: kindFirewall, title: fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"]),
+		owner := ownerRef(e.Attrs)
+		title := fmt.Sprintf("Firewall allowlist %s: %v", verb, e.Attrs["cidr"])
+		if owner != "" {
+			title += " for " + owner
+		}
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindFirewall, title: title,
 			lead: "An address was " + verb + " on the host firewall's allowlist.",
-			facts: facts(factOf("Address", e.Attrs["cidr"]), factOf("Ports", e.Attrs["profiles"]), factOf("Device", e.Attrs["device_id"]),
+			facts: facts(factOf("Address", e.Attrs["cidr"]), factOf("Entry", e.Attrs["label"]), factOf("Ports", e.Attrs["profiles"]),
+				factOf("Device", resRef("device", e.Attrs["device_id"])), factOf("Group", resRef("group", e.Attrs["group_id"])),
 				factOf("By", e.UserEmail), factOf("Added by", e.Attrs["by"]), factOf("Reason", e.Attrs["reason"]), factOf("Expires", e.Attrs["expires_at"])),
 			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_create":
@@ -284,9 +300,17 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			// refetches must not be able to spend the instant-mail budget.
 			return
 		}
-		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Knock command created",
-			lead:   "A knock command was created: whoever holds it can open their own address on the protected ports for a while.",
-			facts:  facts(factOf("Ports", e.Attrs["profiles"]), factOf("Device", e.Attrs["device_id"]), factOf("By", e.UserEmail)),
+		title := "Knock command created"
+		if l, _ := e.Attrs["label"].(string); l != "" {
+			title += ": " + l
+		}
+		if dev := resRef("device", e.Attrs["device_id"]); dev != "" {
+			title += " for " + dev
+		}
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: title,
+			lead: "A knock command was created: whoever holds it can open their own address on the protected ports for a while.",
+			facts: facts(factOf("Knock command", e.Attrs["label"]), factOf("Device", resRef("device", e.Attrs["device_id"])),
+				factOf("Ports", e.Attrs["profiles"]), factOf("By", e.UserEmail)),
 			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_open":
 		addr, _ := e.Attrs["addr"].(string)
@@ -298,13 +322,48 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		if len(n.knockSeen) > 4096 {
 			n.knockSeen = map[string]time.Time{key: n.now()}
 		}
-		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Address opened by knock: " + addr,
-			lead: "A knock command opened an address on the host firewall.",
-			facts: facts(factOf("Address", addr), factOf("Ports", e.Attrs["profiles"]), factOf("Until", e.Attrs["expires_at"]),
-				factOf("Knock command", strings.TrimPrefix(e.Resource, "knock:"))),
-			note:   "If this address is not one you expect for this command, close it and delete the command.",
-			action: "Open the firewall", url: urlRef("/firewall")})
+		devID, _ := e.Attrs["device_id"].(string)
+		dev := resRef("device", devID)
+		auto, _ := e.Attrs["auto"].(bool)
+		who, lead := "{{DEVICE}}", "A knock command opened an address on the host firewall."
+		if dev != "" {
+			who = dev
+		}
+		if auto {
+			lead = "The device's own tunnel knocked (automatic knock), usually because its public address changed, and the host firewall opened that address."
+		}
+		var how []fact
+		if auto {
+			how = []fact{{"Knock", "automatic (the device's own credential)"}}
+		}
+		prev, _ := e.Attrs["previous_addr"].(string)
+		if prev == addr {
+			prev = ""
+		}
+		action, url := "Open the firewall", urlRef("/firewall")
+		if devID != "" {
+			action, url = "Open the device", urlRef("/devices/"+devID+"?tab=firewall")
+		}
+		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Knock opened " + addr + " for " + who,
+			lead: lead,
+			facts: facts(factOf("Device", dev), factOf("Knock command", "{{DEVICE}}"), how, factOf("Address", addr),
+				factOf("Previous address", prev), factOf("Ports", e.Attrs["profiles"]), factOf("Until", e.Attrs["expires_at"])),
+			note:   "If this address is not one you expect for this device or command, close the opening and delete the command on the Firewall screen.",
+			action: action, url: url})
 	}
+}
+
+// ownerRef names whom a firewall entry belongs to (device, else group, else
+// its label), resolved at send time.
+func ownerRef(attrs map[string]any) string {
+	if d := resRef("device", attrs["device_id"]); d != "" {
+		return d
+	}
+	if g := resRef("group", attrs["group_id"]); g != "" {
+		return "group " + g
+	}
+	l, _ := attrs["label"].(string)
+	return l
 }
 
 // taskFailedLocked: the first failure of a task schedule in an hour is an

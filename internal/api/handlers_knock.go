@@ -228,7 +228,7 @@ func (s *Server) createKnock(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Commands = knockCommandsFor(secret, id, host, snap.Status.KnockBase, snap.Status.KnockRange)
 	s.Audit.Record(r.Context(), "firewall.knock_create", audit.Success, "knock:"+id,
-		map[string]any{"device_id": kc.DeviceID, "profiles": kc.Profiles, "open_seconds": secs})
+		map[string]any{"device_id": kc.DeviceID, "label": kc.Label, "profiles": kc.Profiles, "open_seconds": secs})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, out, nil)
 }

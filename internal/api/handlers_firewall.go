@@ -388,7 +388,7 @@ func (s *Server) createFirewallEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Audit.Record(r.Context(), "firewall.entry_create", audit.Success, "firewall_entry:"+e.ID,
-		map[string]any{"cidr": e.CIDR, "profiles": e.Profiles, "device_id": e.DeviceID, "group_id": e.GroupID})
+		map[string]any{"cidr": e.CIDR, "profiles": e.Profiles, "device_id": e.DeviceID, "group_id": e.GroupID, "label": e.Label})
 	out.Applied = s.kickFirewall(r)
 	writeJSON(w, http.StatusCreated, out, nil)
 }
@@ -484,7 +484,7 @@ func (s *Server) patchFirewallEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Audit.Record(r.Context(), "firewall.entry_update", audit.Success, "firewall_entry:"+id,
-		map[string]any{"cidr": out.CIDR, "profiles": out.Profiles})
+		map[string]any{"cidr": out.CIDR, "profiles": out.Profiles, "device_id": out.DeviceID, "group_id": out.GroupID, "label": out.Label})
 	out.Applied = s.kickFirewall(r)
 	w.Header().Set("ETag", out.ETag)
 	writeJSON(w, http.StatusOK, out, nil)

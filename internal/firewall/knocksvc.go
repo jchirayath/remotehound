@@ -180,11 +180,14 @@ func (s *Service) lookupKnock(id string) (KnockCred, bool) {
 // open records (or extends) an opening for a successful knock.
 func (s *Service) open(ctx context.Context, r KnockResult, now time.Time) bool {
 	var op model.KnockOpening
+	var deviceID, label, prevAddr string
+	var auto bool
 	err := s.Store.Update(func(st *model.State) error {
 		kc, ok := st.KnockCreds[r.CredID]
 		if !ok {
 			return errGone
 		}
+		deviceID, label, prevAddr, auto = kc.DeviceID, kc.Label, kc.LastAddr, kc.Auto
 		secs := kc.OpenSeconds
 		if secs < MinOpenSeconds || secs > MaxOpenSeconds {
 			secs = DefaultOpenSeconds
@@ -219,7 +222,8 @@ func (s *Service) open(ctx context.Context, r KnockResult, now time.Time) bool {
 	}
 	if s.Audit != nil {
 		s.Audit.Record(ctx, "firewall.knock_open", audit.Success, "knock:"+r.CredID,
-			map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt})
+			map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt,
+				"device_id": deviceID, "label": label, "auto": auto, "previous_addr": prevAddr})
 	}
 	logx.L().Info("Knock opened an address", logx.Event("firewall.knock"), slog.String("app.credential", r.CredID),
 		slog.String("client.address", op.Addr), slog.Time("app.expires_at", op.ExpiresAt))

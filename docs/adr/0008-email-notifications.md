@@ -22,7 +22,11 @@ notifications must not slow down or break the request that caused them.
   successes; `firewall.entry_create/update`, `firewall.knock_create` (not a device's own auto credential, which its enrolment mail covers); `firewall.knock_open` once per
   (credential, address) per 6 h; `device.new_address` (category `devices`, below). At most **20 per
   hour** in total; beyond that, events are folded into the next digest as counts. Sent by job
-  `notify-send` every 10 s.
+  `notify-send` every 10 s. Firewall e-mails name whose entry or knock it is (2026-12-01): the
+  device by name, OS and group, else the group, else the entry's or command's label; a knock
+  e-mail also says whether it was the device's automatic knock and the previous address, and its
+  button opens the device's Firewall tab. Names are looked up at send time (never under the
+  audit lock); one deleted since shows as its ID marked "no longer exists".
 - **New device address** (added 2026-11-29): each device keeps its last 20 addresses
   (`Device.seen_addrs`: address, first/last seen, tunnel logins, enrolled-from flag) inside its own
   record, so the history is written in the same single-writer store transaction as the presence

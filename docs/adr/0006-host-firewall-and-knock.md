@@ -89,7 +89,7 @@ Constraints:
   with a victim's address cannot lock the victim out.
   Success stores an opening (address, profiles, expiry — a repeat knock extends it) and pushes it as
   a temporary entry: the kernel set `kn_<p>_v4/v6` drops it at expiry. Audited:
-  `firewall.knock_create/delete`, `firewall.knock_open` (credential, address, profiles, expiry),
+  `firewall.knock_create/delete`, `firewall.knock_open` (credential, address, profiles, expiry, owning device, label, automatic, previous address),
   `firewall.knock_refused` (a known credential's replay or wrong final port; at most one record per
   credential per minute — unknown credentials and junk are never audited, as they cost an attacker
   nothing), `firewall.knock_close`.

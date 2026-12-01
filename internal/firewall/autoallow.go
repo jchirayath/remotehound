@@ -92,7 +92,7 @@ func (s *Service) AllowEnrolment(ctx context.Context, deviceID, ip string) {
 		return
 	}
 	s.Audit.Record(context.WithoutCancel(ctx), "firewall.entry_create", audit.Success, "firewall_entry:"+e.ID,
-		map[string]any{"cidr": e.CIDR, "profiles": e.Profiles, "device_id": deviceID, "group_id": "", "by": AutoAllowBy,
+		map[string]any{"cidr": e.CIDR, "profiles": e.Profiles, "device_id": deviceID, "group_id": "", "label": e.Label, "by": AutoAllowBy,
 			"reason": "enrolment", "expires_at": exp})
 	go func() {
 		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)

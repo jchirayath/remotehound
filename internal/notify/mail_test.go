@@ -34,7 +34,7 @@ func TestMailKindsLookDifferent(t *testing.T) {
 	if len(m.msgs) != 3 {
 		t.Fatalf("got %d e-mails", len(m.msgs))
 	}
-	want := []struct{ kind, title string }{{kindDevice, "New device joined"}, {kindKnock, "Address opened by knock"}, {kindNotice, "Test e-mail"}}
+	want := []struct{ kind, title string }{{kindDevice, "New device joined"}, {kindKnock, "Knock opened 198.51.100.5"}, {kindNotice, "Test e-mail"}}
 	seen := map[string]bool{}
 	for i, w := range want {
 		got, k := m.msgs[i], kinds[w.kind]
@@ -51,6 +51,48 @@ func TestMailKindsLookDifferent(t *testing.T) {
 	}
 	if !strings.Contains(m.msgs[0].html, `href="https://rh.example.com/devices/dev_ada"`) || !strings.Contains(m.msgs[0].html, "203.0.113.7") {
 		t.Fatalf("device e-mail lacks its facts or button:\n%s", m.msgs[0].html)
+	}
+}
+
+// Firewall e-mails say whose knock or entry it is: the device by name (not
+// its ID), whether the knock was the device's automatic one, the previous
+// address, and a button to the device. A resource deleted since is marked.
+func TestFirewallMailsNameTheDevice(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.Describe = func(r string) string {
+		return map[string]string{"device:dev_axa": "axa (linux, group VMs)", "group:grp_vms": "VMs",
+			"knock:kn_auto": "the device's automatic knock"}[r]
+	}
+	n.OnAudit(audit.Event{Event: "firewall.knock_open", Outcome: audit.Success, Resource: "knock:kn_auto",
+		Attrs: map[string]any{"addr": "198.51.100.5", "device_id": "dev_axa", "auto": true, "previous_addr": "203.0.113.9", "label": "auto"}})
+	n.OnAudit(audit.Event{Event: "firewall.entry_create", Outcome: audit.Success, Resource: "firewall_entry:fw_1",
+		Attrs: map[string]any{"cidr": "198.51.100.0/24", "group_id": "grp_vms", "label": "office"}})
+	n.OnAudit(audit.Event{Event: "firewall.knock_create", Outcome: audit.Success, Resource: "knock:kn_gone",
+		Attrs: map[string]any{"device_id": "dev_gone", "label": "travel"}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 3 {
+		t.Fatalf("got %d e-mails", len(m.msgs))
+	}
+	knock, entry, created := m.msgs[0], m.msgs[1], m.msgs[2]
+	if !strings.Contains(knock.subject, "Knock opened 198.51.100.5 for axa (linux, group VMs)") {
+		t.Errorf("knock subject %q", knock.subject)
+	}
+	for _, want := range []string{"automatic", "203.0.113.9", `href="https://rh.example.com/devices/dev_axa?tab=firewall"`} {
+		if !strings.Contains(knock.html, want) {
+			t.Errorf("knock e-mail lacks %q", want)
+		}
+	}
+	if strings.Contains(knock.body, "dev_axa (") || strings.Contains(knock.body, "kn_auto") {
+		t.Errorf("knock e-mail shows raw IDs:\n%s", knock.body)
+	}
+	if !strings.Contains(entry.subject, "for group VMs") || !strings.Contains(entry.body, "office") {
+		t.Errorf("entry e-mail: %q\n%s", entry.subject, entry.body)
+	}
+	if !strings.Contains(created.body, "dev_gone (no longer exists)") || !strings.Contains(created.subject, "travel") {
+		t.Errorf("deleted device not marked: %q\n%s", created.subject, created.body)
 	}
 }
 
