@@ -2762,9 +2762,12 @@ main() {
     history) cmd_history ;;
     enable|disable|pause|resume) cmd_set "$@" ;;
     _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
-    _lock-probe)   # tests only: take the lock, hold it 2 s
+    _lock-probe)   # tests only: take the lock, hold it while $T/lock-probe.hold exists (at most 60 s)
       [ "$TEST" = 1 ] || exit 2
-      if lock_take; then echo HOLD; sleep 2; else echo BUSY; fi ;;
+      if lock_take; then
+        echo HOLD; i=0
+        while [ -e "$T/lock-probe.hold" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+      else echo BUSY; fi ;;
     *) echo "usage: sh remotehound-tasks status | history | enable catalog|custom | disable | pause | resume" >&2; exit 2 ;;
   esac
 }
