@@ -49,6 +49,26 @@ func TestRedactStripsControlCharacters(t *testing.T) {
 	}
 }
 
+// Device task output: the result lines come last and are read line by line,
+// so RedactText keeps line breaks and the whole text, and still scrubs secrets.
+func TestRedactTextKeepsLinesAndLengthButScrubs(t *testing.T) {
+	long := strings.Repeat("choco output line\r\n", 1000) + "token=abcdefghijklmnop\ninstalled: chrome git\x1b[31m\n"
+	out := RedactText(long)
+	if !strings.HasSuffix(out, "installed: chrome git [31m\n") {
+		t.Errorf("the last line was lost or mangled: %q", out[len(out)-60:])
+	}
+	if strings.Contains(out, "abcdefghijklmnop") || strings.ContainsAny(out, "\r\x1b") {
+		t.Errorf("secret or control characters survived")
+	}
+	if n := strings.Count(out, "\n"); n != 1002 {
+		t.Errorf("want 1002 line breaks, got %d", n)
+	}
+	key := "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"
+	if strings.Contains(RedactText(key), "AAAA") {
+		t.Errorf("a private key survived")
+	}
+}
+
 func TestHandlerEmitsOTelShapeAndRedactsSensitiveKeys(t *testing.T) {
 	var buf bytes.Buffer
 	log := Init(&buf, Resource{ServiceName: "remotehound", ServiceVersion: "test", Environment: "test"}, "INFO")

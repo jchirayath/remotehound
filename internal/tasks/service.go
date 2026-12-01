@@ -1338,7 +1338,9 @@ func safeRunID(id string) string {
 // final run is acknowledged and ignored).
 func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	now := s.now()
-	out := logx.Redact(strings.ToValidUTF8(string(res.Output), "?"))
+	// RedactText, not Redact: Redact is for log fields (first 8 KiB, one line),
+	// which dropped the result lines a task prints last.
+	out := logx.RedactText(strings.ToValidUTF8(string(res.Output), "?"))
 	if len(out) > maxOutput {
 		out, res.Truncated = out[len(out)-maxOutput:], true
 	}

@@ -322,6 +322,24 @@ func Redact(s string) string {
 	if len(s) > 8192 {
 		s = s[:8192] + "…[truncated]"
 	}
+	return stripControl(redactSecrets(s))
+}
+
+// RedactText is Redact for multi-line output kept as a whole (device task
+// output): the same secret rules, but line breaks stay (CRLF and CR become
+// LF), other control characters become spaces, and nothing is cut — the
+// caller bounds the size.
+func RedactText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(redactSecrets(s), "\n")
+	for i, l := range lines {
+		lines[i] = stripControl(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func redactSecrets(s string) string {
 	s = privKey.ReplaceAllString(s, redacted)
 	s = secretPair.ReplaceAllString(s, "${1}${2}"+redacted)
 	s = guacData.ReplaceAllString(s, "${1}"+redacted)
@@ -339,7 +357,7 @@ func Redact(s string) string {
 	for _, fp := range fps {
 		s = strings.Replace(s, "\x00FP\x00", fp, 1)
 	}
-	return stripControl(s)
+	return s
 }
 
 // stripControl removes control characters except tab (SEC-29 for raw sinks).
