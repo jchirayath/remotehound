@@ -136,6 +136,15 @@ type Device struct {
 	Tags         []string   `json:"tags"`
 	Debug        bool       `json:"debug"`
 	EnrollmentID string     `json:"enrollment_id"`
+	// Online/offline alerts: NotifyOnline / NotifyOffline are the device's
+	// two switches (off by default; device.update). OnlineAlertedAt /
+	// OfflineAlertedAt are when the last notice of each kind went out, kept so
+	// the per-device cooldown and the "already told" check survive a restart
+	// (internal/presence). They are bookkeeping: writing them does not Touch.
+	NotifyOnline     bool       `json:"notify_online,omitempty"`
+	NotifyOffline    bool       `json:"notify_offline,omitempty"`
+	OnlineAlertedAt  *time.Time `json:"online_alerted_at,omitempty"`
+	OfflineAlertedAt *time.Time `json:"offline_alerted_at,omitempty"`
 }
 
 // MaxSeenAddrs bounds Device.SeenAddrs.
@@ -697,6 +706,12 @@ type Settings struct {
 	HealthUpdatesWarn        int  `json:"health_updates_warn"`
 	HealthSecurityCritDays   int  `json:"health_security_crit_days"`
 	HealthInventoryStaleDays int  `json:"health_inventory_stale_days"`
+	// Device online/offline alerts (internal/presence): "came online" only
+	// after the device was offline at least AlertOnlineAfterMinutes; "went
+	// offline" only once it stayed offline AlertOfflineAfterMinutes (also the
+	// quiet period after a server start, while tunnels reconnect).
+	AlertOnlineAfterMinutes  int `json:"alert_online_after_minutes"`
+	AlertOfflineAfterMinutes int `json:"alert_offline_after_minutes"`
 }
 
 // HealthDefaults fills the health thresholds that are 0 (an older state).
@@ -760,7 +775,8 @@ func (s *Settings) FillDefaults() bool {
 	for _, f := range []struct {
 		p *int
 		v int
-	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440}} {
+	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440},
+		{&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10}} {
 		if *f.p == 0 {
 			*f.p, changed = f.v, true
 		}

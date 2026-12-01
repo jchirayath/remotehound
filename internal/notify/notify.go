@@ -21,10 +21,13 @@ const (
 	CatSecurity = "security" // the 15-minute security digest
 	CatTasks    = "tasks"    // device task runs that failed (ADR-0007)
 	CatHealth   = "health"   // devices that newly turned critical on a health rule (ADR-0010)
+	// CatDeviceStatus: a device whose alert switches are on came online or
+	// went offline (internal/presence decides; one e-mail each).
+	CatDeviceStatus = "device_status"
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatFirewall, CatSecurity, CatTasks, CatHealth}
+var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatTasks, CatHealth}
 
 // Job names.
 const (
@@ -34,7 +37,8 @@ const (
 
 const (
 	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
-	instantPerHour    = 20            // instant e-mails per hour, all kinds (beyond: digest)
+	instantPerHour    = 20            // instant e-mails per hour, all kinds but device_status (beyond: digest)
+	statusPerHour     = 10            // device online/offline e-mails per hour, a budget of their own (beyond: digest)
 	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
 	taskFailQuiet     = time.Hour     // one e-mail per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
@@ -73,10 +77,12 @@ type Notifier struct {
 	chStats   map[string]ChannelStat
 	queue     []instant
 	sentTimes []time.Time
-	knockSeen map[string]time.Time
-	dg        digest
-	prev      Counters
-	stats     Stats
+	// statusTimes: the device_status budget (statusPerHour), separate from sentTimes.
+	statusTimes []time.Time
+	knockSeen   map[string]time.Time
+	dg          digest
+	prev        Counters
+	stats       Stats
 	// health: newly critical device rules waiting for the next digest (ADR-0010).
 	health     []healthLine
 	healthMore int
@@ -280,6 +286,23 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
 			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
 			action: "Review the device", url: devURL})
+	case "device.went_offline":
+		// Raised by internal/presence only for devices with the switch on,
+		// after the offline threshold, at most once per device per cooldown.
+		lead := "A device's tunnel has been down long enough to count as offline."
+		if after, _ := e.Attrs["after_restart"].(bool); after {
+			lead = "A device that was connected before RemoteHound restarted has not reconnected."
+		}
+		n.queueLocked(e.Resource, CatDeviceStatus, message{kind: kindOffline, title: "Device went offline: {{DEVICE}}",
+			lead:   lead,
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Offline since", utcTime(e.Attrs["offline_since"]))),
+			note:   "If it should be on, check its power and network, or look at its client logs once it is back.",
+			action: "Open the device", url: devURL})
+	case "device.came_online":
+		n.queueLocked(e.Resource, CatDeviceStatus, message{kind: kindOnline, title: "Device came online: {{DEVICE}}",
+			lead:   "A device's tunnel connected again after it had been offline.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Offline since", utcTime(e.Attrs["offline_since"])), factOf("Offline for", minutesText(e.Attrs["offline_minutes"]))),
+			action: "Open the device", url: devURL})
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
 		owner := ownerRef(e.Attrs)
@@ -386,6 +409,43 @@ func (n *Notifier) taskFailedLocked(e audit.Event) {
 		action: "Open task history", url: urlRef("/tasks?tab=history")})
 }
 
+// utcTime shows an RFC 3339 attribute as "2006-01-02 15:04 UTC" (nil when
+// absent or unreadable, so factOf drops it).
+func utcTime(v any) any {
+	s, _ := v.(string)
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	return t.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
+// minutesText shows a whole number of minutes as "45 min", "2 h 5 min" or
+// "3 days 4 h" (nil when absent).
+func minutesText(v any) any {
+	var m int
+	switch x := v.(type) {
+	case int:
+		m = x
+	case int64:
+		m = int(x)
+	case float64:
+		m = int(x)
+	default:
+		return nil
+	}
+	switch d, h := m/(24*60), m/60%24; {
+	case m < 60:
+		return fmt.Sprintf("%d min", m)
+	case d == 1:
+		return fmt.Sprintf("1 day %d h", h)
+	case d > 1:
+		return fmt.Sprintf("%d days %d h", d, h)
+	default:
+		return fmt.Sprintf("%d h %d min", h, m%60)
+	}
+}
+
 func (n *Notifier) describe(resource string) string {
 	if n.Describe != nil {
 		if d := n.Describe(resource); d != "" {
@@ -428,22 +488,31 @@ func (n *Notifier) countLocked(kind, src string) {
 
 // queueLocked adds an instant e-mail, or folds it into the digest when the
 // hourly cap or the queue is full (a burst of real events stays readable).
+//
+// Device online/offline notices have their own hourly budget (statusPerHour)
+// and never use the shared one: devices drive their volume and operators can
+// switch them on in bulk, so they must not be able to push new-device,
+// firewall or knock e-mails into the digest (THREAT_MODEL D3).
 func (n *Notifier) queueLocked(resource, category string, m message) {
 	now := n.now()
-	keep := n.sentTimes[:0]
-	for _, t := range n.sentTimes {
+	budget, limit := &n.sentTimes, instantPerHour
+	if category == CatDeviceStatus {
+		budget, limit = &n.statusTimes, statusPerHour
+	}
+	keep := (*budget)[:0]
+	for _, t := range *budget {
 		if now.Sub(t) < time.Hour {
 			keep = append(keep, t)
 		}
 	}
-	n.sentTimes = keep
-	if len(n.sentTimes) >= instantPerHour || len(n.queue) >= maxQueue {
+	*budget = keep
+	if len(*budget) >= limit || len(n.queue) >= maxQueue {
 		n.dg.folded++
 		n.dg.foldedBy[category]++
 		n.stats.Folded++
 		return
 	}
-	n.sentTimes = append(n.sentTimes, now)
+	*budget = append(*budget, now)
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 }
 
@@ -590,7 +659,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 			cats = append(cats, fmt.Sprintf("%s %d", c, k))
 		}
 		sort.Strings(cats)
-		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour): %d (%s) — see the Audit screen", instantPerHour, dg.folded, strings.Join(cats, ", ")))
+		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour, or %d device online/offline): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, dg.folded, strings.Join(cats, ", ")))
 		alarm = true
 	}
 	if !alarm || len(lines) == 0 {

@@ -42,7 +42,8 @@
         "Type in **Search** to find a device by name or hostname.",
         "Narrow the list with **Presence**, **Status**, **Group**, **Health** and **OS**. The filters are kept in the address so you can share the view.",
         "Select a device to open its page, then use **Connect** for SSH, RDP or VNC.",
-        "Use **CSV** or **JSON** to export the rows that are loaded."
+        "Use **CSV** or **JSON** to export the rows that are loaded.",
+        "To turn online/offline alerts on or off for several devices, tick them and select **Alerts…**."
       ],
       "columns": {
         "name": "The device name (editable on the device page) and, below it, the hostname the device reported.",
@@ -53,6 +54,7 @@
         "last_seen_at": "When the tunnel was last connected. 'Now' while it is online.",
         "install_scope": "How the tunnel was installed: Permanent (sudo or Administrator; starts at boot), Temporary (runs only while the named user is logged in) or Not reported (enrolled by an older script).",
         "client_version": "Version of the RemoteHound tunnel script on the device.",
+        "alerts": "Which online/offline notifications the device sends: coming online, going offline, both, or off. Select devices and use Alerts… to change several at once.",
         "health": "The worst health result (icon and words, plus how many issues are a warning or worse). Select it to open the device's Health tab. Filter with Health."
       },
       "roles": "Viewers see devices in their groups. Operators can also connect and edit them. Admins see every group and can delete devices.",
@@ -78,7 +80,8 @@
         "In **Services**, add or edit the port on the device, a username and an optional stored password.",
         "If connecting fails, open **Diagnostics** and select **Run probe** to test each service through the tunnel.",
         "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
-        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before."
+        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before.",
+        "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears."
       ],
       "fields": {
         "transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
@@ -799,7 +802,7 @@
     "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices, firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
     "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
     "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
     "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
@@ -879,7 +882,13 @@
     "settings.health_disk_crit_pct": "Free space on / below this percentage is critical. Must be lower than the warning percentage.",
     "settings.health_updates_warn": "More pending updates than this is a warning (security updates are a warning at any count).",
     "settings.health_security_crit_days": "Security updates seen pending for longer than this (without an inventory showing none since) are critical.",
-    "settings.health_inventory_stale_days": "While daily collection is on, a device whose latest inventory is older than this is a warning."
+    "settings.health_inventory_stale_days": "While daily collection is on, a device whose latest inventory is older than this is a warning.",
+    "settings.alert_online_after_minutes": "A device with \"Notify when it comes online\" on is announced only if it had been offline at least this long, so a short network blip is not news. Default 5 minutes.",
+    "settings.alert_offline_after_minutes": "A device with \"Notify when it goes offline\" on is announced only once it has stayed offline this long; if it reconnects first, nothing is sent. After RemoteHound restarts, devices reconnecting within this time are not announced either. Default 10 minutes.",
+    "device.alerts": "Get a notification when this device comes online or goes offline. It goes to admins who keep \"Device online/offline\" on in their Profile, and to channels that take it. Short drops are ignored (see Settings → Notifications: device online/offline), and each device sends at most one of each every 30 minutes.",
+    "devices.bulk_alerts": "Choose On or Off for either alert; \"Leave as it is\" keeps each device's current choice. Devices you cannot edit are skipped.",
+    "devices.bulk_notify_online": "Turn \"Notify when it comes online\" on or off for every selected device.",
+    "devices.bulk_notify_offline": "Turn \"Notify when it goes offline\" on or off for every selected device."
   },
   "empty": {
     "filtered": {

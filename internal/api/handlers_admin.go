@@ -780,6 +780,9 @@ type settingsPatch struct {
 	HealthUpdatesWarn        *int  `json:"health_updates_warn"`
 	HealthSecurityCritDays   *int  `json:"health_security_crit_days"`
 	HealthInventoryStaleDays *int  `json:"health_inventory_stale_days"`
+	// Device online/offline alerts (internal/presence).
+	AlertOnlineAfterMinutes  *int `json:"alert_online_after_minutes"`
+	AlertOfflineAfterMinutes *int `json:"alert_offline_after_minutes"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	StepUp    *json.RawMessage `json:"step_up"`
 	ID        *string          `json:"id"`
@@ -827,6 +830,8 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/health_updates_warn", p.HealthUpdatesWarn, 1, 10000)
 	rng("/health_security_crit_days", p.HealthSecurityCritDays, 1, 365)
 	rng("/health_inventory_stale_days", p.HealthInventoryStaleDays, 1, 90)
+	rng("/alert_online_after_minutes", p.AlertOnlineAfterMinutes, 1, 1440)
+	rng("/alert_offline_after_minutes", p.AlertOfflineAfterMinutes, 1, 1440)
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -1019,6 +1024,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			{"health_updates_warn", p.HealthUpdatesWarn, &x.HealthUpdatesWarn},
 			{"health_security_crit_days", p.HealthSecurityCritDays, &x.HealthSecurityCritDays},
 			{"health_inventory_stale_days", p.HealthInventoryStaleDays, &x.HealthInventoryStaleDays},
+			{"alert_online_after_minutes", p.AlertOnlineAfterMinutes, &x.AlertOnlineAfterMinutes},
+			{"alert_offline_after_minutes", p.AlertOfflineAfterMinutes, &x.AlertOfflineAfterMinutes},
 		}
 		for _, f := range ints {
 			if f.in != nil {

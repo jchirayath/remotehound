@@ -91,3 +91,33 @@ notifications must not slow down or break the request that caused them.
   Discord); admins choose the categories per channel.
 − A leaked webhook URL lets its holder post into that chat channel (not into RemoteHound); remove and
   re-create the channel with a new URL.
+
+## Addendum (2026-12): device online/offline
+
+A new category, `device_status` ("Device online/offline"), for devices whose alert switches are on
+(`notify_online`, `notify_offline`; off by default; set by whoever may edit the device —
+`device.update`, so operators on their groups' devices and admins anywhere — with
+`PATCH /api/v1/devices/{id}/alerts`). `internal/presence` owns the decision and the timing, fed by
+the device service's tunnel hooks; the notice is an audit event (`device.came_online`,
+`device.went_offline`) that `OnAudit` queues as an instant e-mail; the digest fold-over, per-admin
+opt-outs and per-channel categories apply unchanged.
+
+- **Own budget:** device_status has its own hourly budget (10; beyond it the notices are counted in
+  the digest) and never draws on the shared 20. Devices drive this volume and an operator can switch
+  alerts on for a whole group, so a few flapping laptops (or a device cycling its key) must not push
+  new-device, firewall and knock e-mails into the digest (THREAT_MODEL D3).
+
+- **Debounce:** "went offline" waits `alert_offline_after_minutes` (Setting, default 10) and is
+  cancelled by a reconnect; "came online" needs the device to have been offline at least
+  `alert_online_after_minutes` (default 5); the first connection after enrolment never counts.
+- **Cooldown:** one notice per direction per device per 30 minutes, a constant (a noise guard, not a
+  policy), persisted on the device (`online_alerted_at`, `offline_alerted_at`) so a restart neither
+  resets it nor repeats a notice.
+- **Restarts:** for `alert_offline_after_minutes` after a start, reconnects the process has not seen
+  go offline are not announced (a deploy drops every tunnel). When that grace period ends, watched
+  devices last seen within twice that time before the start, not back, and not already told about,
+  get one "went offline" (`after_restart`). Shutdown cancels pending notices. A crash (no clean
+  close) can miss a device that never returns, because its last-seen time is its last login.
+- **Content:** the device's description (name, OS, host, group — as for the other device e-mails),
+  when it went offline, how long it was away, and a link to the device. No address, no user.
+- **Formatting:** 🟢 *Online* (`status.success`) and 🔴 *Offline* (`status.danger`).

@@ -2,10 +2,11 @@
  * Notification categories (ADR-0008) and their display names. Pure: no DOM, no network.
  * Must match the server's notify.Categories (a UI test checks the keys).
  */
-export const NOTIFY_CATEGORIES = ['devices', 'firewall', 'tasks', 'health', 'security']
+export const NOTIFY_CATEGORIES = ['devices', 'device_status', 'firewall', 'tasks', 'health', 'security']
 
 export const NOTIFY_LABELS = {
   devices: 'New devices, and devices connecting from a new address (one e-mail each)',
+  device_status: 'Device online/offline, for devices whose alerts are on (one e-mail each; at most one per device and direction every 30 minutes, and 10 an hour in all)',
   firewall: 'Firewall changes and addresses opened by knock (one e-mail each)',
   tasks: 'Device task failures (one e-mail per schedule; the rest summarised)',
   health: 'Device health digest (devices that newly turned critical; each device and rule at most once a day)',
