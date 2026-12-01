@@ -21,10 +21,13 @@ const (
 	CatSecurity = "security" // the 15-minute security digest
 	CatTasks    = "tasks"    // device task runs that failed (ADR-0007)
 	CatHealth   = "health"   // devices that newly turned critical on a health rule (ADR-0010)
+	// CatDeviceStatus: a device whose alert switches are on came online or
+	// went offline (internal/presence decides; one e-mail each).
+	CatDeviceStatus = "device_status"
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatFirewall, CatSecurity, CatTasks, CatHealth}
+var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatTasks, CatHealth}
 
 // Job names.
 const (
@@ -280,6 +283,23 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
 			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
 			action: "Review the device", url: devURL})
+	case "device.went_offline":
+		// Raised by internal/presence only for devices with the switch on,
+		// after the offline threshold, at most once per device per cooldown.
+		lead := "A device's tunnel has been down long enough to count as offline."
+		if after, _ := e.Attrs["after_restart"].(bool); after {
+			lead = "A device that was connected before RemoteHound restarted has not reconnected."
+		}
+		n.queueLocked(e.Resource, CatDeviceStatus, message{kind: kindOffline, title: "Device went offline: {{DEVICE}}",
+			lead:   lead,
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Offline since", utcTime(e.Attrs["offline_since"]))),
+			note:   "If it should be on, check its power and network, or look at its client logs once it is back.",
+			action: "Open the device", url: devURL})
+	case "device.came_online":
+		n.queueLocked(e.Resource, CatDeviceStatus, message{kind: kindOnline, title: "Device came online: {{DEVICE}}",
+			lead:   "A device's tunnel connected again after it had been offline.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Offline since", utcTime(e.Attrs["offline_since"])), factOf("Offline for", minutesText(e.Attrs["offline_minutes"]))),
+			action: "Open the device", url: devURL})
 	case "firewall.entry_create", "firewall.entry_update":
 		verb := map[string]string{"firewall.entry_create": "added", "firewall.entry_update": "changed"}[e.Event]
 		owner := ownerRef(e.Attrs)
@@ -384,6 +404,43 @@ func (n *Notifier) taskFailedLocked(e audit.Event) {
 			factOf("Exit code", e.Attrs["exit"]), factOf("Run", strings.TrimPrefix(e.Resource, "task_run:"))),
 		note:   "Further failures of this task in the next hour are counted in the digest instead.",
 		action: "Open task history", url: urlRef("/tasks?tab=history")})
+}
+
+// utcTime shows an RFC 3339 attribute as "2006-01-02 15:04 UTC" (nil when
+// absent or unreadable, so factOf drops it).
+func utcTime(v any) any {
+	s, _ := v.(string)
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	return t.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
+// minutesText shows a whole number of minutes as "45 min", "2 h 5 min" or
+// "3 days 4 h" (nil when absent).
+func minutesText(v any) any {
+	var m int
+	switch x := v.(type) {
+	case int:
+		m = x
+	case int64:
+		m = int(x)
+	case float64:
+		m = int(x)
+	default:
+		return nil
+	}
+	switch d, h := m/(24*60), m/60%24; {
+	case m < 60:
+		return fmt.Sprintf("%d min", m)
+	case d == 1:
+		return fmt.Sprintf("1 day %d h", h)
+	case d > 1:
+		return fmt.Sprintf("%d days %d h", d, h)
+	default:
+		return fmt.Sprintf("%d h %d min", h, m%60)
+	}
 }
 
 func (n *Notifier) describe(resource string) string {

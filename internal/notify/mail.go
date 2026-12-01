@@ -32,6 +32,8 @@ const (
 	kindSecurity = "security" // the security digest
 	kindTask     = "task"     // a device task failed
 	kindHealth   = "health"   // devices newly critical
+	kindOnline   = "online"   // a watched device came online
+	kindOffline  = "offline"  // a watched device went offline
 	kindNotice   = "notice"   // tests and anything else
 )
 
@@ -52,6 +54,8 @@ var kinds = map[string]kind{
 	kindSecurity: withLabel(danger, "Security alert", "🚨"),
 	kindTask:     withLabel(warning, "Task failed", "⚙️"),
 	kindHealth:   withLabel(danger, "Device health", "🩺"),
+	kindOnline:   withLabel(success, "Online", "🟢"),
+	kindOffline:  withLabel(danger, "Offline", "🔴"),
 	kindNotice:   withLabel(info, "Notice", "ℹ️"),
 }
 

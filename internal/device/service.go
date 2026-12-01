@@ -49,6 +49,9 @@ type Service struct {
 	// OnConnected runs after a device's tunnel login was recorded (device
 	// tasks send waiting runs); nil = nothing.
 	OnConnected func(deviceID string)
+	// Presence receives every recorded tunnel login and logout (online/offline
+	// alerts, internal/presence); nil = nothing.
+	Presence PresenceSink
 
 	logMu      sync.Mutex
 	clientLogs map[string][]LogLine
@@ -143,13 +146,14 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	now := time.Now().UTC()
 	var newAddr bool
 	var prevIP string
+	var prevSeen time.Time
 	var known int
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
 			return errors.New("device gone")
 		}
-		prevIP = d.LastIP
+		prevIP, prevSeen = d.LastIP, d.LastSeenAt
 		newAddr = NoteAddress(d, remoteIP, now, false)
 		known = len(d.SeenAddrs)
 		d.LastSeenAt, d.LastIP = now, remoteIP
@@ -201,6 +205,9 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	}
 	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion,
 		"agent": f.Protocol, "task_level": f.TaskLevel})
+	if err == nil && s.Presence != nil {
+		s.Presence.Connected(deviceID, prevSeen)
+	}
 	if s.OnConnected != nil {
 		s.OnConnected(deviceID) // e.g. send waiting task runs
 	}
@@ -240,6 +247,9 @@ func (s *Service) Disconnected(deviceID string) {
 		}
 		return nil
 	})
+	if s.Presence != nil {
+		s.Presence.Disconnected(deviceID)
+	}
 }
 
 // SessionOpened implements tunnel.Hooks.
@@ -439,6 +449,9 @@ type View struct {
 	// Health: the worst health level, issues at warning or worse, the worst
 	// issue's title (ADR-0010; the full report is GET /devices/{id}/health).
 	Health health.Brief `json:"health"`
+	// Online/offline alerts: the device's two switches (internal/presence).
+	NotifyOnline  bool `json:"notify_online"`
+	NotifyOffline bool `json:"notify_offline"`
 }
 
 // ServiceView never exposes the sealed credential.
@@ -539,6 +552,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, SeenAddrs: seenView(d), ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag(),
 		AgentProtocol: d.AgentProtocol, TaskLevel: d.TaskLevel, TaskCap: d.TaskCap, TaskEffective: d.TaskEffective()}
+	v.NotifyOnline, v.NotifyOffline = d.NotifyOnline, d.NotifyOffline
 	if v.TaskLevel == "" {
 		v.TaskLevel = model.TaskLevelOff
 	}

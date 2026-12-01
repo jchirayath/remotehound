@@ -123,6 +123,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/v1/devices/{id}/logs", priv(s.deviceLogs))
 	mux.Handle("PUT /api/v1/devices/{id}/tasks", priv(s.putDeviceTasks))
 	mux.Handle("GET /api/v1/devices/{id}/health", priv(s.deviceHealth))
+	mux.Handle("PATCH /api/v1/devices/{id}/alerts", priv(s.patchDeviceAlerts))
 	mux.Handle("GET /api/v1/health/summary", priv(s.healthSummary))
 
 	// Device tasks (ADR-0007).

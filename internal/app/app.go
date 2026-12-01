@@ -37,6 +37,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/presence"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/tasks"
@@ -66,6 +67,7 @@ type App struct {
 	Notifier *notify.Notifier
 	Tasks    *tasks.Service
 	Health   *health.Service
+	Presence *presence.Watcher
 	API      *api.Server
 	Handler  http.Handler
 }
@@ -126,6 +128,9 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}
 	devs.Tunnel = tun
+	// Online/offline alerts: presence changes become notices (Run starts it).
+	pres := &presence.Watcher{Store: st, Audit: aud, Online: tun.Online}
+	devs.Presence = pres
 	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development()}
 	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
 	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
@@ -189,7 +194,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 	aud.Subscribe(nt.OnAudit)
-	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl}
+	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
 	a.registerJobs()
 
 	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -254,6 +259,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 	errc := make(chan error, 3)
 	tunnelDone := make(chan struct{})
+	a.Presence.Start() // before tunnels: the reconnect storm falls in its grace period
 	go func() {
 		if err := a.Tunnel.Serve(ctx); err != nil {
 			errc <- err
@@ -286,6 +292,7 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-errc:
 		logx.L().Error("Listener failed; shutting down", logx.Event("system.listener_failed"), logx.Err(runErr))
 	}
+	a.Presence.Stop() // tunnels closing at shutdown are not devices going offline
 	cancel()
 	shutCtx, done := context.WithTimeout(context.Background(), 20*time.Second)
 	defer done()
