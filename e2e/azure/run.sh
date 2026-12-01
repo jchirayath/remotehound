@@ -396,9 +396,9 @@ win_case() {
 }
 # win_script <label> <code json> <out> : the person's `irm … | iex` in an administrator PowerShell
 # (WinRM as the admin user is elevated, like "Run as administrator"), until it finishes.
-win_script() {
+win_script() { # [4th arg: a line the person types first, e.g. $env:RH_TASKS = 'catalog']
   # The pasted line, then the harness's own line: report $LASTEXITCODE as the process exit code.
-  { jget "$2" command_windows; echo 'exit $global:LASTEXITCODE'; } > "$WORK/enrol.ps1"
+  { [ -z "${4:-}" ] || echo "$4"; jget "$2" command_windows; echo 'exit $global:LASTEXITCODE'; } > "$WORK/enrol.ps1"
   win_put 'C:\rh\enrol.ps1' "$WORK/enrol.ps1"
   # Two lines: cmd expands %ERRORLEVEL% per line, so it must be read after PowerShell has run.
   printf '%s\n' 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\rh\enrol.ps1' 'echo exit status: %ERRORLEVEL%' > "$WORK/cmd"
@@ -440,7 +440,7 @@ WVM=rh-win11; WVM_IP=$W11_IP; WHOST=RHWIN11
 stage "Windows 11 / script + diagnostics" "irm … | iex as administrator, Diagnostics block, RDP probe, a wrong-machine code"
 win_setup -
 t rh code persistent "Windows 11 script" windows "$OUT/w11-script.json"
-win_script "Windows 11 script install" "$OUT/w11-script.json" "$OUT/w11-script.out"
+win_script "Windows 11 script install" "$OUT/w11-script.json" "$OUT/w11-script.out" "\$env:RH_TASKS = 'catalog'"   # device tasks on (Tasks stage)
 W11S=$(rh wait-used "$(enr_id "$OUT/w11-script.json")" 30) || tfail "Windows 11 script install: device not enrolled"
 grep -q 'exit status: 0' "$OUT/w11-script.out" && tpass "Windows 11 script install exits 0 (Connected)" || tfail "Windows 11 script install: see $OUT/w11-script.out"
 t rh diag "$OUT/w11-script.out" "$W11_IP" "Windows 11 script install"
@@ -458,6 +458,32 @@ t rh enr-state "$(enr_id "$OUT/w11-wrong.json")" open
 
 stage "Windows 11 / typed ssh" "The typed ssh command in cmd.exe, then its reconnect command"
 win_case "Windows 11 OpenSSH install" persistent "" "for_Windows_9"; win_stop
+W11T=$DEV
+
+# ---- device tasks (CLIENT_PROTOCOL §12.8, §12.9) on the Windows 11 script install --------------
+# Installed with RH_TASKS=catalog as Administrator: the runner installs Chocolatey itself, then
+# admin-tools; the second run must find everything present. A typed install and a custom script
+# are refused by the server (not_eligible). system.restart reboots the VM; the watchdog comes back.
+stage "Tasks / Windows" "catalog install: software.install admin-tools twice, software.update, refusals, system.restart"
+grep -q 'Device tasks: catalog' "$OUT/w11-script.out" && tpass "Windows 11 install says Device tasks: catalog" || tfail "Windows 11 install: no 'Device tasks: catalog' line (see $OUT/w11-script.out)"
+t rh device "$W11S" --tasks catalog
+t rh task-run software.install "$W11S" '{"bundles":"admin-tools"}' "$OUT/task-install1"
+t rh task-wait "$OUT/task-install1" done 3000 --has '^installed:'
+t rh task-run software.install "$W11S" '{"bundles":"admin-tools"}' "$OUT/task-install2"
+t rh task-wait "$OUT/task-install2" done 900 --has '^already present:' --lacks '^installed:'
+t rh task-run software.update "$W11S" '{}' "$OUT/task-update"
+t rh task-wait "$OUT/task-update" done 1800
+t rh task-run software.install "$W11T" '{"packages":"7zip"}' "$OUT/task-typed"
+t rh task-wait "$OUT/task-typed" not_eligible 30
+printf '#!/bin/sh\n# remotehound: idempotent\necho e2e\n' > "$WORK/e2e-script.sh"
+t rh task-script "e2e custom $RUN_ID" "$WORK/e2e-script.sh" "$WORK/script-id"
+t rh task-run script "$W11S" '{}' "$OUT/task-script" "$(cat "$WORK/script-id" 2>/dev/null)"
+t rh task-wait "$OUT/task-script" not_eligible 30
+t rh task-run system.restart "$W11S" '{"delay_minutes":"1","force":"true"}' "$OUT/task-restart"
+t rh wait-online "$W11S" false 300
+t rh task-wait "$OUT/task-restart" done 900
+t rh wait-online "$W11S" true 300
+t rh audit-has task.create success
 
 # ---- this Mac (user scope only; always removed) -------------------------------------
 mac_leg() {
