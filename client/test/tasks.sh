@@ -750,7 +750,11 @@ tasks_suite() {
   # The holder keeps the lock until all six have answered (not a fixed time: on a
   # slow CI runner a probe started late found the lock already released, and
   # rightly took it — two holders, a false failure).
-  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead" >"$R/tasks/lock/pid"; rm -rf "$R/tasks/lock.takeover"
+  # A fresh dead pid: $dead was taken minutes ago, and on a busy CI runner its
+  # number can belong to a live runner by now (all six then saw a live holder
+  # and answered BUSY — a false failure in about a second).
+  dead6=$(sh -c 'echo $$'); while ps -p "$dead6" >/dev/null 2>&1; do dead6=$(sh -c 'echo $$'); done
+  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"; rm -rf "$R/tasks/lock.takeover"
   rm -f "$TO"/probe[1-6]; : >"$R/tasks/lock-probe.hold"
   ppids=""
   for i in 1 2 3 4 5 6; do
@@ -761,6 +765,7 @@ tasks_suite() {
   while [ "$(cat "$TO"/probe[1-6] 2>/dev/null | grep -cxE 'HOLD|BUSY')" -lt 6 ] && [ "$i" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
   rm -f "$R/tasks/lock-probe.hold"
   for p in $ppids; do wait "$p"; done
+  [ "$(cat "$TO"/probe[1-6] | grep -cx HOLD)" = 1 ] || { echo "  lock probes answered:"; cat "$TO"/probe[1-6] | sed 's/^/    /'; }
   tcheck "[$s] runner lock: six concurrent takeovers of one stale lock -> exactly one holder" sh -c "
     test \$(cat '$TO'/probe[1-6] | grep -cx HOLD) = 1 && test \$(cat '$TO'/probe[1-6] | grep -cx BUSY) = 5 &&
     test ! -d '$R/tasks/lock' && test ! -d '$R/tasks/lock.takeover'"
