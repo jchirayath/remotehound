@@ -20,6 +20,7 @@ RemoteHound lets you open SSH, Remote Desktop (RDP) and VNC sessions to Linux, m
 - Press **?** on any screen to open its help panel. The panel links to the full guide for that screen.
 - On a phone, the bottom bar holds Overview, Devices, Enroll and Sessions; everything else is under **More**.
 - Change between light, dark and system theme at the bottom of the sidebar (or under **More** on a phone). Your choice follows you to other browsers.
+- The version of RemoteHound the server runs, such as *RemoteHound 0.4.1*, is the small line at the very bottom of the sidebar (or of **More** on a phone). Quote it when you report a problem. It is hidden while the sidebar is collapsed.
 
 ## Roles at a glance
 

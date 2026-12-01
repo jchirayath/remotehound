@@ -16,6 +16,7 @@
  *  eventLabel('device.connect') → 'Device connect'
  *  shareDuration(60)        → '1 hour' (session share durations, SHARE_DURATIONS)
  *  shareModeLabel('control') → 'Control'
+ *  versionLabel('0.4.1')    → 'RemoteHound 0.4.1' (the app chrome's version line; '' when unknown)
  */
 
 const defaultLocale = () => (globalThis.navigator?.language || 'en-GB')
@@ -219,4 +220,13 @@ export function shareDuration(min) {
 /** Label for a share mode from the API. */
 export function shareModeLabel(mode) {
   return mode === 'control' ? 'Control' : 'View only'
+}
+
+/**
+ * The app chrome's version line, from GET /api/v1/me `version` (the same string /readyz shows
+ * publicly). Empty when the server sent none, so the line is left out rather than "undefined".
+ */
+export function versionLabel(version) {
+  const v = String(version ?? '').trim().slice(0, 64)
+  return v ? `RemoteHound ${v}` : ''
 }

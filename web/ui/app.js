@@ -19,12 +19,13 @@ import { api, apiEvents, setCsrfToken, config as apiConfig } from './lib/api.js'
 import { openStepUp } from './lib/stepup.js'
 import { shouldNudge } from './lib/stepup-data.js'
 import { session, can, forgetGuacamole } from './lib/session.js'
-import { loadHelp, openHelp, setCurrentHelp, screenHelp } from './lib/help.js'
+import { loadHelp, openHelp, setCurrentHelp, screenHelp, fieldHelp } from './lib/help.js'
 import { initTheme, applyTheme, setTheme, currentTheme, MODES } from './lib/theme.js'
 import { createRouter, match } from './lib/router.js'
 import { initPalette, openPalette } from './lib/palette.js'
 import { drawer, toast, toastError, errorState, segmented, skeleton, unmount } from './lib/ui.js'
 import { log } from './lib/log.js'
+import { versionLabel } from './lib/format.js'
 import { ROUTES, NOT_FOUND, TABBAR } from './lib/routes.js'
 
 
@@ -108,6 +109,16 @@ function userCard() {
     h('span', { class: 'user__text', 'aria-hidden': 'true' }, h('span', { class: 'user__name' }, name), h('span', { class: 'user__role' }, me.role)))
 }
 
+/**
+ * The running server version (GET /api/v1/me `version`, already public on /readyz), a muted line at
+ * the foot of the sidebar and of the phone's More sheet. Plain text so it can be selected and copied.
+ */
+function appVersion() {
+  const label = versionLabel(session.me?.version)
+  if (!label) return null
+  return h('p', { class: 'appversion', title: fieldHelp('app.version') }, label)
+}
+
 async function signOut() {
   let redirect = ''
   try {
@@ -155,7 +166,8 @@ function buildShell() {
     h('div', { class: 'sidebar__foot' },
       themeControl(),
       h('div', { class: 'sidebar__user' }, userCard(),
-        h('button', { type: 'button', class: 'btn btn--ghost btn--icon', 'aria-label': 'Sign out', title: 'Sign out', onClick: signOut }, icon('action.logout')))))
+        h('button', { type: 'button', class: 'btn btn--ghost btn--icon', 'aria-label': 'Sign out', title: 'Sign out', onClick: signOut }, icon('action.logout'))),
+      appVersion()))
 
   const topbar = h('header', { class: 'topbar' }, brand(),
     h('div', { class: 'topbar__actions' },
@@ -205,7 +217,8 @@ function openMore() {
       h('ul', { class: 'more__list', role: 'list' }, items.map(r => h('li', null, h('a', { href: r.path, class: 'more__link', onClick: () => panel.close() }, icon(r.icon), r.label)))),
       h('div', { class: 'more__section' }, h('p', { class: 'field__label' }, 'Theme'), themeControl()),
       h('div', { class: 'more__section more__user' }, userCard(),
-        h('button', { type: 'button', class: 'btn btn--secondary', onClick: () => { panel.close(); signOut() } }, icon('action.logout'), 'Sign out'))),
+        h('button', { type: 'button', class: 'btn btn--secondary', onClick: () => { panel.close(); signOut() } }, icon('action.logout'), 'Sign out')),
+      appVersion()),
   })
 }
 
