@@ -747,12 +747,19 @@ tasks_suite() {
   lvl catalog
 
   # -- a stale lock taken over by several runners at once: exactly one holds it --------------
+  # The holder keeps the lock until all six have answered (not a fixed time: on a
+  # slow CI runner a probe started late found the lock already released, and
+  # rightly took it — two holders, a false failure).
   mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead" >"$R/tasks/lock/pid"; rm -rf "$R/tasks/lock.takeover"
+  rm -f "$TO"/probe[1-6]; : >"$R/tasks/lock-probe.hold"
   ppids=""
   for i in 1 2 3 4 5 6; do
     env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe >"$TO/probe$i" 2>&1 &
     ppids="$ppids $!"
   done
+  i=0
+  while [ "$(cat "$TO"/probe[1-6] 2>/dev/null | grep -cxE 'HOLD|BUSY')" -lt 6 ] && [ "$i" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
+  rm -f "$R/tasks/lock-probe.hold"
   for p in $ppids; do wait "$p"; done
   tcheck "[$s] runner lock: six concurrent takeovers of one stale lock -> exactly one holder" sh -c "
     test \$(cat '$TO'/probe[1-6] | grep -cx HOLD) = 1 && test \$(cat '$TO'/probe[1-6] | grep -cx BUSY) = 5 &&

@@ -301,7 +301,7 @@ test('@feature:help help opens from the ? button and links the full guide', asyn
 })
 
 test('@feature:services see every service, read guacd logs, restart guacd and watch it come back', async ({ page, request }) => {
-  test.setTimeout(90_000)
+  test.setTimeout(180_000)
   // On a Linux host (CI) the browser shares the machine with Docker: restarting guacd removes its
   // network interface, and Chrome drops the in-flight request as ERR_NETWORK_CHANGED. The restart
   // itself still has to work — the card must come back as running below.
@@ -337,9 +337,13 @@ test('@feature:services see every service, read guacd logs, restart guacd and wa
   // Even when the browser lost the reply (Linux CI), the console must not claim the restart failed.
   await expect(page.getByText(/guacd: running/i)).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText('Restart failed')).toHaveCount(0)
-  await page.reload()
   // The container state chip (the card's own badge may read "Degraded" while guacd's health check warms up).
-  await expect(card('guacd').getByText('running', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  // Reload until it shows: a reload that Chrome drops as ERR_NETWORK_CHANGED (above) leaves the
+  // error state, which does not refresh by itself (flaked in CI 2026-12-01).
+  await expect(async () => {
+    await page.reload()
+    await expect(card('guacd').getByText('running', { exact: true }).first()).toBeVisible({ timeout: 10_000 })
+  }).toPass({ timeout: 75_000 })
   // RemoteHound offers restart only — never stop.
   const rh = card('RemoteHound')
   await expect(rh.getByRole('button', { name: 'Restart' })).toBeVisible()
