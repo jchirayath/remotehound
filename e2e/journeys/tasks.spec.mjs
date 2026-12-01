@@ -1,7 +1,7 @@
 // @kind:e2e
 // @feature:tasks
 // Device tasks (ADR-0007) through the real UI against the live bundle. The e2e devices never connect,
-// so none of them runs tasks: the journey checks what an admin sees and does — the catalog, the Run
+// so none of them runs tasks: the journey checks what an admin sees and does — the catalog tabs, the Run
 // dialog with its eligibility preview (a device that never connected is not eligible, with the reason),
 // a one-off run recorded as not eligible in History, a weekly schedule paused, resumed and stopped, the
 // device list's multi-select, audit events — and the operator's denied path (no Scripts, no Run).
@@ -19,8 +19,10 @@ test('@feature:tasks admin runs power.set on a device that cannot take it, and s
   const before = await auditCount(request, 'task.create')
 
   await open(page, '/tasks')
-  await expect(page.getByRole('tab', { name: 'Catalog' })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByRole('list', { name: 'Catalog tasks' }).getByText('os.patch')).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Software' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('list', { name: 'Software tasks' }).getByText('software.install')).toBeVisible()
+  await page.getByRole('tab', { name: 'Platform updates' }).click()
+  await expect(page.getByRole('list', { name: 'Platform update tasks' }).getByText('os.patch')).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Scripts' })).toBeVisible() // admins manage scripts
 
   await page.getByRole('tab', { name: 'Targeted' }).click()
@@ -116,9 +118,9 @@ test('@feature:tasks operator sees tasks but no Scripts tab and no Run buttons (
   const page = await ctx.newPage()
   await page.goto('/tasks')
   await expect(page.locator('h1').first()).toHaveText('Tasks')
-  await expect(page.getByRole('tab', { name: 'Catalog' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Software' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Scripts' })).toHaveCount(0)
-  await expect(page.getByRole('list', { name: 'Catalog tasks' })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Software tasks' })).toBeVisible()
   await expect(page.getByRole('button', { name: /^Run / })).toHaveCount(0)
   await ctx.close()
   // The server refuses too: creating a schedule and listing scripts as the operator.
