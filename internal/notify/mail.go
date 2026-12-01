@@ -3,6 +3,7 @@ package notify
 import (
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 )
 
@@ -108,20 +109,39 @@ func facts(fs ...[]fact) []fact {
 	return out
 }
 
-// fill replaces the send-time placeholders in every field.
-func (m message) fill(r *strings.Replacer) message {
-	m.title, m.lead, m.note, m.url, m.after = r.Replace(m.title), r.Replace(m.lead), r.Replace(m.note), r.Replace(m.url), r.Replace(m.after)
-	fs := make([]fact, len(m.facts))
-	for i, f := range m.facts {
-		fs[i] = fact{f.label, r.Replace(f.value)}
+// fill replaces the send-time placeholders in every field. A fact whose value
+// comes out empty (a resource that no longer resolves to anything) is dropped.
+func (m message) fill(r func(string) string) message {
+	m.title, m.lead, m.note, m.url, m.after = r(m.title), r(m.lead), r(m.note), r(m.url), r(m.after)
+	fs := make([]fact, 0, len(m.facts))
+	for _, f := range m.facts {
+		if v := strings.TrimSpace(r(f.value)); v != "" {
+			fs = append(fs, fact{f.label, v})
+		}
 	}
 	m.facts = fs
 	is := make([]item, len(m.items))
 	for i, it := range m.items {
-		is[i] = item{r.Replace(it.text), r.Replace(it.url)}
+		is[i] = item{r(it.text), r(it.url)}
 	}
 	m.items = is
 	return m
+}
+
+// resRefRE matches {{RES:<kind>:<id>}}: a resource described at send time
+// (device, group, knock command, firewall entry), like {{DEVICE}} for the
+// message's own resource.
+var resRefRE = regexp.MustCompile(`\{\{RES:([a-z_]+:[A-Za-z0-9_.\-]+)\}\}`)
+
+// resRef is a placeholder for resource kind:id, or "" (fact dropped) when id
+// is empty or not a plain ID.
+func resRef(kind string, id any) string {
+	s, _ := id.(string)
+	r := kind + ":" + s
+	if s == "" || resRefRE.FindString("{{RES:"+r+"}}") != "{{RES:"+r+"}}" {
+		return ""
+	}
+	return "{{RES:" + r + "}}"
 }
 
 // subject: the kind's icon first, so the inbox list shows what it is.

@@ -3,6 +3,7 @@ package app
 import (
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jchirayath/remotehound/internal/core/config"
@@ -12,6 +13,29 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 )
+
+// describeDevice: "name (os, host h, group g)", or "" if there is no such device.
+func describeDevice(s *model.State, id string) string {
+	d, ok := s.Devices[id]
+	if !ok {
+		return ""
+	}
+	out := d.Name
+	var facts []string
+	if d.OS != "" {
+		facts = append(facts, d.OS)
+	}
+	if d.Hostname != "" && d.Hostname != d.Name {
+		facts = append(facts, "host "+d.Hostname)
+	}
+	if g, ok := s.Groups[d.GroupID]; ok {
+		facts = append(facts, "group "+g.Name)
+	}
+	if len(facts) > 0 {
+		out += " (" + strings.Join(facts, ", ") + ")"
+	}
+	return out
+}
 
 // newNotifier builds the e-mail notifier (ADR-0008). Without RH_SMTP_HOST it
 // is a no-op notifier (Configured() false).
@@ -39,29 +63,41 @@ func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec n
 			return u
 		},
 		Describe: func(resource string) string {
-			id, ok := strings.CutPrefix(resource, "device:")
+			kind, id, ok := strings.Cut(resource, ":")
 			if !ok {
 				return ""
 			}
 			var out string
 			st.View(func(s *model.State) {
-				d, ok := s.Devices[id]
-				if !ok {
-					return
-				}
-				out = d.Name
-				var facts []string
-				if d.OS != "" {
-					facts = append(facts, d.OS)
-				}
-				if d.Hostname != "" && d.Hostname != d.Name {
-					facts = append(facts, "host "+d.Hostname)
-				}
-				if g, ok := s.Groups[d.GroupID]; ok {
-					facts = append(facts, "group "+g.Name)
-				}
-				if len(facts) > 0 {
-					out += " (" + strings.Join(facts, ", ") + ")"
+				switch kind {
+				case "device":
+					out = describeDevice(s, id)
+				case "group":
+					if g, ok := s.Groups[id]; ok {
+						out = g.Name
+					}
+				case "knock":
+					// Whom a knock command belongs to: the device (its own
+					// automatic knock, or one made for it), else its label.
+					kc, ok := s.KnockCreds[id]
+					if !ok {
+						return
+					}
+					switch {
+					case kc.Auto:
+						out = "the device's automatic knock"
+					case kc.Label != "":
+						out = strconv.Quote(kc.Label)
+					default:
+						out = id
+					}
+					if kc.DeviceID == "" {
+						out += " (not tied to a device)"
+					}
+				case "firewall_entry":
+					if e, ok := s.FirewallEntries[id]; ok {
+						out = e.Label
+					}
 				}
 			})
 			return out

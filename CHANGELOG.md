@@ -5,6 +5,9 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Fixed
+- **Firewall e-mails say which device.** "Address opened by knock" showed only the knock command's internal ID. It is now "Knock opened <address> for <device>", with the device's name, OS and group, whether it was the device's **automatic knock** (its own tunnel knocking after its public address changed), the previous address, and a button to the device's Firewall tab; a knock not tied to a device shows its label. "Knock command created" and "Firewall allowlist added/changed" also name the device or group (and the entry's label) instead of an ID. Chat channels get the same text.
+
 ## [0.4.0] — 2026-12-01
 
 Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, as for 0.3.0, because the Mac running the gate has a RemoteHound user install, although this release changes `client/bootstrap.sh`. The script install and `logs.errors` on macOS and Linux are covered by `client/test`; the gate runs `logs.errors` on Windows 11.
