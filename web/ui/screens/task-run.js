@@ -16,7 +16,8 @@ import { can, groups } from '../lib/session.js'
 import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, relTime, deviceLink, confirmDialog } from '../lib/ui.js'
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
-import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs } from '../lib/tasks-data.js'
+import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
+import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, setItems, bundlePackageLabels, listJoin } from '../lib/tasks-data.js'
 
 let catalogCache = null
 /** The catalog, cached for the page's life (it changes only with a server release). */
@@ -175,11 +176,27 @@ export function openRunDialog(o = {}) {
       stop_failure_pct: field({ id: 'tasks.stop_failure_pct', label: 'Pause if more than this many fail', type: 'number', min: 0, max: 100, suffix: '%', placeholder: 'Never' }),
     }
 
-    function paramField(p, vals) {
+    // A set parameter (software.install bundles / packages): a checkbox group in a fieldset. A bundle
+    // shows the packages it installs, so nobody has to guess what "Network tools" brings.
+    function setField(t, p, id, label, v) {
+      const isBundles = (p.choices || []).some(c => c.packages?.length)
+      const options = (p.choices || []).map(c => ({
+        value: c.value,
+        label: isBundles
+          ? h('span', { class: 'cell-stack' }, h('span', null, c.label), h('span', { class: 'cell-sub' }, `Includes ${listJoin(bundlePackageLabels(t, c))}.`))
+          : c.label,
+      }))
+      const cl = checkList({ id, label, options, value: Array.isArray(v) ? v : setItems(v) })
+      cl.el.classList.add('task-set', isBundles ? 'task-set--bundles' : 'task-set--items')
+      return cl
+    }
+
+    function paramField(p, vals, t) {
       const id = `tasks.param_${p.name.replace(/[^\w]/g, '_')}`
       const label = p.label || p.name
       const v = vals[p.name]
       switch (p.type) {
+        case 'set': return setField(t, p, id, label, v)
         case 'enum': return field({ id, label, type: 'select', required: p.required, value: v ?? p.enum?.[0], options: (p.enum || []).map(x => ({ value: x, label: x })) })
         case 'bool': return field({ id, label, type: 'checkbox', value: v === 'true' })
         case 'int': return field({ id, label, type: 'number', required: p.required, min: p.min, max: p.max, value: v ?? '', placeholder: p.required ? '' : 'Leave as it is' })
@@ -196,12 +213,13 @@ export function openRunDialog(o = {}) {
       paramFields = {}
       const els = []
       for (const p of t.params || []) {
-        const pf = paramField(p, vals)
+        const pf = paramField(p, vals, t)
         paramFields[p.name] = { f: pf, p }
         els.push(pf.el)
       }
       const meta = [t.description, t.level === 'custom' ? 'Needs devices at level custom.' : null,
-        t.restarts ? 'It may restart the machine.' : null, t.os?.length ? `Runs on ${t.os.map(osLabel).join(' and ')}.` : null].filter(Boolean).join(' ')
+        t.restarts ? 'It may restart the machine.' : null, t.os?.length ? `Runs on ${listJoin(t.os.map(osLabel))}.` : null,
+        t.at_least_one?.length > 1 ? `Set at least one: ${listJoin(t.at_least_one.map(n => String((t.params || []).find(p => p.name === n)?.label || n).split(' (')[0].toLowerCase()), 'or')}.` : null].filter(Boolean).join(' ')
       taskAbout.textContent = meta
       replace(paramsBox, t.name === 'script' ? f.script_id.el : null, els.length ? els : (t.name === 'script' ? null : h('p', { class: 'muted' }, 'This task has no settings.')))
       paintWhenSwitch(t.recurring !== false)
@@ -229,13 +247,19 @@ export function openRunDialog(o = {}) {
         pf.setError('')
         if (p.type === 'secret') secret = pf.input.value
         else if (p.type === 'bool') raw[name] = pf.get() ? 'true' : 'false'
+        else if (p.type === 'set') raw[name] = pf.get() // the chosen values; validateParams orders and joins them
         else raw[name] = pf.get() === null ? '' : String(pf.get())
       }
       const v = validateParams(t, raw, secret)
       const fieldMap = { task: f.task, script_id: f.script_id, name: f.name, target: tf.device_ids, ...wf, ...rf, when: wf.time_of_day }
       for (const [name, { f: pf }] of Object.entries(paramFields)) { fieldMap[`params.${name}`] = pf; if (paramFields[name].p.type === 'secret') fieldMap.secret = pf }
       for (const [name, m] of Object.entries(v.errors)) paramFields[name]?.f.setError(m)
-      if (Object.keys(v.errors).length) { paramFields[Object.keys(v.errors)[0]]?.f.input.focus(); return }
+      if (Object.keys(v.errors).length) {
+        // A checkbox group's input is its fieldset: focus its first box instead.
+        const first = paramFields[Object.keys(v.errors)[0]]?.f.input
+        ;(first?.matches?.('fieldset') ? first.querySelector('input') : first)?.focus()
+        return
+      }
       const target = currentTarget()
       if (!hasTarget(target)) { tf.device_ids.setError('Choose who gets this task.'); return }
       if (t.name === 'script' && !f.script_id.get()) { f.script_id.setError('Choose a script (add one on the Scripts tab).'); return }
@@ -285,10 +309,21 @@ export function openScriptForm(o = {}) {
   const upd = () => { const n = byteLength(f.body.input.value); size.textContent = `${n} of 65536 bytes` }
   f.body.input.addEventListener('input', upd)
   upd()
+  // A reference script only fills the form; the admin reads it and saves it as their own script.
+  const reference = isNew ? field({ id: 'tasks.script_reference', label: 'Start from a reference script', type: 'select', value: '',
+    options: [{ value: '', label: 'None (write your own)' }, ...REFERENCE_SCRIPTS.map(r => ({ value: r.id, label: `${r.name}${r.changes ? '' : ' (read-only)'}` }))],
+    onInput: () => {
+      const r = referenceScript(reference.get())
+      if (!r) return
+      f.name.input.value = r.name
+      f.description.input.value = r.description
+      f.body.input.value = r.body
+      upd()
+    } }) : null
   const msg = h('div', { class: 'form__msg' })
   const form = h('form', { class: 'form', novalidate: true, id: 'task-script-form' }, msg,
     banner('warning', 'Runs as root', 'A script runs as root on every device at level custom that you send it to. Its SHA-256 is checked on the device before it runs.'),
-    f.name?.el, f.description?.el, f.body.el, size)
+    reference?.el, f.name?.el, f.description?.el, f.body.el, size)
   const save = button({ label: isNew ? 'Save script' : 'Save new version', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'task-script-form')
   const d = drawer({ title: isNew ? 'New script' : `New version of ${s.name}`, size: 'lg', content: form,

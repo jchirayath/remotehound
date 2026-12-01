@@ -72,7 +72,7 @@ The **Tasks** tab (for people who can see tasks) shows whether the device runs [
 - **Client protocol**: tasks need a client that logs in with `agent v2`. An older device shows why it cannot run tasks and how to update.
 - **Last runs** lists the five newest runs; select one to read its output. **Run task…** opens the Run dialog for this device.
 
-Typed connections, one-time sessions, per-user installs and Windows devices cannot run tasks; the tab says so and why.
+Typed connections, one-time sessions and per-user installs cannot run tasks; the tab says so and why. Windows devices installed as Administrator run catalog tasks that support Windows (software install and update, restart).
 
 To run a task on several devices, tick them on **Devices** and select **Run task on …**.
 

@@ -10,6 +10,7 @@ import { ROUTES } from '../lib/routes.js'
 import {
   RUN_STATUS, runStatus, validateParams, buildScheduleBody, cleanTarget, hasTarget, targetsFromQuery, raiseCommand,
   taskCapability, capChoices, levelAllows, runDurationMs, whenSummary, countsSummary, defaultParams, tasksForTab, byteLength,
+  checkSet, setValue, setItems, bundlePackageLabels, tabFromQuery, TASK_TABS, listJoin,
 } from '../lib/tasks-data.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -17,19 +18,28 @@ const root = join(here, '..', '..', '..')
 const registry = JSON.parse(readFileSync(join(here, '..', 'help', 'registry.json'), 'utf8'))
 
 // The catalog as the server describes it (api/openapi.yaml CatalogTask; CLIENT_PROTOCOL §12.6).
-const POWER = { name: 'power.set', tab: 'targeted', level: 'catalog', params: [
+const POWER = { name: 'power.set', tab: 'targeted', level: 'catalog', at_least_one: ['sleep_minutes', 'display_sleep_minutes', 'disk_sleep_minutes'], params: [
   { name: 'on', type: 'enum', enum: ['ac', 'battery', 'both'], required: true, default: 'ac' },
   { name: 'sleep_minutes', type: 'int', min: 0, max: 180 },
   { name: 'display_sleep_minutes', type: 'int', min: 0, max: 180 },
   { name: 'disk_sleep_minutes', type: 'int', min: 0, max: 180 },
 ] }
-const USER = { name: 'user.add', tab: 'catalog', level: 'catalog', recurring: false, params: [
+const USER = { name: 'user.add', tab: 'targeted', level: 'catalog', recurring: false, params: [
   { name: 'username', label: 'User name', type: 'string', pattern: '^[a-z_][a-z0-9_-]{0,30}$', required: true },
   { name: 'full_name', type: 'string', pattern: "^[A-Za-z0-9 .,'-]{0,64}$" },
   { name: 'admin', type: 'bool', default: 'false' },
   { name: 'password', label: 'Password', type: 'secret', required: true },
 ] }
-const PATCH = { name: 'os.patch', tab: 'catalog', params: [{ name: 'restart', type: 'enum', enum: ['never', 'if-required'], default: 'never' }, { name: 'allow_battery', type: 'bool' }] }
+const PATCH = { name: 'os.patch', tab: 'platform', params: [{ name: 'restart', type: 'enum', enum: ['never', 'if-required'], default: 'never' }, { name: 'allow_battery', type: 'bool' }] }
+// software.install (CLIENT_PROTOCOL §12.8), trimmed: the real lists come from the server's catalog.
+const SET_PATTERN = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$'
+const PKGS = [['chrome', 'Google Chrome'], ['git', 'Git'], ['vscode', 'Visual Studio Code'], ['nmap', 'Nmap'], ['tcpdump', 'tcpdump'], ['net-tools', 'net-tools']]
+const SOFTWARE = { name: 'software.install', tab: 'software', level: 'catalog', os: ['macos', 'linux', 'windows'], at_least_one: ['bundles', 'packages'], params: [
+  { name: 'bundles', label: 'Bundles', type: 'set', pattern: SET_PATTERN, max_items: 64, choices: [
+    { value: 'admin-tools', label: 'Admin tools', packages: ['chrome', 'vscode', 'git'] },
+    { value: 'network-tools', label: 'Network tools', packages: ['nmap', 'tcpdump', 'net-tools'] }] },
+  { name: 'packages', label: 'Packages', type: 'set', pattern: SET_PATTERN, max_items: 64, choices: PKGS.map(([value, label]) => ({ value, label })) },
+] }
 
 test('@feature:tasks route is gated by tasks.read and has help, columns, fields, empty states and a doc', () => {
   const r = ROUTES.find(x => x.path === '/tasks')
@@ -41,13 +51,78 @@ test('@feature:tasks route is gated by tasks.read and has help, columns, fields,
   assert.ok(s.purpose && s.how_to.length && s.roles && s.doc === '/docs/tasks' && s.troubleshooting.length >= 5)
   for (const c of ['task', 'target', 'when', 'state', 'next_run_at', 'counts', 'device', 'status', 'exit_code', 'sha256']) assert.ok(s.columns[c], `column ${c}`)
   for (const f of ['task', 'devices', 'set_id', 'group_id', 'tag', 'at', 'time_of_day', 'weekday', 'timezone', 'window_minutes', 'concurrency', 'stop_failure_pct', 'script_body',
-    'param_restart', 'param_sleep_minutes', 'param_username', 'param_password', 'param_delay_minutes']) assert.ok(registry.fields[`tasks.${f}`], `field tasks.${f}`)
+    'param_restart', 'param_sleep_minutes', 'param_username', 'param_password', 'param_delay_minutes', 'param_bundles', 'param_packages']) assert.ok(registry.fields[`tasks.${f}`], `field tasks.${f}`)
   for (const f of ['task_level', 'task_cap', 'task_effective', 'agent_protocol', 'task_raise']) assert.ok(registry.fields[`device.${f}`], `field device.${f}`)
   for (const f of ['tasks_operators_run', 'task_output_retention_days']) assert.ok(registry.fields[`settings.${f}`], `setting ${f}`)
-  for (const e of ['tasks.catalog', 'tasks.targeted', 'tasks.scripts', 'tasks.scheduled', 'tasks.history', 'device.tasks']) assert.ok(registry.empty[e]?.title, `empty ${e}`)
+  for (const e of ['tasks.software', 'tasks.platform', 'tasks.targeted', 'tasks.scripts', 'tasks.scheduled', 'tasks.history', 'device.tasks']) assert.ok(registry.empty[e]?.title, `empty ${e}`)
   for (const code of ['TASK_NOT_FOUND', 'TASK_RUN_STATE']) assert.ok(registry.errors[code]?.fix, `error ${code}`)
   const doc = readFileSync(join(root, 'docs', 'user', 'tasks.md'), 'utf8')
-  for (const w of ['not eligible', 'Refused', 'Expired', 'Missed', 'Interrupted', 'Timed out', 'Skipped', 'enable catalog', '--tasks=catalog', 'tasks** category']) assert.ok(doc.toLowerCase().includes(w.toLowerCase()), `doc mentions ${w}`)
+  for (const w of ['not eligible', 'Refused', 'Expired', 'Missed', 'Interrupted', 'Timed out', 'Skipped', 'enable catalog', '--tasks=catalog', 'tasks** category',
+    '**Software**', '**Platform updates**', 'software.install', 'Bundles', 'Homebrew', 'Chocolatey', 'skipped, not failed', 'not available on']) assert.ok(doc.toLowerCase().includes(w.toLowerCase()), `doc mentions ${w}`)
+})
+
+test('@feature:tasks tabs: Software first, old ?tab=catalog links land there, Scripts only for script managers', () => {
+  assert.deepEqual([...TASK_TABS], ['software', 'platform', 'targeted', 'scripts', 'scheduled', 'history'])
+  assert.equal(tabFromQuery(undefined), 'software')
+  assert.equal(tabFromQuery('catalog'), 'software', 'links from before the split')
+  assert.equal(tabFromQuery('platform'), 'platform')
+  assert.equal(tabFromQuery('scripts', false), 'software')
+  assert.equal(tabFromQuery('scripts', true), 'scripts')
+  assert.equal(tabFromQuery('history'), 'history')
+  const cat = [SOFTWARE, PATCH, POWER, USER, { name: 'software.update', tab: 'software' }, { name: 'script', tab: 'scripts' }]
+  assert.deepEqual(tasksForTab(cat, 'software').map(t => t.name), ['software.install', 'software.update'])
+  assert.deepEqual(tasksForTab(cat, 'platform').map(t => t.name), ['os.patch'])
+  assert.deepEqual(tasksForTab(cat, 'targeted').map(t => t.name), ['power.set', 'user.add'])
+  const src = readFileSync(join(here, '..', 'screens', 'tasks.js'), 'utf8')
+  assert.match(src, /label: 'Software'/)
+  assert.match(src, /label: 'Platform updates'/)
+  assert.ok(!/label: 'Catalog'/.test(src), 'no Catalog tab any more')
+})
+
+test('@feature:tasks set parameters mirror the server rules (CLIENT_PROTOCOL §12.8)', () => {
+  const [bundles, packages] = SOFTWARE.params
+  // Checkbox values become the wire string, in the order of the choices.
+  assert.equal(setValue(packages, ['nmap', 'git']), 'git,nmap')
+  assert.equal(setValue(packages, []), '')
+  assert.equal(setValue(packages, ' git,nmap '), 'git,nmap', 'a string is kept as given')
+  assert.deepEqual(setItems(''), [])
+  assert.deepEqual(setItems('a,b'), ['a', 'b'])
+  assert.deepEqual(validateParams(SOFTWARE, { bundles: ['network-tools', 'admin-tools'], packages: ['git'] }),
+    { params: { bundles: 'admin-tools,network-tools', packages: 'git' }, errors: {}, secret: '' })
+  assert.deepEqual(validateParams(SOFTWARE, { packages: 'vscode' }).params, { packages: 'vscode' })
+  // Both empty → at least one, on the first parameter (the server answers REQUIRED on /params/bundles).
+  assert.match(validateParams(SOFTWARE, { bundles: [], packages: [] }).errors.bundles, /at least one of: Bundles, Packages/)
+  assert.match(validateParams(SOFTWARE, {}).errors.bundles, /at least one/)
+  // Unknown, duplicate, malformed and too many entries.
+  assert.match(checkSet(packages, 'git,emacs'), /not on the list: emacs/)
+  assert.match(checkSet(packages, 'git,git'), /git is listed twice/)
+  assert.match(checkSet(bundles, 'git'), /not on the list/, 'a package is not a bundle')
+  for (const bad of ['Git', 'git, nmap', 'git,', ',git', '-git', 'git;id', 'a'.repeat(32)]) assert.ok(checkSet(packages, bad), `refuses ${bad}`)
+  assert.match(checkSet(packages, Array(65).fill("git").join(",")), /at most 64/)
+  assert.equal(checkSet(packages, 'git,nmap,net-tools'), '')
+  assert.ok(validateParams(SOFTWARE, { packages: 'git,git' }).errors.packages)
+  assert.ok(!('bundles' in validateParams(SOFTWARE, { packages: 'git,git' }).errors), 'no at-least-one message on top of a real error')
+  // The client check agrees with the protocol's whole-value pattern for well-formed input.
+  const re = new RegExp(SET_PATTERN)
+  for (const v of ['git', 'git,nmap', 'git,', 'a b', Array(64).fill("git").join(","), Array(65).fill("git").join(",")]) {
+    assert.equal(re.test(v), !/use IDs|at most/.test(checkSet(packages, v)), `pattern agrees on ${v.slice(0, 20)}`)
+  }
+  // Bundles show which packages they include, by name.
+  assert.deepEqual(bundlePackageLabels(SOFTWARE, bundles.choices[0]), ['Google Chrome', 'Visual Studio Code', 'Git'])
+  assert.deepEqual(bundlePackageLabels(SOFTWARE, { packages: ['mystery'] }), ['mystery'])
+  assert.equal(listJoin(['macOS', 'Linux', 'Windows']), 'macOS, Linux and Windows')
+  assert.equal(listJoin(['a', 'b'], 'or'), 'a or b')
+  assert.equal(listJoin(['macOS']), 'macOS')
+  assert.deepEqual(defaultParams(SOFTWARE), {}, 'nothing is chosen by default')
+  // The Run dialog renders a set as a labelled checkbox group (checkList: fieldset + legend, ≥ 44 px .check rows).
+  const run = readFileSync(join(here, '..', 'screens', 'task-run.js'), 'utf8')
+  assert.match(run, /case 'set': return setField\(/)
+  assert.match(run, /checkList\(\{ id, label, options/)
+  const ui = readFileSync(join(here, '..', 'lib', 'ui.js'), 'utf8')
+  assert.match(ui, /h\('fieldset', \{ class: 'field'[^]*?h\('legend'/, 'checkList is a fieldset with a legend')
+  const css = readFileSync(join(here, '..', 'app.css'), 'utf8')
+  assert.match(css, /\.check \{[^}]*min-height: var\(--touch\)/, 'checkbox rows are touch-sized')
+  for (const rule of css.match(/\.task-set[^{]*\{[^}]*\}/g) || []) assert.ok(!/#[0-9a-f]{3,6}\b|\d+px/i.test(rule), `tokens only: ${rule}`)
 })
 
 test('@feature:tasks status mapping: what can be cancelled or retried', () => {
@@ -118,7 +193,12 @@ test('@feature:tasks raising the level is a command at the device, per OS', () =
 test('@feature:tasks the device page explains why a device cannot run tasks', () => {
   const base = { os: 'linux', transport: 'ssh-r', install_scope: 'system', agent_protocol: 2, task_level: 'catalog', task_effective: 'catalog', task_cap: '' }
   assert.deepEqual(taskCapability(base), { ok: true, reason: '', raisable: true })
-  assert.match(taskCapability({ ...base, os: 'windows' }).reason, /Windows/)
+  // Windows system installs run tasks (protocol 12.9); catalog is the highest level there.
+  assert.deepEqual(taskCapability({ ...base, os: 'windows' }), { ok: true, reason: '', raisable: false })
+  assert.match(taskCapability({ ...base, os: 'windows', install_scope: 'user' }).reason, /per-user.*Administrator PowerShell.*SYSTEM/)
+  assert.match(taskCapability({ ...base, os: 'windows', agent_protocol: 1 }).reason, /too old/)
+  const winOff = taskCapability({ ...base, os: 'windows', task_level: 'off', task_effective: 'off' })
+  assert.ok(!winOff.ok && winOff.raisable && /as Administrator/.test(winOff.reason))
   assert.match(taskCapability({ ...base, transport: 'ssh-manual' }).reason, /typed/)
   assert.match(taskCapability({ ...base, transport: 'ssh-attended' }).reason, /one-time/)
   assert.match(taskCapability({ ...base, install_scope: 'user' }).reason, /per-user/)
@@ -155,7 +235,7 @@ test('@feature:tasks small formatters', () => {
   assert.equal(countsSummary({}), 'No runs yet')
   assert.deepEqual(defaultParams(USER), { admin: 'false' })
   assert.deepEqual(defaultParams(POWER), { on: 'ac' })
-  assert.deepEqual(tasksForTab([POWER, USER, PATCH], 'targeted').map(t => t.name), ['power.set'])
+  assert.deepEqual(tasksForTab([POWER, USER, PATCH], 'targeted').map(t => t.name), ['power.set', 'user.add'])
   assert.equal(byteLength('é'), 2)
 })
 

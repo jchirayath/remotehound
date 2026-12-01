@@ -13,6 +13,8 @@ tfail() { FAILS=$((FAILS + 1)); echo "FAIL @feature:tasks $*"; }
 tcheck() { tn=$1; shift; if "$@"; then tpass "$tn"; else tfail "$tn"; fi; }
 
 TSTUB="$WORK/tstub"
+SISTUB="$WORK/sistub"   # software.install package managers (only on PATH for those runs)
+LSSTUB="$WORK/lsstub"   # a stub ls that shows a chosen macOS listing (ACLs, groups, owners)
 
 tasks_setup() {
   mkdir -p "$TSTUB"
@@ -73,11 +75,86 @@ case ${1:-} in -*) exec /usr/bin/id "$@" ;; esac
 case " ${TS_USERS:-} " in *" $1 "*) echo "uid=501($1)"; exit 0 ;; esac
 exit 1
 EOF
+  cat >"$TSTUB/dseditgroup" <<'EOF'
+#!/bin/sh
+# dseditgroup -o checkmember -m USER admin: a member unless USER is in TS_NOTADMIN
+[ "$1 $2 $3 $5" = "-o checkmember -m admin" ] || exit 64
+printf '%s\n' "$4" >>"$TS_OUT/admincheck.log"
+case " ${TS_NOTADMIN:-} " in *" $4 "*) echo "no $4 is NOT a member of admin"; exit 67 ;; esac
+echo "yes $4 is a member of admin"
+EOF
   cat >"$TSTUB/getent" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = "group sudo" ] && { echo "sudo:x:27:"; exit 0; }; exit 2
 EOF
   chmod 755 "$TSTUB"/*
+
+  # software.install (protocol 12.8): package managers that keep a fake package
+  # database in $TS_OUT/pkgdb. TS_PKG_FAIL = packages whose install fails (the
+  # whole call fails, as with apt/dnf/brew), TS_PKG_MISSING = packages the
+  # repositories do not offer. Nothing real is installed.
+  mkdir -p "$SISTUB"
+  cat >"$SISTUB/pm" <<'EOF'
+#!/bin/sh
+me=$(basename "$0")
+printf '%s %s\n' "$me" "$*" >>"$TS_OUT/os.log"
+db="$TS_OUT/pkgdb"; touch "$db"
+indb() { grep -qx "$1" "$db"; }
+missing() { case " ${TS_PKG_MISSING:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+last=""; for a in "$@"; do last=$a; done
+case $me in
+  dpkg-query) indb "$last" && { printf 'install ok installed'; exit 0; }; exit 1 ;;
+  rpm) indb "$last"; exit ;;
+  apt-cache) missing "$last" && exit 100; exit 0 ;;
+esac
+case " $* " in
+  *" list --available "*) missing "$last" && exit 1; exit 0 ;;
+  *" list --cask "*) indb "cask:$last"; exit ;;
+  *" list --formula "*) indb "$last"; exit ;;
+esac
+[ "$me" = apt-get ] && printf 'DEBIAN_FRONTEND=%s\n' "${DEBIAN_FRONTEND:-}" >"$TS_OUT/apt.env"
+inst=0; pre=""; pk=""; skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case $a in
+    install) inst=1 ;;
+    --cask) pre=cask: ;;
+    -o) skip=1 ;;
+    -*) ;;
+    *) [ "$inst" = 1 ] && pk="$pk $pre$a" ;;
+  esac
+done
+[ "$inst" = 1 ] || exit 0
+for p in $pk; do case " ${TS_PKG_FAIL:-} " in *" ${p#cask:} "*) echo "E: $p could not be installed" >&2; exit 100 ;; esac; done
+for p in $pk; do echo "$p" >>"$db"; done
+EOF
+  for c in apt-get apt-cache dpkg-query dnf rpm brew; do cp "$SISTUB/pm" "$SISTUB/$c"; done
+  cat >"$SISTUB/sudo" <<'EOF'
+#!/bin/sh
+# sudo -u USER -H CMD...: records the user, runs CMD.
+printf 'sudo %s %s %s %s\n' "$1" "$2" "$3" "$(basename "$4")" >>"$TS_OUT/sudo.log"
+shift 3; exec "$@"
+EOF
+  # RemoteHound never downloads or installs Homebrew: these are tripwires that
+  # record any call (a test checks tripwire.log stays absent) and fail.
+  cat >"$SISTUB/tripwire" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$(basename "$0")" "$*" >>"$TS_OUT/tripwire.log"
+exit 1
+EOF
+  for c in curl pkgutil installer; do cp "$SISTUB/tripwire" "$SISTUB/$c"; done
+  chmod 755 "$SISTUB"/*
+  # ls: a macOS listing ($TS_LS_OUT) for the path ending in $TS_LS_SUFFIX, the real ls for
+  # everything else (only on PATH for the runs that ask for it)
+  mkdir -p "$LSSTUB"
+  cat >"$LSSTUB/ls" <<'EOF'
+#!/bin/sh
+last=""; for a in "$@"; do last=$a; done
+if [ -n "${TS_LS_SUFFIX:-}" ]; then case $last in *"$TS_LS_SUFFIX") cat "$TS_LS_OUT"; exit 0 ;; esac; fi
+for l in /bin/ls /usr/bin/ls; do [ -x "$l" ] && exec "$l" "$@"; done
+exit 127
+EOF
+  chmod 755 "$LSSTUB/ls"
 }
 
 tb64() { base64 | tr -d '\n'; }
@@ -96,7 +173,7 @@ tasks_suite() {
   lvl() { printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=%s\n' "$1" "${2:-0}" >"$R/tasks.conf"; }
   # trun ARGS...: the runner as root (unless TR_ROOT=0), sets RC
   trun() {
-    env PATH="$TSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${TR_ROOT:-1}" RH_TEST_BOOT_ID="${TR_BOOT:-boot1}" \
+    env PATH="${TR_PRE:+$TR_PRE:}$TSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${TR_ROOT:-1}" RH_TEST_BOOT_ID="${TR_BOOT:-boot1}" \
       RH_TEST_OS="${TR_OS:-linux}" RH_TEST_NOW="${TR_NOW:-1000}" RH_TEST_KILL_GRACE=1 RH_TEST_NOGROUP="${TR_NOGROUP:-0}" \
       RH_TEST_LOGIND_DIR="$TR/logind" RH_TEST_POWER_SUPPLY="$TR/power" RH_TEST_REBOOT_REQUIRED="$TR/reboot-required" \
       RH_TEST_DIR="$TR" RH_TEST_KILL_AFTER_FETCH="${TR_KILL:-0}" TS_OUT="$TO" TS_PAY="$TP" TS_USERS="${TS_USERS:-}" TS_WHO="${TS_WHO:-}" TS_DF="${TS_DF:-50000000}" \
@@ -151,7 +228,17 @@ tasks_suite() {
            "run_badmis01|user.add|\"admin\":\"true\"|parameter 'username' is required" \
            "run_badunk01|power.set|\"on\":\"ac\",\"sleep_minutes\":\"5\",\"foo\":\"1\"|unknown parameter 'foo'" \
            "run_badnon01|power.set|\"on\":\"ac\"|at least one of" \
-           "run_badrst01|system.restart|\"delay_minutes\":\"0\"|parameter 'delay_minutes' must be a whole number from 1 to 60"; do
+           "run_badrst01|system.restart|\"delay_minutes\":\"0\"|parameter 'delay_minutes' must be a whole number from 1 to 60" \
+           "run_sibad01|software.install|\"packages\":\"git,rm-rf\"|parameter 'packages': unknown ID 'rm-rf'" \
+           "run_sibad02|software.install|\"packages\":\"git,mtr,git\"|parameter 'packages': 'git' is listed twice" \
+           "run_sibad03|software.install|\"bundles\":\"\",\"packages\":\"\"|give at least one of bundles, packages" \
+           "run_sibad04|software.install||give at least one of bundles, packages" \
+           "run_sibad05|software.install|\"bundles\":\"office-tools\"|parameter 'bundles': unknown ID 'office-tools'" \
+           "run_sibad06|software.install|\"bundles\":\"admin-tools,admin-tools\"|parameter 'bundles': 'admin-tools' is listed twice" \
+           "run_sibad07|software.install|\"packages\":\"Git;reboot\"|parameter 'packages' must be a comma-separated list of at most 64 IDs" \
+           "run_sibad08|software.install|\"packages\":\"git,\"|parameter 'packages' must be a comma-separated list" \
+           "run_sibad09|software.install|\"packages\":\"$(awk 'BEGIN { for (i = 0; i < 65; i++) printf "%sp%02d", (i ? "," : ""), i }')\"|at most 64 IDs" \
+           "run_sibad10|software.install|\"packages\":\"git\",\"repo\":\"ppa:x\"|unknown parameter 'repo'"; do
     bid=${c%%|*}; rest=${c#*|}; btask=${rest%%|*}; rest=${rest#*|}; bparams=${rest%%|*}; want=${rest#*|}
     : >"$TO/os.log"
     mkpay "$bid" "$btask" "$bparams" 2000 60 "$SECRET"
@@ -385,11 +472,217 @@ tasks_suite() {
   trun run run_patchb2
   tcheck "[$s] runner os.patch: allow_battery=true runs anyway, restart=never -> done 0" grep -qx 'result run_patchb2 done 0' "$TO/calls"
 
+  # -- software.install (protocol 12.8): allowlist IDs, mapped per package manager --------
+  # sirun ID [VAR=VALUE...]: the run with the package-manager stubs first on PATH;
+  # results go to calls/result-*.out as for every run, the stubs log to os.log.
+  sirun() {
+    sid=$1; shift
+    rm -f "$TO/pkgdb.tmp" "$TO/tripwire.log" "$TO/sudo.log" "$TO/apt.env"; : >"$TO/os.log"
+    ( TR_PRE=$SISTUB; export TR_PRE; for kv in "$@"; do export "${kv?}"; done; trun run "$sid" )
+  }
+  : >"$TO/pkgdb"; printf 'git\n' >"$TO/pkgdb"
+  mkpay run_siapt01 software.install '"packages":"git,mtr,dig,netcat,chrome,sysinternals"' 2000 7200
+  sirun run_siapt01 RH_TEST_PKG_MGR=apt
+  tcheck "[$s] software.install (apt): done 0; installed / already present / not available listed by ID" sh -c "
+    grep -qx 'result run_siapt01 done 0' '$TO/calls' && o='$TO/result-run_siapt01.out' &&
+    grep -qx 'installed: mtr dig netcat' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
+    grep -qx 'not available on linux: chrome sysinternals' \"\$o\" && ! grep -q '^failed:' \"\$o\""
+  tcheck "[$s] software.install (apt): update, then ONE non-interactive install --no-install-recommends of the mapped names" sh -c "
+    grep -qx 'apt-get -q update' '$TO/os.log' &&
+    test \$(grep -c '^apt-get .* install ' '$TO/os.log') = 1 &&
+    grep -qx 'apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --no-install-recommends mtr-tiny bind9-dnsutils netcat-openbsd' '$TO/os.log' &&
+    grep -qx 'DEBIAN_FRONTEND=noninteractive' '$TO/apt.env'"
+  tcheck "[$s] software.install: the runner's ceiling is 3600 s (the payload asked 7200)" test "$(cat "$R/tasks/runs/run_siapt01/timeout")" = 3600
+  # one failing package: the others are still installed, exit 1
+  : >"$TO/pkgdb"
+  mkpay run_siapt02 software.install '"packages":"iperf3,nmap,httpie"'
+  sirun run_siapt02 RH_TEST_PKG_MGR=apt TS_PKG_FAIL=nmap
+  tcheck "[$s] software.install (apt): one package fails -> one at a time, the others installed, failed 1" sh -c "
+    grep -qx 'result run_siapt02 failed 1' '$TO/calls' && o='$TO/result-run_siapt02.out' &&
+    grep -qx 'installed: iperf3 httpie' \"\$o\" && grep -qx 'failed: nmap' \"\$o\" && grep -q 'trying one at a time' \"\$o\" &&
+    grep -q 'install --no-install-recommends iperf3\$' '$TO/os.log' && grep -q 'install --no-install-recommends httpie\$' '$TO/os.log'"
+  # what the repositories do not offer: the next alternative, else not available (not a failure)
+  : >"$TO/pkgdb"
+  mkpay run_siapt03 software.install '"packages":"dig,speedtest"'
+  sirun run_siapt03 RH_TEST_PKG_MGR=apt "TS_PKG_MISSING=bind9-dnsutils speedtest-cli"
+  tcheck "[$s] software.install (apt): repositories without a package -> the alternative, else not available; done 0" sh -c "
+    grep -qx 'result run_siapt03 done 0' '$TO/calls' && o='$TO/result-run_siapt03.out' &&
+    grep -qx 'installed: dig' \"\$o\" && grep -qx 'not available on linux: speedtest' \"\$o\" &&
+    grep -q 'install --no-install-recommends dnsutils\$' '$TO/os.log' && grep -q 'do not offer speedtest-cli' \"\$o\""
+  : >"$TO/pkgdb"
+  mkpay run_sidnf01 software.install '"bundles":"network-tools","packages":"git"'
+  sirun run_sidnf01 RH_TEST_PKG_MGR=dnf
+  tcheck "[$s] software.install (dnf): the bundle + git in one dnf -y install, Fedora names, done 0" sh -c "
+    grep -qx 'result run_sidnf01 done 0' '$TO/calls' && test \$(grep -c '^dnf -y install ' '$TO/os.log') = 1 &&
+    grep -q '^dnf -y install mtr traceroute iputils iperf3 speedtest-cli .* conntrack-tools .* ldns-utils .* bind-utils whois nmap-ncat git\$' '$TO/os.log' &&
+    test \$(grep '^dnf -y install ' '$TO/os.log' | tr ' ' '\n' | grep -cx iputils) = 1 &&
+    o='$TO/result-run_sidnf01.out' && grep -qx 'not available on linux: tcptraceroute termshark' \"\$o\" &&
+    grep -q '^installed: mtr traceroute tracepath arping ' \"\$o\" && ! grep -q 'apt-get' '$TO/os.log'"
+  mkpay run_sinone1 software.install '"packages":"git,winscp"'
+  sirun run_sinone1 RH_TEST_PKG_MGR=none
+  tcheck "[$s] software.install: no apt-get or dnf -> failed 1, says so" sh -c "
+    grep -qx 'result run_sinone1 failed 1' '$TO/calls' && grep -q 'No supported package manager' '$TO/result-run_sinone1.out' &&
+    grep -qx 'failed: git' '$TO/result-run_sinone1.out' && grep -qx 'not available on linux: winscp' '$TO/result-run_sinone1.out'"
+  # macOS with Homebrew: brew as the console user, casks with --cask
+  mkdir -p "$TR/hb1"; cp "$SISTUB/pm" "$TR/hb1/brew"; printf 'git\n' >"$TO/pkgdb"
+  mkpay run_simac01 software.install '"packages":"wireshark,7zip,chrome,git,sysinternals,tracepath"'
+  sirun run_simac01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS, brew): formula and casks as the console user, done 0" sh -c "
+    grep -qx 'result run_simac01 done 0' '$TO/calls' &&
+    grep -qx 'brew install --formula sevenzip' '$TO/os.log' && grep -qx 'brew install --cask wireshark-app google-chrome' '$TO/os.log' &&
+    ! grep -v '^sudo -u ada -H brew\$' '$TO/sudo.log' | grep -q . && test ! -e '$TO/tripwire.log' &&
+    o='$TO/result-run_simac01.out' && grep -qx 'installed: wireshark 7zip chrome' \"\$o\" && grep -qx 'already present: git' \"\$o\" &&
+    grep -qx 'not available on macos: sysinternals tracepath' \"\$o\""
+  # a brew another account could have planted (its folder writable by others) is never run
+  mkdir -p "$TR/hbw"; cp "$SISTUB/pm" "$TR/hbw/brew"; chmod 777 "$TR/hbw"
+  mkpay run_simacw software.install '"packages":"git"'
+  sirun run_simacw TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbw/brew"
+  tcheck "[$s] software.install (macOS): a brew in a folder others can write is refused, not run" sh -c "
+    grep -qx 'result run_simacw failed 1' '$TO/calls' && grep -q 'Homebrew: refused to run' '$TO/result-run_simacw.out' &&
+    grep -q 'writable by other accounts' '$TO/result-run_simacw.out' && grep -qx 'failed: git' '$TO/result-run_simacw.out'"
+  chmod 755 "$TR/hbw"
+  mkpay run_simac02 software.install '"packages":"mtr"'
+  sirun run_simac02 TR_OS=macos RH_TEST_CONSOLE_USER= "RH_TEST_BREW=$TR/hb1/brew"
+  mkpay run_simac03 software.install '"packages":"mtr"'
+  sirun run_simac03 TR_OS=macos RH_TEST_CONSOLE_USER=root "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS): nobody signed in (or the login window) -> skipped -1, brew not run" sh -c "
+    grep -qx 'result run_simac02 skipped -1' '$TO/calls' && grep -qx 'result run_simac03 skipped -1' '$TO/calls' &&
+    grep -q 'skipped: nobody is signed in at the screen' '$TO/result-run_simac02.out' && ! grep -q brew '$TO/os.log'"
+  # macOS without Homebrew: RemoteHound never installs it (no download, no package, no installer)
+  : >"$TO/pkgdb"; rm -rf "$TR/hb2"
+  mkpay run_sinob01 software.install '"packages":"mtr,whatsapp,sysinternals"'
+  sirun run_sinob01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew, only Homebrew packages): skipped -1, says an administrator can install it; nothing downloaded or run" sh -c "
+    grep -qx 'result run_sinob01 skipped -1' '$TO/calls' &&
+    grep -qx 'skipped: Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so nothing was installed' '$TO/result-run_sinob01.out' &&
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb2'"
+  mkpay run_sinob02 software.install '"packages":"mtr,traceroute,lsof,sysinternals,chrome"'
+  sirun run_sinob02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew, with tools macOS ships): runs, those checked, Homebrew ones 'not available (Homebrew is not installed)', done 0, nothing downloaded" sh -c "
+    grep -qx 'result run_sinob02 done 0' '$TO/calls' && o='$TO/result-run_sinob02.out' &&
+    grep -qx 'not available on macos (Homebrew is not installed): mtr chrome' \"\$o\" &&
+    grep -q '^not available on macos: .*sysinternals' \"\$o\" && grep -q 'an administrator can install it from brew.sh' \"\$o\" &&
+    grep -Eq '^(already present|not available on macos): .*traceroute' \"\$o\" && ! grep -q '^failed:' \"\$o\" &&
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log'"
+  mkpay run_sinob03 software.install '"packages":"traceroute,sysinternals"'
+  sirun run_sinob03 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb2/brew"
+  tcheck "[$s] software.install (macOS, no brew): nothing that needs Homebrew -> not skipped, done 0, no Homebrew line" sh -c "
+    grep -qx 'result run_sinob03 done 0' '$TO/calls' && ! grep -q 'Homebrew' '$TO/result-run_sinob03.out' &&
+    grep -q '^not available on macos: .*sysinternals' '$TO/result-run_sinob03.out' && test ! -e '$TO/tripwire.log'"
+  # a brew behind more symbolic links than the runner follows (8) is refused, not run
+  rm -rf "$TR/hbl"; mkdir -p "$TR/hbl"; cp "$SISTUB/pm" "$TR/hbl/brewfile"
+  ( cd "$TR/hbl" && ln -s brewfile l1 && for i in 2 3 4 5 6 7 8; do ln -s "l$((i - 1))" "l$i"; done && ln -s l8 brew )
+  mkpay run_sisym01 software.install '"packages":"git"'
+  sirun run_sisym01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbl/brew"
+  rm -f "$TR/hbl/brew"; ln -s l7 "$TR/hbl/brew"
+  mkpay run_sisym02 software.install '"packages":"git"'
+  sirun run_sisym02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbl/brew"
+  tcheck "[$s] software.install (macOS): brew behind 9 symbolic links -> refused (failed 1, not run); behind 8 -> used" sh -c "
+    grep -qx 'result run_sisym01 failed 1' '$TO/calls' && grep -q 'is a chain of more than 8 symbolic links' '$TO/result-run_sisym01.out' &&
+    grep -qx 'failed: git' '$TO/result-run_sisym01.out' && grep -qx 'result run_sisym02 done 0' '$TO/calls'"
+  # Homebrew only for an administrator at the screen (pre-check: skipped, nothing downloaded or run)
+  : >"$TO/pkgdb"; rm -rf "$TR/hb7"
+  mkpay run_sinadm1 software.install '"packages":"mtr"'
+  sirun run_sinadm1 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" TS_NOTADMIN=ada
+  mkpay run_sinadm2 software.install '"packages":"git"'
+  sirun run_sinadm2 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.install (macOS): a console user who is not an administrator -> skipped -1, Homebrew neither installed nor run" sh -c "
+    grep -qx 'result run_sinadm1 skipped -1' '$TO/calls' && grep -qx 'result run_sinadm2 skipped -1' '$TO/calls' &&
+    grep -q '^skipped: ada, signed in at the screen, is not an administrator' '$TO/result-run_sinadm2.out' &&
+    test ! -e '$TO/tripwire.log' && ! grep -q '^brew' '$TO/os.log' && test ! -e '$TR/hb7/brew'"
+  mkpay run_sinadm3 software.install '"packages":"traceroute,lsof"'
+  sirun run_sinadm3 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb7/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.install (macOS): not an administrator but nothing needs Homebrew -> not skipped, done 0" \
+    grep -qx 'result run_sinadm3 done 0' "$TO/calls"
+  # the trust check on macOS listings: group admin may write, other groups not; ACL entries are
+  # read with ls -le even when the mode shows "@" (extended attributes) instead of "+"
+  mkdir -p "$TR/hbacl"; cp "$SISTUB/pm" "$TR/hbacl/brew"
+  for c in "run_sigadm1|done 0|drwxrwxr-x  3 ada  admin  96 Nov 30 11:00 hbacl|" \
+           "run_sigstf1|failed 1|drwxrwxr-x  3 ada  staff  96 Nov 30 11:00 hbacl|writable by other accounts (group staff" \
+           "run_siacl01|failed 1|drwxr-xr-x@ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: group:everyone allow add_file,add_subdirectory,delete_child|access control entry that lets group:everyone change it" \
+           "run_siacl02|failed 1|drwxr-xr-x+ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: user:mallory inherited allow write,append|access control entry that lets user:mallory" \
+           "run_siacl03|done 0|drwxr-xr-x+ 3 ada  admin  96 Nov 30 11:00 hbacl\\n 0: group:everyone deny delete\\n 1: user:ada allow add_file,delete_child|"; do
+    cid=${c%%|*}; rest=${c#*|}; cwant=${rest%%|*}; rest=${rest#*|}; clist=${rest%%|*}; cwhy=${rest#*|}
+    printf "$clist\\n" >"$TR/ls.out"; : >"$TO/pkgdb"
+    mkpay "$cid" software.install '"packages":"git"'
+    sirun "$cid" TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbacl/brew" "TR_PRE=$LSSTUB:$SISTUB" TS_LS_SUFFIX=/hbacl "TS_LS_OUT=$TR/ls.out"
+    tcheck "[$s] software.install (macOS) trust check: '$(head -n 1 "$TR/ls.out" | cut -c1-30)'$(sed -n 2p "$TR/ls.out") -> $cwant" sh -c "
+      grep -qx 'result $cid $cwant' '$TO/calls' && { test -z '$cwhy' || grep -qF '$cwhy' '$TO/result-$cid.out'; } &&
+      if [ '$cwant' = 'done 0' ]; then grep -qx 'brew install --formula git' '$TO/os.log'; else ! grep -q '^brew install' '$TO/os.log'; fi"
+  done
+  # software.update on macOS: the same rules; mas only from inside the checked Homebrew prefix
+  mkdir -p "$TR/hbu/bin"; cp "$SISTUB/pm" "$TR/hbu/brew"; cp "$SISTUB/pm" "$TR/hbu/bin/mas"
+  mkpay run_suupd01 software.update ''
+  sirun run_suupd01 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): brew update + upgrade and the prefix's mas, as the admin console user, done 0" sh -c "
+    grep -qx 'result run_suupd01 done 0' '$TO/calls' && grep -qx 'brew update' '$TO/os.log' && grep -qx 'brew upgrade' '$TO/os.log' &&
+    grep -qx 'mas upgrade' '$TO/os.log' && grep -qx 'sudo -u ada -H mas' '$TO/sudo.log' && ! grep -Ev '^sudo -u ada -H (brew|mas)\$' '$TO/sudo.log' | grep -q ."
+  mkpay run_suupd02 software.update ''
+  sirun run_suupd02 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew" TS_NOTADMIN=ada
+  tcheck "[$s] software.update (macOS): a console user who is not an administrator -> brew and mas not run, says why" sh -c "
+    grep -qx 'result run_suupd02 done 0' '$TO/calls' && grep -q 'ada, signed in at the screen, is not an administrator' '$TO/result-run_suupd02.out' &&
+    ! grep -Eq '^(brew|mas)' '$TO/os.log'"
+  chmod 777 "$TR/hbu"
+  mkpay run_suupd03 software.update ''
+  sirun run_suupd03 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  chmod 755 "$TR/hbu"
+  tcheck "[$s] software.update (macOS): a brew others could have planted is refused (failed 1), nothing run" sh -c "
+    grep -qx 'result run_suupd03 failed 1' '$TO/calls' && grep -q 'Homebrew: refused to run' '$TO/result-run_suupd03.out' && ! grep -Eq '^(brew|mas)' '$TO/os.log'"
+  mkdir -p "$TR/elsewhere"; cp "$SISTUB/pm" "$TR/elsewhere/mas"; rm -f "$TR/hbu/bin/mas"; ln -s "$TR/elsewhere/mas" "$TR/hbu/bin/mas"
+  mkpay run_suupd04 software.update ''
+  sirun run_suupd04 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): a mas leading outside the Homebrew prefix is not run (failed 1); brew still updates" sh -c "
+    grep -qx 'result run_suupd04 failed 1' '$TO/calls' && grep -q 'outside the Homebrew prefix' '$TO/result-run_suupd04.out' &&
+    grep -qx 'brew upgrade' '$TO/os.log' && ! grep -q '^mas' '$TO/os.log'"
+  rm -f "$TR/hbu/bin/mas"; cp "$SISTUB/pm" "$TR/hbu/bin/masfile"
+  ( cd "$TR/hbu/bin" && rm -f m1 m2 m3 m4 m5 m6 m7 m8 && ln -s masfile m1 && for i in 2 3 4 5 6 7 8; do ln -s "m$((i - 1))" "m$i"; done && ln -s m8 mas )
+  mkpay run_suupd05 software.update ''
+  sirun run_suupd05 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hbu/brew"
+  tcheck "[$s] software.update (macOS): a mas behind 9 symbolic links is refused (failed 1), not run; brew still updates" sh -c "
+    grep -qx 'result run_suupd05 failed 1' '$TO/calls' && grep -q 'mas is a chain of more than 8 symbolic links' '$TO/result-run_suupd05.out' &&
+    grep -qx 'brew upgrade' '$TO/os.log' && ! grep -q '^mas' '$TO/os.log'"
+  mkpay run_suupd06 software.update ''
+  sirun run_suupd06 TR_OS=macos
+  tcheck "[$s] software.update (macOS, no brew): nothing to update with, done 0, nothing downloaded" sh -c "
+    grep -qx 'result run_suupd06 done 0' '$TO/calls' && grep -q 'Nothing to update with' '$TO/result-run_suupd06.out' && test ! -e '$TO/tripwire.log'"
+  tcheck "[$s] runner: a fixed PATH as root outside test mode (no folder another account can write)" \
+    grep -qx 'if \[ "\$TEST" != 1 \]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi' "$R/remotehound-tasks"
+  # ... set right after TEST and before DIR (whose dirname is the first external command)
+  path_first() {
+    pf=$1
+    pt=$(grep -n -m1 -F 'TEST=${RH_TEST_MODE:-0}' "$pf" | cut -d: -f1)
+    pp=$(grep -n -m1 -F 'then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi' "$pf" | cut -d: -f1)
+    pd=$(grep -n -m1 -F 'DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}' "$pf" | cut -d: -f1)
+    [ -n "$pt" ] && [ -n "$pp" ] && [ -n "$pd" ] && [ "$pt" -lt "$pp" ] && [ "$pp" -lt "$pd" ] &&
+      [ -z "$(sed -n "1,${pt}p" "$pf" | grep -v '^#' | grep -E '\$\(|`')" ]
+  }
+  tcheck "[$s] runner: the fixed PATH is set before any external command (after TEST, before DIR)" path_first "$R/remotehound-tasks"
+  : >"$TO/pkgdb"
+  mkpay run_simac05 software.install '"packages":"mtr,whatsapp"'
+  sirun run_simac05 TR_OS=macos RH_TEST_CONSOLE_USER=ada "RH_TEST_BREW=$TR/hb1/brew"
+  tcheck "[$s] software.install (macOS with brew): whatsapp is the cask whatsapp" sh -c "
+    grep -qx 'result run_simac05 done 0' '$TO/calls' && grep -qx 'brew install --formula mtr' '$TO/os.log' &&
+    grep -qx 'brew install --cask whatsapp' '$TO/os.log' && grep -qx 'installed: mtr whatsapp' '$TO/result-run_simac05.out'"
+  # every allowlisted ID at once (41: both bundles + whatsapp) is accepted
+  : >"$TO/pkgdb"
+  allids=$(grep -E '^SI_(ADMIN|NET|OTHER)="' "$R/remotehound-tasks" | cut -d'"' -f2 | tr '\n' ' ' | sed 's/ *$//; s/ /,/g')
+  mkpay run_siall01 software.install "\"packages\":\"$allids\""
+  sirun run_siall01 RH_TEST_PKG_MGR=apt
+  tcheck "[$s] software.install: all $(printf '%s\n' "$allids" | awk -F, '{ print NF }') allowlisted IDs in one set are accepted; whatsapp is not available on Linux" sh -c "
+    test \$(printf '%s\n' '$allids' | awk -F, '{ print NF }') -eq 41 && grep -qx 'result run_siall01 done 0' '$TO/calls' &&
+    grep -q '^not available on linux: chrome sysinternals powershell vscode notepadplusplus winscp whatsapp\$' '$TO/result-run_siall01.out'"
+  # idempotent: a run interrupted by a crash runs again
+  : >"$TO/pkgdb"
+  mkcrash run_sicrsh1 software.install 'packages=iperf3\n'
+  ( TR_PRE=$SISTUB RH_TEST_PKG_MGR=apt; export TR_PRE RH_TEST_PKG_MGR; trun flush )
+  tcheck "[$s] software.install crash: idempotent, runs again and reports done" sh -c "
+    grep -qx 'result run_sicrsh1 done 0' '$TO/calls' && grep -qx 'installed: iperf3' '$TO/result-run_sicrsh1.out'"
+
   # -- the CLI for someone at the device ---------------------------------------------------
   trun status
   tcheck "[$s] runner status: level and queue" sh -c "test $RC = 0 && grep -q '^Device tasks: level catalog' '$TO/last.out' && grep -q 'Results waiting to be sent: 0' '$TO/last.out'"
   trun history
-  tcheck "[$s] runner history: lists runs with task and state" sh -c "test $RC = 0 && grep -q 'run_patchb2  os.patch' '$TO/last.out'"
+  tcheck "[$s] runner history: lists runs with task and state" sh -c "test $RC = 0 && grep -q 'run_sicrsh1  software.install' '$TO/last.out'"
   TR_ROOT=0; export TR_ROOT
   trun enable custom
   tcheck "[$s] runner enable: refused without root, level unchanged" sh -c "test $RC = 1 && grep -q 'run this as root' '$TO/last.out' && grep -qx 'RH_TASKS=catalog' '$R/tasks.conf'"
@@ -419,11 +712,11 @@ tasks_suite() {
   tcheck "[$s] runner client.update: the update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
     test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
     grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
-  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 2)" sh -c "
+  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 3)" sh -c "
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=2' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=3' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   lvl catalog
   mkpay run_cliupd2 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"

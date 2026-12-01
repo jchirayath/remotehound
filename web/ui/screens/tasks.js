@@ -1,9 +1,12 @@
 /**
- * Tasks (/tasks) — scheduled and one-off device tasks (ADR-0007): patches, software updates, adding a
- * user, power settings, restarts and (admins) custom scripts, on devices whose owners turned tasks on.
+ * Tasks (/tasks) — scheduled and one-off device tasks (ADR-0007): software installs and updates, OS
+ * patches, restarts, client updates, adding a user, power settings and (admins) custom scripts, on
+ * devices whose owners turned tasks on.
  *
- * Tabs (mirrored in ?tab=): Catalog | Targeted (per-machine changes such as power settings) |
- * Scripts (tasks.manage_scripts) | Scheduled | History. ?device=<id> or ?devices=a,b opens the Run
+ * Tabs (mirrored in ?tab=; CLIENT_PROTOCOL §12.10): Software (software.install, software.update) |
+ * Platform updates (os.patch, system.restart, client.update) | Targeted (per-machine settings and
+ * facts) | Scripts (tasks.manage_scripts) | Scheduled | History. Software is the default, and
+ * ?tab=catalog (links from before the split) lands there. ?device=<id> or ?devices=a,b opens the Run
  * dialog with those devices chosen (device page, device list multi-select).
  *
  * Data: GET /api/v1/tasks/catalog, GET /api/v1/tasks/scripts (+ /{id}, POST, POST /{id}/versions, DELETE),
@@ -16,22 +19,26 @@ import { h, append, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can } from '../lib/session.js'
 import { page, tabs, grid, button, iconButton, badge, relTime, load, filterSelect, confirmDialog, toast, toastError, drawer, skeleton, formError, deviceLink, banner } from '../lib/ui.js'
-import { durationMs } from '../lib/format.js'
+import { durationMs, osLabel } from '../lib/format.js'
 import { loadCatalog, openRunDialog, openScriptForm, openRunOutput, runActions } from './task-run.js'
-import { runStatus, STATUS_FILTER, tasksForTab, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery } from '../lib/tasks-data.js'
+import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery } from '../lib/tasks-data.js'
 
-const TABS = ['catalog', 'targeted', 'scripts', 'scheduled', 'history']
+/** The catalog card tabs: intro line and list name. */
+const CARD_TABS = {
+  software: { intro: 'Install software from the packages the platform deploys, as bundles plus individual packages, or update what is installed. Each device uses its own package manager: Homebrew on Macs, apt or dnf on Linux, Chocolatey on Windows.', list: 'Software tasks' },
+  platform: { intro: 'Keep the operating system and the RemoteHound client current, and restart machines. Each task is code in the RemoteHound client on the device: RemoteHound sends only the task name and its settings.', list: 'Platform update tasks' },
+  targeted: { intro: 'Changes to individual machines, such as their power settings or a new user, and health facts. Pick the devices in the Run dialog.', list: 'Targeted tasks' },
+}
 
 export default function render(ctx) {
   const q0 = ctx.query || {}
   const preselected = targetsFromQuery(q0)
-  let active = TABS.includes(q0.tab) ? q0.tab : 'catalog'
-  if (active === 'scripts' && !can('tasks.manage_scripts')) active = 'catalog'
+  const active = tabFromQuery(q0.tab, can('tasks.manage_scripts'))
   const history = { device_id: q0.device_id || '', status: q0.status || '', schedule_id: q0.schedule_id || '' }
 
   const p = page({
     title: 'Tasks',
-    subtitle: 'Maintenance and one-off changes on devices that allow them: patches, software updates, users, power settings, restarts.',
+    subtitle: 'Maintenance and one-off changes on devices that allow them: software, OS patches, restarts, users, power settings.',
     helpKey: 'tasks',
     actions: [button({ label: 'Run a task', icon: 'domain.action.run', variant: 'primary', permission: 'tasks.run', onClick: () => run() })],
   })
@@ -41,20 +48,17 @@ export default function render(ctx) {
     openRunDialog({ ...o, onSaved: () => { if (t) t.select(o.goTo || 'scheduled') } })
   }
 
-  /* ── Catalog and Targeted: cards from the catalog ── */
+  /* ── Software, Platform updates and Targeted: cards from the catalog ── */
   function cardsTab(which) {
     return (panel) => {
-      const intro = which === 'targeted'
-        ? 'Changes to individual machines, such as their power settings. Pick the devices in the Run dialog.'
-        : 'Common maintenance. Each task is code in the RemoteHound client on the device: RemoteHound sends only the task name and its settings.'
       const box = h('div')
-      append(panel, h('p', { class: 'muted' }, intro), box)
+      append(panel, h('p', { class: 'muted' }, CARD_TABS[which].intro), box)
       load(box, {
         skeleton: 'cards',
         emptyKey: `tasks.${which}`,
         load: async () => tasksForTab(await loadCatalog(), which),
         isEmpty: (list) => !list.length,
-        render: (list) => h('ul', { class: 'task-cards', 'aria-label': which === 'targeted' ? 'Targeted tasks' : 'Catalog tasks' }, list.map(task => h('li', { class: 'task-card' },
+        render: (list) => h('ul', { class: 'task-cards', 'aria-label': CARD_TABS[which].list }, list.map(task => h('li', { class: 'task-card' },
           h('h2', { class: 'card__title' }, task.title || task.name),
           h('p', { class: 'mono muted' }, task.name),
           task.description ? h('p', null, task.description) : null,
@@ -62,7 +66,7 @@ export default function render(ctx) {
             badge(task.level === 'custom' ? 'Needs level custom' : 'Level catalog', task.level === 'custom' ? 'warning' : 'info'),
             task.idempotent ? badge('Safe to repeat', 'neutral') : null,
             task.restarts ? badge('May restart', 'warning') : null,
-            ...(task.os || []).map(os => badge(os === 'macos' ? 'macOS' : os === 'linux' ? 'Linux' : os, 'neutral'))),
+            ...(task.os || []).map(os => badge(osLabel(os), 'neutral'))),
           h('div', { class: 'task-card__actions' }, button({ label: `Run ${task.title || task.name}…`, icon: 'domain.action.run', permission: 'tasks.run', onClick: () => run({ task: task.name }) }))))),
       })
     }
@@ -187,18 +191,23 @@ export default function render(ctx) {
     return () => clearInterval(timer)
   }
 
+  // tabs() selects the first tab at once; that is the URL already shown, so it is not rewritten
+  // (rewriting it dropped ?devices= from the device list's link).
+  let shown = false
   t = tabs({
     label: 'Task sections',
     active,
-    onChange: (id) => ctx.setQuery(id === 'catalog' ? {} : { tab: id, ...(id === 'history' ? Object.fromEntries(Object.entries(history).filter(([, v]) => v)) : {}) }),
+    onChange: (id) => shown && ctx.setQuery(id === 'software' ? {} : { tab: id, ...(id === 'history' ? Object.fromEntries(Object.entries(history).filter(([, v]) => v)) : {}) }),
     tabs: [
-      { id: 'catalog', label: 'Catalog', icon: 'domain.action.run', render: cardsTab('catalog') },
+      { id: 'software', label: 'Software', icon: 'domain.action.bundle', render: cardsTab('software') },
+      { id: 'platform', label: 'Platform updates', icon: 'action.refresh', render: cardsTab('platform') },
       { id: 'targeted', label: 'Targeted', icon: 'domain.action.tune', render: cardsTab('targeted') },
       can('tasks.manage_scripts') ? { id: 'scripts', label: 'Scripts', icon: 'object.document', render: scriptsTab } : null,
       { id: 'scheduled', label: 'Scheduled', icon: 'object.calendar', render: scheduledTab },
       { id: 'history', label: 'History', icon: 'domain.object.clock', render: historyTab },
     ].filter(Boolean),
   })
+  shown = true
   if (preselected.length && can('tasks.run')) {
     append(p.body, banner('info', `${preselected.length === 1 ? '1 device' : `${preselected.length} devices`} chosen`, 'Pick a task in the Run dialog; the preview shows which of them can take it.',
       button({ label: 'Run a task on them', icon: 'domain.action.run', size: 'sm', onClick: () => run({ deviceIds: preselected }) })))

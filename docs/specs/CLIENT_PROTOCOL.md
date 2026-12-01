@@ -4,7 +4,8 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **2**.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **3**.
+Version 3 adds `software.install` (§12.8) and, on Windows, the task runner and `agent v2` (§12.9).
 Version 2 adds the watchdog's own knock (§11) and the read-only `system.inventory` task (§12.7); the
 commands and control lines are unchanged, and the server keeps accepting version 1 clients (they get no
 knock credential, cannot run `system.inventory`, and work as before).
@@ -118,6 +119,7 @@ ACL on Windows, exactly like the private key) and `.knock_window` (the last wind
 Re-enrolment removes `knock.conf` when the new answer has no credential.
 Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
 `tasks.conf` (the task level, §12.1; `off` unless root chose otherwise) and, once tasks run, `tasks/`.
+Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and `tasks\` (§12.9).
 
 ## 4. The tunnel connection
 
@@ -130,7 +132,8 @@ Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
   tasks=<off|catalog|custom> [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
 ```
 (`agent v2` = the v1 facts plus `tasks=`, §12.2. Older watchdogs send `agent v1 …` without it; the
-server accepts both. Windows still sends `agent v1`.)
+server accepts both. Windows sends `agent v2 os=windows ver=… host=… services=… tasks=<off|catalog>`
+from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
 - Username = device id. Auth = public key only.
 - Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
   `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
@@ -151,7 +154,8 @@ server accepts both. Windows still sends `agent v1`.)
   - `task <run-id>` — (`agent v2`, level not `off`) a device task waits: a root watchdog starts
     `remotehound-tasks run <run-id>`, which fetches and checks it itself (§12.3). After `ok` a root
     watchdog also starts `remotehound-tasks flush`. The runner is started outside the tunnel's service
-    (a transient `systemd-run` unit, else a new process group), so stopping the tunnel never kills a task.
+    (a transient `systemd-run` unit, else a new process group; Windows: WMI `Win32_Process.Create`,
+    §12.9), so stopping the tunnel never kills a task.
 - The requested remote bind port is the **service identity**, not the server port. The server binds its
   own internal port. Allowed: the ports in the device's `services`. Anything else is refused (and with
   `ExitOnForwardFailure=yes` ssh exits — the watchdog logs it and retries with backoff).
@@ -422,9 +426,11 @@ replaces the watchdog's rate-limit window.
 
 ## 12. Device tasks (ADR-0007; protocol `agent v2`)
 
-macOS and Linux, **system-scope script installs only** (`ssh-r`, root). Typed (`ssh-manual`), attended and
-user-scope installs never run tasks; Windows later. The device decides what it will run: the server can
-ask, and the device refuses anything above its own level.
+macOS, Linux and Windows (§12.9; client v3), **system-scope script installs only** (`ssh-r`, root /
+SYSTEM). Typed (`ssh-manual`), attended and user-scope installs never run tasks. The device decides what
+it will run: the server can ask, and the device refuses anything above its own level. Windows runners
+have levels `off` and `catalog` only, and the server caps a Windows device's effective level at
+`catalog`; it still checks every task's OS list (a task that does not list `windows` is not eligible).
 
 ### 12.1 Consent: the task level (set on the device, never by the server)
 
@@ -497,6 +503,13 @@ other command is refused (the session ends). The connection is closed after 60 s
 
 ### 12.5 The runner `remotehound-tasks` (sh, root; written by the bootstrap next to `tunnel.sh`)
 
+- **A fixed `PATH`**: the runner sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` when it starts (outside test
+  mode), before it runs any other command (even the `dirname` that finds its own folder), so no command
+  it or its tasks run as root resolves to a folder another account can write (`/usr/local/bin` is often
+  the console user's on a Mac with Homebrew). Custom scripts inherit it and name anything else by its
+  full path. Known limit: the runner's task login uses the `ssh` found on that `PATH` (the system's, in
+  `/usr/bin`); an `ssh` built by hand or installed elsewhere (`/usr/local/bin`, `/opt/…`) is used by
+  the tunnel but not by the runner.
 - **One run at a time**: a lock directory `tasks/lock` holding `pid`; a lock whose PID is gone (or is
   not a `remotehound-tasks` process) is stale and taken over — by one runner only: the one that creates
   `tasks/lock.takeover` and then still finds the same dead PID in the lock (a takeover marker older than
@@ -522,7 +535,8 @@ other command is refused (the session ends). The connection is closed after 60 s
 - **Running**: the task runs (as `remotehound-tasks _exec <run-id>`) in its own process group (`setsid`,
   else `perl` `setpgrp`; with neither, the process tree is followed with `pgrep -P`) under a watchdog
   that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
-  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, every other task 30 min) →
+  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, `software.install` 1 h, every other
+  task 30 min) →
   `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
   is kept; lines are cut at 4096 bytes with `fold -b`, so output without newlines cannot fill memory); exit code and duration are recorded. A `user.add` password reaches the task only on its
   stdin (written by the shell's builtin `printf`): never in an argument, the environment or a file.
@@ -534,7 +548,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
-  `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
+  `software.install`, `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
   deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
   start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
@@ -556,7 +570,8 @@ other command is refused (the session ends). The connection is closed after 60 s
 | Task | Level | Idempotent | Parameters (strings on the wire) | macOS | Linux |
 |---|---|---|---|---|---|
 | `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -ia` (+ `--restart`) | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
-| `software.update` | catalog | yes | — | `brew upgrade` as the console user if brew is present; `mas upgrade` if present | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
+| `software.update` | catalog | yes | — | `brew update` + `brew upgrade` as the console user if Homebrew is present, under §12.8's rules (the console user an administrator, the trust check; otherwise a line says why and brew is not run); `mas upgrade` only for a `mas` inside that checked Homebrew prefix (`<prefix>/bin/mas`, leading to a file inside the prefix that passes the same check), never one elsewhere | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
+| `software.install` (client v3) | catalog | yes (present packages are left alone) | `bundles`, `packages`: comma-separated sets of allowlist IDs (at least one non-empty), §12.8 | an existing Homebrew as the console user (RemoteHound never installs Homebrew), §12.8 | `apt-get install --no-install-recommends` or `dnf -y install`, §12.8 |
 | `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
@@ -566,7 +581,11 @@ other command is refused (the session ends). The connection is closed after 60 s
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
 `allow_battery=true`; `system.restart` needs nobody signed in (macOS: the console user is `root`, i.e.
-the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user.
+the login window; Linux: `who` lists nobody) unless `force=true`; `user.add` skips an existing user;
+`software.install` on macOS needs someone signed in at the screen (not `root`) and, when a wanted
+package needs Homebrew, that person to be an administrator (`skipped: <user>, signed in at the screen,
+is not an administrator; …`) and, when Homebrew is missing and nothing else was asked for, is skipped
+(`skipped: Homebrew is not installed on this Mac …`, §12.8).
 On macOS `user.add` is always `skipped` ("macOS: the password cannot be set without exposing it on the
 command line"): `sysadminctl -addUser … -password` and `dscl -passwd` take it as an argument (visible
 in the process list) and their `-` / no-argument forms prompt on a terminal, so there is no unattended
@@ -651,8 +670,318 @@ bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (ep
 (use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
 `RH_TEST_REBOOT_REQUIRED`, `RH_TEST_OS_RELEASE`, `RH_TEST_PROC_UPTIME`, `RH_TEST_LOGIND_CONF` (paths used
 instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, found on `PATH`),
-`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path),
+`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path; for
+`software.install` the only one looked at, so a test never finds the computer's real Homebrew),
+`RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_MGR=apt|dnf|none`
+(the Linux package manager `software.install` uses instead of looking for `apt-get` / `dnf`),
 `RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
 `_lock-probe` (take the lock and hold it 2 s),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
 them), and stubbed OS commands on `PATH`.
+
+### 12.8 `software.install`: install packages from the allowlist (client v3)
+
+Level `catalog`; macOS, Linux and Windows (§12.9); idempotent (a package already present is left alone);
+server time limit 3600 s, which is also the runner's ceiling for this task. The server sends **package
+IDs**, never package-manager names or commands: each client maps an ID to its own package manager's name
+(the table below is the contract; a client that does not know an ID refuses the run, §12.5). A package
+with no mapping on the device's OS or package manager is **not a failure**: it is listed as
+`not available on <os>: <ids>` and skipped.
+
+**Parameters** (strings; at least one of the two must be non-empty):
+- `bundles`: a comma-separated set of bundle IDs: `admin-tools`, `network-tools`.
+- `packages`: a comma-separated set of package IDs from the allowlist: every ID of the two bundles below,
+  plus `whatsapp` (a standalone package in no bundle).
+
+Set rules (server and runner): `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$` (at most 64
+entries), every entry known, no duplicates. The task installs the union of the bundles' packages and
+`packages`.
+
+**Bundles.** The packages the VM-on-Demand platform deploys:
+
+| Bundle | Package IDs |
+|---|---|
+| `admin-tools` (the AVD session host's toolset) | `chrome` `putty` `sysinternals` `powershell` `vscode` `7zip` `notepadplusplus` `winscp` `wireshark` `git` |
+| `network-tools` (the AXA server's debugging toolkit) | `mtr` `traceroute` `tcptraceroute` `tracepath` `arping` `iperf3` `speedtest` `iftop` `nload` `bmon` `nethogs` `iptraf-ng` `vnstat` `termshark` `ngrep` `tcpflow` `socat` `net-tools` `conntrack` `ethtool` `ipcalc` `drill` `lsof` `httpie` `swaks` `nmap` `tcpdump` `dig` `whois` `netcat` |
+
+**Package managers.**
+- macOS: Homebrew, run as the console user (`sudo -u <user> -H brew install --formula …` and
+  `… install --cask …`, from `/`). Nobody signed in at the screen (or root at the login window) →
+  `skipped`. **Administrators only:** Homebrew belongs to and runs as that user, and puts its prefix on
+  every account's `PATH` (`/etc/paths.d/homebrew`), so it is used only when the console user is in the
+  group `admin` (`dseditgroup -o checkmember -m <user> admin`; an administrator can already become root
+  with `sudo`); otherwise the pre-check reports `skipped: <user>, signed in at the screen, is not an
+  administrator; …` and nothing is installed or run (a run that asks only for `builtin:` packages,
+  which need no Homebrew, is not skipped). The check is repeated before brew runs (a run re-started
+  after a crash: every brew package `failed`, with that line).
+  **Trust check** (before every brew run, also for `software.update`): the brew found, followed through
+  symlinks, must be `<prefix>/bin/brew`; that file, its folder, the prefix, `<prefix>/Library/Homebrew`
+  and every folder above the prefix up to `/` must belong to the console user or root and not be
+  writable by others; group write is accepted only for the group `admin` (gid 80: Homebrew's own
+  `drwxrwxr-x <user> admin`); and no access control entry, read with `ls -lde` (the mode's `+` is
+  shown as `@` when the file also has extended attributes), may allow any account other than the
+  console user or root to write, append, add, delete or chown (deny entries are fine). Otherwise every
+  brew package is `failed` with `Homebrew: refused to run <brew> as <user>: <reason>`, and brew is the
+  checked file itself (not the link). Symbolic links are followed at most 8 deep: a `brew` (or `mas`)
+  that is still a link after 8 hops is refused (`… is a chain of more than 8 symbolic links`). A
+  package is present when `brew list --formula|--cask <name>` says so. **An existing Homebrew only:**
+  RemoteHound never downloads or installs Homebrew (dropped in client v3 before release: Homebrew's own
+  installer package could be redirected to another signed-in, non-admin account, leaving a prefix that
+  account owns on every account's `PATH`). An administrator installs it from brew.sh. **Homebrew
+  missing** (neither `/opt/homebrew/bin/brew` nor `/usr/local/bin/brew`) and a wanted package needs it:
+  if no requested package is a `builtin:` one, the pre-check reports `skipped: Homebrew is not installed
+  on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so
+  nothing was installed`; otherwise the run goes ahead, checks the `builtin:` packages, prints that
+  Homebrew is not installed, and lists the Homebrew packages as `not available on macos (Homebrew is
+  not installed): <ids>` (not a failure, like any unavailable package). Nothing is downloaded either
+  way. Casks that need a password themselves (an installer of their own that asks for `sudo`) fail
+  unattended and are reported `failed`.
+- Linux: `apt-get update` (a failed update is reported and the lists on the computer are used), then
+  `apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install
+  --no-install-recommends …` with `DEBIAN_FRONTEND=noninteractive`; else `dnf -y install …`. Neither
+  present → every package `failed`. Never adds repositories. Present = `dpkg-query -W` reports `install
+  ok installed` / `rpm -q` succeeds. A package the configured repositories do not offer (`apt-cache show`
+  / `dnf list --available` fail; e.g. Ubuntu without `universe`, RHEL without EPEL) is listed as not
+  available, like an unmapped one. Where the map gives `a | b`, the first one installed or offered is
+  used.
+- All packages go to the package manager in one call (macOS: one for formulae, one for casks); if that
+  call fails, each package still missing is installed on its own, so one bad package does not hide the
+  rest.
+- Windows: Chocolatey (§12.9).
+
+**Result.** Output lists `installed:`, `already present:`, `not available on <os>:`, (macOS only) `not
+available on macos (Homebrew is not installed):` and `failed:` lines
+(package IDs separated by spaces; `<os>` = `macos` | `linux`; a line is left out when empty), after the
+package managers' own output. Exit 0 when every available package is installed or present; 1 when any
+install failed.
+
+**Package map** (macOS / Linux; Windows has its own in §12.9). `—` = not available; macOS `cask:` = a
+Homebrew cask, `builtin:` = a tool macOS ships (present when the file exists, else not available; there
+is no Homebrew formula, or only a keg-only one that would not be on `PATH`). Names were checked against
+formulae.brew.sh, Debian bookworm/trixie, Ubuntu jammy/noble and Fedora 43 in 2026-11. Chrome, VS Code
+and PowerShell need their vendors' repositories on Linux, which the client never adds.
+
+| ID | macOS (brew) | Debian/Ubuntu (apt) | Fedora/RHEL (dnf) |
+|---|---|---|---|
+| `chrome` | `cask:google-chrome` | — | — |
+| `putty` | `putty` | `putty` | `putty` |
+| `sysinternals` | — | — | — |
+| `powershell` | `powershell` | — | — |
+| `vscode` | `cask:visual-studio-code` | — | — |
+| `7zip` | `sevenzip` | `7zip` \| `p7zip-full` | `7zip` \| `p7zip` |
+| `notepadplusplus` | — | — | — |
+| `winscp` | — | — | — |
+| `wireshark` | `cask:wireshark-app` | `wireshark` | `wireshark` |
+| `git` | `git` | `git` | `git` |
+| `mtr` | `mtr` | `mtr-tiny` | `mtr` |
+| `traceroute` | `builtin:/usr/sbin/traceroute` | `traceroute` | `traceroute` |
+| `tcptraceroute` | `tcptraceroute` | `tcptraceroute` | — |
+| `tracepath` | — | `iputils-tracepath` | `iputils` |
+| `arping` | `arping` | `iputils-arping` | `iputils` |
+| `iperf3` | `iperf3` | `iperf3` | `iperf3` |
+| `speedtest` | `speedtest-cli` (deprecated by Homebrew; disabled from 2027-01-18) | `speedtest-cli` | `speedtest-cli` |
+| `iftop` | `iftop` | `iftop` | `iftop` |
+| `nload` | `nload` | `nload` | `nload` |
+| `bmon` | `bmon` | `bmon` | `bmon` |
+| `nethogs` | `nethogs` | `nethogs` | `nethogs` |
+| `iptraf-ng` | — | `iptraf-ng` | `iptraf-ng` |
+| `vnstat` | `vnstat` | `vnstat` | `vnstat` |
+| `termshark` | — (disabled in Homebrew) | `termshark` | — |
+| `ngrep` | `ngrep` | `ngrep` | `ngrep` |
+| `tcpflow` | `tcpflow` | `tcpflow` | `tcpflow` |
+| `socat` | `socat` | `socat` | `socat` |
+| `net-tools` | — | `net-tools` | `net-tools` |
+| `conntrack` | — | `conntrack` | `conntrack-tools` |
+| `ethtool` | — | `ethtool` | `ethtool` |
+| `ipcalc` | `ipcalc` | `ipcalc` | `ipcalc` |
+| `drill` | `ldns` (the `drill` formula is an unrelated HTTP load tester) | `ldnsutils` | `ldns-utils` |
+| `lsof` | `builtin:/usr/sbin/lsof` | `lsof` | `lsof` |
+| `httpie` | `httpie` | `httpie` | `httpie` |
+| `swaks` | `swaks` | `swaks` | `swaks` |
+| `nmap` | `nmap` | `nmap` | `nmap` |
+| `tcpdump` | `tcpdump` | `tcpdump` | `tcpdump` |
+| `dig` | `bind` | `bind9-dnsutils` \| `dnsutils` | `bind-utils` |
+| `whois` | `builtin:/usr/bin/whois` | `whois` | `whois` |
+| `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
+| `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
+
+### 12.9 Windows tasks (client v3)
+
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '3'`). Windows PowerShell
+5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
+watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
+reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
+
+**Files** (in `%ProgramData%\RemoteHound\`, the SYSTEM + Administrators folder of §3, protected DACL):
+`remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`) and,
+once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
+folder) with `runs\<run-id>\`, `inbox\`, `outbox\`, `tasks.log` (rotated at 1 MB) and `lock.run` (the
+current run, for `status`). `uninstall.ps1` also stops a running runner and deletes all of it.
+
+**Consent (§12.1).** Levels `off` (default) and `catalog` only: **Windows has no level `custom`**, so
+custom scripts and `client.update` are never run on Windows (refused as above the level), and anything
+other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administrator on the device:
+- at enrolment, through the environment of the PowerShell that runs the one-liner (the script runs under
+  `irm | iex`, so it takes no parameters):
+  ```powershell
+  $env:RH_TASKS = 'catalog'; irm https://rh.example.com/e/k7q2mx | iex
+  ```
+  `off` sets `off`; unset keeps an earlier choice on re-enrolment (a new install starts `off`).
+  `custom` or any other value stops the script before anything changes (failure line, exit status 1).
+  Without Administrator rights `catalog` is ignored with a warning (per-user install, level `off`).
+- later, from an Administrator PowerShell:
+  `powershell -ExecutionPolicy Bypass -File "%ProgramData%\RemoteHound\remotehound-tasks.ps1" enable catalog`
+  (`enable custom` is refused), `disable`, `pause`, `resume`; `status` and `history` as in §12.5. These
+  write `tasks.conf` (temp file + `ReplaceFile`) and end the tunnel's `ssh.exe` (the one running
+  `agent v…` with the device key), so the watchdog reconnects within seconds with the new level.
+  `run` and `flush` also need Administrator or SYSTEM.
+
+**Agent line (§12.2).** `tunnel.ps1` logs in with
+`agent v2 os=windows ver=<n> host=<COMPUTERNAME> services=<kind:port,…> tasks=<off|catalog>`, reading
+`tasks.conf` before each connect: `catalog` only when it runs as SYSTEM (SID `S-1-5-18`), the runner
+exists and the level is `catalog` and not paused; otherwise `off`.
+
+**Control lines (§12.3).** `ok <device_id>` → the watchdog starts `remotehound-tasks.ps1 flush`;
+`task run_…` (matched `^task (run_[a-z0-9]{6,40})$`) → `remotehound-tasks.ps1 run <run-id>`; nothing
+else starts anything, and at most 10 runners are started a minute (more lines are logged and skipped:
+the server re-sends a run not fetched, and the next `flush` fetches the inbox). The runner is started with WMI (`Win32_Process.Create`,
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File …`), so it
+is not part of the `RemoteHound Tunnel` Scheduled Task and stopping or restarting the tunnel never kills
+a task (fallback: `Start-Process`, logged).
+
+**Task login (§12.4).** Unchanged: `ssh.exe -T -F <dir>\ssh_config -i <dir>\id_ed25519` with
+`IdentitiesOnly`, `BatchMode`, `StrictHostKeyChecking=yes` against the pinned `known_hosts`,
+`ConnectTimeout=15`, no `-R`, user `<device_id>+task`, one command (`task-fetch v1 <run-id>` with stdin
+closed, `task-result v1 <run-id> <status> <exit>` with the output on stdin). At most 307200 characters of
+a fetch answer are read (more kills ssh and the run is `refused`); it is parsed with `ConvertFrom-Json`
+in memory.
+
+**Runner (§12.5), Windows differences** — everything else is as in §12.5 (states, check order,
+consent read before the fetch, before the start and before an idempotent re-run, outbox, recovery,
+pruning 30 days / 1 day for `dropped` / 500 folders):
+- **One run at a time**: `tasks\lock` held open with `FileShare.None`. It is inside the SYSTEM +
+  Administrators folder, so no other account can hold or squat it (unlike a named mutex: any user may
+  create `Global\` mutexes). Windows closes the handle when its holder dies, so the next runner takes
+  over; `lock.run` (deleted on a clean exit) still being there says so, and it is logged. A run ID
+  that arrives while busy waits in `tasks\inbox\`.
+- **Private temp**: `_exec` sets `TEMP` and `TMP` to the run's `work\tmp\` for the task and everything
+  it starts, and every `choco` call gets `--cache-location=<that folder>`: SYSTEM's default
+  `C:\Windows\Temp` lets ordinary users pre-create folders that Chocolatey's installer and choco's
+  download cache would unpack and run from as SYSTEM.
+- **Per run** `tasks\runs\<run-id>\`: `payload.json` (re-serialised from the parsed answer with
+  `secret_b64` and `script_b64` blanked; the answer itself is only in memory), `params.ok`, `state`
+  (temp file + `ReplaceFile`), `output.log`, `exit`, `started`, `finished`, `timeout`, `boot`, `pid`
+  (`<pid> <start time ticks>`: a PID that was reused is not the task), `work\` (the task's working
+  folder). `restarting` marks a `system.restart` whose `shutdown.exe` succeeded.
+- **Boot ID** = `Win32_OperatingSystem.LastBootUpTime` as unix seconds; it is derived from the uptime and
+  can move by a second between reads, so two values within 120 s are the same boot.
+- **Running**: the task runs as `powershell.exe … -File remotehound-tasks.ps1 _exec <run-id>` (stdin
+  closed, stdout and stderr read as they arrive, one 8 KiB buffer at a time). At the timeout — the
+  smaller of `timeout_seconds` and the ceiling (`software.install` 3600 s, every other task 1800 s) — the
+  whole process tree is killed (`taskkill /PID <pid> /T /F`, then every descendant found by parent
+  process ID; `taskkill` by its full path under `%WINDIR%\System32`) → `timed_out`. Output on disk: two rotating parts of 520000 bytes (at most about 1 MiB, the
+  end kept); the result carries the last 262144 bytes. If the task exited but something it started
+  still holds the pipes after 3 s, that tree is killed too.
+- Nothing receives a password: no Windows task takes one (`user.add` is unknown here).
+
+**Checks, in order** (§12.5): level `off` or paused → `refused` without fetching; fetch (`not-found` →
+`dropped`; no answer → back to the inbox); not JSON → `refused`; payload `run_id` ≠ requested →
+`dropped`; task not in the Windows catalog → `refused` ("unknown task … on Windows"); `script` /
+`client.update` → `refused` (needs `custom`); consent again; a parameter unknown, not a string, missing
+or invalid → `refused` (output names it); `deadline_unix` passed → `expired`; pre-checks → `skipped`;
+consent again; run.
+
+**Windows catalog** (the runner's schema is the authority; every other task is refused as unknown;
+task names match case-sensitively, as everywhere in the protocol — `Software.Install` is unknown):
+
+| Task | Idempotent | Parameters | What runs |
+|---|---|---|---|
+| `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. Output lines `installed:`, `already present:`, `not available on windows:`, `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed |
+| `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
+| `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
+
+**Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
+`%ProgramData%\RemoteHoundChocolatey\chocolatey` if `choco.exe` is there, else `%ProgramData%\chocolatey`.
+Because `%ProgramData%` lets any user create a folder, the runner runs nothing from it, checked again
+right before every `choco.exe` run, unless the root and its `choco.exe`, `bin`, `lib`, `helpers`, `extensions`, `tools` and
+`config` (where present) are each owned by SYSTEM, Administrators or TrustedInstaller, are no junction or
+symlink, and grant no write-type right to any other SID (Chocolatey's own installer sets exactly that
+on its default folder). **Its ancestors** are checked too, every folder from the root's parent up to
+the volume root (a custom `ChocolateyInstall` such as `C:\tools\chocolatey` is only as safe as
+`C:\tools`: whoever can rename that folder can put their own `chocolatey` in its place): each must be
+owned by SYSTEM, Administrators or TrustedInstaller, be no junction or symlink, and give no other SID
+Delete, DeleteChild, ChangePermissions, TakeOwnership or generic all on itself (inherit-only entries do
+not apply to the folder itself and are checked on the folder below). Rights to create files and
+folders or write attributes are accepted — they cannot remove or replace an existing child, and the
+volume root (Authenticated Users: create folders) and `%ProgramData%` (Users: create files and
+folders) grant exactly those. A root that is not on a local fixed disk is refused: it must be a drive
+path (`X:\…`; no UNC or `\\?\` paths) whose drive `[IO.DriveInfo]` reports as `Fixed` (not `Network`,
+`Removable`, `CDRom` or `Ram`), and since DriveInfo reports a `SUBST` drive as the disk underneath, a
+drive letter that `%WINDIR%\System32\subst.exe` lists is refused too (an error reading either fails
+closed). Mapped and `SUBST` drives are per logon session, so the runner (SYSTEM) sees only its own and
+global ones, which only an administrator can create. Otherwise every available package is `failed` with that reason. **Chocolatey
+missing:** an existing root without `choco.exe` is refused (Chocolatey's installer treats any existing
+install folder as installed and does nothing). Otherwise Chocolatey goes to
+`%ProgramData%\RemoteHoundChocolatey\chocolatey`: the runner creates the parent
+`RemoteHoundChocolatey` itself, in one step, with a protected DACL (SYSTEM + Administrators full control,
+Users read & execute, inherited; no other entries), so no other account can create the `chocolatey`
+folder in it. A parent that already exists and is not that private, or a `chocolatey` folder that is
+already there, is refused before the download and again immediately before the installer runs; the
+installer runs with `ChocolateyInstall` set to that folder (it records it machine-wide), and the
+result is checked once more. (Making the default folder first would not work, for the reason above.)
+The runner downloads `https://community.chocolatey.org/install.ps1` (TLS 1.2, .NET
+`WebClient`) into the run's `work\` folder, refuses to run it unless `Get-AuthenticodeSignature` reports
+`Valid` **and** the signer certificate's CN is `Chocolatey Software, Inc` (checked 2026-11-30: DigiCert
+"Trusted G4 Code Signing RSA4096 SHA384 2021 CA1"-issued, `C=US, ST=Kansas, L=Topeka, O=Chocolatey
+Software, Inc, CN=Chocolatey Software, Inc`; `Chocolatey Software, Inc.` is also accepted for a renewed
+certificate), then runs it (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`)
+and deletes it. The installer itself downloads the Chocolatey package from community.chocolatey.org;
+packages come from the Chocolatey community repository (its moderation is the trust for package
+contents). Never adds sources.
+
+**Windows package map** (every ID of §12.8; `—` = not available on Windows: listed under
+`not available on windows:` and skipped, not a failure). Checked against the community repository
+(community.chocolatey.org, 2026-11-30):
+
+| ID | Windows (choco) | | ID | Windows (choco) |
+|---|---|---|---|---|
+| `chrome` | `googlechrome` | | `nethogs` | — |
+| `putty` | `putty` | | `iptraf-ng` | — |
+| `sysinternals` | `sysinternals` | | `vnstat` | — |
+| `powershell` | `powershell-core` | | `termshark` | — |
+| `vscode` | `vscode` | | `ngrep` | — |
+| `7zip` | `7zip` | | `tcpflow` | — |
+| `notepadplusplus` | `notepadplusplus` | | `socat` | — |
+| `winscp` | `winscp` | | `net-tools` | — |
+| `wireshark` | `wireshark` | | `conntrack` | — |
+| `git` | `git` | | `ethtool` | — |
+| `mtr` | — (WinMTR is a GUI, not mtr) | | `ipcalc` | — |
+| `traceroute` | — (`tracert` is built in) | | `drill` | — |
+| `tcptraceroute` | — | | `lsof` | — |
+| `tracepath` | — | | `httpie` | `httpie` |
+| `arping` | — | | `swaks` | — |
+| `iperf3` | `iperf3` | | `nmap` | `nmap` (includes `ncat`) |
+| `speedtest` | `speedtest` (Ookla CLI) | | `tcpdump` | — |
+| `iftop` | — | | `dig` | `bind-toolsonly` |
+| `nload` | — | | `whois` | `whois` (Sysinternals) |
+| `bmon` | — | | `netcat` | — |
+| `whatsapp` (standalone, in no bundle) | — (Chocolatey's `WhatsApp` package is deprecated and was rejected 2023-07-27; WhatsApp for Windows ships through the Microsoft Store) | | | |
+
+A client that does not know an ID (one added to §12.8 later) refuses the run (§12.8).
+
+**Tests** (`client/test/tasks_ps1.ps1`, run by `client/test/run.sh` under pwsh): the runner is
+dot-sourced (it runs nothing when dot-sourced) and its Windows-only calls are replaced by stubs — no test
+hook exists in the shipped code. Checked there: parameters and set rules, the package map, the state
+machine against a stub task login, recovery, the output cap, the timeout killing the tree, the lock, the
+Chocolatey installer's signature check, the rule for the Chocolatey root's ancestors (against access
+rules shaped as `Get-Acl` returns them), case-sensitive task names, the `agent v2` line and control
+lines, and `RH_TASKS`.
+`parse_ps1.ps1` rejects PowerShell 7-only syntax in every embedded script.
+
+### 12.10 Catalog groups in the console
+
+The console shows catalog tasks in tabs by purpose (`tab` in the catalog API): **Software**
+(`software.install`, `software.update`), **Platform updates** (`os.patch`, `system.restart`,
+`client.update`), **Targeted** (per-machine settings and facts: `power.set`, `user.add`,
+`system.inventory`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
+device.

@@ -112,7 +112,8 @@ RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
-RH_CLIENT_VERSION=2                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=3                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+                                         # 3: software.install from the package allowlist (section 12.8)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1388,11 +1389,17 @@ umask 077
 LC_ALL=C; export LC_ALL
 
 SELF=$0
+TEST=${RH_TEST_MODE:-0}
+# A fixed PATH, set before any other command runs: everything below runs as
+# root, so a command must never resolve to a folder another account can write
+# (/usr/local/bin is often the console user's on a Mac with Homebrew). Tests
+# put their stub commands first on PATH.
+if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
+export PATH
 DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
 CONF="$DIR/device.conf"; TCONF="$DIR/tasks.conf"; T="$DIR/tasks"
 RUNS="$T/runs"; INBOX="$T/inbox"; OUTBOX="$T/outbox"; LOCK="$T/lock"; TLOG="$T/tasks.log"
-TEST=${RH_TEST_MODE:-0}
-MAX_PART=520000          # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
+MAX_PART=520000         # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
 MAX_SEND=262144          # output sent with a result: the last 256 KiB
 MAX_SCRIPT=65536         # custom scripts
 MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode)
@@ -1638,6 +1645,26 @@ p_re() {     # NAME REQUIRED(1|0) REGEX
   if valid "$3" "$pv"; then p_ok "$1" "$pv"; return 0; fi
   P_ERR="parameter '$1' is not valid"; return 1
 }
+# software.install (protocol 12.8): the allowlist and bundles. The device is the
+# authority: an ID that is not here is refused, whatever the server sends.
+SI_BUNDLES="admin-tools network-tools"
+SI_ADMIN="chrome putty sysinternals powershell vscode 7zip notepadplusplus winscp wireshark git"
+SI_NET="mtr traceroute tcptraceroute tracepath arping iperf3 speedtest iftop nload bmon nethogs iptraf-ng vnstat termshark ngrep tcpflow socat net-tools conntrack ethtool ipcalc drill lsof httpie swaks nmap tcpdump dig whois netcat"
+SI_OTHER="whatsapp"   # allowlisted, in no bundle
+SI_ALL="$SI_ADMIN $SI_NET $SI_OTHER"
+SI_SET_RE='^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$'
+p_set() {    # NAME KNOWN: an optional comma-separated set of known IDs, no duplicates
+  p_has "$1" || return 0
+  pv=$(p_get "$1"); [ -n "$pv" ] || return 0
+  valid "$SI_SET_RE" "$pv" || { P_ERR="parameter '$1' must be a comma-separated list of at most 64 IDs"; return 1; }
+  ps_seen=" "
+  for pe in $(printf '%s' "$pv" | tr ',' ' '); do   # only [a-z0-9-] after the check above
+    case " $2 " in *" $pe "*) ;; *) P_ERR="parameter '$1': unknown ID '$pe' (this client does not have it)"; return 1 ;; esac
+    case $ps_seen in *" $pe "*) P_ERR="parameter '$1': '$pe' is listed twice"; return 1 ;; esac
+    ps_seen="$ps_seen$pe "
+  done
+  p_ok "$1" "$pv"
+}
 check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
   PDIR=$1; : >"$PDIR/params.ok"
   case $2 in
@@ -1645,6 +1672,7 @@ check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
     user.add) pa="username full_name admin" ;;
     power.set) pa="on sleep_minutes display_sleep_minutes disk_sleep_minutes" ;;
     system.restart) pa="delay_minutes force" ;;
+    software.install) pa="bundles packages" ;;
     *) pa="" ;;
   esac
   sed -n 's/^params\.\([^=]*\)=.*/\1/p' "$KV" >"$PDIR/params.names"
@@ -1663,6 +1691,10 @@ check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
       grep -Eq '^(sleep|display_sleep|disk_sleep)_minutes=' "$PDIR/params.ok" \
         || { P_ERR="give at least one of sleep_minutes, display_sleep_minutes, disk_sleep_minutes"; return 1; } ;;
     system.restart) p_int delay_minutes 1 1 60 && p_enum force false true false ;;
+    software.install)
+      p_set bundles "$SI_BUNDLES" && p_set packages "$SI_ALL" || return 1
+      grep -Eq '^(bundles|packages)=.' "$PDIR/params.ok" \
+        || { P_ERR="give at least one of bundles, packages"; return 1; } ;;
     *) return 0 ;;
   esac
 }
@@ -1693,7 +1725,7 @@ consent() {
 
 idempotent() {   # DIR TASK
   case $2 in
-    os.patch|software.update|power.set|system.inventory) return 0 ;;
+    os.patch|software.update|software.install|power.set|system.inventory) return 0 ;;
     script) grep -q '^# remotehound: idempotent' "$1/script.sh" 2>/dev/null ;;
     *) return 1 ;;
   esac
@@ -1708,7 +1740,8 @@ start_state() {  # DIR TASK: tasks that may restart the computer say so first
 
 # ---- pre-checks (reported as "skipped: <reason>") ----------------------------------
 console_user() {
-  if [ "$OS" = macos ]; then cu=$(stat -f%Su /dev/console 2>/dev/null || :)
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_CONSOLE_USER+set}" ]; then cu=$RH_TEST_CONSOLE_USER   # "" = nobody
+  elif [ "$OS" = macos ]; then cu=$(stat -f%Su /dev/console 2>/dev/null || :)
   else cu=$(who 2>/dev/null | awk 'NR == 1 { print $1 }'); fi
   clean "$cu" 32
 }
@@ -1743,6 +1776,27 @@ precheck() {   # TASK: prints a reason to skip, or nothing
       # prompt on a terminal. Rather than expose it, macOS skips user.add.
       if [ "$OS" = macos ]; then echo "macOS: the password cannot be set without exposing it on the command line, so user.add does not run on Macs"; return; fi
       if id "$(pv username)" >/dev/null 2>&1; then echo "the user $(pv username) already exists"; fi ;;
+    software.install)
+      # Homebrew runs as the person signed in at the screen (it refuses root).
+      if [ "$OS" = macos ]; then
+        cu=$(console_user)
+        if ! valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" || [ "$cu" = root ]; then
+          echo "nobody is signed in at the screen; Homebrew installs as that person, so nothing was installed"
+          return
+        fi
+        # Homebrew belongs to and runs as that person: only an administrator
+        # (who can become root with sudo anyway) may get that. RemoteHound never
+        # installs Homebrew: without it, a run with nothing but Homebrew
+        # packages is skipped (one that also asks for tools macOS ships runs,
+        # and lists the Homebrew ones as not available).
+        # shellcheck disable=SC2046 # allowlist IDs only
+        if si_needs_brew $(si_ids); then
+          CU=$cu
+          if ! si_cu_admin; then echo "$(si_not_admin_why)"; return; fi
+          # shellcheck disable=SC2046
+          if ! si_find_brew && ! si_has_builtin $(si_ids); then echo "$SI_NOBREW_SKIP"; fi
+        fi
+      fi ;;
   esac
 }
 
@@ -1862,7 +1916,7 @@ process_run() {
   fi
   TASK=$(kvget "$KV" task)
   case $TASK in
-    os.patch|software.update|user.add|power.set|system.restart|system.inventory) need=catalog ;;
+    os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory) need=catalog ;;
     client.update|script) need=custom ;;
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
   esac
@@ -1879,7 +1933,7 @@ process_run() {
   case $OS in linux|macos) ;; *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: this OS is not supported"; return 0 ;; esac
   to=$(kvget "$KV" timeout_seconds)
   { valid '^[0-9]{1,6}$' "$to" && [ "$to" -gt 0 ]; } || to=1800
-  ceil=1800; [ "$TASK" = os.patch ] && ceil=10800
+  case $TASK in os.patch) ceil=10800 ;; software.install) ceil=3600 ;; *) ceil=1800 ;; esac
   [ "$to" -gt "$ceil" ] && to=$ceil
   printf '%s\n' "$to" >"$D/timeout"
   if [ "$need" = custom ]; then
@@ -2087,15 +2141,29 @@ t_os_patch() {
 t_software_update() {
   rc=0; did=0
   if [ "$OS" = macos ]; then
-    cu=$(console_user); brew=""
-    tb=""; [ "$TEST" = 1 ] && tb=${RH_TEST_BREW:-}   # the test hook only in test mode
-    for b in $tb /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { brew=$b; break; }; done
-    if [ -n "$brew" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then
-      did=1; run_cmd sudo -u "$cu" -H "$brew" update && run_cmd sudo -u "$cu" -H "$brew" upgrade || rc=1
-    elif [ -n "$brew" ]; then
-      echo "Homebrew is installed but nobody is signed in at the screen; brew runs as that user, so it was skipped."
+    # Homebrew (and mas, only from inside the same checked Homebrew prefix) run
+    # as the console user, under the same rules as software.install: an
+    # administrator, and a brew no other account could have planted.
+    CU=$(console_user)
+    if si_find_brew; then
+      did=1
+      if ! valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" || [ "$CU" = root ]; then
+        echo "Homebrew is installed but nobody is signed in at the screen; brew runs as that user, so it was skipped."
+      elif ! si_cu_admin; then
+        echo "Homebrew is installed but $CU, signed in at the screen, is not an administrator; brew runs as that user, so it was skipped."
+      else
+        BREW_WHY=""
+        if ! si_brew_trusted; then
+          echo "Homebrew: refused to run $BREW as $CU: $BREW_WHY. Nothing was updated with it."; rc=1
+        else
+          si_brew update && si_brew upgrade || rc=1
+          if [ -e "$BREW_PREFIX/bin/mas" ] || [ -L "$BREW_PREFIX/bin/mas" ]; then
+            if si_mas_trusted; then ( cd / && run_cmd sudo -u "$CU" -H "$MAS" upgrade ) || rc=1
+            else echo "mas: refused to run it as $CU: $BREW_WHY."; rc=1; fi
+          fi
+        fi
+      fi
     fi
-    if have mas && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$cu" && [ "$cu" != root ]; then did=1; run_cmd sudo -u "$cu" -H mas upgrade || rc=1; fi
   else
     if have apt-get; then
       did=1; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
@@ -2164,6 +2232,289 @@ t_power_set() {
   [ "$applied" = 1 ] || return 1
 }
 t_restart() { dm=$(pv delay_minutes); restart_in "$dm" "restarting in $dm minute(s)"; }
+
+# ---- software.install: packages from the allowlist (protocol 12.8) ------------------
+# si_map PM ID: the package for ID with package manager PM (brew|apt|dnf), or
+# nothing (not available). brew: "cask:<token>" is a cask, "builtin:<path>" a
+# tool macOS ships (present when the path exists). apt/dnf: "a|b" = the first
+# one this computer's repositories offer. Never a repository: names only.
+si_map() {
+  case $1:$2 in
+    brew:chrome) echo cask:google-chrome ;;   brew:vscode) echo cask:visual-studio-code ;;
+    brew:wireshark) echo cask:wireshark-app ;; brew:7zip) echo sevenzip ;;
+    brew:putty|brew:powershell|brew:git|brew:mtr|brew:tcptraceroute|brew:arping|brew:iperf3|brew:iftop|brew:nload|brew:bmon) echo "$2" ;;
+    brew:nethogs|brew:vnstat|brew:ngrep|brew:tcpflow|brew:socat|brew:ipcalc|brew:httpie|brew:swaks|brew:nmap|brew:tcpdump|brew:netcat) echo "$2" ;;
+    brew:speedtest) echo speedtest-cli ;;     brew:drill) echo ldns ;;   brew:dig) echo bind ;;
+    brew:traceroute) echo builtin:/usr/sbin/traceroute ;; brew:lsof) echo builtin:/usr/sbin/lsof ;;
+    brew:whois) echo builtin:/usr/bin/whois ;; brew:whatsapp) echo cask:whatsapp ;;
+    apt:7zip) echo '7zip|p7zip-full' ;;       apt:mtr) echo mtr-tiny ;;
+    apt:tracepath) echo iputils-tracepath ;;  apt:arping) echo iputils-arping ;;
+    apt:speedtest|dnf:speedtest) echo speedtest-cli ;;
+    apt:drill) echo ldnsutils ;;              apt:dig) echo 'bind9-dnsutils|dnsutils' ;;
+    apt:netcat) echo netcat-openbsd ;;        apt:tcptraceroute|apt:termshark) echo "$2" ;;
+    dnf:7zip) echo '7zip|p7zip' ;;            dnf:tracepath|dnf:arping) echo iputils ;;
+    dnf:conntrack) echo conntrack-tools ;;    dnf:drill) echo ldns-utils ;;
+    dnf:dig) echo bind-utils ;;               dnf:netcat) echo nmap-ncat ;;
+    apt:conntrack) echo conntrack ;;
+    apt:putty|apt:wireshark|apt:git|apt:traceroute|apt:iperf3|apt:iftop|apt:nload|apt:bmon|apt:nethogs|apt:iptraf-ng|apt:vnstat) echo "$2" ;;
+    dnf:putty|dnf:wireshark|dnf:git|dnf:mtr|dnf:traceroute|dnf:iperf3|dnf:iftop|dnf:nload|dnf:bmon|dnf:nethogs|dnf:iptraf-ng|dnf:vnstat) echo "$2" ;;
+    apt:ngrep|apt:tcpflow|apt:socat|apt:net-tools|apt:ethtool|apt:ipcalc|apt:lsof|apt:httpie|apt:swaks|apt:nmap|apt:tcpdump|apt:whois) echo "$2" ;;
+    dnf:ngrep|dnf:tcpflow|dnf:socat|dnf:net-tools|dnf:ethtool|dnf:ipcalc|dnf:lsof|dnf:httpie|dnf:swaks|dnf:nmap|dnf:tcpdump|dnf:whois) echo "$2" ;;
+    *) ;;   # sysinternals, notepadplusplus, winscp everywhere; chrome, vscode, powershell on Linux (extra repositories); ...
+  esac
+}
+SI_INST=""; SI_PRESENT=""; SI_NA=""; SI_NOBREW=""; SI_FAILED=""; SI_TODO=""
+si_addw() { case " $1 " in *" $2 "*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1 }$2" ;; esac; }   # LIST WORD: LIST with WORD once
+si_report() {
+  [ -n "$SI_INST" ] && echo "installed: $SI_INST"
+  [ -n "$SI_PRESENT" ] && echo "already present: $SI_PRESENT"
+  [ -n "$SI_NA" ] && echo "not available on $OS: $SI_NA"
+  [ -n "$SI_NOBREW" ] && echo "not available on $OS (Homebrew is not installed): $SI_NOBREW"
+  [ -n "$SI_FAILED" ] && echo "failed: $SI_FAILED"
+  return 0
+}
+si_settle() {   # CHECKFN: after the installs, each "id:pkg" in SI_TODO is installed when its package is
+  for it in $SI_TODO; do
+    if "$1" "${it#*:}"; then SI_INST=$(si_addw "$SI_INST" "${it%%:*}"); else SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); fi
+  done
+}
+
+# Linux: apt-get (after update) or dnf; one call for everything, then one call
+# per package that is still missing, so one bad package does not hide the rest.
+si_apt_has() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+si_apt_offers() { apt-cache show --no-all-versions "$1" >/dev/null 2>&1; }
+si_dnf_has() { rpm -q "$1" >/dev/null 2>&1; }
+si_dnf_offers() { dnf -q list --available "$1" >/dev/null 2>&1; }
+si_apt_install() { run_cmd apt-get -q -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --no-install-recommends "$@"; }
+si_dnf_install() { run_cmd dnf -y install "$@"; }
+si_linux() {   # IDS
+  pm=""
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_PKG_MGR:-}" ]; then pm=$RH_TEST_PKG_MGR   # apt|dnf|none
+  elif have apt-get; then pm=apt
+  elif have dnf; then pm=dnf; fi
+  case $pm in apt|dnf) ;; *)
+    echo "No supported package manager (apt-get, dnf): nothing was installed."
+    for id in "$@"; do if [ -n "$(si_map apt "$id")$(si_map dnf "$id")" ]; then SI_FAILED=$(si_addw "$SI_FAILED" "$id"); else SI_NA=$(si_addw "$SI_NA" "$id"); fi; done
+    return ;;
+  esac
+  if [ "$pm" = apt ]; then
+    DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
+    run_cmd apt-get -q update || echo "apt-get update failed: using the package lists already on this computer."
+  fi
+  pkgs=""
+  for id in "$@"; do
+    spec=$(si_map "$pm" "$id")
+    [ -n "$spec" ] || { SI_NA=$(si_addw "$SI_NA" "$id"); continue; }
+    pick=""; have_one=""
+    for p in $(printf '%s' "$spec" | tr '|' ' '); do
+      if "si_${pm}_has" "$p"; then have_one=$p; break; fi
+    done
+    if [ -n "$have_one" ]; then SI_PRESENT=$(si_addw "$SI_PRESENT" "$id"); continue; fi
+    for p in $(printf '%s' "$spec" | tr '|' ' '); do
+      if "si_${pm}_offers" "$p"; then pick=$p; break; fi
+    done
+    if [ -z "$pick" ]; then
+      echo "$id: this computer's repositories do not offer $(printf '%s' "$spec" | sed 's/|/ or /g')."
+      SI_NA=$(si_addw "$SI_NA" "$id"); continue
+    fi
+    SI_TODO=$(si_addw "$SI_TODO" "$id:$pick"); pkgs=$(si_addw "$pkgs" "$pick")
+  done
+  if [ -n "$pkgs" ]; then
+    # shellcheck disable=SC2086 # package names from si_map only
+    if ! "si_${pm}_install" $pkgs; then
+      echo "Installing them together failed: trying one at a time."
+      for p in $pkgs; do "si_${pm}_has" "$p" || "si_${pm}_install" "$p" || :; done
+    fi
+  fi
+  si_settle "si_${pm}_has"
+}
+
+# macOS: an existing Homebrew, run as the console user. RemoteHound never
+# installs Homebrew (Homebrew's own package could hand the installation to
+# another signed-in account); an administrator installs it from brew.sh.
+si_find_brew() {
+  BREW=""
+  if [ "$TEST" = 1 ]; then set -- "${RH_TEST_BREW:-$T/test-no-brew}"   # never the real one in tests
+  else set -- /opt/homebrew/bin/brew /usr/local/bin/brew; fi
+  for b in "$@"; do [ -x "$b" ] && { BREW=$b; return 0; }; done
+  return 1
+}
+SI_NOBREW_SKIP="Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew, so nothing was installed"
+si_needs_brew() {   # IDS: 0 when one of them is a Homebrew formula or cask
+  for id in "$@"; do case $(si_map brew "$id") in ''|builtin:*) ;; *) return 0 ;; esac; done
+  return 1
+}
+si_has_builtin() {   # IDS: 0 when one of them is a tool macOS ships
+  for id in "$@"; do case $(si_map brew "$id") in builtin:*) return 0 ;; esac; done
+  return 1
+}
+si_ids() {   # the union of the checked bundles and packages, in order
+  sids=""
+  for b in $(pv bundles | tr ',' ' '); do   # checked IDs only ([a-z0-9-])
+    case $b in admin-tools) sb=$SI_ADMIN ;; network-tools) sb=$SI_NET ;; *) sb="" ;; esac
+    for id in $sb; do sids=$(si_addw "$sids" "$id"); done
+  done
+  for id in $(pv packages | tr ',' ' '); do sids=$(si_addw "$sids" "$id"); done
+  printf '%s' "$sids"
+}
+# brew runs as the console user: refuse one that another account could have
+# planted. The brew found (followed through symlinks) and every folder from it
+# up to its Homebrew prefix and above must belong to the console user or root
+# and not be writable by others. Group write is allowed only for the group
+# admin (gid 80) on macOS: Homebrew's own folders are drwxrwxr-x <user> admin,
+# and admin members can already become root with sudo. On macOS no access
+# control entry may allow anyone else to write; "ls -lde" lists the entries
+# (the mode's "+" cannot be relied on: it shows "@" instead when the file also
+# has extended attributes). (Tests: the test user also counts as an owner.)
+si_owner_ok() {   # PATH: prints a reason when PATH fails the rule
+  # "<mode> <links> <owner> <group> ...", then (macOS -e) one line per ACL entry
+  if [ "$OS" = macos ]; then
+    so=$(ls -lde "$1" 2>/dev/null) || { [ "$TEST" = 1 ] && so=$(ls -ld "$1" 2>/dev/null); } || { echo "cannot read $1"; return; }
+  else
+    so=$(ls -ld "$1" 2>/dev/null) || { echo "cannot read $1"; return; }
+  fi
+  hd=$(printf '%s\n' "$so" | head -n 1)
+  md=$(printf '%s' "$hd" | awk '{ print $1 }'); ow=$(printf '%s' "$hd" | awk '{ print $3 }'); gr=$(printf '%s' "$hd" | awk '{ print $4 }')
+  case $ow in "$CU"|root) ;; *) if [ "$TEST" != 1 ] || [ "$ow" != "$(id -un)" ]; then echo "$1 belongs to $ow"; return; fi ;; esac
+  # other (9th) and group (6th) write bits, e.g. -rwxr-xrwx, drwxrwxr-x
+  case $md in ????????w*) echo "$1 is writable by other accounts ($md)"; return ;; esac
+  case $md in ?????w*)
+    if [ "$OS" != macos ] || [ "$gr" != admin ] || { [ "$TEST" != 1 ] && [ "$(stat -f %g "$1" 2>/dev/null)" != 80 ]; }; then
+      echo "$1 is writable by other accounts (group $gr, $md)"; return
+    fi ;;
+  esac
+  if [ "$OS" = macos ]; then
+    # entries look like " 0: group:staff allow add_file,delete_child" (or
+    # "... inherited allow ..."); deny entries take rights away, so they are fine
+    ab=$(printf '%s\n' "$so" | sed 1d | awk -v cu="$CU" '
+      /^ *[0-9]+: / {
+        s = $2; if (s == "user:" cu || s == "user:root") next
+        if ($0 ~ / allow / && $0 ~ /(write|append|add_file|add_subdirectory|delete|chown)/) { print s; exit }
+      }')
+    [ -z "$ab" ] || echo "$1 has an access control entry that lets $ab change it"
+  else
+    case $md in *+) echo "$1 has an access control list" ;; esac   # Linux: no ACL tools assumed
+  fi
+}
+si_brew_trusted() {   # 0 when $BREW passes (then BREW = the checked file); otherwise BREW_WHY says why
+  p=$BREW; n=0
+  while [ -L "$p" ] && [ "$n" -lt 8 ]; do
+    l=$(readlink "$p") || break
+    case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+    n=$((n + 1))
+  done
+  [ -L "$p" ] && { BREW_WHY="brew ($BREW) is a chain of more than 8 symbolic links"; return 1; }
+  [ -f "$p" ] || { BREW_WHY="brew ($BREW) does not lead to a file"; return 1; }
+  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
+  real="$rd/$(basename "$p")"
+  case $real in
+    */bin/brew) prefix=${real%/bin/brew} ;;
+    *) if [ "$TEST" = 1 ]; then prefix=$rd; else BREW_WHY="brew resolves to $real, outside a Homebrew prefix"; return 1; fi ;;
+  esac
+  # the file itself, its folder, the prefix, the code brew sources, and every
+  # folder above the prefix (so none of them can be swapped by another account)
+  set -- "$real" "$rd" "$prefix"
+  [ -d "$prefix/Library/Homebrew" ] && set -- "$@" "$prefix/Library/Homebrew"
+  if [ "$TEST" != 1 ]; then   # (tests: the stub sits under the world-writable temp folder)
+    up=$(dirname "$prefix")
+    while :; do set -- "$@" "$up"; [ "$up" = / ] && break; up=$(dirname "$up"); done
+  fi
+  for x in "$@"; do
+    r=$(si_owner_ok "$x"); [ -z "$r" ] || { BREW_WHY=$r; return 1; }
+  done
+  BREW=$real   # run exactly the file that was checked, not the link
+  BREW_PREFIX=$prefix
+  return 0
+}
+# mas (software.update) only from the checked Homebrew prefix: $BREW_PREFIX/bin/mas
+# must lead to a file inside that prefix, and the file and every folder from it
+# up to the prefix pass si_owner_ok. A mas installed anywhere else is not run.
+si_mas_trusted() {   # after si_brew_trusted; 0 = MAS is the checked file, else BREW_WHY says why
+  MAS=""; p="$BREW_PREFIX/bin/mas"; n=0
+  while [ -L "$p" ] && [ "$n" -lt 8 ]; do
+    l=$(readlink "$p") || break
+    case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+    n=$((n + 1))
+  done
+  [ -L "$p" ] && { BREW_WHY="$BREW_PREFIX/bin/mas is a chain of more than 8 symbolic links"; return 1; }
+  [ -f "$p" ] || { BREW_WHY="$BREW_PREFIX/bin/mas does not lead to a file"; return 1; }
+  rd=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || { BREW_WHY="cannot resolve $p"; return 1; }
+  m="$rd/$(basename "$p")"
+  case $m in "$BREW_PREFIX"/*) ;; *) BREW_WHY="mas resolves to $m, outside the Homebrew prefix $BREW_PREFIX"; return 1 ;; esac
+  x=$m
+  while :; do
+    r=$(si_owner_ok "$x"); [ -z "$r" ] || { BREW_WHY=$r; return 1; }
+    [ "$x" = "$BREW_PREFIX" ] && break
+    x=$(dirname "$x")
+  done
+  MAS=$m
+}
+# Homebrew belongs to and runs as the console user, so that user must be an
+# administrator: an admin can already become root with sudo, so owning
+# software that root installs gives them nothing new. A standard user must not
+# get a Homebrew that installs software for everyone (/etc/paths.d/homebrew
+# puts it on every account's PATH).
+si_cu_admin() { valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" && dseditgroup -o checkmember -m "$CU" admin >/dev/null 2>&1; }
+si_not_admin_why() { echo "$CU, signed in at the screen, is not an administrator; Homebrew installs as, belongs to and runs as that person, so it is used only for administrators and nothing was installed"; }
+si_brew() { ( cd / && run_cmd sudo -u "$CU" -H "$BREW" "$@" ); }
+si_brew_has_formula() { ( cd / && sudo -u "$CU" -H "$BREW" list --formula "$1" ) >/dev/null 2>&1; }
+si_brew_has_cask() { ( cd / && sudo -u "$CU" -H "$BREW" list --cask "$1" ) >/dev/null 2>&1; }
+si_brew_has() { case $1 in cask:*) si_brew_has_cask "${1#cask:}" ;; *) si_brew_has_formula "$1" ;; esac; }
+si_mac() {   # IDS
+  CU=$(console_user)
+  if ! valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$CU" || [ "$CU" = root ]; then   # the pre-check skips this
+    echo "Nobody is signed in at the screen."; for id in "$@"; do SI_FAILED=$(si_addw "$SI_FAILED" "$id"); done; return
+  fi
+  want=""
+  for id in "$@"; do
+    spec=$(si_map brew "$id")
+    case $spec in
+      '') SI_NA=$(si_addw "$SI_NA" "$id") ;;
+      builtin:*) if [ -x "${spec#builtin:}" ]; then SI_PRESENT=$(si_addw "$SI_PRESENT" "$id"); else SI_NA=$(si_addw "$SI_NA" "$id"); fi ;;
+      *) want="${want:+$want }$id:$spec" ;;
+    esac
+  done
+  [ -n "$want" ] || return 0
+  if ! si_cu_admin; then   # (the pre-check skips these runs; a re-run after a crash gets here)
+    echo "Homebrew: $(si_not_admin_why)."
+    for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
+  fi
+  if ! si_find_brew; then   # (the pre-check skips runs with nothing else to do)
+    echo "Homebrew is not installed on this Mac (an administrator can install it from brew.sh); RemoteHound does not install Homebrew."
+    for it in $want; do SI_NOBREW=$(si_addw "$SI_NOBREW" "${it%%:*}"); done; return
+  fi
+  BREW_WHY=""
+  if ! si_brew_trusted; then
+    echo "Homebrew: refused to run $BREW as $CU: $BREW_WHY. Nothing was installed with it."
+    for it in $want; do SI_FAILED=$(si_addw "$SI_FAILED" "${it%%:*}"); done; return
+  fi
+  forms=""; casks=""
+  for it in $want; do
+    id=${it%%:*}; spec=${it#*:}
+    if si_brew_has "$spec"; then SI_PRESENT=$(si_addw "$SI_PRESENT" "$id"); continue; fi
+    SI_TODO=$(si_addw "$SI_TODO" "$id:$spec")
+    case $spec in cask:*) casks=$(si_addw "$casks" "${spec#cask:}") ;; *) forms=$(si_addw "$forms" "$spec") ;; esac
+  done
+  # shellcheck disable=SC2086 # package names from si_map only
+  if [ -n "$forms" ] && ! si_brew install --formula $forms; then
+    echo "Installing the formulae together failed: trying one at a time."
+    for p in $forms; do si_brew_has_formula "$p" || si_brew install --formula "$p" || :; done
+  fi
+  # shellcheck disable=SC2086
+  if [ -n "$casks" ] && ! si_brew install --cask $casks; then
+    echo "Installing the casks together failed: trying one at a time."
+    for p in $casks; do si_brew_has_cask "$p" || si_brew install --cask "$p" || :; done
+  fi
+  si_settle si_brew_has
+}
+t_software_install() {
+  ids=$(si_ids)
+  echo "Packages: $ids"
+  # shellcheck disable=SC2086 # IDs from the allowlist only
+  if [ "$OS" = macos ]; then si_mac $ids; else si_linux $ids; fi
+  si_report
+  [ -z "$SI_FAILED" ]
+}
 t_script() {
   cd "$D/work" || return 1
   printf '+ sh script (sha256 %s)\n' "$(kvget "$KV" script_sha256)"
@@ -2391,6 +2742,7 @@ exec_task() {
   case $(kvget "$KV" task) in
     os.patch) t_os_patch ;;
     software.update) t_software_update ;;
+    software.install) t_software_install ;;
     user.add) t_user_add ;;
     power.set) t_power_set ;;
     system.restart) t_restart ;;
