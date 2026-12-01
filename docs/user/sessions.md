@@ -10,6 +10,7 @@ Your live sessions, refreshing every five seconds (turn **Live** off to stop). F
 - The drawer also lists who the session is currently shared with; select the remove button next to a person to stop sharing with them. Shares also end by themselves when their time runs out.
 - **End** closes the session for you and everyone joined to it.
 - **Join** on your own live session reopens it, as long as you may still connect to that device. If an admin changed your role or groups, your open sessions were closed and cannot be rejoined.
+- A remote session ends with your RemoteHound sign-in: when the sign-in reaches its maximum length (Settings, 12 hours by default), and after the inactivity limit if no desktop is open.
 
 ## Shared with me
 

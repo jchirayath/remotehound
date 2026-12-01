@@ -3,7 +3,8 @@
  * diagnose, and disable/delete.
  *
  * Data: GET /api/v1/devices/{id}; PATCH with If-Match (412 → conflict banner + reload);
- * PUT/DELETE /devices/{id}/services/{kind}; POST connect | probe | reconnect | disable | enable;
+ * PUT/DELETE /devices/{id}/services/{kind}; PUT /devices/{id}/services/rdp/certificate (admins: RDP
+ * certificate checking and the pinned fingerprint; step-up via lib/api.js); POST connect | probe | reconnect | disable | enable;
  * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
  * Overview's "Seen from" table is the device's seen_addrs (no extra request).
@@ -28,7 +29,7 @@ import { openSession } from '../lib/connect.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm } from './knock-form.js'
 import { stateTone } from '../lib/firewall-data.js'
-import { seenRows, seenNote } from '../lib/device-data.js'
+import { seenRows, seenNote, CERT_MODES, normalizeFingerprint, certSummary } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
@@ -38,7 +39,6 @@ const KINDS = ['ssh', 'rdp', 'vnc']
 /** Options the server allow-lists (ServiceUpsert.options), and which protocols they apply to. */
 export const SERVICE_OPTIONS = {
   security: { kinds: ['rdp'], type: 'select', label: 'RDP security mode', choices: ['any', 'nla', 'nla-ext', 'tls', 'rdp', 'vmconnect'] },
-  'ignore-cert': { kinds: ['rdp'], type: 'checkbox', label: 'Ignore the RDP server certificate' },
   'color-depth': { kinds: ['rdp', 'vnc'], type: 'select', label: 'Colour depth', choices: ['8', '16', '24', '32'] },
   'enable-sftp': { kinds: ['ssh', 'rdp', 'vnc'], type: 'checkbox', label: 'Enable file transfer (SFTP)' },
   'read-only': { kinds: ['ssh', 'rdp', 'vnc'], type: 'checkbox', label: 'View only (no keyboard or mouse input)' },
@@ -383,8 +383,63 @@ export default function render(ctx) {
           ['Username', s.username ? h('span', { class: 'mono' }, s.username) : null],
           ['Password', s.has_credential ? badge('Stored', 'info', 'object.lock') : h('span', { class: 'muted' }, 'Asked at connect')],
           ['Options', Object.keys(s.options || {}).length ? h('span', { class: 'chips' }, Object.entries(s.options).map(([k, v]) => h('span', { class: 'chip' }, `${k}: ${v}`))) : null],
+          ...(s.kind === 'rdp' && s.certificate ? certRows(s) : []),
         ]))))
         : emptyState('device.services', { action: editable ? button({ label: 'Add SSH', icon: 'action.add', variant: 'primary', onClick: () => serviceForm('ssh', null) }) : null }))
+  }
+
+  /** RDP certificate rows: how it is checked, the pin, and (admins) the button to change them. */
+  function certRows(s) {
+    const c = s.certificate
+    const sum = certSummary(c)
+    return [
+      ['Certificate', h('span', null, badge(sum.label, sum.tone, sum.tone === 'success' ? 'object.lock' : null), ' ', h('span', { class: 'muted' }, sum.detail),
+        can('device.certificates') ? h('span', null, ' ', button({ label: 'Change…', icon: 'action.edit', variant: 'secondary', size: 'sm', onClick: () => certForm(s) })) : null),
+        fieldHelp('device.rdp_certificate')],
+      ['Pinned fingerprint', c.fingerprint ? h('span', { class: 'mono' }, c.fingerprint) : h('span', { class: 'muted' }, 'None pinned'), fieldHelp('device.rdp_cert_fingerprint')],
+    ]
+  }
+
+  function certForm(s) {
+    const c = s.certificate
+    const f = {
+      mode: field({ id: 'device.rdp_cert_mode', label: 'Certificate checking', type: 'select', value: c.mode, options: CERT_MODES.map(m => m.value === 'inherit' ? { ...m, label: `${m.label} (${c.server})` } : m) }),
+      fingerprint: field({ id: 'device.rdp_cert_fingerprint', label: 'Pinned SHA-256 fingerprint', value: c.fingerprint || '', maxlength: 120, mono: true, autocomplete: 'off', placeholder: 'AB:CD:… or AB-CD-… (32 pairs) or 64 hex digits' }),
+    }
+    const msg = h('div', { class: 'form__msg' })
+    const form = h('form', { class: 'form', novalidate: true, id: 'cert-form' }, msg, f.mode.el, f.fingerprint.el,
+      h('p', { class: 'muted' }, 'Read it on the Windows machine itself (see Help), never from the connection you want to protect. Saving asks for your passkey.'))
+    const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
+    save.setAttribute('form', 'cert-form')
+    const clear = c.fingerprint ? button({ label: 'Clear pin', icon: 'action.delete', variant: 'ghost', onClick: () => { f.fingerprint.set(''); form.requestSubmit() } }) : null
+    const d = drawer({ title: `RDP certificate of ${device.name}`, content: form,
+      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), clear, save) })
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault()
+      replace(msg)
+      const raw = f.fingerprint.get().trim()
+      const fp = raw ? normalizeFingerprint(raw) : ''
+      if (fp === null) { f.fingerprint.setError('Paste the SHA-256 fingerprint: 64 hex digits, or 32 pairs separated by : or -.'); f.fingerprint.input.focus(); return }
+      f.fingerprint.setError('')
+      const mode = f.mode.get()
+      const effective = mode === 'inherit' ? c.server : mode
+      if (effective === 'verify' && !fp) {
+        const ok = await confirmDialog({ title: 'Verify without a pinned fingerprint?', body: 'Only a CA-valid certificate will be accepted. Windows RDP certificates are self-signed, so connections to this machine will most likely fail until you pin its fingerprint.', confirmLabel: 'Save anyway', tone: 'danger' })
+        if (!ok) return
+      }
+      save.disabled = true
+      save.setAttribute('aria-busy', 'true')
+      try {
+        const r = await api.put(`${path}/services/rdp/certificate`, { mode, fingerprint: fp })
+        device = r.data
+        d.close()
+        toast(fp ? 'Certificate pinned' : 'Certificate checking saved', { tone: 'success', detail: 'Applies to the next connection.' })
+        activeTab = 'services'
+        paint()
+      } catch (err) {
+        if (!applyFieldErrors(f, err)) replace(msg, formError(err))
+      } finally { save.disabled = false; save.removeAttribute('aria-busy') }
+    })
   }
 
   function serviceForm(kind, svc) {

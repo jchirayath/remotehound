@@ -84,12 +84,30 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
 - Settings changes to authentication and evidence (`settings.security`): `public_url` (it is the
   WebAuthn origin and RP ID), `roles_claim`, `roles_map`, `session_idle_minutes`,
   `session_absolute_hours`, `recording_enabled`, `recording_retention_days`, `audit_retention_days`,
-  `step_up_policy`;
+  `rdp_certs` (RDP certificate checking, either way), `step_up_policy`;
 - adding a passkey when you already have one (checked when the registration starts **and** when it
   finishes, so a registration begun with no passkey cannot land as an unconfirmed second one);
   deleting a passkey that is usable here (one made for an old address confirms nothing, so it can be
   removed freely).
-- Custom task scripts (ADR-0007) do not exist on this base; when they land, creating one joins the list.
+- device tasks (ADR-0007, `task.run`): scheduling a task (including "run now"), retrying a run and
+  resuming a paused schedule — for every task that can change a device. **Read-only catalog tasks**
+  (`read_only: true`: `system.inventory`, `logs.errors`) are exempt: they change nothing, their output
+  is already gated by role (`logs.errors` output is admin-only, like the Logs screen), and health
+  collection stays one click; a stolen session gains nothing from them it could not read in the
+  console. Pausing, stopping and cancelling only take capability away and are not gated;
+- custom scripts (`task.script`): adding a script, and adding a version of one (deleting is not gated);
+- adding a push/chat notification channel (`notify.channel_create`: it receives security
+  notifications at an address outside RemoteHound);
+- creating an enrolment code (`enrollment.create`: it lets a new machine join a group);
+- adding or changing a device's service (`device.service`: the port, the shared login and the options
+  — the shared password is sent to whatever answers there);
+- changing a device's RDP certificate checking or pinned fingerprint (`device.rdp_certificate`,
+  admins only).
+
+For tasks, enrolment codes and services the service layer's checks run first (`tasks.CheckSchedule`,
+`CheckRetry`, `CheckResume`, `CheckScript`, `CheckScriptVersion`, `enroll.CheckCreate`,
+`device.CheckServiceInput` + the device gate), so a request that would be refused for its role,
+group or content is refused before anyone is asked for a passkey.
 
 Handlers call `s.stepUp(w, r, action)` **after** their authorization and existence checks (so 403 and
 404 come first and never prompt) and **before** changing anything. Where the decision depends on the

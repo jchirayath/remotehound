@@ -167,6 +167,52 @@ func (c *Collector) Tags(p string, tags []string) bool {
 	return true
 }
 
+// CertFingerprint normalises a SHA-256 certificate fingerprint: 64 hex
+// digits, either run together or as 32 pairs joined by one consistent
+// separator (':' as OpenSSL and FreeRDP print it, '-' as .NET's
+// BitConverter does), any case, surrounding spaces ignored. It returns the
+// lowercase ':'-joined form (what FreeRDP compares against) and false for
+// anything else: no prefixes, no mixed separators, no other lengths.
+func CertFingerprint(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	var hex string
+	switch len(v) {
+	case 64:
+		hex = v
+	case 95:
+		sep := v[2]
+		if sep != ':' && sep != '-' {
+			return "", false
+		}
+		var b strings.Builder
+		for i := 0; i < 32; i++ {
+			if i > 0 && v[i*3-1] != sep {
+				return "", false
+			}
+			b.WriteString(v[i*3 : i*3+2])
+		}
+		hex = b.String()
+	default:
+		return "", false
+	}
+	var out strings.Builder
+	for i := 0; i < 64; i++ {
+		c := hex[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+		case c >= 'A' && c <= 'F':
+			c += 'a' - 'A'
+		default:
+			return "", false
+		}
+		if i > 0 && i%2 == 0 {
+			out.WriteByte(':')
+		}
+		out.WriteByte(c)
+	}
+	return out.String(), true
+}
+
 // ID checks an opaque id with the given prefix (empty passes).
 func (c *Collector) ID(p, v, prefix string) bool {
 	if v == "" {

@@ -38,6 +38,9 @@ export const SECTIONS = [
     { k: 'session_idle_minutes', label: 'Sign out after inactivity', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
     { k: 'session_absolute_hours', label: 'Maximum sign-in length', type: 'number', min: 1, max: 168, suffix: 'hours' },
   ]],
+  ['Remote desktop', 'How Guacamole checks the certificate of RDP machines. Admins can override it per device.', [
+    { k: 'rdp_certs', label: 'RDP certificates', type: 'select', options: [{ value: 'ignore', label: 'Ignore: accept any certificate' }, { value: 'verify', label: 'Verify: CA-valid or the pinned fingerprint' }] },
+  ]],
   ['Recording', 'Screen recordings of remote sessions, written by guacd.', [
     { k: 'recording_enabled', label: 'Record sessions', type: 'checkbox' },
     { k: 'recording_retention_days', label: 'Keep recordings for', type: 'number', min: 1, max: 3650, suffix: 'days' },
@@ -161,7 +164,7 @@ export default function render(ctx) {
         const f = field({
           id: `settings.${s.k}`, label: s.label, type: s.type === 'group' ? 'select' : s.type || 'text', value: current[s.k], min: s.min, max: s.max,
           mono: s.mono, placeholder: s.placeholder, suffix: s.suffix, disabled: !writable, onInput: sync,
-          options: s.type === 'select' ? s.options.map(o => ({ value: o, label: o })) : s.type === 'group' ? [{ value: '', label: 'No default group' }] : undefined,
+          options: s.type === 'select' ? s.options.map(o => typeof o === 'string' ? { value: o, label: o } : o) : s.type === 'group' ? [{ value: '', label: 'No default group' }] : undefined,
         })
         if (s.type === 'group') {
           groups().then(list => { for (const g of list) f.input.append(h('option', { value: g.id }, g.name)); f.set(current[s.k] || '') })

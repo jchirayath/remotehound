@@ -167,6 +167,45 @@ var errPublicURL = apierr.Conflict(apierr.CodePublicURLInvalid,
 var errSSHHost = apierr.Conflict(apierr.CodePublicURLInvalid,
 	"The public SSH host or port in Settings is not valid, so no ssh command can be made. An admin fixes it under Settings.")
 
+// createChecks makes Create's checks against the state; it returns the group
+// the code is for (the default group when groupID is "") and the ssh commands.
+func (s *Service) createChecks(x *model.State, a *authz.Actor, groupID, expectedOS, mode, code string) (string, SSHCommands, error) {
+	st := x.Settings
+	if !validate.PublicURL(st.PublicURL, s.AllowHTTP) {
+		return "", SSHCommands{}, errPublicURL
+	}
+	// The ssh commands are optional for a persistent code (the scripts still
+	// work) and required for an attended one (they are its only way in).
+	sshCmds, ok := BuildSSHCommands(st.SSHPublicHost, st.SSHPublicPort, s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort),
+		s.Tunnel.LegacyKnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), code, mode, expectedOS)
+	if !ok && mode == model.EnrollModeAttended {
+		return "", SSHCommands{}, errSSHHost
+	}
+	if groupID == "" {
+		groupID = st.DefaultGroupID
+	}
+	if groupID != "" {
+		if _, ok := x.Groups[groupID]; !ok {
+			return "", SSHCommands{}, apierr.BadRequest(apierr.CodeGroupNotFound, "That group does not exist.")
+		}
+	}
+	if !authz.Can(a, authz.EnrollmentCreate, authz.Resource{GroupID: groupID, Global: a.IsAdmin()}) {
+		return "", SSHCommands{}, apierr.Forbidden("You can only enrol devices into your own groups. Pick one of your groups.")
+	}
+	return groupID, sshCmds, nil
+}
+
+// CheckCreate makes Create's checks without issuing a code (the HTTP layer
+// asks for step-up confirmation in between, ADR-0009).
+func (s *Service) CheckCreate(a *authz.Actor, groupID, expectedOS, mode string) error {
+	if mode == model.EnrollModePersistent {
+		mode = ""
+	}
+	var err error
+	s.Store.View(func(x *model.State) { _, _, err = s.createChecks(x, a, groupID, expectedOS, mode, ids.Code()) })
+	return err
+}
+
 // Create issues a new code. mode is model.EnrollModePersistent ("" too) or
 // model.EnrollModeAttended (ADR-0005).
 func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, expectedOS, mode string, ttlMinutes int) (Created, error) {
@@ -180,27 +219,9 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 	var sshCmds SSHCommands
 	err := s.Store.Update(func(x *model.State) error {
 		st = x.Settings
-		if !validate.PublicURL(st.PublicURL, s.AllowHTTP) {
-			return errPublicURL
-		}
-		// The ssh commands are optional for a persistent code (the scripts still
-		// work) and required for an attended one (they are its only way in).
-		var ok bool
-		sshCmds, ok = BuildSSHCommands(st.SSHPublicHost, st.SSHPublicPort, s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort),
-			s.Tunnel.LegacyKnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), code, mode, expectedOS)
-		if !ok && mode == model.EnrollModeAttended {
-			return errSSHHost
-		}
-		if groupID == "" {
-			groupID = st.DefaultGroupID
-		}
-		if groupID != "" {
-			if _, ok := x.Groups[groupID]; !ok {
-				return apierr.BadRequest(apierr.CodeGroupNotFound, "That group does not exist.")
-			}
-		}
-		if !authz.Can(a, authz.EnrollmentCreate, authz.Resource{GroupID: groupID, Global: a.IsAdmin()}) {
-			return apierr.Forbidden("You can only enrol devices into your own groups. Pick one of your groups.")
+		var err error
+		if groupID, sshCmds, err = s.createChecks(x, a, groupID, expectedOS, mode, code); err != nil {
+			return err
 		}
 		if ttlMinutes == 0 {
 			ttlMinutes = st.EnrollmentTTLMinutes

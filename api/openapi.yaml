@@ -211,13 +211,37 @@ paths:
       - { name: kind, in: path, required: true, schema: { type: string, enum: [ssh, rdp, vnc] } }
     put:
       tags: [devices]
-      summary: Create or update a service (port on the device, username, optional credential, options)
+      summary: "Create or update a service (port on the device, username, optional credential, options). Dangerous action (ADR-0009, action device.service): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY)."
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceUpsert" } } } }
       responses:
         "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "400": { description: "VALIDATION_FAILED (e.g. options.ignore-cert: certificate checking is not an option)" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: DEVICE_NOT_FOUND }
     delete:
       tags: [devices]
       responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } } }
+  /api/v1/devices/{id}/services/rdp/certificate:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    put:
+      tags: [devices]
+      summary: "How Guacamole checks this device's RDP certificate (admins only: device.certificates; audited device.rdp_certificate). Dangerous action (ADR-0009, action device.rdp_certificate): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY). Under verify, guacd gets ignore-cert=false and, when pinned, cert-fingerprints=sha256:<fingerprint>: a certificate matching the pin is accepted, else one CA-valid for the tunnel address, else the connection is refused; security any/unset becomes nla and rdp is refused (409 RDP_CERT_UNVERIFIABLE at connect)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, fingerprint]
+              properties:
+                mode: { type: string, enum: [inherit, verify, ignore], description: "inherit = the rdp_certs setting" }
+                fingerprint: { type: string, description: "SHA-256 of the certificate: 64 hex digits, run together or in 32 pairs joined by ':' or '-' (any case); stored as lowercase aa:bb:…; \"\" = no pin" }
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
+        "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
+        "409": { description: "SERVICE_NOT_CONFIGURED: the device has no RDP service" }
   /api/v1/devices/{id}/connect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post:
@@ -226,7 +250,7 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [service], properties: { service: { type: string, enum: [ssh, rdp, vnc] } } } } } }
       responses:
         "200": { description: connect url, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectResult" } } } } } }
-        "409": { $ref: "#/components/responses/Problem" }
+        "409": { description: "DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
   /api/v1/devices/{id}/reconnect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post: { tags: [devices], summary: Ask the device to drop and re-establish its tunnel, responses: { "202": { description: accepted } } }
@@ -256,7 +280,7 @@ paths:
       responses: { "200": { description: list, content: { application/json: { schema: { $ref: "#/components/schemas/EnrollmentList" } } } } }
     post:
       tags: [enrollments]
-      summary: "Create a code (409 SETTINGS_PUBLIC_URL_INVALID when the stored public_url fails the allow-list: no command is built from it)"
+      summary: "Create a code (409 SETTINGS_PUBLIC_URL_INVALID when the stored public_url fails the allow-list: no command is built from it). Dangerous action (ADR-0009, action enrollment.create): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY)."
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/EnrollmentCreate" } } } }
       responses: { "201": { description: created (the only time `code` and the commands are returned), content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/EnrollmentCreated" } } } } } } }
   /api/v1/enrollments/{id}:
@@ -341,7 +365,7 @@ paths:
     post: { tags: [settings], summary: "Send a test e-mail to the caller's own address (settings.write, audited notify.test)", responses: { "200": { description: "{sent_to}" }, "403": { description: AUTH_FORBIDDEN }, "502": { description: NOTIFICATIONS_UNAVAILABLE (the mail server refused) }, "503": { description: NOTIFICATIONS_UNAVAILABLE (not configured) } } }
   /api/v1/notifications/channels:
     get: { tags: [settings], summary: "Push/chat channels (settings.read). Each: id, kind (ntfy | webhook), format (slack | teams | discord, webhooks), label, url_host (the host only: the URL and token are never returned), has_token, categories, created_by, created_at, last_test_at, last_test_ok, sent, failed, last_at, last_error", responses: { "200": { description: channels }, "403": { description: AUTH_FORBIDDEN } } }
-    post: { tags: [settings], summary: "Add a channel (settings.write, audited notify.channel_create). url: https, public host (private/loopback/link-local/metadata refused, also after DNS at send time), no credentials, ≤ 2048; token: ntfy only, ≤ 256 printable; categories: subset of devices, firewall, security (empty = all). At most 10.", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind, label, url], properties: { kind: { type: string, enum: [ntfy, webhook] }, format: { type: string, enum: [slack, teams, discord] }, label: { type: string, maxLength: 80 }, url: { type: string, writeOnly: true }, token: { type: string, writeOnly: true }, categories: { type: array, items: { type: string, enum: [devices, firewall, security] } } } } } } }, responses: { "201": { description: the channel (no secrets) }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: VALIDATION_FAILED (10 channels already) } } }
+    post: { tags: [settings], summary: "Add a channel (settings.write, audited notify.channel_create). url: https, public host (private/loopback/link-local/metadata refused, also after DNS at send time), no credentials, ≤ 2048; token: ntfy only, ≤ 256 printable; categories: subset of devices, firewall, security (empty = all). At most 10. Dangerous action (ADR-0009, action notify.channel_create): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind, label, url], properties: { kind: { type: string, enum: [ntfy, webhook] }, format: { type: string, enum: [slack, teams, discord] }, label: { type: string, maxLength: 80 }, url: { type: string, writeOnly: true }, token: { type: string, writeOnly: true }, categories: { type: array, items: { type: string, enum: [devices, firewall, security] } } } } } } }, responses: { "201": { description: the channel (no secrets) }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: VALIDATION_FAILED (10 channels already) } } }
   /api/v1/notifications/channels/{id}:
     delete: { tags: [settings], summary: "Remove a channel (settings.write, audited notify.channel_delete)", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: removed }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND } } }
   /api/v1/notifications/channels/{id}/test:
@@ -375,14 +399,14 @@ paths:
     post: { tags: [tasks], summary: "Resolve a target now: which devices would get the task, and why the others would not (tasks.read; only devices you can see)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [task, target], properties: { task: { type: string }, script_id: { type: string }, target: { $ref: "#/components/schemas/TaskTarget" } } } } } }, responses: { "200": { description: preview, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TaskPreview" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/tasks/schedules:
     get: { tags: [tasks], summary: "Schedules (one-off and recurring) you can see", parameters: [ { name: state, in: query, schema: { type: string, enum: [active, paused, finished] } } ], responses: { "200": { description: schedules, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/TaskSchedule" } }, meta: { $ref: "#/components/schemas/Meta" } } } } } }, "403": { description: AUTH_FORBIDDEN } } }
-    post: { tags: [tasks], summary: "Run a task now, at a time, or daily/weekly in a window (tasks.run; audited task.create). Runs are created per occurrence × eligible device; ineligible devices get a not_eligible run with the reason.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskScheduleInput" } } } }, responses: { "201": { description: schedule, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TaskSchedule" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND (script or set) } } }
+    post: { tags: [tasks], summary: "Run a task now, at a time, or daily/weekly in a window (tasks.run; audited task.create). Runs are created per occurrence × eligible device; ineligible devices get a not_eligible run with the reason. Dangerous action (ADR-0009, action task.run): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY). Read-only catalog tasks (read_only: system.inventory, logs.errors) are exempt.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskScheduleInput" } } } }, responses: { "201": { description: schedule, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TaskSchedule" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND (script or set) } } }
   /api/v1/tasks/schedules/{id}:
     get: { tags: [tasks], summary: One schedule with run counts, parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "404": { description: TASK_NOT_FOUND } } }
     delete: { tags: [tasks], summary: "Stop a schedule: no further occurrences, pending runs are cancelled (tasks.run; audited task.delete). Runs already on a device finish.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: stopped }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/schedules/{id}/pause:
     post: { tags: [tasks], summary: "Pause (no new runs are sent; audited task.pause)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/schedules/{id}/resume:
-    post: { tags: [tasks], summary: "Resume, also after stop-on-failure-rate paused it (audited task.resume)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
+    post: { tags: [tasks], summary: "Resume, also after stop-on-failure-rate paused it (audited task.resume). Dangerous action (ADR-0009, action task.run): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY). Read-only tasks are exempt.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/runs:
     get: { tags: [tasks], summary: "Runs (history), newest first, of devices you can see", parameters: [ { name: device_id, in: query, schema: { type: string } }, { name: schedule_id, in: query, schema: { type: string } }, { name: status, in: query, schema: { type: string } }, { $ref: "#/components/parameters/PageSize" }, { $ref: "#/components/parameters/PageToken" } ], responses: { "200": { description: runs, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/TaskRun" } }, meta: { $ref: "#/components/schemas/Meta" } } } } } }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/tasks/runs/{id}:
@@ -390,15 +414,15 @@ paths:
   /api/v1/tasks/runs/{id}/cancel:
     post: { tags: [tasks], summary: "Cancel a run not yet fetched by the device (pending or sent; audited task.cancel)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: run }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND }, "409": { description: TASK_RUN_STATE } } }
   /api/v1/tasks/runs/{id}/retry:
-    post: { tags: [tasks], summary: "Run again on the same device (finished runs that did not succeed; audited task.retry). Returns the new run.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "201": { description: new run }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND }, "409": { description: TASK_RUN_STATE } } }
+    post: { tags: [tasks], summary: "Run again on the same device (finished runs that did not succeed; audited task.retry). Returns the new run. Dangerous action (ADR-0009, action task.run): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY). Read-only tasks are exempt.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "201": { description: new run }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND }, "409": { description: TASK_RUN_STATE } } }
   /api/v1/tasks/scripts:
     get: { tags: [tasks], summary: "Custom scripts (tasks.manage_scripts)", responses: { "200": { description: scripts, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/TaskScript" } } } } } } }, "403": { description: AUTH_FORBIDDEN } } }
-    post: { tags: [tasks], summary: "New script, version 1 (tasks.manage_scripts; audited task.script_create)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, body], properties: { name: { type: string, maxLength: 80 }, description: { type: string, maxLength: 500 }, body: { type: string, maxLength: 65536, description: "sh; at most 64 KiB. A line '# remotehound: idempotent' marks it safe to run again after an interruption" } } } } } }, responses: { "201": { description: script }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
+    post: { tags: [tasks], summary: "New script, version 1 (tasks.manage_scripts; audited task.script_create). Dangerous action (ADR-0009, action task.script): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, body], properties: { name: { type: string, maxLength: 80 }, description: { type: string, maxLength: 500 }, body: { type: string, maxLength: 65536, description: "sh; at most 64 KiB. A line '# remotehound: idempotent' marks it safe to run again after an interruption" } } } } } }, responses: { "201": { description: script }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/tasks/scripts/{id}:
     get: { tags: [tasks], summary: "One script with every version's body and SHA-256", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: script }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
     delete: { tags: [tasks], summary: "Delete a script no active schedule uses (audited task.script_delete)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: deleted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND }, "409": { description: TASK_RUN_STATE (in use) } } }
   /api/v1/tasks/scripts/{id}/versions:
-    post: { tags: [tasks], summary: "Add a version (audited task.script_version). Earlier versions stay; schedules keep the version they named.", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, maxLength: 65536 } } } } } }, responses: { "201": { description: script }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
+    post: { tags: [tasks], summary: "Add a version (audited task.script_version). Earlier versions stay; schedules keep the version they named. Dangerous action (ADR-0009, action task.script): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, maxLength: 65536 } } } } } }, responses: { "201": { description: script }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/sets:
     get: { tags: [tasks], summary: "Saved device sets (tasks.read; only devices you can see are listed)", responses: { "200": { description: sets } } }
     post: { tags: [tasks], summary: "Save a set of devices (tasks.run; audited task.set_create)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, device_ids], properties: { name: { type: string, maxLength: 80 }, device_ids: { type: array, items: { type: string }, minItems: 1, maxItems: 500 } } } } } }, responses: { "201": { description: set }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
@@ -577,13 +601,21 @@ components:
         username: { type: string }
         has_credential: { type: boolean }
         options: { type: object, additionalProperties: { type: string } }
+        certificate:
+          type: object
+          description: "RDP only: certificate checking"
+          properties:
+            mode: { type: string, enum: [inherit, verify, ignore], description: "this device's choice" }
+            server: { type: string, enum: [verify, ignore], description: "the rdp_certs setting" }
+            effective: { type: string, enum: [verify, ignore], description: "what Connect uses" }
+            fingerprint: { type: string, description: "pinned SHA-256 (aa:bb:…), \"\" = none" }
     ServiceUpsert:
       type: object
       properties:
         remote_port: { type: integer, minimum: 1, maximum: 65535 }
         username: { type: string, maxLength: 128 }
         password: { type: string, maxLength: 512, writeOnly: true, description: "sealed at rest, never returned; empty string clears" }
-        options: { type: object, additionalProperties: { type: string }, description: "allow-listed: security, ignore-cert, color-depth, enable-sftp, read-only" }
+        options: { type: object, additionalProperties: { type: string }, description: "allow-listed: security (rdp: any, nla, nla-ext, tls, rdp, vmconnect, exactly), color-depth, enable-sftp, read-only, resize-method, domain. Not ignore-cert: certificate checking is PUT …/services/rdp/certificate (admins)." }
     Device:
       type: object
       properties:
@@ -753,7 +785,8 @@ components:
         client_logs_enabled: { type: boolean }
         audit_retention_days: { type: integer, minimum: 30, maximum: 3650 }
         session_retention_days: { type: integer, minimum: 7, maximum: 3650 }
-        step_up_policy: { type: string, enum: [off, admins, required], description: "ADR-0009. Changing it (and public_url, roles_claim, roles_map, session lifetimes) is a dangerous action; switching to required needs your own passkey and a fresh confirmation. 409 STEPUP_PUBLIC_URL_LOCKED when public_url's host would change under live passkeys." }
+        rdp_certs: { type: string, enum: [ignore, verify], default: ignore, description: "How Guacamole checks RDP certificates unless a device overrides it: ignore (accept any; servers from before the setting keep it) or verify (CA-valid or the device's pinned fingerprint). Changing it is a dangerous action (settings.security)." }
+        step_up_policy: { type: string, enum: [off, admins, required], description: "ADR-0009. Changing it (and public_url, roles_claim, roles_map, session lifetimes, recording, retention, rdp_certs) is a dangerous action; switching to required needs your own passkey and a fresh confirmation. 409 STEPUP_PUBLIC_URL_LOCKED when public_url's host would change under live passkeys." }
         step_up: { type: object, readOnly: true, properties: { admins_without_passkey: { type: array, items: { type: object, properties: { id: { type: string }, email: { type: string }, display_name: { type: string } } } }, recovery_until: { type: string, format: date-time, nullable: true }, rp_id: { type: string } } }
         firewall_auto_allow_enrolment: { type: boolean, default: false, description: "ADR-0006: a device that enrols gets an allowlist entry for its enrolment address (owned by the device, label 'enrolment address', created_by system, audited firewall.entry_create by system)" }
         firewall_auto_allow_days: { type: integer, minimum: 1, maximum: 365, default: 30, description: "expiry of enrolment-address entries" }

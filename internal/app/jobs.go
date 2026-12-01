@@ -89,6 +89,11 @@ func (a *App) registerJobs() {
 		},
 	})
 	a.Jobs.Register(jobs.Job{
+		Name: "guacamole-session-expiry", Description: "Ends remote desktops whose RemoteHound sign-in has ended: past the idle or absolute session limit in Settings (an open desktop counts as use), or the user was deleted, disabled or signed out everywhere.",
+		Interval: time.Minute, Timeout: 30 * time.Second, Quiet: true,
+		Run: func(ctx context.Context) error { return a.API.ExpireGuacSessions(ctx) }, // a.API is set after the jobs are declared
+	})
+	a.Jobs.Register(jobs.Job{
 		Name: "session-reconcile", Description: "Closes session records left open by a crash or restart (no live tunnel connection behind them).",
 		Interval: 5 * time.Minute, Timeout: time.Minute,
 		Run: func(ctx context.Context) error {

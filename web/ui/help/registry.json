@@ -716,8 +716,10 @@
     "device.username": "Login name to send when connecting. Leave empty to be asked each time.",
     "device.password": "Stored encrypted on the server and never shown again. Leave empty to be asked each time (recommended for shared devices).",
     "device.clear_password": "Deletes the stored password; you will be asked for it at the next connection.",
-    "device.option_security": "How RDP negotiates security. 'any' works in most cases; use 'nla' for modern Windows and 'tls' or 'rdp' for older servers.",
-    "device.option_ignore_cert": "Accept the device's self-signed RDP certificate. The connection is still encrypted inside the tunnel.",
+    "device.option_security": "How RDP negotiates security. 'any' works in most cases; use 'nla' for modern Windows and 'tls' or 'rdp' for older servers. When certificate checking is on, 'any' connects with NLA and 'rdp' is refused (it has no certificate).",
+    "device.rdp_certificate": "Whether Guacamole checks this machine's RDP certificate. Verify accepts a CA-valid certificate or the pinned fingerprint and refuses anything else; Ignore accepts any certificate. Only admins can change it, with passkey confirmation.",
+    "device.rdp_cert_mode": "Use the server setting (Settings → RDP certificates), or override it for this machine: Verify or Ignore.",
+    "device.rdp_cert_fingerprint": "The SHA-256 fingerprint of the machine's RDP certificate. On the Windows machine, run the PowerShell line in Help → Devices and paste the result (colons, dashes or no separators). Leave empty for none.",
     "device.option_color_depth": "Fewer colours use less bandwidth on slow connections. Default lets the server choose.",
     "device.option_enable_sftp": "Lets you drag files to and from the device inside the session. Uses the SSH service's credentials.",
     "device.option_read_only": "Watch the screen without sending keyboard or mouse input.",
@@ -751,8 +753,9 @@
     "settings.connect_token_ttl_seconds": "How long a Connect link stays valid before it must be used, 15 to 600 seconds. Shorter is safer.",
     "settings.default_group_id": "Group for new devices when the enrolment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
-    "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Open remote sessions are not affected.",
-    "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours.",
+    "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
+    "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
+    "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours. Their remote sessions end at the same time, even with a desktop open.",
     "settings.recording_enabled": "Record the screen of every new session. Tell your users if you turn this on.",
     "settings.recording_retention_days": "Recordings older than this are deleted automatically.",
     "settings.log_level": "Default server log level after a restart. Change it temporarily on the Debug screen.",
@@ -1390,6 +1393,11 @@
       "title": "E-mail is not available",
       "fix": "E-mail is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
       "doc": "/docs/errors"
+    },
+    "RDP_CERT_UNVERIFIABLE": {
+      "title": "This RDP connection cannot be verified",
+      "fix": "Certificate checking is on for this machine, but its RDP security mode is 'rdp', which has no certificate. Edit the RDP service and choose another security mode (or leave it empty), or ask an admin to set the machine's RDP certificate to Ignore.",
+      "doc": "/docs/devices"
     },
     "STEPUP_REQUIRED": {
       "title": "Confirm with your passkey",

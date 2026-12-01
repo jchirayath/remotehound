@@ -28,6 +28,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/secrets"
 	"github.com/jchirayath/remotehound/internal/core/store"
+	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -68,9 +69,16 @@ type pendingConnect struct {
 	until                          time.Time
 }
 
-// AllowedOptions are the Guacamole parameters an admin may set per service.
+// RDPSecurityModes are guacd's RDP "security" values, exactly as it spells them.
+var RDPSecurityModes = []string{"any", "nla", "nla-ext", "tls", "rdp", "vmconnect"}
+
+// AllowedOptions are the Guacamole parameters whoever may edit a device's
+// services (admins, operators of its group) may set per service. Certificate
+// checking (ignore-cert, cert-fingerprints, cert-tofu) is not among them: it
+// is the server's Settings and an admin-only, step-up confirmed override per
+// device (SetRDPCertificate), so an operator cannot switch it off.
 var AllowedOptions = map[string]map[string]bool{
-	model.ServiceRDP: {"security": true, "ignore-cert": true, "color-depth": true, "enable-sftp": true, "read-only": true, "resize-method": true, "domain": true},
+	model.ServiceRDP: {"security": true, "color-depth": true, "enable-sftp": true, "read-only": true, "resize-method": true, "domain": true},
 	model.ServiceVNC: {"color-depth": true, "read-only": true, "enable-sftp": true},
 	model.ServiceSSH: {"enable-sftp": true, "color-scheme": true, "font-size": true, "read-only": true},
 }
@@ -442,6 +450,25 @@ type ServiceView struct {
 	Username      string            `json:"username"`
 	HasCredential bool              `json:"has_credential"`
 	Options       map[string]string `json:"options"`
+	// Certificate: RDP only.
+	Certificate *CertView `json:"certificate,omitempty"`
+}
+
+// CertView is an RDP service's certificate checking.
+type CertView struct {
+	Mode        string `json:"mode"`        // inherit | verify | ignore (this device's choice)
+	Server      string `json:"server"`      // verify | ignore (the Settings default)
+	Effective   string `json:"effective"`   // verify | ignore (what Connect uses)
+	Fingerprint string `json:"fingerprint"` // pinned SHA-256, aa:bb:…; "" = none
+}
+
+func certView(svc *model.Service, server string) *CertView {
+	mode := svc.CertMode
+	if mode == "" {
+		mode = model.RDPCertInherit
+	}
+	eff := model.Settings{RDPCertMode: server}.RDPCertsFor(svc)
+	return &CertView{Mode: mode, Server: server, Effective: eff, Fingerprint: svc.CertFingerprint}
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -462,7 +489,7 @@ func (s *Service) ToView(d *model.Device) View {
 			hin = healthInput(st, d, nil)
 		})
 	}
-	v := s.toView(d, peers)
+	v := s.toView(d, peers, hin.Settings.RDPCerts())
 	if hin.Device != nil {
 		hin.Online = v.Online
 		v.Health = health.BriefOf(health.Evaluate(hin))
@@ -496,7 +523,7 @@ func groupPeers(st *model.State, groupID string) []*model.Device {
 	return out
 }
 
-func (s *Service) toView(d *model.Device, peers []*model.Device) View {
+func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string) View {
 	fwd := map[int]int{}
 	online := false
 	var since time.Time
@@ -524,8 +551,12 @@ func (s *Service) toView(d *model.Device, peers []*model.Device) View {
 		for k, val := range sv.Options {
 			opts[k] = val
 		}
-		v.Services = append(v.Services, ServiceView{Kind: sv.Kind, RemotePort: sv.RemotePort, InternalPort: sv.InternalPort,
-			Forwarded: isFwd, Username: sv.Username, HasCredential: sv.CredentialSealed != "", Options: opts})
+		view := ServiceView{Kind: sv.Kind, RemotePort: sv.RemotePort, InternalPort: sv.InternalPort,
+			Forwarded: isFwd, Username: sv.Username, HasCredential: sv.CredentialSealed != "", Options: opts}
+		if sv.Kind == model.ServiceRDP {
+			view.Certificate = certView(&sv, rdpCerts)
+		}
+		v.Services = append(v.Services, view)
 	}
 	if v.Services == nil {
 		v.Services = []ServiceView{}
@@ -567,7 +598,7 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 			if !store.Contains(f.Q, d.Name, d.Hostname, d.LastIP, strings.Join(d.Tags, " ")) {
 				continue
 			}
-			v := s.toView(d, byGroup[d.GroupID])
+			v := s.toView(d, byGroup[d.GroupID], st.Settings.RDPCerts())
 			hin := healthInput(st, d, &since)
 			hin.Online = v.Online
 			v.Health = health.BriefOf(health.Evaluate(hin))
@@ -747,22 +778,37 @@ type ServiceInput struct {
 	Options    map[string]string `json:"options"`
 }
 
-// UpsertService creates or updates a service. The password is sealed with the
-// device ID + kind as associated data.
-func (s *Service) UpsertService(ctx context.Context, a *authz.Actor, id, kind string, in ServiceInput) (View, error) {
+// CheckServiceInput makes UpsertService's checks that need no state.
+func CheckServiceInput(kind string, in ServiceInput) error {
 	if _, ok := model.DefaultRemotePort[kind]; !ok {
-		return View{}, apierr.BadRequest(apierr.CodeValidation, "Service must be ssh, rdp or vnc.")
+		return apierr.BadRequest(apierr.CodeValidation, "Service must be ssh, rdp or vnc.")
+	}
+	if v, ok := in.Options["security"]; ok && kind == model.ServiceRDP && !slices.Contains(RDPSecurityModes, v) {
+		return apierr.Validation([]apierr.FieldError{{Pointer: "/options/security", Code: "INVALID", Detail: "One of " + strings.Join(RDPSecurityModes, ", ") + " (lowercase)."}})
 	}
 	for k := range in.Options {
 		if !AllowedOptions[kind][k] {
-			return View{}, apierr.Validation([]apierr.FieldError{{Pointer: "/options/" + k, Code: "NOT_ALLOWED", Detail: "This option is not supported for " + kind + "."}})
+			detail := "This option is not supported for " + kind + "."
+			if k == "ignore-cert" {
+				detail = "Certificate checking is set by an admin under the service's RDP certificate, not as an option."
+			}
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/options/" + k, Code: "NOT_ALLOWED", Detail: detail}})
 		}
+	}
+	if in.RemotePort != 0 && (in.RemotePort < 1 || in.RemotePort > 65535) {
+		return apierr.Validation([]apierr.FieldError{{Pointer: "/remote_port", Code: "OUT_OF_RANGE", Detail: "Port must be 1–65535."}})
+	}
+	return nil
+}
+
+// UpsertService creates or updates a service. The password is sealed with the
+// device ID + kind as associated data.
+func (s *Service) UpsertService(ctx context.Context, a *authz.Actor, id, kind string, in ServiceInput) (View, error) {
+	if err := CheckServiceInput(kind, in); err != nil {
+		return View{}, err
 	}
 	if in.RemotePort == 0 {
 		in.RemotePort = model.DefaultRemotePort[kind]
-	}
-	if in.RemotePort < 1 || in.RemotePort > 65535 {
-		return View{}, apierr.Validation([]apierr.FieldError{{Pointer: "/remote_port", Code: "OUT_OF_RANGE", Detail: "Port must be 1–65535."}})
 	}
 	var sealed *string
 	if in.Password != nil {
@@ -809,6 +855,68 @@ func (s *Service) UpsertService(ctx context.Context, a *authz.Actor, id, kind st
 	return s.ToView(out), nil
 }
 
+// certGate finds device id's RDP service for SetRDPCertificate: 404 when
+// the actor cannot see the device, 403 when they may see but not change it
+// (admins only), 409 when it has no RDP service.
+func certGate(st *model.State, a *authz.Actor, id string) (*model.Device, *model.Service, error) {
+	d, ok := st.Devices[id]
+	if !ok || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+	}
+	if !authz.Can(a, authz.DeviceCertificates, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.Forbidden("Only admins can change how this device's RDP certificate is checked.")
+	}
+	svc := d.Service(model.ServiceRDP)
+	if svc == nil {
+		return nil, nil, apierr.Conflict(apierr.CodeServiceMissing, "This device has no RDP service. Add it under Services first.")
+	}
+	return d, svc, nil
+}
+
+// CheckRDPCertificate makes SetRDPCertificate's access checks without
+// changing anything (the HTTP layer asks for step-up in between). A refusal
+// is audited.
+func (s *Service) CheckRDPCertificate(ctx context.Context, a *authz.Actor, id string) error {
+	var err error
+	s.Store.View(func(st *model.State) { _, _, err = certGate(st, a, id) })
+	if err != nil {
+		s.Audit.Record(ctx, "device.rdp_certificate", outcomeOf(err), "device:"+id, nil)
+	}
+	return err
+}
+
+// SetRDPCertificate sets how Guacamole checks device id's RDP certificate:
+// mode inherit | verify | ignore and the pinned SHA-256 fingerprint (already
+// normalised by validate.CertFingerprint; "" clears it). Admins only.
+func (s *Service) SetRDPCertificate(ctx context.Context, a *authz.Actor, id, mode, fingerprint string) (View, error) {
+	stored := mode
+	if mode == model.RDPCertInherit {
+		stored = ""
+	}
+	var out *model.Device
+	var was model.Service
+	err := s.Store.Update(func(st *model.State) error {
+		d, svc, err := certGate(st, a, id)
+		if err != nil {
+			return err
+		}
+		was = *svc
+		svc.CertMode, svc.CertFingerprint = stored, fingerprint
+		d.Touch(time.Now().UTC())
+		cp := *d
+		cp.Services = append([]model.Service{}, d.Services...)
+		out = &cp
+		return nil
+	})
+	if err != nil {
+		s.Audit.Record(ctx, "device.rdp_certificate", outcomeOf(err), "device:"+id, nil)
+		return View{}, err
+	}
+	s.Audit.Record(ctx, "device.rdp_certificate", audit.Success, "device:"+id, map[string]any{"mode": mode, "fingerprint": fingerprint,
+		"fingerprint_changed": was.CertFingerprint != fingerprint, "mode_changed": was.CertMode != stored})
+	return s.ToView(out), nil
+}
+
 // DeleteService removes a service from the registry.
 func (s *Service) DeleteService(ctx context.Context, a *authz.Actor, id, kind string) (View, error) {
 	var out *model.Device
@@ -816,6 +924,13 @@ func (s *Service) DeleteService(ctx context.Context, a *authz.Actor, id, kind st
 		d, ok := st.Devices[id]
 		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
 			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		}
+		// The certificate override and pin live on the service: removing it
+		// (and adding it again) would reset them, so whoever may not change
+		// them may not remove a service that has them either.
+		if svc := d.Service(kind); svc != nil && (svc.CertMode != "" || svc.CertFingerprint != "") &&
+			!authz.Can(a, authz.DeviceCertificates, authz.Resource{GroupID: d.GroupID}) {
+			return apierr.Forbidden("An admin set certificate checking on this RDP service. Only an admin can remove it.")
 		}
 		kept := d.Services[:0]
 		for _, sv := range d.Services {
@@ -830,6 +945,7 @@ func (s *Service) DeleteService(ctx context.Context, a *authz.Actor, id, kind st
 		return nil
 	})
 	if err != nil {
+		s.Audit.Record(ctx, "device.service.delete", outcomeOf(err), "device:"+id, map[string]any{"service": kind})
 		return View{}, err
 	}
 	s.Audit.Record(ctx, "device.service.delete", audit.Success, "device:"+id, map[string]any{"service": kind})
@@ -1086,14 +1202,18 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 			params[k] = v
 		}
 	}
+	if v, ok := params["security"]; ok {
+		params["security"] = strings.ToLower(strings.TrimSpace(v)) // guacd's values are lowercase; older stored spellings too
+	}
 	if msg := missingLogin(kind, d.OS, d.OSVersion, params); msg != "" {
 		s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeCredsRequired})
 		return ConnectResult{}, apierr.Conflict(apierr.CodeCredsRequired, msg)
 	}
 	if kind == model.ServiceRDP {
 		splitRDPDomain(params)
-		if _, ok := params["ignore-cert"]; !ok {
-			params["ignore-cert"] = "true" // the device's self-signed RDP cert, reached over our own tunnel
+		if err := rdpCertParams(params, st.RDPCertsFor(svc), svc.CertFingerprint); err != nil {
+			s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeRDPCertUnverifiable})
+			return ConnectResult{}, err
 		}
 		if _, ok := params["resize-method"]; !ok {
 			params["resize-method"] = "display-update"
@@ -1123,6 +1243,47 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 	s.addPending(id, kind, a.UserID, connID, ttl)
 	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, map[string]any{"service": kind, "recording": st.RecordingEnabled, "credentials": credSource})
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: time.Now().Add(ttl).UTC(), ConnectionName: name}, nil
+}
+
+// rdpCertParams sets guacd's certificate parameters (Guacamole 1.6.0, FreeRDP 2):
+//   - ignore: ignore-cert=true, any certificate is accepted (the default; a
+//     Windows RDP certificate is self-signed);
+//   - verify: ignore-cert=false, and the pinned fingerprint, if any, as
+//     cert-fingerprints="sha256:aa:bb:…". FreeRDP accepts a certificate that
+//     matches it first (tls.c is_accepted_fingerprint), else one that is
+//     CA-valid for the address guacd dials (the tunnel address, so in
+//     practice only a pin works), else guacd refuses the connection.
+//
+// Exactly one well-formed entry is sent: FreeRDP 2.11 loops forever on an
+// entry whose hash name it does not know. cert-tofu is never set (it would
+// trust whatever answers first). Values from the options never reach here:
+// the allow-list has no certificate keys, and they are overwritten anyway.
+func rdpCertParams(params map[string]string, mode, fingerprint string) error {
+	delete(params, "cert-tofu")
+	delete(params, "cert-fingerprints")
+	if mode != model.RDPCertVerify {
+		params["ignore-cert"] = "true"
+		return nil
+	}
+	// Only TLS-based security has a certificate to check. "any" (and unset)
+	// lets the server pick standard RDP security, which has none, so verify
+	// would silently verify nothing: pin NLA instead (Connect already refused
+	// "any"/unset without a username and password, which NLA needs). "rdp"
+	// itself, or anything unknown, is refused rather than connected unverified.
+	switch sec := strings.ToLower(strings.TrimSpace(params["security"])); sec {
+	case "", "any":
+		params["security"] = "nla"
+	case "nla", "nla-ext", "tls", "vmconnect":
+		params["security"] = sec
+	default:
+		return apierr.Conflict(apierr.CodeRDPCertUnverifiable,
+			"Certificate checking is on for this device, but its RDP security mode is \""+sec+"\", which has no certificate to check. Choose another security mode, or ask an admin to set this device's RDP certificate to ignore.")
+	}
+	params["ignore-cert"] = "false"
+	if fp, ok := validate.CertFingerprint(fingerprint); ok {
+		params["cert-fingerprints"] = "sha256:" + fp
+	}
+	return nil
 }
 
 // ConnectionName is the Guacamole connection key, which doubles as its

@@ -153,7 +153,7 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | Collection | Key fields | Notes |
 |---|---|---|
 | `devices` (`dev_…`) | `name`, `group_id`, `os`, `hostname`, `status` (`pending`/`active`/`disabled`), `transport` (`ssh-r`), `key_fingerprint`, `public_key`, `services[]`, `client_version`, `last_seen_at`, `last_ip`, `notes`, `tags[]`, `debug` | `online` is computed from live presence, not stored. |
-| `services` (inside device) | `kind` (`ssh`/`rdp`/`vnc`), `remote_port` (port on the device, e.g. 3389), `internal_port` (server-assigned), `username`, `credential_sealed`, `options` (e.g. RDP `security`, `ignore-cert`) | `credential_sealed` is AES-GCM ciphertext; the API never returns it. |
+| `services` (inside device) | `kind` (`ssh`/`rdp`/`vnc`), `remote_port` (port on the device, e.g. 3389), `internal_port` (server-assigned), `username`, `credential_sealed`, `options` (e.g. RDP `security`, allow-listed), RDP only: `cert_mode` (""/verify/ignore, admin-only) and `cert_fingerprint` (pinned SHA-256) | `credential_sealed` is AES-GCM ciphertext; the API never returns it. |
 | `enrollments` (`enr_…`) | `code_hash` (SHA-256), `code_hint` (last 2 chars), `name`, `group_id`, `expires_at`, `used_at`, `device_id`, `created_by` | The plain code is shown once at creation. |
 | `groups` (`grp_…`) | `name`, `description`, `color` (domain token name) | Device scoping for operators/viewers. |
 | `users` (`usr_…`) | `subject` (IdP `sub` or proxy identity), `email`, `display_name`, `role` (`admin`/`operator`/`viewer`), `group_ids[]`, `disabled`, `last_login_at` | Admin sees all groups. |
@@ -286,7 +286,7 @@ providers by their user API over TLS. Users may link several identities; matchin
 - **Host firewall (optional, ADR-0006)**: `remotehound firewall` runs as **rh-firewall** (compose
   profile `firewall`): applies the allowlist and knock openings to its own nftables table, listens for
   knocks on a UDP range, and reports applied state and knock results back for the **Firewall** screen.
-- **Metrics**: Prometheus text on the internal listener (`:9090/metrics`): request duration histogram,
+- **Metrics**: Prometheus text on the internal listener (`127.0.0.1:9090/metrics`, loopback only): request duration histogram,
   tunnels online, bytes, job `last_success_timestamp`, guac probe state. `pprof` only when
   `RH_DEBUG_PPROF=true`, internal listener only.
 

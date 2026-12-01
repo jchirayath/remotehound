@@ -51,12 +51,35 @@ A service is a remote-access port on the device that the tunnel forwards:
 For each service you can set the **Port on the device**, a shared **Username**, and optionally a shared **Password** used by everyone who has no saved login of their own. Passwords are encrypted on the server and never shown again; leave the password empty to be asked at each connection. **Options** depend on the protocol:
 
 - **RDP security mode**: `any` works for most machines; try `nla` for modern Windows.
-- **Ignore the RDP server certificate**: needed for self-signed certificates (the connection is still encrypted inside the tunnel).
 - **Colour depth**: fewer colours for slow connections.
 - **Enable file transfer (SFTP)**: drag files in and out of the session.
 - **View only**: watch without sending keyboard or mouse input.
 
 After adding a service, use **Diagnostics → Ask device to reconnect** so the device starts forwarding it.
+
+Adding or changing a service asks for your passkey when step-up confirmation applies to you (see [Passkeys](/docs/passkeys)): the shared password is sent to whatever answers on that port.
+
+### RDP certificate
+
+The RDP service shows **Certificate** (whether Guacamole checks the machine's RDP certificate) and the **Pinned fingerprint**:
+
+- **Not checked**: any certificate is accepted. This is the default (Settings → **RDP certificates**: *Ignore*).
+- **Verified**: Guacamole accepts the certificate only if it matches the pinned fingerprint, or is valid from a certificate authority for the address it connects to (rarely the case through the tunnel). Anything else is refused, so a machine pretending to be this one never gets your password.
+- **Verify, nothing pinned**: checking is on but no fingerprint is pinned. Windows certificates are self-signed, so connections will most likely fail until you pin one.
+
+Admins select **Change…** to choose **Use the server setting**, **Verify** or **Ignore** for this machine, and to pin, replace or clear the fingerprint. Saving asks for your passkey and is recorded in the audit log. Operators cannot change it.
+
+**Get the fingerprint on the Windows machine itself** (not over the connection you want to protect). In PowerShell as Administrator:
+
+```powershell
+$t = (Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TSGeneralSetting -Filter "TerminalName='RDP-tcp'").SSLCertificateSHA1Hash
+$c = Get-ChildItem Cert:\LocalMachine -Recurse | Where-Object Thumbprint -eq $t | Select-Object -First 1
+($([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) | ForEach-Object { $_.ToString('X2') }) -join ':'
+```
+
+It prints the SHA256 fingerprint as 32 pairs separated by colons; paste it as is (dashes or no separators also work). Windows renews its self-signed certificate from time to time: when connections start failing with a certificate error, read the new fingerprint and pin it again.
+
+With checking on, the RDP security mode `any` (or none) connects with NLA, and `rdp` is refused at Connect because it has no certificate to check (`RDP_CERT_UNVERIFIABLE`): choose another mode, or set this machine to **Ignore**.
 
 ## Sessions and client logs
 

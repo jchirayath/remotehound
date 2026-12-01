@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -66,7 +67,16 @@ func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.Enroll.Create(r.Context(), authz.ActorFrom(r.Context()), in.Name, in.GroupID, in.ExpectedOS, in.Mode, in.TTLMinutes)
+	a := authz.ActorFrom(r.Context())
+	if err := s.Enroll.CheckCreate(a, in.GroupID, in.ExpectedOS, in.Mode); err != nil {
+		s.Audit.Record(r.Context(), "enrollment.create", refusal(err), "", map[string]any{"reason": errCode(err)})
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActEnrollmentCreate) {
+		return
+	}
+	out, err := s.Enroll.Create(r.Context(), a, in.Name, in.GroupID, in.ExpectedOS, in.Mode, in.TTLMinutes)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -724,6 +734,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	s.Store.View(func(x *model.State) { st = x.Settings })
 	w.Header().Set("ETag", st.ETag())
 	st.StepUpPolicy = st.StepUp()
+	st.RDPCertMode = st.RDPCerts()
 	writeJSON(w, http.StatusOK, settingsView{Settings: st, ETag: st.ETag(), StepUp: s.stepUpSettings()}, nil)
 }
 
@@ -746,6 +757,7 @@ type settingsPatch struct {
 	AuditRetentionDays     *int                `json:"audit_retention_days"`
 	SessionRetentionDays   *int                `json:"session_retention_days"`
 	StepUpPolicy           *string             `json:"step_up_policy"`
+	RDPCertMode            *string             `json:"rdp_certs"`
 	// Host firewall automation (ADR-0006).
 	FirewallAutoAllowEnrolment *bool   `json:"firewall_auto_allow_enrolment"`
 	FirewallAutoAllowDays      *int    `json:"firewall_auto_allow_days"`
@@ -841,6 +853,10 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	if p.StepUpPolicy != nil {
 		v.Required("/step_up_policy", *p.StepUpPolicy)
 		v.OneOf("/step_up_policy", *p.StepUpPolicy, model.StepUpOff, model.StepUpAdmins, model.StepUpRequired)
+	}
+	if p.RDPCertMode != nil {
+		v.Required("/rdp_certs", *p.RDPCertMode)
+		v.OneOf("/rdp_certs", *p.RDPCertMode, model.RDPCertIgnore, model.RDPCertVerify)
 	}
 	return v.Err()
 }
@@ -945,6 +961,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.StepUpPolicy != nil {
 			set("step_up_policy", func() { x.StepUpPolicy = *p.StepUpPolicy })
 		}
+		if p.RDPCertMode != nil {
+			set("rdp_certs", func() { x.RDPCertMode = *p.RDPCertMode })
+		}
 		if p.FirewallAutoAllowEnrolment != nil {
 			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrolment = *p.FirewallAutoAllowEnrolment })
 		}
@@ -1034,13 +1053,14 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", out.ETag())
 	out.StepUpPolicy = out.StepUp()
+	out.RDPCertMode = out.RDPCerts()
 	writeJSON(w, http.StatusOK, settingsView{Settings: out, ETag: out.ETag(), StepUp: s.stepUpSettings()}, nil)
 }
 
 // settingsStepUp applies ADR-0009 to a settings change:
 //   - changes to the public URL, sign-in roles, session lifetimes, recording,
-//     recording/audit retention or the step-up policy are a dangerous action
-//     (settings.security);
+//     recording/audit retention, RDP certificate checking or the step-up
+//     policy are a dangerous action (settings.security);
 //   - switching the policy to "required" always needs your own passkey and a
 //     fresh confirmation, whatever the current policy;
 //   - the public URL's host cannot change while step-up is on and passkeys
@@ -1085,6 +1105,11 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 		(p.AuditRetentionDays != nil && *p.AuditRetentionDays != cur.AuditRetentionDays) {
 		auth = true
 	}
+	// Either way: ignore stops checking every device's certificate; verify can
+	// stop every RDP connection that has no pin.
+	if p.RDPCertMode != nil && *p.RDPCertMode != cur.RDPCerts() {
+		auth = true
+	}
 	toRequired := false
 	if p.StepUpPolicy != nil && *p.StepUpPolicy != cur.StepUp() {
 		auth = true
@@ -1094,6 +1119,25 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 		return s.stepUpGate(w, r, stepup.ActPolicyRequired, true)
 	}
 	return !auth || s.stepUp(w, r, stepup.ActSettingsSecurity)
+}
+
+// refusal is the audit outcome of a refused request: denied for 403/404,
+// failure for anything else (invalid input, a conflict).
+func refusal(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) && (e.Status == http.StatusForbidden || e.Status == http.StatusNotFound) {
+		return audit.Denied
+	}
+	return audit.Failure
+}
+
+// errCode is the stable code of an error ("" when untyped).
+func errCode(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return ""
 }
 
 // nonNil turns a nil slice into an empty one so JSON says [] not null.

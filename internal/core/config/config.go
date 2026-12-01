@@ -38,7 +38,7 @@ type Key struct {
 var Keys = []Key{
 	{Name: "RH_ENV", Default: "production", Help: "production | development. Development enables RH_AUTH_MODE=dev on loopback only."},
 	{Name: "RH_HTTP_ADDR", Default: ":8080", Help: "Listen address for the UI, API and Guacamole proxy (plain HTTP; put TLS in front)."},
-	{Name: "RH_METRICS_ADDR", Default: "127.0.0.1:9090", Help: "Internal listener for /metrics (Prometheus) and, if enabled, pprof. Never publish it."},
+	{Name: "RH_METRICS_ADDR", Default: "127.0.0.1:9090", Help: "Listener for /metrics (Prometheus) and, if enabled, pprof. Loopback by default and in the bundle: nothing on the bundle networks scrapes it. Never publish it; to scrape from another container, bind an address on a network only the scraper shares (pprof then refuses to start)."},
 	{Name: "RH_SSH_ADDR", Default: ":2222", Help: "Listen address of the embedded SSH tunnel server devices connect to."},
 	{Name: "RH_SSH_PUBLIC_PORT", Default: "2222", Help: "Port devices dial (as published on the host). Initial value for the ssh_public_port setting."},
 	{Name: "RH_TUNNEL_BIND", Default: "127.0.0.1", Help: "Address tunnel listeners bind on (a device's raw RDP/SSH/VNC). Must be reachable by guacd and nothing else: the bundle uses remotehound's address on the internal guac network."},
@@ -93,7 +93,7 @@ var Keys = []Key{
 	{Name: "RH_GUAC_JSON_SECRET_FILE", Help: "File holding RH_GUAC_JSON_SECRET."},
 	{Name: "RH_GUACD_ADDR", Default: "guacd:4822", Help: "guacd host:port, used by integration checks."},
 	{Name: "RH_LOG_LEVEL", Default: "INFO", Help: "Initial log level; change it at runtime on the Debug screen."},
-	{Name: "RH_DEBUG_PPROF", Default: "false", Help: "Expose net/http/pprof on RH_METRICS_ADDR. Off in production unless you are debugging."},
+	{Name: "RH_DEBUG_PPROF", Default: "false", Help: "Expose net/http/pprof on RH_METRICS_ADDR. Off in production unless you are debugging; refused unless RH_METRICS_ADDR is a loopback address."},
 	{Name: "RH_RATE_LIMIT_USER_PER_MINUTE", Default: "600", Help: "API requests one signed-in user may make per minute (60–100000); short bursts of a fifth of it are allowed. Over it: 429. Raise it only for automation (the e2e overlay uses 6000)."},
 	{Name: "RH_VERSION", Default: "", Help: "Overrides the reported service.version (set by the image build)."},
 }
@@ -307,6 +307,11 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		if _, _, err := net.SplitHostPort(a.v); err != nil {
 			bad(a.name, "must be host:port or :port")
 		}
+	}
+	// pprof hands out heap contents and CPU/trace profiles that stall the
+	// process: never on an address another container or host can reach.
+	if c.DebugPprof && !LoopbackAddr(c.MetricsAddr) {
+		bad("RH_DEBUG_PPROF", "pprof is served only on a loopback RH_METRICS_ADDR (e.g. 127.0.0.1:9090); this one is reachable from the network")
 	}
 	if ip := net.ParseIP(c.TunnelBind); ip == nil {
 		bad("RH_TUNNEL_BIND", "must be an IP address")
@@ -611,6 +616,20 @@ func LoadFirewallRender() (*FirewallConfig, error) {
 		}
 		return os.LookupEnv(k)
 	})
+}
+
+// LoopbackAddr reports whether a host:port listen address binds only the
+// loopback interface (":9090" and "0.0.0.0:9090" bind every interface).
+func LoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func parseHTTPURL(raw string, allowHTTP bool) (*url.URL, error) {

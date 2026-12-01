@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/model"
 )
 
 // guacGate binds Guacamole to the RemoteHound user in front of the proxy (see
@@ -31,6 +33,10 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 		}
 		a := authz.ActorFrom(r.Context())
 		now := time.Now()
+		owner := guac.Owner{UserID: a.UserID}
+		if sess := sessionFrom(r.Context()); sess != nil {
+			owner.SID, owner.Gen, owner.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
+		}
 		form, err := formOf(r)
 		if errors.Is(err, errBodyType) {
 			// Fail closed: a body we cannot read for a token= field is refused
@@ -75,11 +81,11 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 				return
 			}
 			c := captureFrom(r, next)
-			if tok := authToken(c.status, c.buf.Bytes()); tok != "" && !s.GuacSessions.Redeemed(r.Context(), a.UserID, data, tok, c.buf.Bytes(), now) {
+			if tok := authToken(c.status, c.buf.Bytes()); tok != "" && !s.GuacSessions.Redeemed(r.Context(), owner, data, tok, c.buf.Bytes(), now) {
 				s.guacDenied(w, r, guac.ErrBlobUsed) // revoked while in flight: the new session was ended
 				return
 			} else if tok == "" {
-				s.GuacSessions.Redeemed(r.Context(), a.UserID, data, "", nil, now)
+				s.GuacSessions.Redeemed(r.Context(), owner, data, "", nil, now)
 			}
 			c.writeTo(w)
 			return
@@ -108,7 +114,7 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			// same generation; any other login (no token, no data) yields a
 			// token nobody may use.
 			c := captureFrom(r, next)
-			if tok := authToken(c.status, c.buf.Bytes()); tok != "" && (len(toks) == 0 || !s.GuacSessions.Bind(r.Context(), tok, a.UserID, gen, toks, now)) {
+			if tok := authToken(c.status, c.buf.Bytes()); tok != "" && (len(toks) == 0 || !s.GuacSessions.Bind(r.Context(), tok, owner, gen, toks, now)) {
 				if len(toks) == 0 {
 					s.GuacSessions.Discard(r.Context(), tok)
 				}
@@ -118,8 +124,69 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			c.writeTo(w)
 			return
 		}
+		// A WebSocket tunnel (the remote desktop itself) holds this request for
+		// as long as it is open: while it is, the session is in use and the
+		// expiry job does not end it for being idle.
+		if len(toks) > 0 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			closed := s.GuacSessions.TunnelOpened(toks)
+			defer closed()
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// ExpireGuacSessions is the guacamole.session_expiry job: it ends the
+// Guacamole sessions (and so the open desktops) of every RemoteHound session
+// that is past the idle or absolute limit in Settings, or whose user was
+// deleted, disabled or had every session ended (SessionGen). Idle runs from
+// the last request carrying the session, console or proxy; an open remote
+// desktop counts as use, so only the absolute limit ends one that is open.
+// Behind a sign-in proxy RemoteHound does not time sessions (the proxy
+// does), so only the user checks apply. One audit record per session ended.
+func (s *Server) ExpireGuacSessions(ctx context.Context) error {
+	if s.GuacSessions == nil {
+		return nil
+	}
+	type user struct {
+		gen      int
+		disabled bool
+	}
+	users := map[string]user{}
+	var idle, abs time.Duration
+	s.Store.View(func(st *model.State) {
+		for id, u := range st.Users {
+			users[id] = user{gen: u.SessionGen, disabled: u.Disabled}
+		}
+		idle = time.Duration(st.Settings.SessionIdleMinutes) * time.Minute
+		abs = time.Duration(st.Settings.SessionAbsoluteHours) * time.Hour
+	})
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
+	}
+	ended := s.GuacSessions.Expire(ctx, func(o guac.Owner, lastSeen time.Time, open bool) string {
+		u, ok := users[o.UserID]
+		switch {
+		case !ok:
+			return "user_deleted"
+		case u.disabled:
+			return "user_disabled"
+		case u.gen != o.Gen:
+			return "sessions_ended"
+		case o.IssuedAt.IsZero(): // proxy sign-in: the proxy times its sessions
+			return ""
+		case abs > 0 && now.Sub(o.IssuedAt) > abs:
+			return "absolute_timeout"
+		case idle > 0 && !open && now.Sub(lastSeen) > idle:
+			return "idle_timeout"
+		}
+		return ""
+	})
+	for _, e := range ended {
+		s.Audit.Record(ctx, "session.guacamole_expired", audit.Success, "user:"+e.UserID,
+			map[string]any{"reason": e.Reason, "guacamole_sessions": e.Tokens})
+	}
+	return nil
 }
 
 func (s *Server) guacDenied(w http.ResponseWriter, r *http.Request, err error) {
