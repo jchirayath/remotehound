@@ -29,7 +29,8 @@ export function drawer(opts) {
     if (closed) return
     closed = true
     el.classList.add('is-closing')
-    const done = () => { el.close(); el.remove(); opts.onClose?.(); if (opener?.focus) opener.focus() }
+    rehomeToasts(el) // a toast raised just before closing ("Saved login deleted") must outlive the drawer
+    const done = () => { rehomeToasts(el); el.close(); el.remove(); opts.onClose?.(); if (opener?.focus) opener.focus() }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) done()
     else setTimeout(done, 180)
   }
@@ -74,6 +75,7 @@ export function confirmDialog(opts) {
     const el = h('dialog', { class: 'confirm', 'aria-labelledby': titleId, 'aria-describedby': opts.body ? descId : null, role: 'alertdialog' }, form)
     el.addEventListener('close', () => {
       const ok = el.returnValue === 'ok'
+      rehomeToasts(el)
       el.remove()
       if (opener?.focus) opener.focus()
       resolve(ok)
@@ -91,11 +93,23 @@ function region() {
     toastRegion = h('div', { class: 'toasts', role: 'region', 'aria-label': 'Notifications' })
     document.body.append(toastRegion)
   }
-  // keep toasts above any open modal dialog: move the region into the top-most dialog
-  const open = [...document.querySelectorAll('dialog[open]')].pop()
-  const host = open || document.body
+  // keep toasts above any open modal dialog: move the region into the top-most
+  // dialog that is staying open (never into one that is closing)
+  const host = topDialog(null) || document.body
   if (toastRegion.parentElement !== host) host.append(toastRegion)
   return toastRegion
+}
+
+function topDialog(except) {
+  return [...document.querySelectorAll('dialog[open]')].filter(d => d !== except && !d.classList.contains('is-closing')).pop() || null
+}
+
+// rehomeToasts moves the toast region out of a dialog that is closing or
+// about to be removed (it would vanish with it) into the next open dialog, or
+// the page.
+function rehomeToasts(leaving) {
+  if (!toastRegion || !leaving.contains(toastRegion)) return
+  ;(topDialog(leaving) || document.body).append(toastRegion)
 }
 
 const TONE_ICON = { success: 'status.success', danger: 'status.danger', warning: 'status.warning', info: 'status.info' }
