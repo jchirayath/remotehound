@@ -79,6 +79,10 @@ export const SECTIONS = [
     { k: 'health_security_crit_days', label: 'Critical when security updates wait longer than', type: 'number', min: 1, max: 365, suffix: 'days' },
     { k: 'health_inventory_stale_days', label: 'Warn when health facts are older than', type: 'number', min: 1, max: 90, suffix: 'days' },
   ]],
+  ['Notifications: device online/offline', 'When a device with its alerts on counts as back or gone. Each device turns its alerts on in its Overview (or several at once from the Devices list).', [
+    { k: 'alert_online_after_minutes', label: '"Came online" only after being offline for', type: 'number', min: 1, max: 1440, suffix: 'minutes' },
+    { k: 'alert_offline_after_minutes', label: '"Went offline" only after staying offline for', type: 'number', min: 1, max: 1440, suffix: 'minutes' },
+  ]],
 ]
 
 export default function render(ctx) {

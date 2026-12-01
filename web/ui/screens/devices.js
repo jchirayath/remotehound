@@ -3,6 +3,8 @@
  * Data: GET /api/v1/devices (cursor paged; filters q, online, status, group_id, os, health are server-side
  * and mirrored into the URL so a filtered view can be shared). Row click opens /devices/:id.
  * Health (ADR-0010): each row's health brief {status, issues, top}; the cell opens the device's Health tab.
+ * Alerts…: PATCH /api/v1/devices/{id}/alerts for each selected device (device-alerts.js); the Alerts
+ * column shows each device's notify_online / notify_offline.
  */
 import { h, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
@@ -11,6 +13,8 @@ import { can, groups, groupMap } from '../lib/session.js'
 import { page, grid, filterSelect, linkButton, button, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
 import { osLabel, osSupport, toDate } from '../lib/format.js'
 import { healthLevel, healthCellText, healthSortValue, HEALTH_FILTER } from '../lib/health-data.js'
+import { alertsSummary } from '../lib/alerts-data.js'
+import { openBulkAlerts } from './device-alerts.js'
 
 /** Worst health level as icon + text + issue count (never colour alone); links to the Health tab. */
 function healthCell(d) {
@@ -32,15 +36,23 @@ export default function render(ctx) {
     actions: [can('enrollment.create') ? linkButton({ href: '/enroll', label: 'Enroll a device', icon: 'domain.nav.enroll', variant: 'primary' }) : null],
   })
 
-  // Multi-select → Run task… (ADR-0007). Selection survives refreshes; filters keep it too.
-  const selectable = can('tasks.run')
+  // Multi-select → Run task… (ADR-0007) and Alerts… (online/offline alerts, device.update).
+  // Selection survives refreshes; filters keep it too.
+  const selectable = can('tasks.run') || can('device.update')
   const selected = new Set()
-  const runBtn = selectable ? button({ label: 'Run task…', icon: 'domain.action.run', variant: 'secondary', disabled: true,
+  const runBtn = can('tasks.run') ? button({ label: 'Run task…', icon: 'domain.action.run', variant: 'secondary', disabled: true,
     onClick: () => ctx.navigate(`/tasks?devices=${[...selected].map(encodeURIComponent).join(',')}`) }) : null
+  const alertsBtn = can('device.update') ? button({ label: 'Alerts…', icon: 'nav.notifications', variant: 'secondary', disabled: true,
+    onClick: () => openBulkAlerts([...selected], { onDone: () => g.refresh() }) }) : null
   const paintSelection = () => {
-    if (!runBtn) return
-    runBtn.disabled = !selected.size
-    runBtn.querySelector('.btn__label').textContent = selected.size ? `Run task on ${selected.size}…` : 'Run task…'
+    if (runBtn) {
+      runBtn.disabled = !selected.size
+      runBtn.querySelector('.btn__label').textContent = selected.size ? `Run task on ${selected.size}…` : 'Run task…'
+    }
+    if (alertsBtn) {
+      alertsBtn.disabled = !selected.size
+      alertsBtn.querySelector('.btn__label').textContent = selected.size ? `Alerts for ${selected.size}…` : 'Alerts…'
+    }
   }
   function selectBox(d) {
     const id = `sel-${d.id}`
@@ -48,10 +60,10 @@ export default function render(ctx) {
     input.addEventListener('change', () => { if (input.checked) selected.add(d.id); else selected.delete(d.id); paintSelection() })
     return h('label', { class: 'check', for: id }, input, h('span', { class: 'check__box', 'aria-hidden': 'true' }, icon('state.check', { size: 'sm' })), h('span', { class: 'sr-only' }, `Select ${d.name}`))
   }
-  if (runBtn) {
+  for (const b of [alertsBtn, runBtn].filter(Boolean)) {
     const bar = p.header.querySelector('.page__actions')
-    if (bar) bar.prepend(runBtn)
-    else p.header.append(h('div', { class: 'page__actions' }, runBtn))
+    if (bar) bar.prepend(b)
+    else p.header.append(h('div', { class: 'page__actions' }, b))
   }
 
   const apply = () => { ctx.setQuery(query); g.reload(query) }
@@ -110,6 +122,7 @@ export default function render(ctx) {
       { id: 'group', label: 'Group', value: (d) => gmap.get(d.group_id)?.name || '', render: (d) => groupPill(gmap.get(d.group_id)) },
       { id: 'services', label: 'Services', sortable: false, value: (d) => (d.services || []).map(s => s.kind).join(' '), render: (d) => (d.services || []).length ? h('span', { class: 'chips' }, d.services.map(serviceChip)) : null },
       { id: 'last_seen_at', label: 'Last seen', value: (d) => (d.online ? Date.now() : toDate(d.last_seen_at)?.getTime() || 0), render: (d) => (d.online ? h('span', { class: 'live-text' }, 'Now') : relTime(d.last_seen_at)) },
+      { id: 'alerts', label: 'Alerts', value: (d) => alertsSummary(d) },
       { id: 'install_scope', label: 'Install', value: (d) => d.install_scope || '', render: (d) => installScope(d) },
       { id: 'client_version', label: 'Client', className: 'mono' },
     ].filter(Boolean),

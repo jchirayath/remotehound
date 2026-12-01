@@ -1,7 +1,7 @@
 {
   "mode": "client",
   "tests": {
-    "features": ["overview", "devices", "enroll", "groups", "users", "sessions", "integration", "logs", "debug", "settings", "audit", "help", "services", "firewall", "notifications", "passkeys", "tasks", "health"],
+    "features": ["overview", "devices", "enroll", "groups", "users", "sessions", "integration", "logs", "debug", "settings", "audit", "help", "services", "firewall", "notifications", "passkeys", "tasks", "health", "device-alerts"],
     "kinds": {
       "unit": ["internal/**/*_test.go", "web/ui/tests/**", "client/test/**"],
       "integration": ["internal/integration/**"],
@@ -10,7 +10,8 @@
     },
     "required": ["unit", "integration", "e2e", "walkthrough"],
     "allowMissing": {
-      "help": { "kinds": ["integration"], "until": "2027-06-30", "reason": "help is client-side (registry + static docs); /docs/{page} is covered by the walkthrough" }
+      "help": { "kinds": ["integration"], "until": "2027-06-30", "reason": "help is client-side (registry + static docs); /docs/{page} is covered by the walkthrough" },
+      "device-alerts": { "kinds": ["e2e", "walkthrough"], "until": "2027-01-31", "reason": "the alert needs a device offline for minutes; the debounce, cancel, cooldown, restart grace, authz and delivery are covered by unit and integration tests on a fake clock with real SSH tunnels. Add the Alerts card and the bulk drawer to the device walkthrough (states, light/dark, 44 px) and a journey that flips a switch" }
     }
   }
 }

@@ -34,6 +34,19 @@ Below each Connect button, **Use my own login** opens a form for your personal u
 
 In the **Overview** tab, change the **Name**, **Group**, **Tags** and **Notes**, then select **Save changes**. If someone else saved a change after you opened the page, you are asked to **Reload** first, so nobody's edit is silently overwritten.
 
+## Online/offline alerts
+
+The **Overview** tab's **Alerts** card has two switches, both off for a new device:
+
+- **Notify when it comes online** — sent when the device connects again after it had been offline for at least 5 minutes. Its very first connection after enrolment is not announced.
+- **Notify when it goes offline** — sent once the device has stayed offline for 10 minutes. If it reconnects sooner, nothing is sent.
+
+The notice goes to every admin who keeps **Device online/offline** on in their [Profile](profile.md#e-mail-notifications), and to push and chat channels that take that kind ([Settings](settings.md#push-and-chat-notifications)). The e-mail has a button that opens the device. A device that keeps dropping and coming back sends at most one "online" and one "offline" every 30 minutes, and these notices share the limit of 20 single e-mails an hour, so a flaky connection cannot flood anyone. An admin can change the 5 and 10 minutes in **Settings → Notifications: device online/offline**.
+
+When RemoteHound itself restarts (for example during an upgrade), every tunnel drops and reconnects. Devices that come back within the offline time are not announced. A device with **Notify when it goes offline** on that was connected just before the restart and does not come back gets one "went offline" notice when that time is up.
+
+To change several devices at once, tick them in the **Devices** list and select **Alerts…**, then choose **On**, **Off** or **Leave as it is** for each switch. Anyone who may edit a device (operators in its group, admins) may change its alerts; viewers see them but cannot change them. Each change is recorded in the audit log as `device.update`.
+
 ## Seen from
 
 The **Overview** tab's **Seen from** table lists the last 20 addresses the device enrolled and connected from: first and last time, how many tunnel connections came from each, and which one it enrolled from. IPv6 addresses count once per /64, because devices change the rest of the address by themselves.

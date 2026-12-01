@@ -73,6 +73,15 @@ Whether a device runs tasks at all is set on the device itself, never here. See 
 
 See [Device health](health.md).
 
+## Notifications: device online/offline
+
+For devices whose online/offline alerts are on ([Devices](devices.md#onlineoffline-alerts)):
+
+- **"Came online" only after being offline for** (default 5 minutes): a device that was away for less is not announced when it comes back.
+- **"Went offline" only after staying offline for** (default 10 minutes): the notice waits this long and is dropped if the device reconnects first. It is also how long RemoteHound stays quiet after it restarts, while every device reconnects.
+
+Each device sends at most one notice of each kind every 30 minutes.
+
 ## Sign-in roles
 
 Map values of a claim from your identity provider to RemoteHound roles. Set **Role claim** to the claim name (for example `groups`), then add rows: a claim value on the left, a role on the right. When a user signs in, the highest matching role wins.

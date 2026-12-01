@@ -8,6 +8,7 @@
  * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
  * Overview's "Seen from" table is the device's seen_addrs (no extra request).
+ * Overview's Alerts card: PATCH /devices/{id}/alerts {notify_online?, notify_offline?} (device-alerts.js).
  * Tasks tab (ADR-0007): the device's task fields, PUT /devices/{id}/tasks {cap} (lower or lift the
  * console limit; the level itself is set on the device), GET /tasks/runs?device_id=&page_size=5, Run dialog.
  * Health tab (ADR-0010): GET /devices/{id}/health — the rules with reason, fix and a Run task button
@@ -31,6 +32,7 @@ import { openKnockForm } from './knock-form.js'
 import { stateTone } from '../lib/firewall-data.js'
 import { seenRows, seenNote, CERT_MODES, normalizeFingerprint, certSummary } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
+import { alertsCard } from './device-alerts.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
 import { healthLevel, inventoryState, factRows, inventorySummary, fixRunOptions } from '../lib/health-data.js'
@@ -238,7 +240,7 @@ export default function render(ctx) {
         ['Enrolled', absoluteTime(device.created_at)],
         ['Updated', relTime(device.updated_at)],
       ]))
-    append(panel, h('div', { class: 'split' }, facts, editCard()), installCard(), seenCard(), dangerZone())
+    append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device), installCard(), seenCard(), dangerZone())
   }
 
   /** Where the device enrolled and connected from (newest first); a new one raises an alert. */
