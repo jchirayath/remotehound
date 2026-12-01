@@ -1340,7 +1340,11 @@ func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	now := s.now()
 	// RedactText, not Redact: Redact is for log fields (first 8 KiB, one line),
 	// which dropped the result lines a task prints last.
-	out := logx.RedactText(strings.ToValidUTF8(string(res.Output), "?"))
+	raw := res.Output
+	if len(raw) > 2*maxOutput { // bound the redaction work; only the end is kept anyway
+		raw, res.Truncated = raw[len(raw)-2*maxOutput:], true
+	}
+	out := logx.RedactText(strings.ToValidUTF8(string(raw), "?"))
 	if len(out) > maxOutput {
 		out, res.Truncated = out[len(out)-maxOutput:], true
 	}

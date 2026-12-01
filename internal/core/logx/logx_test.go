@@ -63,6 +63,12 @@ func TestRedactTextKeepsLinesAndLengthButScrubs(t *testing.T) {
 	if n := strings.Count(out, "\n"); n != 1002 {
 		t.Errorf("want 1002 line breaks, got %d", n)
 	}
+	// Many fingerprints come back in order, each where it was (restored in one pass).
+	fp1, fp2 := "SHA256:"+strings.Repeat("Q", 43), "SHA256:"+strings.Repeat("Z", 43) // not hex (longHex runs first)
+	many := strings.Repeat(fp1+" x\n"+fp2+" y\n", 5000)
+	if got := RedactText(many); got != many {
+		t.Errorf("fingerprints not restored in order")
+	}
 	key := "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"
 	if strings.Contains(RedactText(key), "AAAA") {
 		t.Errorf("a private key survived")

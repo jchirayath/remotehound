@@ -354,10 +354,25 @@ func redactSecrets(s string) string {
 		s = fingerprint.ReplaceAllString(s, "\x00FP\x00")
 	}
 	s = longB64.ReplaceAllString(s, redacted)
-	for _, fp := range fps {
-		s = strings.Replace(s, "\x00FP\x00", fp, 1)
+	if len(fps) == 0 {
+		return s
 	}
-	return s
+	// One pass, in order (task output can hold thousands of fingerprints: a
+	// Replace per fingerprint would rescan the text each time).
+	const ph = "\x00FP\x00"
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, fp := range fps {
+		i := strings.Index(s, ph)
+		if i < 0 {
+			break
+		}
+		b.WriteString(s[:i])
+		b.WriteString(fp)
+		s = s[i+len(ph):]
+	}
+	b.WriteString(s)
+	return b.String()
 }
 
 // stripControl removes control characters except tab (SEC-29 for raw sinks).
