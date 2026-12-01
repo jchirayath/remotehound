@@ -139,14 +139,32 @@ vm() { # vm <name> <image> <size> <nsg> [extra…]
   az vm create -g "$RG" -n "$n" --image "$img" --size "$size" --admin-username rhadmin --vnet-name vnet --subnet default \
     --nsg "$nsg" --public-ip-sku Standard --no-wait -o none --only-show-errors "$@"
 }
+create_vm() { # create_vm <name>: one place per VM, so a failed one can be made again
+  case $1 in
+    rh-server) vm rh-server Canonical:ubuntu-24_04-lts:server:latest Standard_B2ms nsg-server --ssh-key-values "$WORK/key.pub" --private-ip-address "$SERVER_IP" ;;
+    rh-win2019) vm rh-win2019 MicrosoftWindowsServer:WindowsServer:2019-datacenter-gensecond:latest Standard_B2s nsg-clients \
+      --computer-name RHWIN2019 --admin-password "$(cat "$WORK/winpass")" ;;
+    rh-win11) vm rh-win11 "$WIN11_IMAGE" Standard_B2ms nsg-clients --computer-name RHWIN11 --admin-password "$(cat "$WORK/winpass")" ;;
+    rh-u2204) vm rh-u2204 Canonical:0001-com-ubuntu-server-jammy:22_04-lts-gen2:latest Standard_B2s nsg-clients --ssh-key-values "$WORK/key.pub" ;;
+    rh-u1804) vm rh-u1804 Canonical:UbuntuServer:18.04-LTS:latest Standard_B2s nsg-clients --ssh-key-values "$WORK/key.pub" ;;
+  esac
+}
+VMS="rh-server rh-win2019 rh-win11 rh-u2204 rh-u1804"
 log "Creating VMs (server, Windows Server 2019, Windows 11, Ubuntu 22.04, Ubuntu 18.04)"
-vm rh-server Canonical:ubuntu-24_04-lts:server:latest Standard_B2ms nsg-server --ssh-key-values "$WORK/key.pub" --private-ip-address "$SERVER_IP"
-vm rh-win2019 MicrosoftWindowsServer:WindowsServer:2019-datacenter-gensecond:latest Standard_B2s nsg-clients \
-  --computer-name RHWIN2019 --admin-password "$(cat "$WORK/winpass")"
-vm rh-win11 "$WIN11_IMAGE" Standard_B2ms nsg-clients --computer-name RHWIN11 --admin-password "$(cat "$WORK/winpass")"
-vm rh-u2204 Canonical:0001-com-ubuntu-server-jammy:22_04-lts-gen2:latest Standard_B2s nsg-clients --ssh-key-values "$WORK/key.pub"
-vm rh-u1804 Canonical:UbuntuServer:18.04-LTS:latest Standard_B2s nsg-clients --ssh-key-values "$WORK/key.pub"
-for n in rh-server rh-win2019 rh-win11 rh-u2204 rh-u1804; do az vm wait -g "$RG" -n "$n" --created --timeout 1200; done
+for n in $VMS; do create_vm "$n"; done
+# Azure sometimes gives up on a Windows image (OSProvisioningTimedOut, seen 2026-12-01 on
+# Windows 11): the VM exists but run-command never works. Make such a VM once more, then give up.
+vm_state() { az vm show -g "$RG" -n "$1" --query provisioningState -o tsv 2>/dev/null || echo Missing; }
+for n in $VMS; do
+  az vm wait -g "$RG" -n "$n" --created --timeout 1200 || true
+  if [ "$(vm_state "$n")" != Succeeded ]; then
+    log "$n did not provision ($(vm_state "$n")); deleting it and creating it once more"
+    az vm delete -g "$RG" -n "$n" --yes -o none
+    create_vm "$n"
+    az vm wait -g "$RG" -n "$n" --created --timeout 1200 || true
+    [ "$(vm_state "$n")" = Succeeded ] || { echo "$n did not provision twice; see the portal for $RG" >&2; exit 1; }
+  fi
+done
 ip_of() { az vm show -g "$RG" -n "$1" -d --query privateIps -o tsv; }
 WIN_IP=$(ip_of rh-win2019); W11_IP=$(ip_of rh-win11); U22_IP=$(ip_of rh-u2204); U18_IP=$(ip_of rh-u1804)
 SRV_PUB=$(az vm show -g "$RG" -n rh-server -d --query publicIps -o tsv)
