@@ -68,10 +68,16 @@ const (
 	ActUserDelete          = "user.delete"              //
 	ActUserPasskeysReset   = "user.passkeys_reset"      // an admin removing someone's passkeys
 	ActRecordingDownload   = "recording.download"       //
-	ActSettingsSecurity    = "settings.security"        // public URL, sign-in roles, session lifetimes, recording, retention, this policy
+	ActSettingsSecurity    = "settings.security"        // public URL, sign-in roles, session lifetimes, recording, retention, RDP certificates, this policy
 	ActPasskeyRegister     = "passkey.register"         // adding a passkey when you already have one
 	ActPasskeyDelete       = "passkey.delete"           //
 	ActPolicyRequired      = "settings.stepup_required" // always confirmed, whatever the current policy
+	ActTaskRun             = "task.run"                 // schedule, run now, retry or resume a device task that can change the device (read-only catalog tasks are exempt)
+	ActTaskScript          = "task.script"              // add a custom script or a new version of one
+	ActChannelCreate       = "notify.channel_create"    // a push/chat channel receives security notifications
+	ActEnrollmentCreate    = "enrollment.create"        // a one-time code that lets a new machine join
+	ActDeviceService       = "device.service"           // add or change a device's service: port, shared login or options
+	ActRDPCertificate      = "device.rdp_certificate"   // change a device's RDP certificate checking or pinned fingerprint
 )
 
 // Action describes one dangerous action for /api/v1/me and the docs.
@@ -94,9 +100,15 @@ var Actions = []Action{
 	{ActUserDelete, "Delete a user"},
 	{ActUserPasskeysReset, "Remove another user's passkeys"},
 	{ActRecordingDownload, "Download a session recording"},
-	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, or the step-up policy"},
+	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, or the step-up policy"},
 	{ActPasskeyRegister, "Add a passkey when you already have one"},
 	{ActPasskeyDelete, "Delete a passkey"},
+	{ActTaskRun, "Run, schedule, retry or resume a device task (read-only tasks excepted)"},
+	{ActTaskScript, "Add or change a custom script"},
+	{ActChannelCreate, "Add a notification channel"},
+	{ActEnrollmentCreate, "Create an enrolment code"},
+	{ActDeviceService, "Add or change a device's service (port, shared login or options)"},
+	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
 }
 
 // Known reports whether id is a step-up action.

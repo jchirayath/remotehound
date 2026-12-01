@@ -18,36 +18,39 @@ import (
 
 // Actions. The UI receives the permitted list from /api/v1/me (UX only).
 const (
-	DeviceRead       = "device.read"
-	DeviceCreate     = "device.create"
-	DeviceUpdate     = "device.update"
-	DeviceDelete     = "device.delete"
-	DeviceConnect    = "device.connect"
-	EnrollmentRead   = "enrollment.read"
-	EnrollmentCreate = "enrollment.create"
-	EnrollmentDelete = "enrollment.delete"
-	GroupRead        = "group.read"
-	GroupWrite       = "group.write"
-	UserRead         = "user.read"
-	UserWrite        = "user.write"
-	SessionRead      = "session.read"     // own sessions and sessions shared with you
-	SessionReadAll   = "session.read_all" // every session's metadata (never joining)
-	SessionShare     = "session.share"    // share your own live session
-	SessionTerminate = "session.terminate"
-	RecordingRead    = "recording.read"
-	SettingsRead     = "settings.read"
-	SettingsWrite    = "settings.write"
-	IntegrationRead  = "integration.read"
-	IntegrationTest  = "integration.test"
-	AuditRead        = "audit.read"
-	DebugRead        = "debug.read"
-	DebugWrite       = "debug.write"
-	LogsRead         = "logs.read"
-	JobRun           = "job.run"
-	ServicesRead     = "services.read"    // the Services screen: status, ports, problems, container logs
-	ServicesControl  = "services.control" // start / stop / restart bundle containers (via rh-control)
-	FirewallRead     = "firewall.read"    // allowlist entries of devices/groups you can see (ADR-0006)
-	FirewallWrite    = "firewall.write"   // add / change / delete entries, push to the host firewall
+	DeviceRead    = "device.read"
+	DeviceCreate  = "device.create"
+	DeviceUpdate  = "device.update"
+	DeviceDelete  = "device.delete"
+	DeviceConnect = "device.connect"
+	// DeviceCertificates: how a device's RDP certificate is checked and its
+	// pinned fingerprint (admins only; operators edit services, not this).
+	DeviceCertificates = "device.certificates"
+	EnrollmentRead     = "enrollment.read"
+	EnrollmentCreate   = "enrollment.create"
+	EnrollmentDelete   = "enrollment.delete"
+	GroupRead          = "group.read"
+	GroupWrite         = "group.write"
+	UserRead           = "user.read"
+	UserWrite          = "user.write"
+	SessionRead        = "session.read"     // own sessions and sessions shared with you
+	SessionReadAll     = "session.read_all" // every session's metadata (never joining)
+	SessionShare       = "session.share"    // share your own live session
+	SessionTerminate   = "session.terminate"
+	RecordingRead      = "recording.read"
+	SettingsRead       = "settings.read"
+	SettingsWrite      = "settings.write"
+	IntegrationRead    = "integration.read"
+	IntegrationTest    = "integration.test"
+	AuditRead          = "audit.read"
+	DebugRead          = "debug.read"
+	DebugWrite         = "debug.write"
+	LogsRead           = "logs.read"
+	JobRun             = "job.run"
+	ServicesRead       = "services.read"    // the Services screen: status, ports, problems, container logs
+	ServicesControl    = "services.control" // start / stop / restart bundle containers (via rh-control)
+	FirewallRead       = "firewall.read"    // allowlist entries of devices/groups you can see (ADR-0006)
+	FirewallWrite      = "firewall.write"   // add / change / delete entries, push to the host firewall
 	// Device tasks (ADR-0007).
 	TasksRead          = "tasks.read"           // runs, schedules and output of devices in your groups
 	TasksRun           = "tasks.run"            // run / schedule / cancel / retry tasks (operators: catalog tasks on their groups when Settings allow)
@@ -65,7 +68,7 @@ var grants = map[string][]string{
 		TasksRead,
 	},
 	model.RoleAdmin: {
-		DeviceRead, DeviceCreate, DeviceUpdate, DeviceDelete, DeviceConnect,
+		DeviceRead, DeviceCreate, DeviceUpdate, DeviceDelete, DeviceConnect, DeviceCertificates,
 		EnrollmentRead, EnrollmentCreate, EnrollmentDelete, GroupRead, GroupWrite, UserRead, UserWrite,
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
@@ -75,7 +78,7 @@ var grants = map[string][]string{
 
 // groupScoped actions are limited to the actor's groups unless admin.
 var groupScoped = map[string]bool{
-	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true,
+	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true,
 	EnrollmentCreate: true, EnrollmentRead: true, EnrollmentDelete: true,
 	TasksRead: true, TasksRun: true,
 }

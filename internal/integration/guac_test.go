@@ -33,6 +33,19 @@ type fakeGuac struct {
 func newFakeGuac(t *testing.T) *fakeGuac {
 	f := &fakeGuac{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/guacamole/websocket-tunnel" && r.Header.Get("Upgrade") == "websocket" {
+			// A remote desktop: switch protocols and hold the connection until
+			// the client goes away (no f.mu held meanwhile).
+			c, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			_ = buf.Flush()
+			_, _ = io.Copy(io.Discard, c)
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		switch {

@@ -11,6 +11,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
@@ -18,6 +19,12 @@ import (
 // other groups are 404. Running needs tasks.run (admins; operators for
 // catalog tasks on their groups when Settings allow), scripts need
 // tasks.manage_scripts. The service audits every change.
+//
+// Step-up (ADR-0009): scheduling (including "run now"), retrying and resuming
+// a task that can change a device, and adding a script or a script version,
+// need passkey confirmation. The handler runs the service's checks first
+// (Check*), so 403/404/422 come before the prompt; read-only catalog tasks
+// (tasks.NeedsConfirmation) are exempt.
 
 func (s *Server) operatorsRunTasks() bool {
 	on := false
@@ -272,7 +279,18 @@ func (s *Server) createTaskSchedule(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	sch, err := s.Tasks.CreateSchedule(r.Context(), authz.ActorFrom(r.Context()), in, s.operatorsRunTasks())
+	a := authz.ActorFrom(r.Context())
+	// Every check first (403/404/422 come before any passkey prompt), then
+	// step-up for tasks that can change a device (ADR-0009).
+	def, err := s.Tasks.CheckSchedule(a, in, s.operatorsRunTasks())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if tasks.NeedsConfirmation(def) && !s.stepUp(w, r, stepup.ActTaskRun) {
+		return
+	}
+	sch, err := s.Tasks.CreateSchedule(r.Context(), a, in, s.operatorsRunTasks())
 	s.scheduleOut(w, r, http.StatusCreated, sch, err)
 }
 
@@ -288,7 +306,16 @@ func (s *Server) resumeTaskSchedule(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.TasksRead) || s.tasksOff(w, r) {
 		return
 	}
-	sch, err := s.Tasks.Resume(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), s.operatorsRunTasks())
+	a := authz.ActorFrom(r.Context())
+	def, err := s.Tasks.CheckResume(a, r.PathValue("id"), s.operatorsRunTasks())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if tasks.NeedsConfirmation(def) && !s.stepUp(w, r, stepup.ActTaskRun) {
+		return
+	}
+	sch, err := s.Tasks.Resume(r.Context(), a, r.PathValue("id"), s.operatorsRunTasks())
 	s.scheduleOut(w, r, http.StatusOK, sch, err)
 }
 
@@ -413,7 +440,16 @@ func (s *Server) retryTaskRun(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.TasksRead) || s.tasksOff(w, r) {
 		return
 	}
-	run, err := s.Tasks.Retry(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), s.operatorsRunTasks())
+	a := authz.ActorFrom(r.Context())
+	def, err := s.Tasks.CheckRetry(a, r.PathValue("id"), s.operatorsRunTasks())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if tasks.NeedsConfirmation(def) && !s.stepUp(w, r, stepup.ActTaskRun) {
+		return
+	}
+	run, err := s.Tasks.Retry(r.Context(), a, r.PathValue("id"), s.operatorsRunTasks())
 	s.runOut(w, r, http.StatusCreated, run, err)
 }
 
@@ -464,7 +500,15 @@ func (s *Server) createTaskScript(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	sc, err := s.Tasks.CreateScript(r.Context(), authz.ActorFrom(r.Context()), in.Name, in.Description, in.Body)
+	a := authz.ActorFrom(r.Context())
+	if err := s.Tasks.CheckScript(a, in.Name, in.Description, in.Body); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActTaskScript) {
+		return
+	}
+	sc, err := s.Tasks.CreateScript(r.Context(), a, in.Name, in.Description, in.Body)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -483,7 +527,15 @@ func (s *Server) addTaskScriptVersion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	sc, err := s.Tasks.AddScriptVersion(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), in.Body)
+	a := authz.ActorFrom(r.Context())
+	if err := s.Tasks.CheckScriptVersion(a, r.PathValue("id"), in.Body); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActTaskScript) {
+		return
+	}
+	sc, err := s.Tasks.AddScriptVersion(r.Context(), a, r.PathValue("id"), in.Body)
 	if err != nil {
 		s.fail(w, r, err)
 		return

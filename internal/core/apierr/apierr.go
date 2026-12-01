@@ -53,10 +53,13 @@ const (
 	CodeControlDenied     = "CONTROL_ACTION_NOT_ALLOWED"
 	CodeControlTarget     = "CONTROL_TARGET_NOT_FOUND"
 	CodeCredsRequired     = "CREDENTIALS_REQUIRED"
-	CodePublicURLInvalid  = "SETTINGS_PUBLIC_URL_INVALID"
-	CodeFirewallOff       = "FIREWALL_UNAVAILABLE"
-	CodeFirewallEntry     = "FIREWALL_ENTRY_NOT_FOUND"
-	CodeNotifyOff         = "NOTIFICATIONS_UNAVAILABLE"
+	// CodeRDPCertUnverifiable: certificate checking is on, but the RDP
+	// security mode set for the device ("rdp") has no certificate to check.
+	CodeRDPCertUnverifiable = "RDP_CERT_UNVERIFIABLE"
+	CodePublicURLInvalid    = "SETTINGS_PUBLIC_URL_INVALID"
+	CodeFirewallOff         = "FIREWALL_UNAVAILABLE"
+	CodeFirewallEntry       = "FIREWALL_ENTRY_NOT_FOUND"
+	CodeNotifyOff           = "NOTIFICATIONS_UNAVAILABLE"
 	// Passkey step-up (ADR-0009).
 	CodeStepUpRequired  = "STEPUP_REQUIRED"          // confirm with a passkey; the body carries the challenge
 	CodeStepUpNoPasskey = "STEPUP_NO_PASSKEY"        // policy "required" and you have no passkey yet

@@ -235,6 +235,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		actor, sess := s.Auth.Authenticate(w, r)
 		ctx := r.Context()
+		if actor != nil && sess != nil && s.GuacSessions != nil {
+			s.GuacSessions.Seen(sess.SID, sess.LastSeen) // the idle clock of its Guacamole sessions
+		}
 		if actor != nil {
 			ctx = authz.WithActor(ctx, actor)
 			ctx = context.WithValue(ctx, ctxSession{}, sess)

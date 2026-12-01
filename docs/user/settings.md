@@ -18,7 +18,11 @@ Listeners, secrets and the identity provider are configured with environment var
 
 ## Operator sessions
 
-- **Sign out after inactivity** and **Maximum sign-in length** control RemoteHound sign-in sessions. Open remote sessions are not cut by these.
+- **Sign out after inactivity** and **Maximum sign-in length** control RemoteHound sign-in sessions, and the remote sessions opened from them: within a minute of a sign-in passing its maximum length, its remote desktops are closed, even if open. After the inactivity limit, its remote sessions end too, unless a desktop is still open (an open desktop counts as activity). Remote sessions also end when the user is deleted or disabled. Behind a sign-in proxy, the proxy decides how long sign-ins last.
+
+## Remote desktop
+
+- **RDP certificates**: *Ignore* (the default, and what servers did before this setting) accepts any RDP certificate. *Verify* accepts only a certificate that matches the device's pinned fingerprint or is valid from a certificate authority. Windows RDP certificates are self-signed, so pin each machine's fingerprint on its **Services** tab (see [Devices](/docs/devices)) before switching to *Verify*, or its connections fail. Admins can also override this per device. Changing it asks for your passkey.
 
 ## Recording
 

@@ -74,7 +74,20 @@ type Service struct {
 	Username         string            `json:"username,omitempty"`
 	CredentialSealed string            `json:"credential_sealed,omitempty"` // AES-GCM, see core/secrets
 	Options          map[string]string `json:"options,omitempty"`
+	// RDP only: certificate checking for this device ("" = the server's
+	// Settings, RDPCertVerify, RDPCertIgnore) and the pinned SHA-256 of its
+	// certificate (lowercase hex pairs joined by ':', "" = none). Set by
+	// admins only (PUT .../services/rdp/certificate), never by the options.
+	CertMode        string `json:"cert_mode,omitempty"`
+	CertFingerprint string `json:"cert_fingerprint,omitempty"`
 }
+
+// RDP certificate checking (Settings.RDPCertMode and Service.CertMode).
+const (
+	RDPCertIgnore  = "ignore"  // accept any certificate (the default; what servers before the setting did)
+	RDPCertVerify  = "verify"  // accept a CA-valid certificate or the pinned fingerprint only
+	RDPCertInherit = "inherit" // a device follows the server setting (stored as "")
+)
 
 // Device is one enrolled machine.
 type Device struct {
@@ -644,6 +657,10 @@ type Settings struct {
 	// StepUpPolicy (ADR-0009): when dangerous actions need a fresh passkey
 	// assertion. "" (installs from before the feature) reads as "off".
 	StepUpPolicy string `json:"step_up_policy"`
+	// RDPCertMode: how Guacamole checks RDP certificates unless a device
+	// overrides it: RDPCertIgnore or RDPCertVerify. "" (servers from before
+	// the setting) reads as ignore, so an upgrade changes nothing.
+	RDPCertMode string `json:"rdp_certs"`
 
 	// Host firewall automation (ADR-0006). Off by default.
 	// FirewallAutoAllowEnrolment: a device that enrols gets an allowlist entry
@@ -704,6 +721,22 @@ const (
 	StepUpAdmins   = "admins"   // admins with a passkey are asked; admins without one are reminded
 	StepUpRequired = "required" // everyone doing a dangerous action needs a passkey and is asked
 )
+
+// RDPCerts returns the effective server-wide RDP certificate mode ("" reads as ignore).
+func (s Settings) RDPCerts() string {
+	if s.RDPCertMode == RDPCertVerify {
+		return RDPCertVerify
+	}
+	return RDPCertIgnore
+}
+
+// RDPCertsFor is the mode a service uses: its own override, else the server's.
+func (s Settings) RDPCertsFor(svc *Service) string {
+	if svc != nil && (svc.CertMode == RDPCertVerify || svc.CertMode == RDPCertIgnore) {
+		return svc.CertMode
+	}
+	return s.RDPCerts()
+}
 
 // StepUp returns the effective policy ("" reads as off).
 func (s Settings) StepUp() string {

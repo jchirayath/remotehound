@@ -64,3 +64,20 @@ func TestPublicURL(t *testing.T) {
 		t.Error("http must need allowHTTP")
 	}
 }
+
+func TestCertFingerprint(t *testing.T) {
+	want := "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+	run := strings.ReplaceAll(want, ":", "")
+	for _, in := range []string{want, strings.ToUpper(want), strings.ReplaceAll(strings.ToUpper(want), ":", "-"), run, "  " + run + "\n"} {
+		if got, ok := CertFingerprint(in); !ok || got != want {
+			t.Errorf("%q: %q %v", in, got, ok)
+		}
+	}
+	mixed := "aa-" + want[3:]
+	for _, in := range []string{"", run[:62], run + "aa", "sha256:" + want, mixed, strings.ReplaceAll(want, ":", " "),
+		strings.Replace(run, "a", "g", 1), want[:94] + "g"} {
+		if got, ok := CertFingerprint(in); ok {
+			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
+}

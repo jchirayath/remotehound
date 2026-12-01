@@ -195,11 +195,69 @@ func (s *Server) putService(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if err := device.CheckServiceInput(r.PathValue("kind"), in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// The shared login is sent to whatever answers on that port: changing it,
+	// the port or the options is a dangerous action (ADR-0009).
+	if !s.deviceGate(w, r, authz.DeviceUpdate, stepup.ActDeviceService) {
+		return
+	}
 	out, err := s.Devices.UpsertService(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), r.PathValue("kind"), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
+// putRDPCertificate sets how a device's RDP certificate is checked (inherit
+// the server's Settings, verify, ignore) and its pinned SHA-256 fingerprint.
+// Admins only (device.certificates), step-up confirmed, audited by the service.
+func (s *Server) putRDPCertificate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Mode        *string `json:"mode"`
+		Fingerprint *string `json:"fingerprint"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var v validate.Collector
+	fp := ""
+	if in.Mode == nil {
+		v.Add("/mode", "REQUIRED", "inherit, verify or ignore.")
+	} else {
+		v.Required("/mode", *in.Mode)
+		v.OneOf("/mode", *in.Mode, model.RDPCertInherit, model.RDPCertVerify, model.RDPCertIgnore)
+	}
+	if in.Fingerprint == nil {
+		v.Add("/fingerprint", "REQUIRED", "The pinned SHA-256 fingerprint, or \"\" for none.")
+	} else if strings.TrimSpace(*in.Fingerprint) != "" {
+		var ok bool
+		if fp, ok = validate.CertFingerprint(*in.Fingerprint); !ok {
+			v.Add("/fingerprint", "INVALID", "A SHA-256 fingerprint: 64 hex digits, run together or in 32 pairs separated by : or -.")
+		}
+	}
+	if err := v.Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	if err := s.Devices.CheckRDPCertificate(r.Context(), a, r.PathValue("id")); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActRDPCertificate) {
+		return
+	}
+	out, err := s.Devices.SetRDPCertificate(r.Context(), a, r.PathValue("id"), *in.Mode, fp)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", out.ETag)
 	writeJSON(w, http.StatusOK, out, nil)
 }
 

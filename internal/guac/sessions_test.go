@@ -62,7 +62,7 @@ func TestRevokeDuringRedemptionFailsClosed(t *testing.T) {
 		t.Fatalf("first redemption: %v %v", cached, err)
 	}
 	s.Revoke(context.Background(), "usr_a") // e.g. logout lands here
-	if s.Redeemed(context.Background(), "usr_a", blob, "LATE", []byte(`{"authToken":"LATE"}`), now) {
+	if s.Redeemed(context.Background(), Owner{UserID: "usr_a"}, blob, "LATE", []byte(`{"authToken":"LATE"}`), now) {
 		t.Fatal("token issued across a revocation was bound")
 	}
 	if _, err := s.Allow("usr_a", []string{"LATE"}, now); err == nil {
@@ -76,10 +76,10 @@ func TestRevokeDuringRedemptionFailsClosed(t *testing.T) {
 	}
 
 	// Same for a re-authentication answer forwarded before a revocation.
-	if !s.Redeemed(context.Background(), "usr_b", "", "", nil, now) && s.Bind(context.Background(), "TOK_B", "usr_b", s.Gen("usr_b"), nil, now) {
+	if !s.Redeemed(context.Background(), Owner{UserID: "usr_b"}, "", "", nil, now) && s.Bind(context.Background(), "TOK_B", Owner{UserID: "usr_b"}, s.Gen("usr_b"), nil, now) {
 		gen := s.Gen("usr_b")
 		s.Revoke(context.Background(), "usr_b")
-		if s.Bind(context.Background(), "TOK_B2", "usr_b", gen, nil, now) {
+		if s.Bind(context.Background(), "TOK_B2", Owner{UserID: "usr_b"}, gen, nil, now) {
 			t.Fatal("re-auth token bound across a revocation")
 		}
 		if !rec.has("TOK_B2") {
@@ -103,7 +103,7 @@ func TestTokenAndBlobBinding(t *testing.T) {
 		t.Fatalf("expired blob: %v", err)
 	}
 	s.Redeem("usr_a", "a@example.com", blob, now) //nolint:errcheck
-	s.Redeemed(context.Background(), "usr_a", blob, "TA", []byte(`{"authToken":"TA"}`), now)
+	s.Redeemed(context.Background(), Owner{UserID: "usr_a"}, blob, "TA", []byte(`{"authToken":"TA"}`), now)
 	if _, err := s.Allow("usr_b", []string{"TA"}, now); err != ErrForeignToken {
 		t.Fatalf("cross-user token: %v", err)
 	}
@@ -126,22 +126,22 @@ func TestTokenAndBlobBinding(t *testing.T) {
 func TestBindRechecksPresentedTokens(t *testing.T) {
 	s, rec, _ := newRegistry(t)
 	now := time.Now()
-	s.Bind(context.Background(), "OLD", "usr_c", s.Gen("usr_c"), nil, now)
+	s.Bind(context.Background(), "OLD", Owner{UserID: "usr_c"}, s.Gen("usr_c"), nil, now)
 	gen, err := s.Allow("usr_c", []string{"OLD"}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Revoke(context.Background(), "usr_c") // lands between Allow and the answer
-	if s.Bind(context.Background(), "NEW", "usr_c", gen, []string{"OLD"}, now) {
+	if s.Bind(context.Background(), "NEW", Owner{UserID: "usr_c"}, gen, []string{"OLD"}, now) {
 		t.Fatal("re-auth answer bound after the presented token was revoked")
 	}
 	if !rec.has("NEW") {
 		t.Fatal("Guacamole was not told to end the new session")
 	}
 	// Still current: binds.
-	s.Bind(context.Background(), "T1", "usr_d", s.Gen("usr_d"), nil, now)
+	s.Bind(context.Background(), "T1", Owner{UserID: "usr_d"}, s.Gen("usr_d"), nil, now)
 	gen, _ = s.Allow("usr_d", []string{"T1"}, now)
-	if !s.Bind(context.Background(), "T1", "usr_d", gen, []string{"T1"}, now) {
+	if !s.Bind(context.Background(), "T1", Owner{UserID: "usr_d"}, gen, []string{"T1"}, now) {
 		t.Fatal("current re-auth refused")
 	}
 }
@@ -201,5 +201,69 @@ func TestBodyKindCharsetAndTokensPath(t *testing.T) {
 		if IsTokensLogin(r) != (p == "/guacamole/api/tokens") {
 			t.Errorf("%s: IsTokensLogin wrong", p)
 		}
+	}
+}
+
+// Expire ends the tokens of the sessions check names; an open tunnel is
+// reported until it closes, and a re-bind while it is open does not leave
+// the count stuck (security review finding: that made a token look open for
+// ever, so never idle-expired).
+func TestExpireAndTunnelCount(t *testing.T) {
+	s, rec, _ := newRegistry(t)
+	now := time.Now()
+	o := Owner{UserID: "usr_e", SID: "sid1", IssuedAt: now}
+	s.Bind(context.Background(), "TE", o, s.Gen("usr_e"), nil, now)
+	s.Bind(context.Background(), "TK", Owner{UserID: "usr_k", SID: "sid2"}, s.Gen("usr_k"), nil, now)
+	idle := func(o Owner, _ time.Time, open bool) string {
+		if o.SID == "sid1" && !open {
+			return "idle_timeout"
+		}
+		return ""
+	}
+	closed := s.TunnelOpened([]string{"TE"})
+	gen, _ := s.Allow("usr_e", []string{"TE"}, now)
+	if !s.Bind(context.Background(), "TE", o, gen, []string{"TE"}, now) { // a re-authentication while the tunnel is open
+		t.Fatal("rebind failed")
+	}
+	if got := s.Expire(context.Background(), idle); len(got) != 0 {
+		t.Fatalf("expired while its tunnel is open: %+v", got)
+	}
+	closed()
+	closed() // idempotent
+	got := s.Expire(context.Background(), idle)
+	if len(got) != 1 || got[0].SID != "sid1" || got[0].Reason != "idle_timeout" || got[0].Tokens != 1 {
+		t.Fatalf("expire after close: %+v", got)
+	}
+	if !rec.has("TE") {
+		t.Fatal("Guacamole was not told to end the session")
+	}
+	if st := s.Stale([]string{"TE", "TK"}); !st["TE"] || st["TK"] {
+		t.Fatalf("stale after expiry: %v", st)
+	}
+	s.Seen("sid2", now.Add(time.Minute))
+	var seen time.Time
+	s.Expire(context.Background(), func(o Owner, last time.Time, _ bool) string { seen = last; return "" })
+	if !seen.Equal(now.Add(time.Minute)) {
+		t.Fatalf("Seen not recorded: %v", seen)
+	}
+}
+
+// When the registry is full, the eviction never drops an open desktop's token
+// (Expire and Revoke must keep reaching it), and the token it drops is ended
+// in Guacamole rather than left running unreachable.
+func TestEvictionSparesOpenTunnelsAndFailsClosed(t *testing.T) {
+	s, rec, _ := newRegistry(t)
+	defer func(n int) { maxTrackedTokens = n }(maxTrackedTokens)
+	maxTrackedTokens = 2
+	now := time.Now()
+	s.Bind(context.Background(), "OPEN", Owner{UserID: "usr_o", SID: "s1"}, s.Gen("usr_o"), nil, now.Add(-time.Hour))
+	defer s.TunnelOpened([]string{"OPEN"})()
+	s.Bind(context.Background(), "IDLE", Owner{UserID: "usr_i", SID: "s2"}, s.Gen("usr_i"), nil, now.Add(-time.Minute))
+	s.Bind(context.Background(), "NEW", Owner{UserID: "usr_n", SID: "s3"}, s.Gen("usr_n"), nil, now)
+	if st := s.Stale([]string{"OPEN", "IDLE", "NEW"}); st["OPEN"] || !st["IDLE"] || st["NEW"] {
+		t.Fatalf("evicted the wrong token: stale %v", st)
+	}
+	if !rec.has("IDLE") {
+		t.Fatal("evicted token was not ended in Guacamole")
 	}
 }

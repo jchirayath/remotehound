@@ -243,3 +243,20 @@ func TestProxyModeRequiresSecret(t *testing.T) {
 		t.Fatal("subject header must default to empty (email is the identity key)")
 	}
 }
+
+// pprof only on a loopback metrics listener (it hands out heap contents).
+func TestPprofOnlyOnLoopback(t *testing.T) {
+	for addr, ok := range map[string]bool{"127.0.0.1:9090": true, "[::1]:9090": true, "localhost:9090": true, ":9090": false, "0.0.0.0:9090": false, "172.29.0.10:9090": false} {
+		m := base()
+		m["RH_DEBUG_PPROF"], m["RH_METRICS_ADDR"] = "true", addr
+		_, err := Load(env(m))
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	m := base()
+	m["RH_METRICS_ADDR"] = ":9090" // metrics alone may be bound wider
+	if _, err := Load(env(m)); err != nil {
+		t.Fatal(err)
+	}
+}

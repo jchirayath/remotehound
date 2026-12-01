@@ -126,6 +126,11 @@ type Session struct {
 	Gen    int
 	SID    string
 	CSRF   string
+	// IssuedAt: sign-in time (the absolute limit runs from it); zero behind a
+	// sign-in proxy, whose sessions RemoteHound does not time. LastSeen: the
+	// idle limit runs from it (the cookie's, refreshed at most once a minute).
+	IssuedAt time.Time
+	LastSeen time.Time
 }
 
 // Read verifies the cookie and enforces timeouts. It slides the idle window
@@ -156,7 +161,7 @@ func (s *Sessions) Read(w http.ResponseWriter, r *http.Request, idle, absolute t
 		c.LastSeen = now.Unix()
 		s.write(w, c, 0)
 	}
-	return &Session{UserID: c.UserID, Gen: c.Gen, SID: c.SID, CSRF: s.CSRFToken(c.SID)}
+	return &Session{UserID: c.UserID, Gen: c.Gen, SID: c.SID, CSRF: s.CSRFToken(c.SID), IssuedAt: time.Unix(c.IssuedAt, 0), LastSeen: time.Unix(c.LastSeen, 0)}
 }
 
 // Clear removes the session cookies.

@@ -306,6 +306,27 @@ func migrate(s *model.State) error {
 			u.Subject = ""
 		}
 	}
+	// RDP certificate checking left the service options (where operators
+	// could set it) for an admin-only setting. guacd reads only the exact
+	// value "true" as true and anything else stored there (false, "", a typo)
+	// as its default, false, so certificates were checked: that stays verify.
+	// "true" was already RemoteHound's default, so the device inherits the
+	// server setting (ignore unless an admin changes it).
+	// No schema bump: an older binary reading this state just sees no option,
+	// which it treats as ignore-cert=true, its old default.
+	for _, d := range s.Devices {
+		for i := range d.Services {
+			svc := &d.Services[i]
+			v, ok := svc.Options["ignore-cert"]
+			if !ok {
+				continue
+			}
+			if v != "true" && svc.Kind == model.ServiceRDP && svc.CertMode == "" {
+				svc.CertMode = model.RDPCertVerify
+			}
+			delete(svc.Options, "ignore-cert")
+		}
+	}
 	s.SchemaVersion = model.CurrentSchemaVersion
 	return nil
 }

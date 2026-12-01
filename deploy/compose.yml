@@ -40,7 +40,11 @@ services:
     environment:
       RH_HTTP_ADDR: ":8080"
       RH_SSH_ADDR: ":2222"
-      RH_METRICS_ADDR: ":9090"           # internal only: not published
+      # /metrics (and pprof, if enabled) on loopback only: nothing in the bundle
+      # scrapes it, and ":9090" was reachable from guacd, guacamole, caddy and
+      # rh-control. To scrape it, add a network that only your Prometheus
+      # shares and bind this address there (pprof then refuses to start).
+      RH_METRICS_ADDR: "127.0.0.1:9090"
       RH_TUNNEL_BIND: "172.30.0.10"      # the guac-network address below
       RH_TUNNEL_ADVERTISE_HOST: "172.30.0.10"
       RH_DATA_DIR: /data

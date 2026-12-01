@@ -26,7 +26,10 @@ These actions ask for confirmation:
 - Deleting a device; disabling a device.
 - Changing a user's role, adding an admin, unblocking an admin, changing the email of an admin who has not signed in yet, deleting a user, removing someone's passkeys.
 - Downloading a session recording.
-- Settings: the public URL, sign-in roles, session lifetimes, session recording, how long recordings and audit events are kept, and the step-up policy.
+- Settings: the public URL, sign-in roles, session lifetimes, session recording, how long recordings and audit events are kept, RDP certificate checking, and the step-up policy.
+- Tasks: running, scheduling, retrying or resuming a task on devices, and adding a custom script or a new version of one. Read-only tasks (**Collect health facts**, **Analyze error logs**) are not confirmed: they change nothing.
+- Adding a push or chat notification channel; creating an enrolment code.
+- Adding or changing a device's service (port, shared login or options); changing a device's RDP certificate checking or pinned fingerprint.
 - Adding a passkey when you already have one; deleting a passkey (one made for an old address can be deleted without confirming).
 
 ## Who is asked

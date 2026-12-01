@@ -414,15 +414,21 @@ func nextOccurrence(w model.TaskWhen, after time.Time) *time.Time {
 	return nil
 }
 
-// CreateSchedule validates and stores a schedule; a "now" schedule gets its
-// runs before this returns (and the online devices their `task` line).
-func (s *Service) CreateSchedule(ctx context.Context, a *authz.Actor, in ScheduleInput, operatorsRun bool) (*model.TaskSchedule, error) {
+// NeedsConfirmation reports whether running def is a dangerous action that
+// needs passkey step-up (ADR-0009): every task that can change a device.
+// Read-only catalog tasks (system.inventory, logs.errors) only read facts
+// and are exempt, so health collection and log summaries stay one click.
+func NeedsConfirmation(def *Def) bool { return def == nil || !def.ReadOnly }
+
+// prepare runs CreateSchedule's checks that need no state and builds the
+// schedule (unsealed). A nil error with field errors means "keep checking".
+func (s *Service) prepare(a *authz.Actor, in ScheduleInput, operatorsRun bool) (*Def, *model.TaskSchedule, []apierr.FieldError, error) {
 	def := Lookup(in.Task)
 	if def == nil {
-		return nil, apierr.Validation([]apierr.FieldError{{Pointer: "/task", Code: "UNKNOWN", Detail: "Not a catalog task."}})
+		return nil, nil, nil, apierr.Validation([]apierr.FieldError{{Pointer: "/task", Code: "UNKNOWN", Detail: "Not a catalog task."}})
 	}
 	if !CanRun(a, def, operatorsRun) {
-		return nil, apierr.Forbidden("Your role cannot run this task. Ask an admin.")
+		return nil, nil, nil, apierr.Forbidden("Your role cannot run this task. Ask an admin.")
 	}
 	now := s.now()
 	params, fe := def.Validate(in.Params, in.Secret)
@@ -446,17 +452,9 @@ func (s *Service) CreateSchedule(ctx context.Context, a *authz.Actor, in Schedul
 	if def.Name != "script" && in.ScriptID != "" {
 		fe = append(fe, apierr.FieldError{Pointer: "/script_id", Code: "UNKNOWN", Detail: "Only custom scripts take a script."})
 	}
-	id := ids.New("tsk")
-	sealed := ""
-	if in.Secret != "" && len(fe) == 0 {
-		var err error
-		if sealed, err = s.Secrets.Seal(in.Secret, "task/"+id); err != nil {
-			return nil, apierr.Internal(err)
-		}
-	}
-	sch := &model.TaskSchedule{Meta: model.Meta{ID: id, CreatedAt: now, UpdatedAt: now, Version: 1}, Name: name, Task: def.Name, Params: params,
+	sch := &model.TaskSchedule{Meta: model.Meta{ID: ids.New("tsk"), CreatedAt: now, UpdatedAt: now, Version: 1}, Name: name, Task: def.Name, Params: params,
 		ScriptID: in.ScriptID, ScriptVersion: in.ScriptVersion, Target: in.Target, When: in.When, Concurrency: in.Concurrency,
-		StopFailurePct: in.StopFailurePct, SealedSecret: sealed, ScopeGroups: scopeFor(a), CreatedBy: a.UserID}
+		StopFailurePct: in.StopFailurePct, ScopeGroups: scopeFor(a), CreatedBy: a.UserID}
 	if len(sch.Target.DeviceIDs) > 0 {
 		sch.Target.DeviceIDs = slices.Compact(slices.Sorted(slices.Values(sch.Target.DeviceIDs)))
 	}
@@ -470,38 +468,78 @@ func (s *Service) CreateSchedule(ctx context.Context, a *authz.Actor, in Schedul
 	default:
 		sch.NextRunAt = nextOccurrence(in.When, now)
 	}
-	err := s.Store.Update(func(st *model.State) error {
-		var fe2 []apierr.FieldError
-		fe2 = append(fe2, fe...)
-		fe2 = append(fe2, validTarget(st, sch.Target)...)
-		if sch.ScriptID != "" {
-			sc, ok := st.TaskScripts[sch.ScriptID]
-			if !ok || len(sc.Versions) == 0 {
-				return apierr.NotFound(apierr.CodeTaskNotFound, "No script with that ID.")
-			}
-			if sch.ScriptVersion == 0 {
-				sch.ScriptVersion = sc.Versions[len(sc.Versions)-1].Version
-			} else if sch.ScriptVersion < 1 || sch.ScriptVersion > len(sc.Versions) {
-				fe2 = append(fe2, apierr.FieldError{Pointer: "/script_version", Code: "NOT_FOUND", Detail: "That version does not exist."})
-			}
+	return def, sch, fe, nil
+}
+
+// checkState finishes the checks against the state (target, script, the
+// scope of an operator); it may fill sch.ScriptVersion with the latest version.
+func checkState(st *model.State, sch *model.TaskSchedule, fe []apierr.FieldError) error {
+	var fe2 []apierr.FieldError
+	fe2 = append(fe2, fe...)
+	fe2 = append(fe2, validTarget(st, sch.Target)...)
+	if sch.ScriptID != "" {
+		sc, ok := st.TaskScripts[sch.ScriptID]
+		if !ok || len(sc.Versions) == 0 {
+			return apierr.NotFound(apierr.CodeTaskNotFound, "No script with that ID.")
 		}
-		if len(fe2) > 0 {
-			return apierr.Validation(fe2)
+		if sch.ScriptVersion == 0 {
+			sch.ScriptVersion = sc.Versions[len(sc.Versions)-1].Version
+		} else if sch.ScriptVersion < 1 || sch.ScriptVersion > len(sc.Versions) {
+			fe2 = append(fe2, apierr.FieldError{Pointer: "/script_version", Code: "NOT_FOUND", Detail: "That version does not exist."})
 		}
-		// Operators: every device the target names must be one they can see.
-		if scope := sch.ScopeGroups; scope != nil {
-			devs, missing := resolve(st, sch.Target, nil, nil)
-			if len(missing) > 0 {
+	}
+	if len(fe2) > 0 {
+		return apierr.Validation(fe2)
+	}
+	// Operators: every device the target names must be one they can see.
+	if scope := sch.ScopeGroups; scope != nil {
+		devs, missing := resolve(st, sch.Target, nil, nil)
+		if len(missing) > 0 {
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/target", Code: "NOT_FOUND", Detail: "Some devices do not exist (or you cannot see them)."}})
+		}
+		for _, d := range devs {
+			if !slices.Contains(scope, d.GroupID) {
 				return apierr.Validation([]apierr.FieldError{{Pointer: "/target", Code: "NOT_FOUND", Detail: "Some devices do not exist (or you cannot see them)."}})
 			}
-			for _, d := range devs {
-				if !slices.Contains(scope, d.GroupID) {
-					return apierr.Validation([]apierr.FieldError{{Pointer: "/target", Code: "NOT_FOUND", Detail: "Some devices do not exist (or you cannot see them)."}})
-				}
-			}
-			if sch.Target.GroupID != "" && !slices.Contains(scope, sch.Target.GroupID) {
-				return apierr.Validation([]apierr.FieldError{{Pointer: "/target", Code: "NOT_FOUND", Detail: "That group does not exist."}})
-			}
+		}
+		if sch.Target.GroupID != "" && !slices.Contains(scope, sch.Target.GroupID) {
+			return apierr.Validation([]apierr.FieldError{{Pointer: "/target", Code: "NOT_FOUND", Detail: "That group does not exist."}})
+		}
+	}
+	return nil
+}
+
+// CheckSchedule runs every check CreateSchedule makes, stores nothing, and
+// returns the task: the HTTP layer asks for step-up confirmation between
+// this and CreateSchedule, so a request that would be refused is refused
+// before anyone is asked for a passkey.
+func (s *Service) CheckSchedule(a *authz.Actor, in ScheduleInput, operatorsRun bool) (*Def, error) {
+	def, sch, fe, err := s.prepare(a, in, operatorsRun)
+	if err != nil {
+		return nil, err
+	}
+	s.Store.View(func(st *model.State) { err = checkState(st, sch, fe) })
+	return def, err
+}
+
+// CreateSchedule validates and stores a schedule; a "now" schedule gets its
+// runs before this returns (and the online devices their `task` line).
+func (s *Service) CreateSchedule(ctx context.Context, a *authz.Actor, in ScheduleInput, operatorsRun bool) (*model.TaskSchedule, error) {
+	_, sch, fe, err := s.prepare(a, in, operatorsRun)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	sealed := ""
+	if in.Secret != "" && len(fe) == 0 {
+		if sealed, err = s.Secrets.Seal(in.Secret, "task/"+sch.ID); err != nil {
+			return nil, apierr.Internal(err)
+		}
+	}
+	sch.SealedSecret = sealed
+	err = s.Store.Update(func(st *model.State) error {
+		if err := checkState(st, sch, fe); err != nil {
+			return err
 		}
 		st.TaskSchedules[sch.ID] = sch
 		return nil
@@ -606,19 +644,28 @@ func RunVisible(st *model.State, a *authz.Actor, r *model.TaskRun) bool {
 	return authz.Can(a, authz.TasksRead, authz.Resource{GroupID: g})
 }
 
+// scheduleGate finds a schedule the actor may run tasks for.
+func scheduleGate(st *model.State, a *authz.Actor, id string, operatorsRun bool) (*model.TaskSchedule, error) {
+	sch, ok := st.TaskSchedules[id]
+	if !ok || !ScheduleVisible(st, a, sch) {
+		return nil, apierr.NotFound(apierr.CodeTaskNotFound, "No task schedule with that ID (or you cannot see it).")
+	}
+	if !CanRun(a, Lookup(sch.Task), operatorsRun) {
+		return nil, apierr.Forbidden("Your role cannot change this task. Ask an admin.")
+	}
+	if sch.System != "" {
+		return nil, apierr.Conflict(apierr.CodeTaskRunState, "This schedule is kept by Settings (collect device health daily): turn that off there instead.")
+	}
+	return sch, nil
+}
+
 // mutateSchedule runs f on a schedule the actor may run tasks for.
 func (s *Service) mutateSchedule(a *authz.Actor, id string, operatorsRun bool, f func(st *model.State, sch *model.TaskSchedule) error) (*model.TaskSchedule, error) {
 	var out *model.TaskSchedule
 	err := s.Store.Update(func(st *model.State) error {
-		sch, ok := st.TaskSchedules[id]
-		if !ok || !ScheduleVisible(st, a, sch) {
-			return apierr.NotFound(apierr.CodeTaskNotFound, "No task schedule with that ID (or you cannot see it).")
-		}
-		if !CanRun(a, Lookup(sch.Task), operatorsRun) {
-			return apierr.Forbidden("Your role cannot change this task. Ask an admin.")
-		}
-		if sch.System != "" {
-			return apierr.Conflict(apierr.CodeTaskRunState, "This schedule is kept by Settings (collect device health daily): turn that off there instead.")
+		sch, err := scheduleGate(st, a, id, operatorsRun)
+		if err != nil {
+			return err
 		}
 		if err := f(st, sch); err != nil {
 			return err
@@ -644,6 +691,23 @@ func (s *Service) Pause(ctx context.Context, a *authz.Actor, id string, operator
 		s.Audit.Record(ctx, "task.pause", audit.Success, "task:"+id, nil)
 	}
 	return out, err
+}
+
+// CheckResume makes Resume's checks without changing anything and returns
+// the schedule's task (the HTTP layer asks for step-up in between).
+func (s *Service) CheckResume(a *authz.Actor, id string, operatorsRun bool) (*Def, error) {
+	var def *Def
+	var err error
+	s.Store.View(func(st *model.State) {
+		var sch *model.TaskSchedule
+		if sch, err = scheduleGate(st, a, id, operatorsRun); err == nil {
+			if Done(st, sch) {
+				err = apierr.Conflict(apierr.CodeTaskRunState, "This task has finished.")
+			}
+			def = Lookup(sch.Task)
+		}
+	})
+	return def, err
 }
 
 // Resume undoes Pause (also a stop-on-failure-rate pause).
@@ -688,19 +752,28 @@ func (s *Service) Stop(ctx context.Context, a *authz.Actor, id string, operators
 
 // ---- runs ---------------------------------------------------------------------------
 
+// runGate finds a run the actor may change.
+func runGate(st *model.State, a *authz.Actor, id string, operatorsRun bool) (*model.TaskRun, error) {
+	r, ok := st.TaskRuns[id]
+	if !ok || !RunVisible(st, a, r) {
+		return nil, apierr.NotFound(apierr.CodeTaskNotFound, "No task run with that ID (or you cannot see it).")
+	}
+	if !CanRun(a, Lookup(r.Task), operatorsRun) {
+		return nil, apierr.Forbidden("Your role cannot change task runs. Ask an admin.")
+	}
+	// Runs of the server's own schedule (ADR-0010) inherit its authorization,
+	// not the actor's: only admins may retry or cancel them.
+	if sch, ok := st.TaskSchedules[r.ScheduleID]; ok && sch.System != "" && !a.IsAdmin() {
+		return nil, apierr.Forbidden("Only admins can change runs of the daily health collection.")
+	}
+	return r, nil
+}
+
 func (s *Service) mutateRun(a *authz.Actor, id string, operatorsRun bool, f func(st *model.State, r *model.TaskRun) error) error {
 	return s.Store.Update(func(st *model.State) error {
-		r, ok := st.TaskRuns[id]
-		if !ok || !RunVisible(st, a, r) {
-			return apierr.NotFound(apierr.CodeTaskNotFound, "No task run with that ID (or you cannot see it).")
-		}
-		if !CanRun(a, Lookup(r.Task), operatorsRun) {
-			return apierr.Forbidden("Your role cannot change task runs. Ask an admin.")
-		}
-		// Runs of the server's own schedule (ADR-0010) inherit its authorization,
-		// not the actor's: only admins may retry or cancel them.
-		if sch, ok := st.TaskSchedules[r.ScheduleID]; ok && sch.System != "" && !a.IsAdmin() {
-			return apierr.Forbidden("Only admins can change runs of the daily health collection.")
+		r, err := runGate(st, a, id, operatorsRun)
+		if err != nil {
+			return err
 		}
 		return f(st, r)
 	})
@@ -735,23 +808,46 @@ func Retryable(status string) bool {
 	return false
 }
 
+// retryCheck is what makes a run retryable: its task and device.
+func retryCheck(st *model.State, r *model.TaskRun) (*Def, *model.Device, error) {
+	if !Retryable(r.Status) {
+		return nil, nil, apierr.Conflict(apierr.CodeTaskRunState, "Only finished runs that did not succeed can be retried (this one is "+r.Status+").")
+	}
+	def := Lookup(r.Task)
+	if def == nil {
+		return nil, nil, apierr.Conflict(apierr.CodeTaskRunState, "This task is no longer in the catalog.")
+	}
+	if def.HasSecret() {
+		return nil, nil, apierr.Conflict(apierr.CodeTaskRunState, "Its password was delivered once and is gone: run the task again with a new password.")
+	}
+	d := st.Devices[r.DeviceID]
+	if d == nil {
+		return nil, nil, apierr.Conflict(apierr.CodeTaskRunState, "The device was deleted.")
+	}
+	return def, d, nil
+}
+
+// CheckRetry makes Retry's checks without changing anything and returns the
+// run's task (the HTTP layer asks for step-up in between).
+func (s *Service) CheckRetry(a *authz.Actor, id string, operatorsRun bool) (*Def, error) {
+	var def *Def
+	var err error
+	s.Store.View(func(st *model.State) {
+		var r *model.TaskRun
+		if r, err = runGate(st, a, id, operatorsRun); err == nil {
+			def, _, err = retryCheck(st, r)
+		}
+	})
+	return def, err
+}
+
 // Retry makes a new run of the same task on the same device.
 func (s *Service) Retry(ctx context.Context, a *authz.Actor, id string, operatorsRun bool) (*model.TaskRun, error) {
 	var out model.TaskRun
 	err := s.mutateRun(a, id, operatorsRun, func(st *model.State, r *model.TaskRun) error {
-		if !Retryable(r.Status) {
-			return apierr.Conflict(apierr.CodeTaskRunState, "Only finished runs that did not succeed can be retried (this one is "+r.Status+").")
-		}
-		def := Lookup(r.Task)
-		if def == nil {
-			return apierr.Conflict(apierr.CodeTaskRunState, "This task is no longer in the catalog.")
-		}
-		if def.HasSecret() {
-			return apierr.Conflict(apierr.CodeTaskRunState, "Its password was delivered once and is gone: run the task again with a new password.")
-		}
-		d := st.Devices[r.DeviceID]
-		if d == nil {
-			return apierr.Conflict(apierr.CodeTaskRunState, "The device was deleted.")
+		def, d, err := retryCheck(st, r)
+		if err != nil {
+			return err
 		}
 		now := s.now()
 		win := defaultOnceWin
@@ -1509,6 +1605,23 @@ func utf8Valid(s string) bool { return strings.ToValidUTF8(s, "�") == s }
 // CreateScript stores a new script at version 1.
 func (s *Service) CreateScript(ctx context.Context, a *authz.Actor, name, desc, body string) (*model.TaskScript, error) {
 	now := s.now()
+	v, err := checkScript(a, name, desc, body, now)
+	if err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	sc := &model.TaskScript{Meta: model.Meta{ID: ids.New("scr"), CreatedAt: now, UpdatedAt: now, Version: 1}, Name: name, Description: desc,
+		Versions: []model.TaskScriptVersion{v}, CreatedBy: a.UserID}
+	if err := s.Store.Update(func(st *model.State) error { st.TaskScripts[sc.ID] = sc; return nil }); err != nil {
+		return nil, err
+	}
+	s.Audit.Record(ctx, "task.script_create", audit.Success, "task_script:"+sc.ID, map[string]any{"name": name, "version": 1, "sha256": v.SHA256})
+	return sc, nil
+}
+
+// AddScriptVersion appends a version.
+// checkScript validates a new script and returns its first version.
+func checkScript(a *authz.Actor, name, desc, body string, now time.Time) (model.TaskScriptVersion, error) {
 	var fe []apierr.FieldError
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 80 {
@@ -1520,18 +1633,34 @@ func (s *Service) CreateScript(ctx context.Context, a *authz.Actor, name, desc, 
 	v, vfe := scriptVersion(body, a.Email, 1, now)
 	fe = append(fe, vfe...)
 	if len(fe) > 0 {
-		return nil, apierr.Validation(fe)
+		return v, apierr.Validation(fe)
 	}
-	sc := &model.TaskScript{Meta: model.Meta{ID: ids.New("scr"), CreatedAt: now, UpdatedAt: now, Version: 1}, Name: name, Description: desc,
-		Versions: []model.TaskScriptVersion{v}, CreatedBy: a.UserID}
-	if err := s.Store.Update(func(st *model.State) error { st.TaskScripts[sc.ID] = sc; return nil }); err != nil {
-		return nil, err
-	}
-	s.Audit.Record(ctx, "task.script_create", audit.Success, "task_script:"+sc.ID, map[string]any{"name": name, "version": 1, "sha256": v.SHA256})
-	return sc, nil
+	return v, nil
 }
 
-// AddScriptVersion appends a version.
+// CheckScript makes CreateScript's checks without storing anything (the
+// HTTP layer asks for step-up in between).
+func (s *Service) CheckScript(a *authz.Actor, name, desc, body string) error {
+	_, err := checkScript(a, name, desc, body, s.now())
+	return err
+}
+
+// CheckScriptVersion makes AddScriptVersion's checks without storing anything.
+func (s *Service) CheckScriptVersion(a *authz.Actor, id, body string) error {
+	var err error
+	s.Store.View(func(st *model.State) {
+		sc, ok := st.TaskScripts[id]
+		if !ok {
+			err = apierr.NotFound(apierr.CodeTaskNotFound, "No script with that ID.")
+			return
+		}
+		if _, fe := scriptVersion(body, a.Email, len(sc.Versions)+1, s.now()); fe != nil {
+			err = apierr.Validation(fe)
+		}
+	})
+	return err
+}
+
 func (s *Service) AddScriptVersion(ctx context.Context, a *authz.Actor, id, body string) (*model.TaskScript, error) {
 	now := s.now()
 	var out model.TaskScript

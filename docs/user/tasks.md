@@ -99,7 +99,7 @@ Packages already installed are left alone, so the task is safe to repeat and can
    - **Daily** or **Weekly**: at a time of day in a time zone, every day or on one day of the week. (Adding a user cannot be recurring.)
    - **Window**: devices that are offline get the task when they reconnect within this time after it starts (a day for one-off tasks, 2 hours for recurring ones, unless you change it). After that their run is **missed**.
 6. Optionally limit the **rollout**: **Devices at a time** runs it on that many devices at once; **Pause if more than this many fail** pauses the schedule when more than that percentage of finished runs failed.
-7. Select **Run task**.
+7. Select **Run task**. If step-up confirmation applies to you, confirm with your passkey (not for read-only tasks such as **Collect health facts** and **Analyze error logs**). Retrying a run and resuming a paused schedule ask too; pausing, stopping and cancelling do not. Adding a script or a new version of one asks as well.
 
 Each occurrence creates one **run** per device. Devices that cannot take the task get a run marked **not eligible** with the reason, so nothing is skipped silently.
 

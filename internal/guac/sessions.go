@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,11 @@ import (
 //   - a token is accepted only from the RemoteHound user it was issued to,
 //     and tokens this process never issued are refused;
 //   - logout and every access change revoke the user's Guacamole sessions
-//     (DELETE /api/session), which closes their tunnels in Guacamole.
+//     (DELETE /api/session), which closes their tunnels in Guacamole;
+//   - each token remembers the RemoteHound session (SID) it was issued
+//     through, and Expire ends the tokens of a session that is past its idle
+//     or absolute limit, or whose user was deleted, disabled or had every
+//     session ended, so a desktop never outlives the sign-in that opened it.
 //
 // State is in memory: a restart also drops every tunnel (the SSH server is in
 // process), so nothing usable outlives it.
@@ -37,14 +42,30 @@ type Sessions struct {
 	Key     []byte // the guacamole-auth-json key, to read a blob's user and expiry
 
 	mu     sync.Mutex
-	tokens map[string]*tokenInfo // auth token -> owner
-	blobs  map[string]*blobInfo  // sha256(data) -> first redemption
-	revGen map[string]uint64     // user -> revocations so far (a token answer from before one is discarded)
+	tokens map[string]*tokenInfo  // auth token -> owner
+	blobs  map[string]*blobInfo   // sha256(data) -> first redemption
+	revGen map[string]uint64      // user -> revocations so far (a token answer from before one is discarded)
+	owners map[string]*ownerState // RemoteHound session ID -> what Expire checks
+}
+
+// Owner is the RemoteHound session a Guacamole token is issued through.
+type Owner struct {
+	UserID   string
+	SID      string
+	Gen      int       // the user's session generation when the session was issued
+	IssuedAt time.Time // when the session was signed in; zero when RemoteHound does not know (proxy sign-in)
+}
+
+type ownerState struct {
+	Owner
+	lastSeen time.Time // the last request carrying this session (console or proxy)
 }
 
 type tokenInfo struct {
 	userID   string
+	sid      string
 	lastUsed time.Time
+	open     int // live WebSocket tunnels through the proxy
 }
 
 type blobInfo struct {
@@ -72,6 +93,7 @@ func (s *Sessions) init() {
 		s.tokens = map[string]*tokenInfo{}
 		s.blobs = map[string]*blobInfo{}
 		s.revGen = map[string]uint64{}
+		s.owners = map[string]*ownerState{}
 	}
 }
 
@@ -125,7 +147,8 @@ func (s *Sessions) Gen(userID string) uint64 {
 // was revoked while the redemption was in flight, the new session is not
 // bound and Guacamole is told to end it (fail closed). It reports whether the
 // token was bound; when false the caller must not hand it out.
-func (s *Sessions) Redeemed(ctx context.Context, userID, data, token string, body []byte, now time.Time) bool {
+func (s *Sessions) Redeemed(ctx context.Context, o Owner, data, token string, body []byte, now time.Time) bool {
+	userID := o.UserID
 	h := BlobHash(data)
 	s.mu.Lock()
 	s.init()
@@ -146,7 +169,7 @@ func (s *Sessions) Redeemed(ctx context.Context, userID, data, token string, bod
 		return false
 	}
 	b.pending, b.token, b.body = false, token, append([]byte{}, body...)
-	s.bindLocked(token, userID, now)
+	s.bindLocked(token, o, now)
 	s.mu.Unlock()
 	return true
 }
@@ -155,7 +178,8 @@ func (s *Sessions) Redeemed(ctx context.Context, userID, data, token string, bod
 // whose own token(s) presented Allow approved for userID at generation gen.
 // If the user was revoked since, or any presented token is no longer theirs,
 // the new session is ended instead. It reports whether the token was bound.
-func (s *Sessions) Bind(ctx context.Context, token, userID string, gen uint64, presented []string, now time.Time) bool {
+func (s *Sessions) Bind(ctx context.Context, token string, o Owner, gen uint64, presented []string, now time.Time) bool {
+	userID := o.UserID
 	s.mu.Lock()
 	s.init()
 	still := gen == s.revGen[userID]
@@ -169,26 +193,149 @@ func (s *Sessions) Bind(ctx context.Context, token, userID string, gen uint64, p
 		s.revokeTokens(ctx, []string{token})
 		return false
 	}
-	s.bindLocked(token, userID, now)
+	s.bindLocked(token, o, now)
 	s.mu.Unlock()
 	return true
 }
 
-func (s *Sessions) bindLocked(token, userID string, now time.Time) {
+func (s *Sessions) bindLocked(token string, o Owner, now time.Time) {
+	userID := o.UserID
 	if t, ok := s.tokens[token]; ok && t.userID != userID {
 		return // never re-bind someone else's token
+	}
+	if t, ok := s.tokens[token]; ok && t.sid != "" {
+		o.SID = t.sid // a re-authentication keeps the session it was first issued through
+	}
+	if os, ok := s.owners[o.SID]; ok {
+		if now.After(os.lastSeen) {
+			os.lastSeen = now
+		}
+	} else {
+		s.owners[o.SID] = &ownerState{Owner: o, lastSeen: now}
 	}
 	if len(s.tokens) >= maxTrackedTokens {
 		s.pruneLocked(now)
 		var oldest string
 		for k, t := range s.tokens {
+			if t.open > 0 {
+				continue // an open desktop must stay reachable by Expire and Revoke
+			}
 			if oldest == "" || t.lastUsed.Before(s.tokens[oldest].lastUsed) {
 				oldest = k
 			}
 		}
-		delete(s.tokens, oldest)
+		if oldest != "" {
+			delete(s.tokens, oldest)
+			s.revokeTokens(context.Background(), []string{oldest}) // fail closed: forgotten means ended
+		}
 	}
-	s.tokens[token] = &tokenInfo{userID: userID, lastUsed: now}
+	if t, ok := s.tokens[token]; ok {
+		// In place: an open tunnel's count (TunnelOpened) stays on this entry.
+		t.sid, t.lastUsed = o.SID, now
+		return
+	}
+	s.tokens[token] = &tokenInfo{userID: userID, sid: o.SID, lastUsed: now}
+}
+
+// Seen records a request carrying RemoteHound session sid whose idle clock
+// now runs from lastSeen (the session cookie's own last-seen time). Cheap:
+// only sessions that hold Guacamole tokens are tracked.
+func (s *Sessions) Seen(sid string, lastSeen time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o, ok := s.owners[sid]; ok && lastSeen.After(o.lastSeen) {
+		o.lastSeen = lastSeen
+	}
+}
+
+// TunnelOpened counts a live WebSocket tunnel on each of tokens until the
+// returned func is called: a session with an open remote desktop is in use,
+// so Expire does not end it for being idle (the absolute limit still applies).
+func (s *Sessions) TunnelOpened(tokens []string) (closed func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.init()
+	var held []string
+	for _, tok := range tokens {
+		if t, ok := s.tokens[tok]; ok {
+			t.open++
+			held = append(held, tok)
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			// Looked up again by token: whatever entry holds it now (it may
+			// have been re-bound, revoked or expired meanwhile) is the one
+			// counted, never a stale copy; never below zero.
+			for _, tok := range held {
+				if t, ok := s.tokens[tok]; ok && t.open > 0 {
+					t.open--
+				}
+			}
+		})
+	}
+}
+
+// Expired is one RemoteHound session whose Guacamole sessions Expire ended.
+type Expired struct {
+	Owner
+	Reason string // what check returned
+	Tokens int
+}
+
+// Expire ends the Guacamole sessions of every RemoteHound session for which
+// check returns a reason ("" keeps it): the tokens are forgotten at once (the
+// proxy refuses them from now on) and Guacamole is asked, in the background,
+// to end those sessions, which closes their tunnels. check gets the session,
+// its last-seen time and whether a tunnel of it is open; it runs under the
+// registry's lock, so it must not call back into Sessions.
+func (s *Sessions) Expire(ctx context.Context, check func(o Owner, lastSeen time.Time, tunnelOpen bool) string) []Expired {
+	s.mu.Lock()
+	s.init()
+	type held struct {
+		toks []string
+		open bool
+	}
+	bySID := map[string]*held{}
+	for k, t := range s.tokens {
+		h := bySID[t.sid]
+		if h == nil {
+			h = &held{}
+			bySID[t.sid] = h
+		}
+		h.toks = append(h.toks, k)
+		h.open = h.open || t.open > 0
+	}
+	var out []Expired
+	var toks []string
+	for sid, o := range s.owners {
+		h := bySID[sid]
+		if h == nil {
+			delete(s.owners, sid) // no tokens left: nothing to end
+			continue
+		}
+		reason := check(o.Owner, o.lastSeen, h.open)
+		if reason == "" {
+			continue
+		}
+		for _, k := range h.toks {
+			delete(s.tokens, k)
+		}
+		for _, b := range s.blobs {
+			if b.token != "" && slices.Contains(h.toks, b.token) {
+				b.token, b.body = "", nil // stays used until it expires
+			}
+		}
+		delete(s.owners, sid)
+		toks = append(toks, h.toks...)
+		out = append(out, Expired{Owner: o.Owner, Reason: reason, Tokens: len(h.toks)})
+	}
+	s.mu.Unlock()
+	s.revokeTokens(ctx, toks)
+	return out
 }
 
 // Stale returns the tokens this process does not track: issued before a
@@ -294,7 +441,7 @@ func (s *Sessions) pruneLocked(now time.Time) {
 		}
 	}
 	for k, t := range s.tokens {
-		if now.Sub(t.lastUsed) > maxTokenIdle {
+		if now.Sub(t.lastUsed) > maxTokenIdle && t.open == 0 {
 			delete(s.tokens, k)
 		}
 	}

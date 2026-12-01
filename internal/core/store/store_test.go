@@ -112,3 +112,30 @@ func TestSnapshotKeepsSeven(t *testing.T) {
 		t.Fatalf("kept %d snapshots", len(m))
 	}
 }
+
+// RDP certificate checking left the service options: ignore-cert=false
+// becomes the device's verify override, any ignore-cert option is dropped.
+func TestMigrateMovesIgnoreCertOutOfOptions(t *testing.T) {
+	st := model.NewState()
+	st.Devices["dev_a"] = &model.Device{Services: []model.Service{{Kind: "rdp", Options: map[string]string{"ignore-cert": "false", "security": "nla"}}}}
+	st.Devices["dev_b"] = &model.Device{Services: []model.Service{{Kind: "rdp", Options: map[string]string{"ignore-cert": "true"}}}}
+	for i, v := range []string{"", "False", "0", "yes"} { // guacd read these as its default, false: checked
+		id := "dev_c" + string(rune('0'+i))
+		st.Devices[id] = &model.Device{Services: []model.Service{{Kind: "rdp", Options: map[string]string{"ignore-cert": v}}}}
+		defer func(id, v string) {
+			if svc := st.Devices[id].Services[0]; svc.CertMode != model.RDPCertVerify || len(svc.Options) != 0 {
+				t.Errorf("ignore-cert %q: %+v", v, svc)
+			}
+		}(id, v)
+	}
+	if err := migrate(st); err != nil {
+		t.Fatal(err)
+	}
+	a, b := st.Devices["dev_a"].Services[0], st.Devices["dev_b"].Services[0]
+	if a.CertMode != model.RDPCertVerify || a.Options["ignore-cert"] != "" || a.Options["security"] != "nla" {
+		t.Fatalf("a: %+v", a)
+	}
+	if b.CertMode != "" || len(b.Options) != 0 {
+		t.Fatalf("b: %+v", b)
+	}
+}

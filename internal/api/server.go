@@ -62,6 +62,8 @@ type Server struct {
 	// AllowHTTPPublicURL permits an http public_url (development only): the
 	// bootstrap pins the SSH host key from what it downloads, so production is https.
 	AllowHTTPPublicURL bool
+	// Now is the Guacamole session expiry job's clock (nil = time.Now; tests move it).
+	Now func() time.Time
 }
 
 // Routes builds the HTTP handler. Patterns double as the http.route log
@@ -112,6 +114,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/v1/devices/{id}", priv(s.deleteDevice))
 	mux.Handle("PUT /api/v1/devices/{id}/services/{kind}", priv(s.putService))
 	mux.Handle("DELETE /api/v1/devices/{id}/services/{kind}", priv(s.deleteService))
+	mux.Handle("PUT /api/v1/devices/{id}/services/rdp/certificate", priv(s.putRDPCertificate))
 	mux.Handle("POST /api/v1/devices/{id}/connect", s.requireAuth(s.limit(connect, http.HandlerFunc(s.connectDevice))))
 	mux.Handle("POST /api/v1/devices/{id}/reconnect", priv(s.reconnectDevice))
 	mux.Handle("POST /api/v1/devices/{id}/disable", priv(s.disableDevice))

@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
 // Push and chat notification channels (ADR-0008): ntfy and incoming webhooks.
@@ -125,6 +126,11 @@ func (s *Server) createChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Notifier.Secrets == nil {
 		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeNotifyOff, "Channels cannot be stored: no sealing key."))
+		return
+	}
+	// A channel receives security notifications (new devices, addresses,
+	// firewall changes) at an address outside RemoteHound: ADR-0009.
+	if !s.stepUp(w, r, stepup.ActChannelCreate) {
 		return
 	}
 	id := ids.New("nch")

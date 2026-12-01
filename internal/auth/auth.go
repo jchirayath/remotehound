@@ -142,7 +142,7 @@ func (a *Authenticator) fromProxy(r *http.Request) (*authz.Actor, *Session) {
 		return nil, nil
 	}
 	sid := "proxy:" + u.ID + ":" + itoa(u.SessionGen)
-	return actorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid)}
+	return actorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
 }
 
 // ProxySubjectProvider is the identity namespace for proxy users keyed on
