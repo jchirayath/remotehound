@@ -330,12 +330,14 @@ type ScheduleInput struct {
 var todRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
 
 // CanRun reports whether a may run task at all (before targets): admins
-// always; operators only catalog-level tasks, and only when Settings allow.
+// always; operators only catalog-level tasks, and only when Settings allow
+// (never user.add, which takes a password, nor logs.errors, whose output is
+// for admins only).
 func CanRun(a *authz.Actor, def *Def, operatorsRun bool) bool {
 	if authz.Can(a, authz.TasksRun, authz.Any) {
 		return true
 	}
-	return operatorsRun && def != nil && def.Level == model.TaskLevelCatalog && def.Name != "script" && !def.HasSecret() &&
+	return operatorsRun && def != nil && def.Level == model.TaskLevelCatalog && def.Name != "script" && !def.HasSecret() && !def.AdminOutput &&
 		authz.Can(a, authz.TasksRead, authz.Any) && authz.Can(a, authz.DeviceConnect, authz.Any)
 }
 

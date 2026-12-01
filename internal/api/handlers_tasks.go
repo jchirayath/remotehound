@@ -373,6 +373,14 @@ func (s *Server) getTaskRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out, nil)
 		return
 	}
+	// Log summaries (logs.errors) quote log lines, which may name people:
+	// for those who may read logs (admins) only.
+	if def := tasks.Lookup(out.Task); def != nil && def.AdminOutput && !authz.Can(a, authz.LogsRead, authz.Any) {
+		hidden := "(The output of " + def.Title + " is shown to admins only: log entries may contain personal data.)"
+		out.Output = &hidden
+		writeJSON(w, http.StatusOK, out, nil)
+		return
+	}
 	if out.HasOutput && s.Tasks != nil {
 		o := s.Tasks.Output(out.ID)
 		out.Output = &o

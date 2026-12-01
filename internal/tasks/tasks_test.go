@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -227,5 +228,37 @@ func TestHealthScheduleBypassIsNarrow(t *testing.T) {
 	}
 	if fe := validTarget(st, model.TaskTarget{All: true}); len(fe) == 0 {
 		t.Fatal("the API must not target every device")
+	}
+}
+
+// logs.errors (CLIENT_PROTOCOL §12.11): read-only, every OS, one parameter
+// with the device's rule (hours 1–168, default 24), and only admins run it
+// (its output quotes log lines, which only admins may read).
+func TestLogsErrorsDefinition(t *testing.T) {
+	le := Lookup(LogsErrorsTask)
+	if le == nil || le.Tab != "targeted" || le.Level != model.TaskLevelCatalog || !le.ReadOnly || !le.AdminOutput || !le.Idempotent ||
+		!le.Recurring || le.Restarts || le.TimeoutSeconds != 600 || strings.Join(le.OS, ",") != "macos,linux,windows" || le.HasSecret() {
+		t.Fatalf("logs.errors definition: %+v", le)
+	}
+	if out, fe := le.Validate(nil, ""); fe != nil || out["hours"] != "24" || len(out) != 1 {
+		t.Fatalf("default: %v %v", out, fe)
+	}
+	for _, v := range []string{"1", "24", "168"} {
+		if out, fe := le.Validate(map[string]string{"hours": v}, ""); fe != nil || out["hours"] != v {
+			t.Errorf("hours=%s refused: %v", v, fe)
+		}
+	}
+	for _, v := range []string{"0", "169", "-1", "024", "24h", "1e2", " 24", "24;id"} {
+		if _, fe := le.Validate(map[string]string{"hours": v}, ""); len(fe) != 1 || fe[0].Code != "OUT_OF_RANGE" {
+			t.Errorf("hours=%q accepted: %v", v, fe)
+		}
+	}
+	if _, fe := le.Validate(map[string]string{"filter": "x"}, ""); len(fe) != 1 || fe[0].Code != "UNKNOWN" {
+		t.Errorf("unknown parameter accepted: %v", fe)
+	}
+	op := &authz.Actor{UserID: "u_op", Role: model.RoleOperator, GroupIDs: []string{"g1"}}
+	admin := &authz.Actor{UserID: "u_ad", Role: model.RoleAdmin}
+	if CanRun(op, le, true) || !CanRun(op, Lookup("power.set"), true) || !CanRun(admin, le, false) {
+		t.Fatal("logs.errors: admins only, even when operators may run catalog tasks")
 	}
 }
