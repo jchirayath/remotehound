@@ -627,7 +627,7 @@
       "title": "Tasks",
       "purpose": "Run maintenance and one-off changes on devices without opening a desktop session: installing and updating software, OS patches, restarts, client updates, adding a user, power settings and (admins) custom scripts. For one device, a hand-picked set, a group or a tag, now or on a schedule. A device runs only what the person at that device allowed (its task level).",
       "how_to": [
-        "Pick a task on **Software** (install software from the platform's bundles and packages, or update what is installed), **Platform updates** (OS patches, restarts, client updates) or **Targeted** (per-machine changes such as power settings or a new user) and select **Run …**.",
+        "Pick a task on **Software** (install software from the platform's bundles and packages, or update what is installed), **Platform updates** (OS patches, restarts, client updates) or **Targeted** (per-machine changes such as power settings or a new user, health facts, and **Analyze error logs**) and select **Run …**.",
         "For **Install software**, tick one or more **bundles** (each shows the packages it includes), extra **packages**, or both. Each device uses its own package manager: Homebrew on Macs, apt or dnf on Linux, Chocolatey on Windows. Packages not available on a device's OS are skipped, not failed.",
         "In the Run dialog fill in the task's settings, then choose the target: devices, a saved set, a group or a tag. The preview lists who gets it and, for everyone else, why not.",
         "Choose **When**: now, at a time, or daily / weekly at a time in a window. Devices that are offline get the task when they reconnect within the window; after that their run is **missed**.",
@@ -661,6 +661,7 @@
         "A user.add password is delivered to the device once and then wiped; it is never shown again or logged.",
         "Patches, software installs and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
         "Install software sends only package IDs from a fixed list, never commands; the device maps each ID to its own package manager and never adds repositories.",
+        "Analyze error logs works out a summary of the device's recent error entries on the device itself (counts, top sources, most frequent messages, latest entries) and sends back only that. Log lines can name people, so it is for admins only: operators see the run but not its output.",
         "Task failures are e-mailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
       ],
       "troubleshooting": [

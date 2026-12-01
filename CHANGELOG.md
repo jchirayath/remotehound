@@ -5,6 +5,9 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Added
+- **Analyze error logs task** (`logs.errors`, CLIENT_PROTOCOL §12.11; client v4). A read-only **Targeted** task for macOS, Linux and Windows: the device reads the error entries of the last 1 to 168 hours (default 24) — the unified log's error and fault entries (`log show`) on macOS, the journal's `err` priority and worse (or `/var/log/syslog` / `/var/log/messages`) on Linux, the System and Application logs' Critical and Error events on Windows — and summarises them **on the device**: how many, the top 15 sources, the 15 most frequent messages (entries that differ only in numbers, IDs, addresses or paths count together, with first and last seen) and the latest 20 entries, each line cut short. Only the summary is sent back, never the raw log; at most the newest 10 000 entries are read and reading stops after 5 minutes. Log lines can name people, so the task is admins only: operators cannot run it and see its runs without their output. Devices need client v4 (`RH_CLIENT_VERSION=4`, `$ClientVersion = '4'`): older clients refuse it as unknown and Health shows them as having a client update available. API: `admin_output` on catalog tasks.
+
 ## [0.3.0] — 2026-11-30
 
 Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install, although this release changes `client/bootstrap.sh`. The script install is covered by `client/test` and by the gate's Linux and Windows script installs; the macOS typed ssh, diagnostics and knock stages passed.

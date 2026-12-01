@@ -1,14 +1,14 @@
 # Tasks
 
-The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: installing and updating software, operating system patches, restarts, client updates, adding a user, power settings and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
+The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: installing and updating software, operating system patches, restarts, client updates, adding a user, power settings, error log summaries and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
 
-Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`) and on **Windows** devices installed from an Administrator PowerShell. Windows devices run the software tasks (install and update, with Chocolatey) and restarts, at level catalog at most.
+Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`) and on **Windows** devices installed from an Administrator PowerShell. Windows devices run the software tasks (install and update, with Chocolatey), restarts and **Analyze error logs**, at level catalog at most.
 
 The catalog is split into tabs by purpose, so installing software and keeping the platform current are easy to tell apart:
 
 - **Software**: install software from the packages the platform deploys, and update installed software.
 - **Platform updates**: operating system patches, restarts and RemoteHound client updates.
-- **Targeted**: changes to individual machines (power settings, adding a user) and health facts.
+- **Targeted**: changes to individual machines (power settings, adding a user), health facts and error log summaries.
 - **Scripts** (admins): custom scripts.
 
 **Scheduled** and **History** follow every task, whatever its tab. Old links to the Catalog tab open **Software**.
@@ -49,9 +49,23 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
 | **Add a user** (`user.add`) | Targeted | Linux: `useradd`, the password on stdin. Not on Macs (macOS cannot set a password unattended without exposing it). Skipped if the user exists. | User name, full name, administrator, password. |
 | **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
+| **Analyze error logs** (`logs.errors`) | Targeted | Reads the error entries of the last hours and summarises them **on the device** (see [Analyze error logs](#analyze-error-logs)): macOS `log show`, Linux the journal (or `/var/log/syslog`), Windows the System and Application event logs. Reads only; changes nothing. Safe to repeat. Admins only. | Hours to look back: 1 to 168 (default 24). |
 | **Custom script** | Scripts | An admin's sh script. Needs level custom. | — |
 
 A **user.add** password is sealed on the server, delivered to the device once, and wiped as soon as the device has fetched it. It is never shown again or written to any log.
+
+## Analyze error logs
+
+**Analyze error logs** finds out what has been going wrong on a machine without opening a session. The device reads its own error log for the hours you choose and works out a short summary itself; it sends back only that summary, never the whole log:
+
+- how many error entries there were, and from when to when;
+- the **top sources** (processes, services, kernel, event providers) by number of entries;
+- the **most frequent messages**: entries that differ only in numbers, IDs, addresses or paths count together, with when each was first and last seen;
+- the **latest 20 entries**, each cut at 240 characters.
+
+What it reads: on a Mac the error and fault entries of the unified log (`log show`); on Linux the journal's entries of priority *err* and worse (`journalctl -p err`), or, without a journal, the lines of `/var/log/syslog` (or `/var/log/messages`) that mention an error or failure; on Windows the Critical and Error events of the System and Application logs. At most the newest 10 000 entries are read, and reading stops after 5 minutes; the summary says so when either happens. The task changes nothing, so it is safe to run daily or weekly.
+
+Log entries can name people, computers and addresses, so this task is **for admins only**: operators cannot run it, and they see that a run happened but not what it printed. Like all task output, the summary has passwords and tokens it recognises masked before it is stored, and is kept for the task output retention set in Settings. A device needs client version 4 (this release): an older client refuses the task as unknown; update it with **Update the client** or by running the enrol command again.
 
 ## Install software
 
