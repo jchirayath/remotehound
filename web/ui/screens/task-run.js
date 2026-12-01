@@ -16,6 +16,7 @@ import { can, groups } from '../lib/session.js'
 import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, relTime, deviceLink, confirmDialog } from '../lib/ui.js'
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
+import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
 import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, setItems, bundlePackageLabels, listJoin } from '../lib/tasks-data.js'
 
 let catalogCache = null
@@ -308,10 +309,21 @@ export function openScriptForm(o = {}) {
   const upd = () => { const n = byteLength(f.body.input.value); size.textContent = `${n} of 65536 bytes` }
   f.body.input.addEventListener('input', upd)
   upd()
+  // A reference script only fills the form; the admin reads it and saves it as their own script.
+  const reference = isNew ? field({ id: 'tasks.script_reference', label: 'Start from a reference script', type: 'select', value: '',
+    options: [{ value: '', label: 'None (write your own)' }, ...REFERENCE_SCRIPTS.map(r => ({ value: r.id, label: `${r.name}${r.changes ? '' : ' (read-only)'}` }))],
+    onInput: () => {
+      const r = referenceScript(reference.get())
+      if (!r) return
+      f.name.input.value = r.name
+      f.description.input.value = r.description
+      f.body.input.value = r.body
+      upd()
+    } }) : null
   const msg = h('div', { class: 'form__msg' })
   const form = h('form', { class: 'form', novalidate: true, id: 'task-script-form' }, msg,
     banner('warning', 'Runs as root', 'A script runs as root on every device at level custom that you send it to. Its SHA-256 is checked on the device before it runs.'),
-    f.name?.el, f.description?.el, f.body.el, size)
+    reference?.el, f.name?.el, f.description?.el, f.body.el, size)
   const save = button({ label: isNew ? 'Save script' : 'Save new version', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'task-script-form')
   const d = drawer({ title: isNew ? 'New script' : `New version of ${s.name}`, size: 'lg', content: form,

@@ -103,6 +103,21 @@ Runs and their output are kept for 90 days by default (**Settings → Device tas
 
 Admin-written POSIX sh scripts, at most 64 KiB, versioned. Each version has a **SHA-256** fingerprint; the device checks it before running the script, as root, and only if its level is custom. A line `# remotehound: idempotent` in the script means it is safe to run again after an interruption. A script used by an active schedule cannot be deleted.
 
+### Reference scripts
+
+**New script → Start from a reference script** fills the form with a ready-made script for macOS and Linux. Read it, change it if you like, and save it: it becomes your own script, and runs like any other (as root, on devices at level custom).
+
+| Script | What it does |
+|---|---|
+| **Power save mode** | Shorter sleep timers and the power-saving profile: on macOS display 5, disk 10 and sleep 15 minutes, Power Nap off and Low Power Mode on battery; on Linux the power-saver profile (power-profiles-daemon or tuned) or the powersave CPU governor. |
+| **Balanced power** | Undoes power save mode. On macOS it restores Apple's default energy settings, which also undoes the **Power settings** task. |
+| **Battery health** | Read-only: charge, cycle count, condition and maximum capacity. |
+| **Disk space report** | Read-only: free space per disk and the largest folders in the home folders and /var. |
+| **Flush the DNS cache** | For a site that moved or a name that resolves to an old address. |
+| **Network check** | Read-only: addresses, route, DNS servers, ping, a name lookup and an HTTPS request. |
+| **Restart check** | Read-only: uptime and whether the machine is waiting for a restart. |
+| **Turn on the macOS firewall** | Turns on the application firewall (incoming only; the RemoteHound tunnel keeps working). On Linux it only reports the firewall's state. |
+
 ## Notifications
 
 When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-mail notifications**): the first failure of a schedule is sent at once, further failures are summarised, within the same limit of 20 e-mails an hour as other notifications.

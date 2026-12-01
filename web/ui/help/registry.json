@@ -842,6 +842,7 @@
     "tasks.stop_failure_pct": "Pause the rollout when more than this percentage of finished runs failed. Empty or 0: never.",
     "tasks.script_name": "A short name for the script.",
     "tasks.script_description": "What the script does, for the people who run it.",
+    "tasks.script_reference": "Fills the form with one of RemoteHound's reference scripts (power save mode, battery health, disk space and others). Read it, change it if you like, then save it as your own script. Read-only ones change nothing on the device.",
     "tasks.script_body": "A POSIX sh script, at most 64 KiB. It runs as root. Add a line '# remotehound: idempotent' if it is safe to run again after an interruption.",
     "tasks.param_restart": "never: install updates but do not restart. if-required: restart when the updates need it.",
     "tasks.param_allow_battery": "Patch laptops even when they are on battery (otherwise they are skipped).",
