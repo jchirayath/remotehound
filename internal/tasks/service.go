@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -1334,11 +1335,29 @@ func safeRunID(id string) string {
 	return "invalid"
 }
 
+// boundOutput keeps at most the last max bytes of raw (bounding the redaction
+// work; only the end is stored anyway). It also drops the line the cut went
+// through: half a "token=…" line would no longer look like a secret.
+func boundOutput(raw []byte, max int) ([]byte, bool) {
+	if len(raw) <= max {
+		return raw, false
+	}
+	raw = raw[len(raw)-max:]
+	if i := bytes.IndexByte(raw, '\n'); i >= 0 {
+		return raw[i+1:], true
+	}
+	return nil, true
+}
+
 // Result implements tunnel.Tasks: stores the result once (a repeat for a
 // final run is acknowledged and ignored).
 func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	now := s.now()
-	out := logx.Redact(strings.ToValidUTF8(string(res.Output), "?"))
+	// RedactText, not Redact: Redact is for log fields (first 8 KiB, one line),
+	// which dropped the result lines a task prints last.
+	raw, cut := boundOutput(res.Output, 2*maxOutput)
+	res.Truncated = res.Truncated || cut
+	out := logx.RedactText(strings.ToValidUTF8(string(raw), "?"))
 	if len(out) > maxOutput {
 		out, res.Truncated = out[len(out)-maxOutput:], true
 	}

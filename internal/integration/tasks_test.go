@@ -218,7 +218,10 @@ func TestTaskRunsEndToEndOverTheTunnel(t *testing.T) {
 	if _, stderr, err := ada.taskCmd(h, "task-fetch v1 "+run, ""); err == nil || strings.TrimSpace(stderr) != "not-found" {
 		t.Fatalf("second fetch: %q %v", stderr, err)
 	}
-	secretLog := "applied; token=abcdefghijklmnopqrstuvwxyz0123456789\n"
+	// Longer than a log field (8 KiB) and multi-line: the result lines a task
+	// prints last must be stored, line breaks and all (Azure gate 2026-12-01).
+	secretLog := "applied; token=abcdefghijklmnopqrstuvwxyz0123456789\n" +
+		strings.Repeat("package manager output\r\n", 800) + "installed: chrome git\n"
 	if out, _, err := ada.taskCmd(h, "task-result v1 "+run+" done 0", secretLog); err != nil || out != "ok\n" {
 		t.Fatalf("result: %q %v", out, err)
 	}
@@ -229,7 +232,8 @@ func TestTaskRunsEndToEndOverTheTunnel(t *testing.T) {
 	var one struct{ Data runRec }
 	h.do("GET", "/api/v1/tasks/runs/"+run, nil, 200, &one)
 	if one.Data.Status != "done" || one.Data.ExitCode == nil || *one.Data.ExitCode != 0 || one.Data.Output == nil ||
-		!strings.HasPrefix(*one.Data.Output, "applied") || strings.Contains(*one.Data.Output, "abcdefghijklmnop") {
+		!strings.HasPrefix(*one.Data.Output, "applied") || strings.Contains(*one.Data.Output, "abcdefghijklmnop") ||
+		!strings.HasSuffix(*one.Data.Output, "\ninstalled: chrome git\n") || strings.Count(*one.Data.Output, "\n") != 802 {
 		t.Fatalf("stored run: %+v %q", one.Data, deref(one.Data.Output))
 	}
 	if auditCount(h, "task.run_result", "task_run:"+run) != 1 || auditCount(h, "task.create", "task:"+sch.Data.ID) != 1 ||

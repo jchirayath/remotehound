@@ -11,7 +11,10 @@ The first argument is always the tunnel's local URL (https://localhost:<port>).
   rh_e2e.py code <mode> <name> <expected_os> <out.json>
   rh_e2e.py wait-used <enrollment_id> <timeout_s>    prints the device id
   rh_e2e.py device <device_id> [--transport T] [--os O] [--online true|false]
-                   [--client-contains S] [--hostname H] [--code-shown TEXT_FILE]
+                   [--client-contains S] [--hostname H] [--code-shown TEXT_FILE] [--tasks off|catalog|custom]
+  rh_e2e.py task-run <task> <device_id> <params_json> <out_run_id_file> [script_id]   run it now on one device
+  rh_e2e.py task-wait <run_id_file> <status> <timeout_s> [--has REGEX] [--lacks REGEX]  output kept in <file>.out
+  rh_e2e.py task-script <name> <body_file> <out_id_file>
   rh_e2e.py wait-online <device_id> <true|false> <timeout_s>
   rh_e2e.py svc <device_id> <kind> <port> <username> <password_file>
   rh_e2e.py probe <device_id> <kind> <ok|fail>
@@ -176,6 +179,8 @@ def main(a):
             problems.append(f"client {d['client_version']}")
         if "hostname" in f and d["hostname"].lower() != f["hostname"].lower():
             problems.append(f"hostname {d['hostname']}")
+        if "tasks" in f and d.get("task_effective") != f["tasks"]:
+            problems.append(f"tasks {d.get('task_level')}/{d.get('task_effective')}")
         if "code-shown" in f:
             shown = open(f["code-shown"]).read()
             if not d["connection_code"] or f"Connection code: {d['connection_code']}" not in shown:
@@ -338,6 +343,56 @@ def main(a):
         if "Diagnostics (read these out" not in text[m.end():]:
             fail(f"{a[2]}: no Diagnostics block after the failure line")
         ok(f"{a[2]}: one-line failure at step {m.group(1)} ({m.group(2)}): {m.group(3)[:80]}; then the Diagnostics block")
+    elif cmd == "task-run":
+        # task-run <task> <device_id> <params_json> <out_run_id_file> [script_id]: run it now on one device.
+        body = {"name": f"e2e {a[1]}", "task": a[1], "params": json.loads(a[3]),
+                "target": {"device_ids": [a[2]]}, "when": {"kind": "once"}}
+        if len(a) > 5:
+            body["script_id"] = a[5]
+        s, r = mutate("POST", "/api/v1/tasks/schedules", body)
+        if s != 201:
+            fail(f"schedule {a[1]} -> {s} {r}")
+        sid, deadline = r["data"]["id"], time.time() + 60
+        while time.time() < deadline:  # the scheduler makes the run a moment later
+            runs = data(f"/api/v1/tasks/runs?schedule_id={urllib.parse.quote(sid)}")
+            if runs:
+                with open(a[4], "w") as f:
+                    f.write(runs[0]["id"])
+                ok(f"{a[1]} scheduled on {a[2]} (run {runs[0]['id']}, {runs[0]['status']})")
+                return
+            time.sleep(2)
+        fail(f"schedule {sid} ({a[1]}) made no run within 60 s")
+    elif cmd == "task-wait":
+        # task-wait <run_id_file> <status> <timeout_s> [--has REGEX] [--lacks REGEX]: the run ends in <status>.
+        rid, want, deadline = open(a[1]).read().strip(), a[2], time.time() + float(a[3])
+        f, final = flags(a[4:]), ("done", "failed", "timed_out", "refused", "interrupted", "expired",
+                                  "skipped", "missed", "cancelled", "not_eligible")
+        r = {}
+        while time.time() < deadline:
+            r = data(f"/api/v1/tasks/runs/{rid}")
+            if r["status"] in final:
+                break
+            time.sleep(5)
+        out = r.get("output") or ""
+        with open(a[1] + ".out", "w") as fh:  # the run's (redacted) output, kept with the gate results
+            fh.write(out)
+        what = f"run {rid} ({r.get('task')} on {r.get('device_name')})"
+        if r.get("status") != want:
+            tail = out.strip().splitlines()[-6:]
+            fail(f"{what}: {r.get('status')} {r.get('reason', '')} exit={r.get('exit_code')}, want {want}; output ends: {tail}")
+        if "has" in f and not re.search(f["has"], out, re.M):
+            fail(f"{what}: output lacks /{f['has']}/")
+        if "lacks" in f and re.search(f["lacks"], out, re.M):
+            fail(f"{what}: output has /{f['lacks']}/")
+        ok(f"{what}: {want}{(' (' + r['reason'] + ')') if r.get('reason') else ''}")
+    elif cmd == "task-script":
+        # task-script <name> <body_file> <out_id_file>: a custom script (for the "Windows refuses custom" check).
+        s, r = mutate("POST", "/api/v1/tasks/scripts", {"name": a[1], "body": open(a[2]).read()})
+        if s != 201:
+            fail(f"create script -> {s} {r}")
+        with open(a[3], "w") as f:
+            f.write(r["data"]["id"])
+        ok(f"custom script {a[1]} created")
     elif cmd == "device-delete":
         s, r = mutate("DELETE", f"/api/v1/devices/{a[1]}", None)
         ok(f"deleted device {a[1]}") if s in (200, 204) else fail(f"delete device -> {s} {r}")
