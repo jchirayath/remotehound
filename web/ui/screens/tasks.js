@@ -191,10 +191,13 @@ export default function render(ctx) {
     return () => clearInterval(timer)
   }
 
+  // tabs() selects the first tab at once; that is the URL already shown, so it is not rewritten
+  // (rewriting it dropped ?devices= from the device list's link).
+  let shown = false
   t = tabs({
     label: 'Task sections',
     active,
-    onChange: (id) => ctx.setQuery(id === 'software' ? {} : { tab: id, ...(id === 'history' ? Object.fromEntries(Object.entries(history).filter(([, v]) => v)) : {}) }),
+    onChange: (id) => shown && ctx.setQuery(id === 'software' ? {} : { tab: id, ...(id === 'history' ? Object.fromEntries(Object.entries(history).filter(([, v]) => v)) : {}) }),
     tabs: [
       { id: 'software', label: 'Software', icon: 'domain.action.bundle', render: cardsTab('software') },
       { id: 'platform', label: 'Platform updates', icon: 'action.refresh', render: cardsTab('platform') },
@@ -204,6 +207,7 @@ export default function render(ctx) {
       { id: 'history', label: 'History', icon: 'domain.object.clock', render: historyTab },
     ].filter(Boolean),
   })
+  shown = true
   if (preselected.length && can('tasks.run')) {
     append(p.body, banner('info', `${preselected.length === 1 ? '1 device' : `${preselected.length} devices`} chosen`, 'Pick a task in the Run dialog; the preview shows which of them can take it.',
       button({ label: 'Run a task on them', icon: 'domain.action.run', size: 'sm', onClick: () => run({ deviceIds: preselected }) })))
