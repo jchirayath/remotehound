@@ -41,11 +41,23 @@ export async function open(page, path) {
   await expect(page.locator('h1').first()).toBeVisible()
 }
 
-/** WCAG 2.2 AA scan: no serious or critical violations (TEST-13). */
+/**
+ * WCAG 2.2 AA scan: no serious or critical violations (TEST-13). It scans a
+ * page that has stopped scrolling, because colour contrast is measured
+ * against whatever is behind the text at that instant (the phone layout's
+ * translucent top bar and bottom nav sit over the page), and a failure names
+ * its elements so it can be fixed without reproducing it.
+ */
 export async function a11y(page) {
+  await expect.poll(() => page.evaluate(() => new Promise(done => {
+    const at = () => `${window.scrollX},${window.scrollY}`
+    const first = at()
+    requestAnimationFrame(() => requestAnimationFrame(() => done(at() === first)))
+  })), { message: 'the page is still scrolling', timeout: 5000 }).toBe(true)
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze()
   const bad = r.violations.filter(v => ['serious', 'critical'].includes(v.impact))
-  expect(bad.map(v => `${v.id}: ${v.nodes.length} × ${v.help}`)).toEqual([])
+  expect(bad.map(v => `${v.id}: ${v.nodes.length} × ${v.help}: ` +
+    v.nodes.slice(0, 5).map(n => `${n.target.join(' ')} (${(n.any[0]?.message || '').slice(0, 160)})`).join('; '))).toEqual([])
 }
 
 /** A fresh ed25519 public key in OpenSSH authorized_keys form. */
