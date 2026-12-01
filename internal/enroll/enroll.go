@@ -582,6 +582,7 @@ const (
 	invalidDetail  = "RemoteHound: checking the code failed: this code is not valid or has expired (mistyped, revoked or too old). Fix: check it letter by letter, or ask for a new code."
 	expiredDetail  = "RemoteHound: checking the code failed: this code has expired. Fix: ask whoever gave you the command for a new code."
 	usedDetail     = "RemoteHound: checking the code failed: this code was already used. Fix: ask whoever gave you the command for a new code."
+	usedUpDetail   = "RemoteHound: checking the code failed: this provisioning code has reached its limit of enrolments. Fix: ask your RemoteHound admin for a new provisioning code."
 	settingsDetail = "RemoteHound: the public address of the server is not set up correctly, so this command cannot run. Fix: ask your RemoteHound admin to correct the Public URL in Settings."
 )
 
@@ -610,22 +611,32 @@ func (s *Service) Script(code, ip string, ps bool) (string, string) {
 	if validate.PublicURL(st.PublicURL, s.AllowHTTP) {
 		d.BaseURL = strings.TrimRight(st.PublicURL, "/")
 	}
-	e, state := s.Lookup(code, ip)
+	var state string
+	attended := false
+	if ids.ValidProvisionCode(code) { // ADR-0011
+		state = s.lookupProvision(code, ip)
+	} else {
+		var e *model.Enrollment
+		e, state = s.Lookup(code, ip)
+		attended = e != nil && e.Attended()
+	}
 	switch state {
 	case "open":
-		if e.Attended() {
+		if attended {
 			return failScript(attendedDetail, ps, d), state
 		}
 	case "throttled":
 		return failScript(busyDetail, ps, d), state
 	case "used":
 		return failScript(usedDetail, ps, d), state
+	case model.ProvisionUsedUp:
+		return failScript(usedUpDetail, ps, d), state
 	case "expired":
 		return failScript(expiredDetail, ps, d), state
 	default:
 		return failScript(invalidDetail, ps, d), state
 	}
-	if d.BaseURL == "" || !ids.ValidCode(code) {
+	if d.BaseURL == "" || !(ids.ValidCode(code) || ids.ValidProvisionCode(code)) {
 		return failScript(settingsDetail, ps, d), state
 	}
 	tpl := client.BootstrapSH
@@ -692,6 +703,10 @@ func autoKnockSkipped(ctx context.Context, deviceID string) string {
 func (s *Service) redeemable(h, os string, now time.Time) bool {
 	ok := false
 	s.Store.View(func(x *model.State) {
+		if p := findProvision(x, h); p != nil {
+			ok = p.State(now) == model.ProvisionOpen && p.OS == os
+			return
+		}
 		for _, e := range x.Enrollments {
 			if hmac.Equal([]byte(e.CodeHash), []byte(h)) {
 				ok = e.State(now) == "open" && !e.Attended() && (e.ExpectedOS == "" || e.ExpectedOS == os)
@@ -730,7 +745,8 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		return RedeemResult{}, apierr.New(429, apierr.CodeRateLimited, busyDetail)
 	}
 	code := strings.ToLower(strings.TrimSpace(req.Code))
-	if !ids.ValidCode(code) {
+	prov := ids.ValidProvisionCode(code) // a reusable provisioning code (ADR-0011)
+	if !prov && !ids.ValidCode(code) {
 		s.wrongCode(ip)
 		return RedeemResult{}, apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
 	}
@@ -787,38 +803,74 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	var hit bool // the code exists: refund the reserved miss
 	var replaced []string
 	knocked := false
-	err := s.Store.Update(func(x *model.State) error {
+	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrolment
+	var gone []replacedDevice     // devices this enrolment replaced (provisioning codes with Replace)
+	var err error
+	if prov {
+		// A provisioning code lives for months and is refunded like any code
+		// that exists, so refusals (wrong OS, expired, used up, unknown) are
+		// answered from a read lock: hammering it never takes the write lock.
+		// The transaction below checks everything again.
+		s.Store.View(func(x *model.State) {
+			p := findProvision(x, h)
+			if p == nil {
+				err = apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+				return
+			}
+			hit, pc = true, *p
+			wrongOS, err = claimProvision(x, p, req.OS, req.Hostname, now)
+		})
+	}
+	update := s.Store.Update
+	if pre := err; pre != nil { // refused already: no transaction
+		update = func(func(*model.State) error) error { return pre }
+	}
+	err = update(func(x *model.State) error {
 		var e *model.Enrollment
-		for _, cand := range x.Enrollments {
-			if hmac.Equal([]byte(cand.CodeHash), []byte(h)) {
-				e = cand
-				break
+		var p *model.ProvisioningCode
+		var name, groupID, enrID string
+		if prov {
+			if p = findProvision(x, h); p == nil {
+				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+			}
+			hit, pc = true, *p
+			var err error
+			if wrongOS, err = claimProvision(x, p, req.OS, req.Hostname, now); err != nil {
+				return err // no use taken
+			}
+			name, groupID = req.Hostname, p.GroupID
+		} else {
+			for _, cand := range x.Enrollments {
+				if hmac.Equal([]byte(cand.CodeHash), []byte(h)) {
+					e = cand
+					break
+				}
+			}
+			if e == nil {
+				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+			}
+			hit = true
+			switch e.State(now) {
+			case "used":
+				return apierr.New(410, apierr.CodeEnrollUsed, "This code was already used. Ask for a new one.")
+			case "expired":
+				return apierr.New(410, apierr.CodeEnrollExpired, "This code has expired. Ask for a new one.")
+			}
+			if e.Attended() { // not consumed: the ssh command can still use it
+				return apierr.BadRequest(apierr.CodeEnrollWrongMethod, strings.TrimPrefix(attendedDetail, "RemoteHound: "))
+			}
+			if e.ExpectedOS != "" && req.OS != e.ExpectedOS {
+				// Not consumed: the right machine can still use this code.
+				wrongOS = true
+				return apierr.BadRequest(apierr.CodeEnrollWrongOS, "This code is for a "+osLabel(e.ExpectedOS)+" machine, but this one reports "+
+					osLabel(req.OS)+" (hostname "+req.Hostname+"). Run the command on the machine it was made for, or create a code for "+osLabel(req.OS)+".")
+			}
+			name, groupID, enrID = e.Name, e.GroupID, e.ID
+			if name == "" {
+				name = req.Hostname
 			}
 		}
-		if e == nil {
-			return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
-		}
-		hit = true
-		switch e.State(now) {
-		case "used":
-			return apierr.New(410, apierr.CodeEnrollUsed, "This code was already used. Ask for a new one.")
-		case "expired":
-			return apierr.New(410, apierr.CodeEnrollExpired, "This code has expired. Ask for a new one.")
-		}
-		if e.Attended() { // not consumed: the ssh command can still use it
-			return apierr.BadRequest(apierr.CodeEnrollWrongMethod, strings.TrimPrefix(attendedDetail, "RemoteHound: "))
-		}
-		if e.ExpectedOS != "" && req.OS != e.ExpectedOS {
-			// Not consumed: the right machine can still use this code.
-			wrongOS = true
-			return apierr.BadRequest(apierr.CodeEnrollWrongOS, "This code is for a "+osLabel(e.ExpectedOS)+" machine, but this one reports "+
-				osLabel(req.OS)+" (hostname "+req.Hostname+"). Run the command on the machine it was made for, or create a code for "+osLabel(req.OS)+".")
-		}
-		name := e.Name
-		if name == "" {
-			name = req.Hostname
-		}
-		d, err := s.Devices.Create(ctx, name, e.GroupID, req.PublicKey, req.OS, "", e.ID)
+		d, err := s.Devices.Create(ctx, name, groupID, req.PublicKey, req.OS, "", enrID)
 		if err != nil {
 			return err
 		}
@@ -831,9 +883,26 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		d.InstallScope, d.InstallUser = req.InstallScope, req.InstallUser
 		device.NoteAddress(d, ip, now, true) // the enrolment address: never a "new address" alert
 		x.Devices[d.ID] = d
+		if p != nil {
+			// The code's task limit becomes the console's limit on the device:
+			// it can lower what the device's root chose, never raise it.
+			d.ProvisioningCodeID, d.ProvisioningLabel, d.TaskCap = p.ID, p.Label, p.TaskCap
+			p.Uses++
+			p.LastUsedAt, p.LastDeviceID, p.LastAddr = &now, d.ID, scriptIP(ip)
+			p.Touch(now)
+			if p.Replace {
+				online := func(string) bool { return true } // presence unknown: replace nothing
+				if s.Tunnel != nil {
+					online = s.Tunnel.Online
+				}
+				gone = replaceOlder(x, d, online)
+			}
+			pc = *p
+		} else {
+			e.UsedAt, e.DeviceID = now, d.ID
+			e.Touch(now)
+		}
 		warnings = device.RedeemWarnings(d, x.Devices)
-		e.UsedAt, e.DeviceID = now, d.ID
-		e.Touch(now)
 		dev = d
 
 		st := x.Settings
@@ -859,6 +928,9 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	}
 	if err != nil {
 		detail := map[string]any{"reason": apierr.As(err).Code}
+		if prov && hit { // a real provisioning code was refused: who is using it, and how?
+			detail["provisioning_code"], detail["provisioning_label"], detail["hostname"] = pc.ID, pc.Label, req.Hostname
+		}
 		if wrongOS {
 			detail["reported_os"], detail["hostname"] = req.OS, req.Hostname
 		}
@@ -873,6 +945,22 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		detail["auto_knock"] = knock.Knock.ID
 	} else if knock != nil {
 		detail["auto_knock"] = autoKnockSkipped(ctx, dev.ID)
+	}
+	if prov {
+		detail["provisioning_code"], detail["provisioning_label"], detail["uses_left"] = pc.ID, pc.Label, pc.MaxUses-pc.Uses
+		if len(gone) > 0 {
+			gids, names := make([]string, len(gone)), make([]string, len(gone))
+			for i, g := range gone {
+				gids[i], names[i] = g.ID, g.Name
+			}
+			detail["replaced"], detail["replaced_names"] = gids, names
+		}
+	}
+	// Each replaced device: removed by the system, not by whoever ran the code.
+	for _, g := range gone {
+		s.Devices.AfterRemoved(g.ID)
+		s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+g.ID, map[string]any{"by": "system",
+			"reason": "replaced by " + dev.ID, "replaced_by": dev.ID, "name": g.Name, "provisioning_code": pc.ID})
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
 	if knocked {

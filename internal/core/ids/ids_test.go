@@ -63,3 +63,27 @@ func TestClientNetKeyGroupsIPv6By48(t *testing.T) {
 		}
 	}
 }
+
+// @feature:provisioning
+func TestProvisionCodesAreLongAndRecognisable(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 1000; i++ {
+		c := ProvisionCode()
+		if !ValidProvisionCode(c) || !strings.HasPrefix(c, "rhp_") || len(c) != 36 || strings.ContainsAny(c[4:], "il1o0_") {
+			t.Fatalf("bad provisioning code %q", c)
+		}
+		if ValidCode(c) {
+			t.Fatalf("a provisioning code passes as a one-time code: %q", c)
+		}
+		seen[c] = true
+	}
+	if len(seen) != 1000 {
+		t.Fatalf("provisioning codes repeat: %d unique of 1000", len(seen))
+	}
+	for _, c := range []string{"", "rhp_", "rhp_abc", "RHP_" + strings.Repeat("a", 32), "rhq_" + strings.Repeat("a", 32),
+		"rhp_" + strings.Repeat("a", 31) + "0", "rhp_" + strings.Repeat("a", 33), "rhp_" + strings.Repeat("a", 31) + "'", "abcdef"} {
+		if ValidProvisionCode(c) {
+			t.Errorf("accepted %q", c)
+		}
+	}
+}

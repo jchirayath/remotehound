@@ -18,7 +18,9 @@ knock credential, cannot run `system.inventory`, and work as before).
     re-checked at render against `^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$` (https
     outside development). If the stored value fails, the server sends a tiny script that says the
     server's public address is not set up correctly and exits 1 — it never substitutes it.
-  - `__RH_CODE__` → the code (already validated against `^[a-hjkmnp-z2-9]{6}$`)
+  - `__RH_CODE__` → the code, already validated against `^[a-hjkmnp-z2-9]{6}$` (a one-time code) or
+    `^rhp_[a-hjkmnp-z2-9]{32}$` (a reusable provisioning code, §1b). Both scripts check it again
+    against `^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$` before anything else and never print it.
   - `__RH_SEEN_IP__` → the address that requested the script, as the server sees it (the same client
     address the rest of the API uses: `X-Forwarded-For` is honoured only from `RH_TRUSTED_PROXIES`,
     rightmost untrusted hop). It must parse as an IP address (`net/netip`) and is written in canonical
@@ -33,6 +35,9 @@ knock credential, cannot run `system.inventory`, and work as before).
   - `__RH_KNOCK_ID__`, `__RH_KNOCK_SECRET__`, `__RH_KNOCK_BASE__`, `__RH_KNOCK_RANGE__`,
     `__RH_KNOCK_HOST__` → always `''` here: a downloaded script gets its knock credential in the redeem
     answer (§2, §11), never in the script. Only the install script of §10 fills them.
+- `GET /e` with the code in the `X-RemoteHound-Code` request header answers exactly as `GET /e/{code}`
+  (§1b): for build scripts that must not put a reusable code in a URL. No header, or a wrong code, is the
+  "not valid" script below and counts as a wrong code.
 - PowerShell is chosen when the User-Agent contains `PowerShell` (Windows PowerShell 5.1 and pwsh both
   send it), or the path ends `.ps1`. Otherwise sh.
 - A code that cannot be used → a tiny script that prints one line saying why and what to do, then the
@@ -40,7 +45,8 @@ knock credential, cannot run `system.inventory`, and work as before).
   (PowerShell: sets `$LASTEXITCODE` 1, never `exit`). The code is **not** consumed by this GET. The line:
   unknown or revoked → `RemoteHound: checking the code failed: this code is not valid or has expired
   (…). Fix: …`; used → `… this code was already used. Fix: …`; expired → `… this code has expired.
-  Fix: …` (`POST /api/v1/enroll` tells these apart already: 404 / 410 / 410).
+  Fix: …` (`POST /api/v1/enroll` tells these apart already: 404 / 410 / 410); a provisioning code with
+  no uses left → `… this provisioning code has reached its limit of enrolments. Fix: …`.
 - Too many wrong codes from this client (IPv4 address / IPv6 /64: 10 a minute) or from everyone (300 a
   minute) → a tiny script that prints `RemoteHound is busy: … try again in a minute.` and exits 1; the
   code was not checked. `POST /api/v1/enroll` answers `RATE_LIMITED` (429) with the same `detail`.
@@ -64,6 +70,31 @@ A value not known yet reads `not known` / `not checked yet`. Every failure is **
 error (nothing changed on a failed enrolment), `2` registered but the tunnel is not up (the watchdog
 keeps retrying; §7), `3` (macOS only) connected, but Screen Sharing and Remote Login are both off, so
 nothing can be reached (§7).
+
+## 1b. Provisioning codes (ADR-0011)
+
+A provisioning code is a reusable code for unattended enrolment from build scripts: `rhp_` followed by
+32 characters of the one-time code alphabet (about 158 bits), made by an admin for one group and one
+machine type, with a use limit (1–100) and an expiry (≤ 365 days). It goes through exactly the same
+doors as a one-time code — `GET /e/{code}`, `GET /e` with `X-RemoteHound-Code`, and the redeem (§2) — with
+the same wrong-code limits; the scripts need no option and behave the same (`--tasks=`, `RH_TASKS`).
+It is never accepted by the SSH enrolment of §9 (the login name must be a one-time code).
+
+Differences in the server's answers: each successful redeem takes one use (atomically: two machines
+racing for the last use cannot both get it); with no uses left the redeem answers `ENROLL_CODE_USED`
+(410) and the script line says the limit was reached; `ENROLL_WRONG_OS` takes no use. The device's
+name is the reported hostname, its console task limit (`task_cap`) is the code's (`off` or `catalog`;
+the device still reports its own level, §12), and when the code has *replace* on, the server deletes
+older entries of the same machine (same group, OS and hostname) that are offline, active and were
+enrolled with the same provisioning code or one since revoked. None of this changes what the scripts send or receive.
+
+Recommended unattended forms (the code in `RH_PROVISION_CODE`, never on a command line or in a URL):
+```sh
+printf 'X-RemoteHound-Code: %s\n' "$RH_PROVISION_CODE" | curl -fsSL -H @- https://rh.example.com/e | sh -s -- --tasks=catalog
+```
+```powershell
+$env:RH_TASKS = 'catalog'; irm -Headers @{ 'X-RemoteHound-Code' = $env:RH_PROVISION_CODE } https://rh.example.com/e | iex
+```
 
 ## 2. Redeem
 
@@ -90,7 +121,7 @@ without knocking, omit it; the scripts then do not knock. The answer is sent `Ca
 `client_ip` is the address this request came from, by the same rule and in the same form as
 `__RH_SEEN_IP__` (§1), or `""`. Scripts show it in the diagnostics block (and say so if it differs from
 the address that fetched the script); a value that is not an IP literal is ignored. Older servers omit it.
-Errors are problem+json with `code`: `ENROLL_CODE_INVALID` (404), `ENROLL_CODE_USED` (410),
+`code` may be a provisioning code (§1b). Errors are problem+json with `code`: `ENROLL_CODE_INVALID` (404), `ENROLL_CODE_USED` (410; for a provisioning code: no uses left),
 `ENROLL_CODE_EXPIRED` (410), `ENROLL_WRONG_OS` (400: the code is for another OS; not consumed), `ENROLL_KEY_INVALID` (400), `RATE_LIMITED` (429). Scripts print `detail`
 in their failure line with a fix per `code` (a new code; wait a minute; the right machine; the ssh
 command), or "the server has a problem" for a 5xx. No answer at all → "Could not reach the server at

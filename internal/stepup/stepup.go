@@ -80,6 +80,13 @@ const (
 	ActRDPCertificate      = "device.rdp_certificate"   // change a device's RDP certificate checking or pinned fingerprint
 )
 
+// Provisioning codes (ADR-0011): a reusable secret that enrols machines
+// unattended, and revoking one stops every build script that uses it.
+const (
+	ActProvisioningCreate = "provisioning.create"
+	ActProvisioningRevoke = "provisioning.revoke"
+)
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -109,6 +116,8 @@ var Actions = []Action{
 	{ActEnrollmentCreate, "Create an enrolment code"},
 	{ActDeviceService, "Add or change a device's service (port, shared login or options)"},
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
+	{ActProvisioningCreate, "Create a provisioning code (reusable enrolment for build scripts)"},
+	{ActProvisioningRevoke, "Revoke a provisioning code"},
 }
 
 // Known reports whether id is a step-up action.

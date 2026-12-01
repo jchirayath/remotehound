@@ -415,6 +415,20 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   runbs "$s" badxpz "$WORK/$s badxpz" "$O.badxpz"
   check "[$s] hostile client_ip: ignored, enrolment still works" sh -c "
     test $RC = 0 && ! grep -q 'touch' '$O.badxpz' && grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O.badxpz'"
+  # -- a provisioning code (ADR-0011, @feature:provisioning): the long reusable
+  # code is accepted and sent, and never printed or written anywhere ------------
+  PCODE=rhp_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab
+  runbs "$s" "$PCODE" "$WORK/$s prov" "$O.prov" prov-host-1
+  check "[$s] provisioning code: enrol exit 0" test "$RC" = 0
+  check "[$s] provisioning code: sent in the request JSON" json_ok "$PCODE" prov-host-1 "$WORK/$s prov/remotehound/id_ed25519.pub"
+  check "[$s] provisioning code: never printed, logged or stored" sh -c "
+    ! grep -rqF '${PCODE#rhp_}' '$O.prov' '$WORK/$s prov/remotehound'"
+  for badc in rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz0 RHP_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab rhq_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab; do
+    runbs "$s" "$badc" "$WORK/$s provbad" "$O.provbad"
+    check "[$s] malformed provisioning code ${badc%"${badc#????????}"}…: refused before anything is sent" sh -c "
+      test $RC = 1 && grep -qF 'The enrolment code in this script looks wrong' '$O.provbad' &&
+      ! grep -qF '$badc' '$WORK/requests.jsonl'"
+  done
   for bad in badzzz badfwd badhst; do
     runbs "$s" "$bad" "$T" "$O.$bad"
     check "[$s] hostile answer $bad: refused (exit 1)" test "$RC" = 1

@@ -5,6 +5,15 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Added
+- **Provisioning codes** ([ADR-0011](docs/adr/0011-provisioning-codes.md)): reusable enrolment codes for build scripts that rebuild machines unattended (an AVD session host redeployed with `az vm run-command`, a Linux server from CustomScript). On **Enroll**, admins pick **Connection type → Provisioning** and choose the group, the machine type (required), how many enrolments it allows (1–100, default 10), how long it is valid (up to 365 days, default 90), the most device tasks its devices may run (off or catalog — never custom) and whether a new enrolment **replaces the old entry of a rebuilt machine** (deletes older entries of the same machine — same group, OS and hostname — only when they are offline, active and were enrolled with the same provisioning code or one since revoked; audited as `device.delete` by the system). The code (`rhp_` + 32 characters) is shown once, stored hashed, listed with uses left, last use and expiry, and revocable; creating and revoking need step-up. The usual installers take it unchanged (`curl …/e/<code> | sh`, `irm …/e/<code> | iex`, `--tasks=` / `RH_TASKS`), and build scripts can send it in the `X-RemoteHound-Code` header to `GET /e` instead of the URL. Every enrolment with one is e-mailed to admins naming the code; the device page shows **Enrolled with provisioning code "…"**. New guide: [Unattended enrolment from a build script](docs/user/provisioning.md). API: `GET`/`POST /api/v1/provisioning-codes`, `DELETE /api/v1/provisioning-codes/{id}`, `GET /e` with `X-RemoteHound-Code`; `provisioning_code_id` and `provisioning_label` on devices. The bootstrap scripts accept the longer code; no client version change.
+
+### Security
+- The tunnel server looks a device up again right after registering its tunnel, so a device deleted between its login and that moment (an ordinary delete, or an entry a provisioning code replaced) no longer keeps a tunnel until its next reconnect.
+
+### Changed
+- Log redaction masks provisioning codes anywhere in a line (`rhp_…`) and the longer code in `/e/<code>` paths (also `//e/<code>`); the bundled Caddy also masks the `X-RemoteHound-Code` request header.
+
 ## [0.4.1] — 2026-12-01
 
 Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install. This release does not change the client scripts (`client/bootstrap.sh` and the Windows scripts are as in 0.4.0).

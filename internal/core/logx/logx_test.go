@@ -33,13 +33,30 @@ func TestRedactScrubsSecretsAndKeepsFingerprints(t *testing.T) {
 // An enrolment code in a request path (/e/<code>) is a live credential until
 // it is used or expires: it must never reach a log line (THREAT_MODEL S5).
 func TestRedactEnrolmentCodesInPaths(t *testing.T) {
-	for _, in := range []string{"/e/k7q2mx", "GET /e/k7q2mx HTTP/1.1", "https://rh.example.com/e/K7Q2MX?x=1"} {
+	for _, in := range []string{"/e/k7q2mx", "//e/k7q2mx", "GET /e/k7q2mx HTTP/1.1", "https://rh.example.com/e/K7Q2MX?x=1", "https://rh.example.com//e/k7q2mx"} {
 		if out := Redact(in); strings.Contains(strings.ToLower(out), "k7q2mx") {
 			t.Errorf("Redact(%q) = %q still contains the code", in, out)
 		}
 	}
 	if out := Redact("/ui/e/app.js"); out != "/ui/e/app.js" {
 		t.Errorf("an asset path was mangled: %q", out)
+	}
+}
+
+// A provisioning code (ADR-0011) is reusable for months: it must never reach a
+// log line, in a path or anywhere else (client logs, error text, task output).
+//
+// @feature:provisioning
+func TestRedactProvisioningCodes(t *testing.T) {
+	code := "rhp_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab"
+	for _, in := range []string{"/e/" + code, "GET /e/" + code + " HTTP/1.1", "https://rh.example.com/e/" + code + ".ps1",
+		"X-RemoteHound-Code: " + code, `{"code":"` + code + `"}`, "code=" + strings.ToUpper(code)} {
+		if out := Redact(in); strings.Contains(strings.ToLower(out), code[4:12]) {
+			t.Errorf("Redact(%q) = %q still contains the code", in, out)
+		}
+		if out := RedactText("line\n" + in); strings.Contains(strings.ToLower(out), code[4:12]) {
+			t.Errorf("RedactText(%q) = %q still contains the code", in, out)
+		}
 	}
 }
 

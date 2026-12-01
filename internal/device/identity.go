@@ -71,6 +71,14 @@ func hostKey(d *model.Device) string {
 	return d.OS + "|" + h
 }
 
+// SameMachine reports whether a and b report the same machine: the
+// DUPLICATE_HOST identity (OS and hostname, ".local" and case ignored; no
+// placeholder hostname). Groups are the caller's business.
+func SameMachine(a, b *model.Device) bool {
+	k := hostKey(a)
+	return k != "" && k == hostKey(b)
+}
+
 // endedOneTime: a finished one-time session (ADR-0005). It has no key and can
 // never reconnect; each session is a new device, so these are the machine's
 // session history, not a second enrolment. online is live tunnel presence

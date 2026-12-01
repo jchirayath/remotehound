@@ -22,6 +22,7 @@ One confirmation covers dangerous actions in the same browser for **5 minutes**.
 
 These actions ask for confirmation:
 
+- Provisioning codes: creating or revoking one (reusable enrolment for build scripts).
 - Firewall: adding an allowlist entry, changing its address, ports or expiry, deleting one (or a group that has some), creating or deleting a knock command, closing a knock opening.
 - Deleting a device; disabling a device.
 - Changing a user's role, adding an admin, unblocking an admin, changing the email of an admin who has not signed in yet, deleting a user, removing someone's passkeys.

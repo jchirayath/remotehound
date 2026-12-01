@@ -1,0 +1,109 @@
+# ADR-0011 — Provisioning codes: reusable, unattended enrolment for build scripts
+
+Status: accepted, implemented (2026-12-01). Builds on ADR-0005 (enrolment), ADR-0007 (task levels) and
+ADR-0009 (step-up).
+Contract: docs/specs/CLIENT_PROTOCOL.md §1, §1b and §2; `/api/v1/provisioning-codes`, `GET /e` and the
+`provisioning_*` fields of `Device` in api/openapi.yaml.
+
+## Context
+The VM-on-Demand platform rebuilds machines from templates: an Azure Virtual Desktop session host by a
+deploy script (`az vm run-command`), a Linux server by a CustomScript extension. Each rebuild needed a
+person to create a single-use, 15-minute enrolment code in the console and paste it into the build, and
+left the old machine's entry behind, flagged DUPLICATE_HOST. Build systems already keep secrets (Azure
+Key Vault); RemoteHound does not need to know about them.
+
+## Decision
+### A separate, reusable code
+A **provisioning code** is a new kind of enrolment code with its own record (`state.provisioning_codes`),
+not a flag on the one-time `Enrollment`: its lifecycle (uses, months-long expiry, replace) differs, and
+one-time codes stay visible to operators while these are admin-only.
+
+- **Format:** `rhp_` + 32 symbols of the one-time code alphabet (`ids.ProvisionCode`). 31³² ≈ 2¹⁵⁸:
+  a reusable secret used unattended must resist guessing by itself, not rely on a short life as the
+  6-letter code does (THREAT_MODEL S5a). The prefix lets log redaction (`logx`: `rhp_…` anywhere) and
+  secret scanners recognise one. Every character is safe in a URL path, an HTTP header and a
+  single-quoted sh or PowerShell literal; the path is 36 characters, far below any URL limit.
+- **Storage:** HMAC-SHA256 with the enrolment key, like one-time codes; shown once; the last 4 characters
+  are shown to the creator only.
+- **Choices** (admin, at creation): label (shown in e-mails and on devices), group, machine type —
+  required, never "any", because the group/OS pair bounds what a leaked code can do — enrolments allowed
+  (1–100, default 10), expiry (1–365 days, default 90), task level (off / catalog) and replace (off by
+  default). At most 200 codes exist at once.
+- **Who:** admins only (`provisioning.manage`); creating and revoking are step-up actions
+  (`provisioning.create`, `provisioning.revoke`), added next to the existing list (the step-up branch adds
+  `enrollment.create` for one-time codes; these are separate actions, consistent in naming). Revoking
+  deletes the record: the code stops working at once; enrolled devices keep the label.
+
+### Same doors, same limits
+The code works wherever a one-time code does for scripts — `GET /e/{code}`, `POST /api/v1/enroll` — so
+the existing one-liners and options (`curl …/e/<code> | sh`, `irm …/e/<code> | iex`, `--tasks=`,
+`RH_TASKS`) need no change; the scripts only accept the longer shape. It goes through the same per-client
+and global wrong-code limits and bans (a wrong or revoked one is a wrong code), and is never accepted as
+an SSH login name (typed enrolment stays one-time only).
+
+**Code in a header, not a URL.** A URL lands in proxy and access logs, shell history and `ps`. `GET /e`
+reads the code from `X-RemoteHound-Code` and answers exactly like `GET /e/{code}`. The documented
+build-script forms read the code from `RH_PROVISION_CODE` and never put it on a command line:
+`printf 'X-RemoteHound-Code: %s\n' "$RH_PROVISION_CODE" | curl -fsSL -H @- https://…/e | sh` (`printf`
+is a builtin; curl ≥ 7.55 reads headers from stdin) and
+`irm -Headers @{ 'X-RemoteHound-Code' = $env:RH_PROVISION_CODE } https://…/e | iex`. A header rather
+than a POST body because the scripts are fetched with GET by `curl … | sh` / `irm … | iex` and must stay
+one line; the redeem itself already sends the code in a POST body. The bundled Caddy masks the header and
+`/e/<code>` in its logs; the server never logs either.
+
+### Use counting
+Each successful redeem takes one use inside the store transaction that creates the device (the store
+serialises transactions), so two machines racing for the last use cannot both get it (tested with 8
+concurrent redeems). A refused redeem (wrong OS, expired, used up, deleted group) takes none.
+
+### Task level: a ceiling, never `custom`
+ADR-0007 keeps consent on the device: only root there sets the level. The code's level is therefore
+stored as the device's **console limit** (`task_cap` `off` or `catalog`): it can lower what the device
+chose, never raise it, and the build script still opts in (`--tasks=catalog`, `$env:RH_TASKS`). The
+generated commands include that opt-in when the code allows catalog. `custom` (admin scripts and client
+updates as root) is refused by the API: a long-lived secret held by build systems must never be a way to
+get arbitrary scripts run as root on machines it enrols; a device that needs custom gets it from a person
+on the device, and an admin lifts its limit.
+
+### Replace: delete, not disable
+With replace on, a successful enrolment **deletes** older devices that are the same machine — and only
+those that are:
+- **offline** (live tunnel presence, checked in the redeem transaction),
+- **active** (a device an admin disabled, e.g. while investigating, is kept),
+- in the **code's group**,
+- the same machine by the DUPLICATE_HOST identity (OS + hostname, ".local" and case ignored, never a
+  placeholder hostname), and
+- enrolled with **this provisioning code, or one since revoked** (a rotation: create a new code, update
+  the secret, revoke the old one).
+
+Each is removed exactly as a manual delete (credentials, firewall entries, knock credentials, health
+data; tunnel kicked), audited `device.delete` by the system with reason `replaced by <new id>`, and named
+in the redeem's audit record and the new-device e-mail.
+
+*Delete* over *disable*: the old VM is gone for good, its key with it; disabled entries would pile up one
+per rebuild, keep raising DUPLICATE_HOST and keep their saved logins. The abuse case — a leaked code
+claiming another machine's hostname — is bounded by the conditions above instead: it can never touch an
+online device, another group, anything a person enrolled with a one-time code (laptops, the user's Mac),
+or what another live provisioning code enrolled (a leaked test-pipeline code cannot delete the production
+pool's entries). The last conditions mean a machine moved from one-time codes to a provisioning code
+needs its old entry deleted by hand once. The new device inherits nothing (new ID and key; no credentials
+or settings), so there is nothing to take over. The online check and the delete are one store
+transaction; a tunnel whose login was authenticated just before and registers just after is closed by
+the tunnel server, which looks the device up again right after registering a tunnel (a gap that ordinary
+deletes had too, closed here for both).
+
+### Noticing misuse
+Every enrolment with a provisioning code is audited with the code's ID and label (refused ones too) and
+mailed to admins under the existing `devices` category and instant-mail cap: "enrolled with provisioning
+code "<label>"", enrolments left, entries replaced. The device page shows "Enrolled with provisioning code
+<label>"; the list shows uses left, last use and the last enrolling address.
+
+## Consequences
+- Unattended rebuilds need no person and leave no stale entry.
+- A leaked code enrols at most its remaining uses into one group and machine type until revoked or
+  expired; keep limits and expiries tight, one code per pipeline (THREAT_MODEL S8, E4).
+- Proxies other than the bundled Caddy may log `/e/<code>` or the header; the docs recommend the header
+  form and say so.
+- No client version change: the scripts only accept a longer code. Older saved scripts never see one.
+- Not covered: rotating a code automatically, per-code address restrictions, carrying a replaced device's
+  name, tags or saved logins over to its successor.

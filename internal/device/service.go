@@ -452,6 +452,10 @@ type View struct {
 	// Online/offline alerts: the device's two switches (internal/presence).
 	NotifyOnline  bool `json:"notify_online"`
 	NotifyOffline bool `json:"notify_offline"`
+	// ProvisioningCodeID / ProvisioningLabel: the provisioning code the device
+	// enrolled with (ADR-0011); "" for every other enrolment.
+	ProvisioningCodeID string `json:"provisioning_code_id,omitempty"`
+	ProvisioningLabel  string `json:"provisioning_label,omitempty"`
 }
 
 // ServiceView never exposes the sealed credential.
@@ -553,6 +557,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag(),
 		AgentProtocol: d.AgentProtocol, TaskLevel: d.TaskLevel, TaskCap: d.TaskCap, TaskEffective: d.TaskEffective()}
 	v.NotifyOnline, v.NotifyOffline = d.NotifyOnline, d.NotifyOffline
+	v.ProvisioningCodeID, v.ProvisioningLabel = d.ProvisioningCodeID, d.ProvisioningLabel
 	if v.TaskLevel == "" {
 		v.TaskLevel = model.TaskLevelOff
 	}
@@ -997,44 +1002,58 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 		if !ok || !authz.Can(a, authz.DeviceDelete, authz.Resource{GroupID: d.GroupID}) {
 			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
 		}
-		delete(st.Devices, id)
-		for k, c := range st.Credentials {
-			if c.DeviceID == id {
-				delete(st.Credentials, k)
-			}
-		}
-		// The device's firewall allowlist entries go with it (ADR-0006); the
-		// next firewall sync removes them from the host.
-		for k, e := range st.FirewallEntries {
-			if e.DeviceID == id {
-				delete(st.FirewallEntries, k)
-			}
-		}
-		delete(st.DeviceHealth, id) // its inventories (ADR-0010)
-		for k, kc := range st.KnockCreds {
-			if kc.DeviceID == id {
-				delete(st.KnockCreds, k)
-				for ok, o := range st.KnockOpenings {
-					if o.CredID == k {
-						delete(st.KnockOpenings, ok)
-					}
-				}
-			}
-		}
+		RemoveFromState(st, id)
 		return nil
 	})
 	if err != nil {
 		s.Audit.Record(ctx, "device.delete", outcomeOf(err), "device:"+id, nil)
 		return err
 	}
+	s.AfterRemoved(id)
+	s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+id, nil)
+	return nil
+}
+
+// AfterRemoved closes a removed device's tunnel and drops its in-memory
+// client log. Call it after the transaction that ran RemoveFromState.
+func (s *Service) AfterRemoved(id string) {
 	if s.Tunnel != nil {
 		s.Tunnel.Kick(id, "revoked")
 	}
 	s.logMu.Lock()
 	delete(s.clientLogs, id)
 	s.logMu.Unlock()
-	s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+id, nil)
-	return nil
+}
+
+// RemoveFromState deletes device id inside a store transaction, with what
+// belongs only to it: users' saved logins, its firewall allowlist entries and
+// knock credentials (with their openings), and its inventories. The caller
+// checks authorization and records the audit event.
+func RemoveFromState(st *model.State, id string) {
+	delete(st.Devices, id)
+	for k, c := range st.Credentials {
+		if c.DeviceID == id {
+			delete(st.Credentials, k)
+		}
+	}
+	// The device's firewall allowlist entries go with it (ADR-0006); the
+	// next firewall sync removes them from the host.
+	for k, e := range st.FirewallEntries {
+		if e.DeviceID == id {
+			delete(st.FirewallEntries, k)
+		}
+	}
+	delete(st.DeviceHealth, id) // its inventories (ADR-0010)
+	for k, kc := range st.KnockCreds {
+		if kc.DeviceID == id {
+			delete(st.KnockCreds, k)
+			for ok, o := range st.KnockOpenings {
+				if o.CredID == k {
+					delete(st.KnockOpenings, ok)
+				}
+			}
+		}
+	}
 }
 
 // Create pre-registers a device with a public key (admin, advanced path).

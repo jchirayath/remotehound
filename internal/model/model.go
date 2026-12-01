@@ -145,6 +145,11 @@ type Device struct {
 	NotifyOffline    bool       `json:"notify_offline,omitempty"`
 	OnlineAlertedAt  *time.Time `json:"online_alerted_at,omitempty"`
 	OfflineAlertedAt *time.Time `json:"offline_alerted_at,omitempty"`
+	// ProvisioningCodeID / ProvisioningLabel: the provisioning code this device
+	// enrolled with (ADR-0011), the label copied at enrolment so it still shows
+	// after the code is revoked. Empty for every other enrolment.
+	ProvisioningCodeID string `json:"provisioning_code_id,omitempty"`
+	ProvisioningLabel  string `json:"provisioning_label,omitempty"`
 }
 
 // MaxSeenAddrs bounds Device.SeenAddrs.
@@ -210,6 +215,51 @@ func (e *Enrollment) State(now time.Time) string {
 		return "expired"
 	default:
 		return "open"
+	}
+}
+
+// ProvisioningCode is a reusable enrolment code for build scripts (ADR-0011):
+// up to MaxUses enrolments into one group, of one machine type, until
+// ExpiresAt. Only an HMAC of the code is stored, as for Enrollment.
+type ProvisioningCode struct {
+	Meta
+	Label     string    `json:"label"`
+	CodeHash  string    `json:"code_hash"`
+	CodeHint  string    `json:"code_hint"` // the last 4 characters, for the creator
+	GroupID   string    `json:"group_id"`
+	OS        string    `json:"os"` // macos | linux | windows (never "any")
+	MaxUses   int       `json:"max_uses"`
+	Uses      int       `json:"uses"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// TaskCap becomes Device.TaskCap of every device it enrols: off or
+	// catalog, never custom (ADR-0011). The device still sets its own level.
+	TaskCap string `json:"task_cap"`
+	// Replace: a successful enrolment deletes older, offline, active devices
+	// that are the same machine (group, OS, hostname) and were enrolled with
+	// this provisioning code or one since revoked.
+	Replace      bool       `json:"replace"`
+	CreatedBy    string     `json:"created_by"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+	LastDeviceID string     `json:"last_device_id,omitempty"`
+	LastAddr     string     `json:"last_addr,omitempty"`
+}
+
+// Provisioning code states.
+const (
+	ProvisionOpen    = "open"
+	ProvisionUsedUp  = "used_up"
+	ProvisionExpired = "expired"
+)
+
+// State reports open | used_up | expired at time now.
+func (p *ProvisioningCode) State(now time.Time) string {
+	switch {
+	case now.After(p.ExpiresAt):
+		return ProvisionExpired
+	case p.Uses >= p.MaxUses:
+		return ProvisionUsedUp
+	default:
+		return ProvisionOpen
 	}
 }
 
@@ -861,7 +911,9 @@ type State struct {
 	// DeviceHealth: per device, the latest system.inventory and its history
 	// (ADR-0010), keyed by device ID; added like the task maps (no schema bump).
 	DeviceHealth map[string]*DeviceHealth `json:"device_health"`
-	Settings     Settings                 `json:"settings"`
+	// ProvisioningCodes (ADR-0011), keyed by ID; added like the task maps.
+	ProvisioningCodes map[string]*ProvisioningCode `json:"provisioning_codes"`
+	Settings          Settings                     `json:"settings"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.
@@ -888,5 +940,7 @@ func NewState() *State {
 		TaskScripts:     map[string]*TaskScript{},
 		TaskSets:        map[string]*TaskSet{},
 		DeviceHealth:    map[string]*DeviceHealth{},
+
+		ProvisioningCodes: map[string]*ProvisioningCode{},
 	}
 }

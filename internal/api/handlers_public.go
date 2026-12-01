@@ -66,7 +66,17 @@ func writeBody(w http.ResponseWriter, v any) {
 // script serves the bootstrap for /e/{code}[.sh|.ps1]. Wrong codes are
 // limited per client (and in total) by the enroll service.
 func (s *Server) script(w http.ResponseWriter, r *http.Request) {
-	code := r.PathValue("code")
+	s.serveScript(w, r, r.PathValue("code"))
+}
+
+// scriptByHeader is GET /e with the code in the X-RemoteHound-Code header, so
+// a build script's provisioning code (ADR-0011) stays out of URLs and access
+// logs. Any code works this way; the answer is the same as GET /e/{code}.
+func (s *Server) scriptByHeader(w http.ResponseWriter, r *http.Request) {
+	s.serveScript(w, r, strings.TrimSpace(r.Header.Get(enroll.ProvisionHeader)))
+}
+
+func (s *Server) serveScript(w http.ResponseWriter, r *http.Request, code string) {
 	ps := strings.Contains(r.UserAgent(), "PowerShell")
 	switch {
 	case strings.HasSuffix(code, ".ps1"):

@@ -163,6 +163,9 @@ func ensureMaps(s *model.State) {
 	if s.DeviceHealth == nil {
 		s.DeviceHealth = map[string]*model.DeviceHealth{}
 	}
+	if s.ProvisioningCodes == nil {
+		s.ProvisioningCodes = map[string]*model.ProvisioningCode{}
+	}
 	s.Settings.HealthDefaults() // a state written before device health (ADR-0010)
 	if s.Settings.TaskOutputRetentionDays == 0 {
 		s.Settings.TaskOutputRetentionDays = 90 // a state written before tasks existed
