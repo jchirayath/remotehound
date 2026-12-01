@@ -59,8 +59,11 @@ type Def struct {
 	TimeoutSeconds int      `json:"timeout_seconds"`
 	Recurring      bool     `json:"recurring"`
 	// ReadOnly: the task only reads facts and changes nothing (system.inventory).
-	ReadOnly bool    `json:"read_only,omitempty"`
-	Params   []Param `json:"params"`
+	ReadOnly bool `json:"read_only,omitempty"`
+	// AdminOutput: the output may hold personal data (log lines), so only
+	// those who may read logs (admins) see it, and operators cannot run it.
+	AdminOutput bool    `json:"admin_output,omitempty"`
+	Params      []Param `json:"params"`
 	// AtLeastOne: at least one of these parameters must be non-empty
 	// (power.set's timers, software.install's bundles and packages).
 	AtLeastOne []string `json:"at_least_one,omitempty"`
@@ -70,6 +73,9 @@ func ip(n int) *int { return &n }
 
 // InventoryTask is the read-only health facts task (ADR-0010).
 const InventoryTask = "system.inventory"
+
+// LogsErrorsTask is the read-only error log summary (CLIENT_PROTOCOL §12.11).
+const LogsErrorsTask = "logs.errors"
 
 var (
 	unixOS = []string{"macos", "linux"}
@@ -127,6 +133,14 @@ var Catalog = []Def{
 	// timeout and the output is one capped JSON line (CLIENT_PROTOCOL §12.7).
 	{Name: InventoryTask, Title: "Collect health facts", Description: "Reads OS version, pending updates, disk space, uptime, battery, sleep, encryption, firewall and sharing settings for the Health view. Reads only; changes nothing.",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 600, Recurring: true},
+	// Read-only (CLIENT_PROTOCOL §12.11): the device reads its own error log
+	// and sends back a summary it worked out itself, never the raw log. Log
+	// lines may name people, so the output is for admins only (AdminOutput).
+	{Name: LogsErrorsTask, Title: "Analyze error logs", Description: "Reads the error and fault entries of the last hours (log show on macOS, the journal or syslog on Linux, the System and Application event logs on Windows) and summarises them on the device: how many, the top sources, the most frequent messages and the latest entries. Reads only; changes nothing. The output is shown to admins only.",
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, AdminOutput: true, TimeoutSeconds: 600, Recurring: true,
+		Params: []Param{
+			{Name: "hours", Label: "Hours to look back (1–168)", Type: "int", Min: ip(1), Max: ip(168), Default: "24"},
+		}},
 	// ── scripts ──
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},

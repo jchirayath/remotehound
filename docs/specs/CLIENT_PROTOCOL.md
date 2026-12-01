@@ -548,7 +548,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
-  `software.install`, `power.set`, `system.inventory`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
+  `software.install`, `power.set`, `system.inventory`, `logs.errors`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
   deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
   start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
@@ -576,6 +576,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
+| `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode) | `sh` of the hash-checked script | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
@@ -670,7 +671,10 @@ bootstrap's `--tasks` check), `RH_TEST_BOOT_ID` (the boot ID), `RH_TEST_NOW` (ep
 (use the process-tree fallback), `RH_TEST_LOGIND_DIR`, `RH_TEST_POWER_SUPPLY`,
 `RH_TEST_REBOOT_REQUIRED`, `RH_TEST_OS_RELEASE`, `RH_TEST_PROC_UPTIME`, `RH_TEST_LOGIND_CONF` (paths used
 instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, found on `PATH`),
-`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout, seconds), `RH_TEST_BREW` (a brew path; for
+`RH_TEST_PROBE_TIMEOUT` (every inventory probe's timeout and the `logs.errors` time limit, seconds),
+`RH_TEST_LOG_SHOW` (the path of the `log` command `logs.errors` runs on macOS, instead of `/usr/bin/log`),
+`RH_TEST_JOURNALCTL` (the `journalctl` name or path; a name not on `PATH` = no journal),
+`RH_TEST_SYSLOG_DIR` (the folder holding `syslog` / `messages`, instead of `/var/log`), `RH_TEST_BREW` (a brew path; for
 `software.install` the only one looked at, so a test never finds the computer's real Homebrew),
 `RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_MGR=apt|dnf|none`
 (the Linux package manager `software.install` uses instead of looking for `apt-get` / `dnf`),
@@ -805,9 +809,9 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 | `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
 | `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
-### 12.9 Windows tasks (client v3)
+### 12.9 Windows tasks (client v3; `logs.errors` from v4)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '3'`). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '4'`; v3 brought tasks, v4 `logs.errors`). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -898,6 +902,7 @@ task names match case-sensitively, as everywhere in the protocol — `Software.I
 |---|---|---|---|
 | `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. Output lines `installed:`, `already present:`, `not available on windows:`, `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed |
 | `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
+| `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalised: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarised on the device (§12.11). The source is the event's provider; the message is `[event <id>] <first non-empty line of the event text>` (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
 
 **Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
@@ -972,7 +977,8 @@ A client that does not know an ID (one added to §12.8 later) refuses the run (�
 **Tests** (`client/test/tasks_ps1.ps1`, run by `client/test/run.sh` under pwsh): the runner is
 dot-sourced (it runs nothing when dot-sourced) and its Windows-only calls are replaced by stubs — no test
 hook exists in the shipped code. Checked there: parameters and set rules, the package map, the state
-machine against a stub task login, recovery, the output cap, the timeout killing the tree, the lock, the
+machine against a stub task login, recovery, the output cap, the timeout killing the tree, the lock, `logs.errors` (parameters,
+the summary of stubbed events, no matching events, unreadable logs, the cap and the time limit), the
 Chocolatey installer's signature check, the rule for the Chocolatey root's ancestors (against access
 rules shaped as `Get-Acl` returns them), case-sensitive task names, the `agent v2` line and control
 lines, and `RH_TASKS`.
@@ -983,5 +989,72 @@ lines, and `RH_TASKS`.
 The console shows catalog tasks in tabs by purpose (`tab` in the catalog API): **Software**
 (`software.install`, `software.update`), **Platform updates** (`os.patch`, `system.restart`,
 `client.update`), **Targeted** (per-machine settings and facts: `power.set`, `user.add`,
-`system.inventory`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
+`system.inventory`, `logs.errors`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
 device.
+
+### 12.11 `logs.errors`: the error log, summarised on the device (client v4)
+
+Read-only, like `system.inventory`. Shipped from client version 4 (`RH_CLIENT_VERSION=4`,
+`$ClientVersion = '4'`); an older runner refuses it as an unknown task (§12.5), and the server shows the
+device's client as out of date (it does not check the version before sending: the device is the
+authority). Level `catalog`; macOS, Linux and Windows (§12.9); idempotent; server time limit 600 s (the
+runner's ceiling is 1800 s). The device reads its own log and sends back **only a summary it worked out
+itself**, never the raw entries.
+
+**Parameter.** `hours`: `1`–`168` (default `24`), how far back to look; leading zeros are dropped (`007` → `7`; the sh runner does this for every integer parameter). Any other parameter is refused.
+
+**Reading** (one reader, its stdin from `/dev/null`, stderr discarded, under a time limit of 300 s: at
+the limit it and everything it started get TERM, then KILL 2 s later, and the summary says reading
+stopped; what was read by then is summarised; if something it started still holds the pipe open, the
+pipe's reader is stopped 5 s after the reader ends). At most the newest **10000** entries are kept (each
+line cut at 1024 bytes; C0 control characters other than tab, DEL, C1 controls, U+2028–202E and
+U+2066–2069 removed, tabs become spaces); when that many were read, the summary says only the newest
+were counted.
+
+| OS | Entries | Source of an entry |
+|---|---|---|
+| macOS | `/usr/bin/log show --style compact --predicate 'messageType == error OR messageType == fault' --last <hours>h` (the last 10000 lines of its output) | the process name (`proc[pid:tid]` → `proc`); a leading `(library)` and `[subsystem:category]` are dropped from the message |
+| Linux, with `journalctl` | `journalctl -q -p err --since -<hours>h -o short-iso --no-pager -n 10000` (priority `err` and worse) | the identifier (`ident[pid]:` → `ident`; `kernel`) |
+| Linux, when `journalctl` is missing or fails without output (it says so first) | the last 200000 lines of `/var/log/syslog`, else `/var/log/messages` (the current file only; rotated files are not read) that match `error\|fail\|fatal\|critical\|panic\|segfault\|emerg\|alert` (case-insensitive), kept from `now − hours` on: RFC 3339 timestamps, or traditional `Mon DD HH:MM:SS` ones read as this year (last year if that is in the future) | as for the journal |
+| Windows | §12.9 | the event provider |
+
+Lines that do not start with a timestamp of the expected form (headers, the rest of a cut line) are not
+entries. Neither source readable (also: `journalctl` failed and there is no syslog file) → `failed: …`
+with the reason, exit 1, never an empty summary. No entries → the summary says so, exit 0. Nothing is
+written but the run's own work folder (the raw entries kept there while summarising are deleted at the
+end, and when the task is stopped with TERM at its time limit); no log, setting or service is changed.
+
+**Summary** (the run's output, plain text, at most a few KiB; every entry is the timestamp as
+`YYYY-MM-DD HH:MM:SS` in the device's local time, its source, and its message):
+
+```
+Error log summary: the last 24 hours on this computer (from journalctl -p err).
+Entries: 5 (2026-11-30 08:00:01 to 2026-11-30 09:30:00)
+[Note: only the newest 10000 entries were read; the counts cover those.]
+[Note: reading the log stopped after 300 seconds; the summary covers what was read by then.]
+
+Top sources (entries, source):
+      3  kernel
+      1  sshd
+
+Most frequent messages (entries, first .. last seen, source: message; numbers, IDs and paths replaced):
+      3  2026-11-30 08:00:01 .. 2026-11-30 09:30:00  kernel: usb <n>-<n>: device descriptor read/<n>, error -<n>
+
+Latest 5 entries (oldest first, each cut at 240 characters):
+2026-11-30 09:00:00 sshd: error: kex_exchange_identification: Connection closed by remote host
+```
+
+- **Top sources**: the 15 sources with the most entries (ties alphabetical).
+- **Most frequent messages**: entries grouped by source and message *pattern*, the 15 largest groups,
+  each with its first and last timestamp. The pattern replaces, word by word (words split at spaces,
+  leading `"'(<[{` allowed): a path (`/…`, `~/…`, `./…`, `../…`, `X:\…`, `\\…`) → `<path>`; a URL
+  (`scheme://…`) → `<url>`; `0x…` → `<hex>`; a word of at least 6 characters made only of hex digits and
+  `:./_-` with at least one digit (hashes, GUIDs, MAC and IP addresses, times, long numbers) → `<id>`;
+  every other run of digits → `<n>`. Patterns are cut at 150 characters.
+- **Latest entries**: the newest 20, oldest first, each cut at 240 characters.
+- With no entries, only the first line(s) and `No error or fault entries in the last <hours> hours.`
+
+The server stores the output like any task output (redacted with the logger's patterns, at most 256 KiB,
+kept for `task_output_retention_days`). Log lines can name people, computers and addresses, so the
+catalog marks the task `admin_output`: only admins may run it, and the run's output is shown only to
+those who may read logs (admins); others with access to the run see a notice instead.

@@ -76,7 +76,7 @@ func TestCatalogTabsAndWindowsTasks(t *testing.T) {
 	want := map[string]string{
 		"software.install": "software", "software.update": "software",
 		"os.patch": "platform", "system.restart": "platform", "client.update": "platform",
-		"power.set": "targeted", "user.add": "targeted", "system.inventory": "targeted",
+		"power.set": "targeted", "user.add": "targeted", "system.inventory": "targeted", "logs.errors": "targeted",
 		"script": "scripts",
 	}
 	if len(Catalog) != len(want) {
@@ -87,7 +87,7 @@ func TestCatalogTabsAndWindowsTasks(t *testing.T) {
 			t.Errorf("%s tab %q, want %q", d.Name, d.Tab, want[d.Name])
 		}
 		win := slices.Contains(d.OS, "windows")
-		if wantWin := d.Name == "software.install" || d.Name == "software.update" || d.Name == "system.restart"; win != wantWin {
+		if wantWin := d.Name == "software.install" || d.Name == "software.update" || d.Name == "system.restart" || d.Name == LogsErrorsTask; win != wantWin {
 			t.Errorf("%s windows=%v (CLIENT_PROTOCOL §12.9)", d.Name, win)
 		}
 		for _, p := range d.Params {

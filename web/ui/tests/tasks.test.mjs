@@ -58,7 +58,8 @@ test('@feature:tasks route is gated by tasks.read and has help, columns, fields,
   for (const code of ['TASK_NOT_FOUND', 'TASK_RUN_STATE']) assert.ok(registry.errors[code]?.fix, `error ${code}`)
   const doc = readFileSync(join(root, 'docs', 'user', 'tasks.md'), 'utf8')
   for (const w of ['not eligible', 'Refused', 'Expired', 'Missed', 'Interrupted', 'Timed out', 'Skipped', 'enable catalog', '--tasks=catalog', 'tasks** category',
-    '**Software**', '**Platform updates**', 'software.install', 'Bundles', 'Homebrew', 'Chocolatey', 'skipped, not failed', 'not available on']) assert.ok(doc.toLowerCase().includes(w.toLowerCase()), `doc mentions ${w}`)
+    '**Software**', '**Platform updates**', 'software.install', 'Bundles', 'Homebrew', 'Chocolatey', 'skipped, not failed', 'not available on',
+    'Analyze error logs', 'logs.errors', 'on the device', 'for admins only']) assert.ok(doc.toLowerCase().includes(w.toLowerCase()), `doc mentions ${w}`)
 })
 
 test('@feature:tasks tabs: Software first, old ?tab=catalog links land there, Scripts only for script managers', () => {
