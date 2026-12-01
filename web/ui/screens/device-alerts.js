@@ -53,7 +53,10 @@ export function openBulkAlerts(ids, o = {}) {
     h('p', { class: 'muted' }, `Applies to ${ids.length} selected device${ids.length === 1 ? '' : 's'}. ${fieldHelp('devices.bulk_alerts')}`),
     msg, ALERT_SWITCHES.map(({ key }) => f[key].el))
   const apply = button({ label: 'Apply', icon: 'action.save', variant: 'primary', busyLabel: 'Applying…', onClick: () => submit() })
-  const d = drawer({ title: 'Online/offline alerts', content: form,
+  // The success toast is shown once the drawer has gone: a toast raised while it is still closing
+  // would be placed inside it (toasts join the top-most open dialog) and removed with it.
+  let done = null
+  const d = drawer({ title: 'Online/offline alerts', content: form, onClose: () => { if (done) toast(done, { tone: 'success' }) },
     footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), apply) })
   form.addEventListener('submit', (ev) => { ev.preventDefault(); apply.click() })
 
@@ -64,8 +67,8 @@ export function openBulkAlerts(ids, o = {}) {
     f.notify_online.setError('')
     const out = bulkOutcome(await applyBulk(ids, body, (path, b) => api.patch(path, b)))
     if (!out.failed) {
+      done = out.text
       d.close()
-      toast(out.text, { tone: 'success' })
       o.onDone?.()
       return
     }
