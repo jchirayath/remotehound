@@ -5,6 +5,10 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-11-30
+
+Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install, although this release changes `client/bootstrap.sh`. The script install is covered by `client/test` and by the gate's Linux and Windows script installs; the macOS typed ssh, diagnostics and knock stages passed.
+
 ### Added
 - Reference scripts in **Tasks → Scripts → New script**: power save mode, balanced power, battery health, disk space, DNS flush, network check, restart check and the macOS firewall, as starting points an admin reviews and saves.
 - **Install software task** (`software.install`, CLIENT_PROTOCOL §12.8). Install the packages the VM-on-Demand platform deploys on devices, chosen as **bundles** — *Admin tools* (the AVD session host's toolset: Chrome, PuTTY, Sysinternals, PowerShell, VS Code, 7-Zip, Notepad++, WinSCP, Wireshark, Git) and *Network tools* (the AXA server's debugging toolkit: mtr, iperf3, tcpdump, Nmap and 26 more) — plus extra individual packages. Each device uses its own package manager: Homebrew on Macs (an existing Homebrew only, run as the signed-in administrator; RemoteHound does not install Homebrew), apt or dnf on Linux, Chocolatey on Windows (with the Windows client's task runner). Packages already present are left alone, packages not available on a device's OS are skipped rather than failed, and the task is safe to repeat daily or weekly. The server sends only package IDs from a fixed allowlist, never commands; it and the device check the same rules (every entry known, no duplicates, at most 64). The Run dialog shows bundles and packages as checkbox groups, each bundle with the packages it includes. API: catalog parameter type `set` with `choices` (bundles carry `packages`) and `max_items`; `at_least_one` on catalog tasks; `windows` in a task's `os`.
@@ -14,6 +18,10 @@ Security fixes are disclosed here once users can update (VULN-7).
 ### Changed
 - **Notification e-mails are formatted by kind** ([ADR-0008](docs/adr/0008-email-notifications.md)). Each e-mail is now HTML with a plain-text alternative. It has a coloured strip, a badge and an icon for its kind, a details table, a callout saying what to do if the event is unexpected, and a button to the right screen. The icon also starts the subject: 🖥️ new device, 📍 new address, 🔓 knock, 🛡️ firewall, 🚨 security digest, ⚙️ task failed, 🩺 device health, ℹ️ notice. Colours are the design tokens (checked by a test) and follow dark mode where the mail client supports it. Chat channels get the same subject and the plain-text body.
 - Releases are created as drafts: GitHub releases here are immutable once published, so the release-gate results are uploaded before publishing ([docs/RELEASE.md](docs/RELEASE.md) step 6). v0.2.0 was published before this; its gate run was `rh-e2e-20261129-204124` (all 19 stages PASS on 2cfacb6).
+- The Azure release gate has a **Tasks / Windows** stage (catalog install on Windows 11: software.install twice, software.update, server refusals, system.restart) and creates a test VM again when Azure fails to provision it.
+
+### Fixed
+- **Task output kept whole.** The server cleaned each task's output with the log-field redactor, which kept only the first 8 KiB and joined all lines into one, so a longer run (such as a software install) lost the result lines it prints last (`installed:`, `failed:`), and every run's output showed as a single line. Output is now kept with its line breaks up to the documented 256 KiB (the end is kept), with the same secret scrubbing. Affects 0.2.0; stored runs are not repaired.
 
 ## [0.2.0] — 2026-11-29
 
