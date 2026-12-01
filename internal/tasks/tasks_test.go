@@ -57,6 +57,22 @@ func TestCatalogValidation(t *testing.T) {
 	}
 }
 
+// The pre-redaction cut never keeps the line it cut through (a secret split
+// there would no longer match the redactor's patterns).
+func TestBoundOutputDropsTheCutLine(t *testing.T) {
+	in := []byte("password=hunter2-very-long-secret\nline two\ninstalled: git\n") // gitleaks:allow (redaction fixture)
+	if out, cut := boundOutput(in, len(in)); cut || string(out) != string(in) {
+		t.Fatalf("within the bound: %q %v", out, cut)
+	}
+	out, cut := boundOutput(in, len(in)-10) // the cut lands inside the password line
+	if !cut || string(out) != "line two\ninstalled: git\n" {
+		t.Fatalf("cut: %q %v", out, cut)
+	}
+	if out, cut := boundOutput([]byte(strings.Repeat("x", 100)), 10); !cut || len(out) != 0 {
+		t.Fatalf("no line break after the cut: %q %v", out, cut)
+	}
+}
+
 func TestIdempotentScriptHeader(t *testing.T) {
 	if !IdempotentScript("#!/bin/sh\n  # remotehound: idempotent\necho") || IdempotentScript("echo '# remotehound: idempotent' x") {
 		t.Fatal("header detection")
