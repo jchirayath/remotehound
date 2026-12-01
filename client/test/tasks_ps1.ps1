@@ -124,14 +124,27 @@ $cases = @(
     @('system.restart', @{ delay_minutes = '61' }, 'from 1 to 60'),
     @('system.restart', @{ delay_minutes = '1e3' }, 'from 1 to 60'),
     @('system.restart', @{ force = 'yes' }, 'true false'),
-    @('system.restart', @{ force = 'True' }, 'true false')
+    @('system.restart', @{ force = 'True' }, 'true false'),
+    @('logs.errors', @{}, ''),
+    @('logs.errors', @{ hours = '1' }, ''),
+    @('logs.errors', @{ hours = '168' }, ''),
+    @('logs.errors', @{ hours = '0' }, 'from 1 to 168'),
+    @('logs.errors', @{ hours = '169' }, 'from 1 to 168'),
+    @('logs.errors', @{ hours = '24h' }, 'from 1 to 168'),
+    @('logs.errors', @{ hours = '-1' }, 'from 1 to 168'),
+    @('logs.errors', @{ hours = '1;calc' }, 'from 1 to 168'),
+    @('logs.errors', @{ hours = 24 }, 'not a string'),
+    @('logs.errors', @{ filter = 'x' }, "unknown parameter 'filter'")
 )
 $bad = @()
 foreach ($c in $cases) {
     $r = Params $c[0] $c[1]
     if (($c[2] -eq '' -and $r.Err) -or ($c[2] -ne '' -and -not $r.Err.Contains($c[2]))) { $bad += ('{0} {1} -> {2}' -f $c[0], (ConvertTo-Json $c[1] -Compress), $r.Err) }
 }
-Check 'params: software.install / software.update / system.restart follow the schema and the 12.8 set rules' ($bad.Count -eq 0) ($bad -join ' | ')
+Check 'params: software.install / software.update / system.restart / logs.errors follow the schema and the 12.8 set rules' ($bad.Count -eq 0) ($bad -join ' | ')
+$r = Params 'logs.errors' @{}
+Check 'params: logs.errors defaults hours=24; 007 is normalised to 7' ($r.Ok['hours'] -eq '24' -and (Params 'logs.errors' @{ hours = '007' }).Ok['hours'] -eq '7')
+Check 'catalog: logs.errors is in the Windows catalog (case-sensitive name)' ($TaskParams.ContainsKey('logs.errors') -and -not $TaskParams.ContainsKey('Logs.Errors'))
 $r = Params 'system.restart' @{}
 Check 'params: system.restart defaults delay_minutes=1 force=false' ($r.Ok['delay_minutes'] -eq '1' -and $r.Ok['force'] -eq 'false')
 $r = Params 'system.restart' @{ delay_minutes = '007' }
@@ -148,7 +161,7 @@ Check 'map: choco IDs are plain package IDs' (@($ChocoMap.Values | Where-Object 
 $s = Get-InstallSet ([ordered]@{ bundles = 'admin-tools'; packages = 'git,nmap,chrome' })
 Check 'install set: bundle order, then packages, no repeats' (($s -join ' ') -ceq 'chrome putty sysinternals powershell vscode 7zip notepadplusplus winscp wireshark git nmap')
 Check 'timeouts: software.install ceiling 3600 s, others 1800 s' ((Get-Ceiling 'software.install') -eq 3600 -and (Get-Ceiling 'software.update') -eq 1800 -and (Get-Ceiling 'system.restart') -eq 1800)
-Check 'idempotent: software.install and software.update only' ((Test-Idempotent 'software.install') -and (Test-Idempotent 'software.update') -and -not (Test-Idempotent 'system.restart'))
+Check 'idempotent: software.install, software.update and logs.errors only' ((Test-Idempotent 'software.install') -and (Test-Idempotent 'software.update') -and (Test-Idempotent 'logs.errors') -and -not (Test-Idempotent 'system.restart'))
 Check 'boot: two boot times within 120 s are one boot' ((Test-SameBoot '1764400000' '1764400001') -and -not (Test-SameBoot '1764400000' '1764403600') -and (Test-SameBoot '' ''))
 
 # ---- the real task login (Invoke-TaskSsh) against a fake ssh ----------------------------------
@@ -198,6 +211,14 @@ $pj = Read-Text (Join-Path (Join-Path $Runs 'run_upd001') 'payload.json')
 Check 'catalog: software.update fetched, run, done 0, output delivered' ($res.Count -eq 1 -and $res[0].Status -eq 'done' -and $res[0].Exit -eq '0' -and $res[0].Output -match 'hello from the task') ($res | ConvertTo-Json -Compress)
 Check 'payload.json on disk has secret_b64 and script_b64 blanked' ($pj -match '"secret_b64":""' -and $pj -match '"script_b64":""' -and $pj -notmatch 'c2VjcmV0' -and $pj -notmatch 'ZWNobyBoaQ')
 Check 'outbox empty after delivery; state done' (@(Get-ChildItem -LiteralPath $Outbox -File).Count -eq 0 -and (Run-State 'run_upd001') -eq 'done')
+$script:Ssh.Payloads['run_lge001'] = New-Payload 'run_lge001' 'logs.errors' @{ hours = '6' }
+Invoke-CmdRun 'run_lge001'
+$res = Get-Result 'run_lge001'
+Check 'catalog: logs.errors fetched, run, done 0; params.ok hours=6' ($res.Count -eq 1 -and $res[0].Status -eq 'done' -and (Read-Text (Join-Path (Join-Path $Runs 'run_lge001') 'params.ok')) -ceq 'hours=6') ($res | ConvertTo-Json -Compress)
+$script:Ssh.Payloads['run_lge002'] = New-Payload 'run_lge002' 'logs.errors' @{ hours = '500' }
+Invoke-CmdRun 'run_lge002'
+$res = Get-Result 'run_lge002'
+Check 'catalog: logs.errors with hours=500 refused before it runs' ($res.Count -eq 1 -and $res[0].Status -eq 'refused' -and $res[0].Output -match "parameter 'hours'") ($res | ConvertTo-Json -Compress)
 Invoke-CmdRun 'run_upd001'
 Check 'a run ID it already has is ignored (never fetched or run twice)' ((Fetched 'run_upd001') -eq 1 -and (Get-Result 'run_upd001').Count -eq 1)
 
@@ -592,6 +613,65 @@ $rd = Join-Path $twWork 'rst'; [void][IO.Directory]::CreateDirectory($rd)
 $rc = Invoke-SystemRestart $rd ([ordered]@{ delay_minutes = '5'; force = 'false' })
 Check 'system.restart: shutdown.exe /r /t 300 (planned), then the restarting marker' ($rc -eq 0 -and $script:LoggedT[0] -like 'shutdown.exe /r /t 300 /d p:4:1 /c RemoteHound: restarting in 5 minute(s)' -and (Test-Path (Join-Path $rd 'restarting')))
 
+# logs.errors (protocol 12.11): the event logs read through a stub, summarised here.
+function New-Ev([string]$When, [string]$Provider, [int]$Id, [string]$Message) {
+    return [pscustomobject]@{ TimeCreated = [datetime]::ParseExact($When, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); ProviderName = $Provider; Id = $Id; Message = $Message }
+}
+$script:EvT = @(); $script:EvSleep = 0; $script:EvThrow = $null; $script:EvArgs = $null
+function Get-RhWinEvents([datetime]$Since, [int]$Max) {
+    $script:EvArgs = @{ Since = $Since; Max = $Max }
+    if ($script:EvThrow -eq 'none') { Write-Error -ErrorId 'NoMatchingEventsFound' -Message 'No events were found that match the specified selection criteria.' -ErrorAction Stop }
+    if ($script:EvThrow -eq 'denied') { throw 'Attempted to perform an unauthorized operation.' }
+    foreach ($e in ($script:EvT | Select-Object -First $Max)) { if ($script:EvSleep) { Start-Sleep -Milliseconds $script:EvSleep }; $e }
+}
+# newest first, as Get-WinEvent returns them
+$script:EvT = @(
+    (New-Ev '2026-11-30 09:30:00' 'Service Control Manager' 7031 "The Print Spooler service terminated unexpectedly.  It has done this 3 time(s).`r`nThe following corrective action will be taken in 60000 milliseconds."),
+    (New-Ev '2026-11-30 09:00:00' 'Microsoft-Windows-Kernel-Power' 41 'The system has rebooted without cleanly shutting down first.'),
+    (New-Ev '2026-11-30 08:30:00' 'Application Error' 1000 'Faulting application name: app.exe, version: 1.2.3.4, faulting module C:\Program Files\App\x.dll, exception code 0xc0000005'),
+    (New-Ev '2026-11-30 08:00:00' 'Service Control Manager' 7031 "The Print Spooler service terminated unexpectedly.  It has done this 1 time(s).`r`nMore text."),
+    (New-Ev '2026-11-30 07:00:00' 'Service Control Manager' 7000 ''),
+    (New-Ev '2026-11-30 06:00:00' "Evil`e[2J`aSource" 1 ("Line with`ttab and`e]0;title`a bell, C1" + [char]0x9B + "2J, bidi" + [char]0x202E + "desrever" + [char]0x2028 + "sep"))
+)
+$script:OutT.Clear()
+$t0 = Get-Date
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '6' })
+$lgOut = $script:OutT -join "`n"
+Check 'logs.errors: done 0, last 6 hours asked of the System and Application logs, at most 10000 events' ($rc -eq 0 -and $script:EvArgs.Max -eq 10000 -and [Math]::Abs((($t0.AddHours(-6)) - $script:EvArgs.Since).TotalSeconds) -lt 60 -and $lgOut -match 'the last 6 hours on this computer \(from the System and Application event logs') $lgOut
+Check 'logs.errors: counts and time span, oldest to newest' ($lgOut -match '(?m)^Entries: 6 \(2026-11-30 06:00:00 to 2026-11-30 09:30:00\)$') $lgOut
+Check 'logs.errors: top sources by count' ($lgOut -match '(?m)^      3  Service Control Manager$' -and $lgOut -match '(?m)^      1  Microsoft-Windows-Kernel-Power$') $lgOut
+Check 'logs.errors: repeats grouped (numbers replaced, first line only), with first and last seen' ($lgOut -match '(?m)^      2  2026-11-30 08:00:00 \.\. 2026-11-30 09:30:00  Service Control Manager: \[event <n>\] The Print Spooler service terminated unexpectedly\. It has done this <n> time\(s\)\.$') $lgOut
+Check 'logs.errors: paths and hex codes replaced' ($lgOut -match 'Application Error: \[event <n>\] Faulting application name: app\.exe, version: <id> faulting module <path> Files\\App\\x\.dll, exception code <hex>') $lgOut
+Check 'logs.errors: an event without text says so' ($lgOut -match '\[event 7000\] \(no message text\)') $lgOut
+Check 'logs.errors: no escape, bell, tab, C1, line separator or bidi characters reach the output' ($lgOut -notmatch "[`e`a`t]" -and $lgOut -notmatch '[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]' -and $lgOut -match 'C12J, bididesreversep') $lgOut
+Check 'logs.errors: the latest entries, as written (oldest first)' ($lgOut -match '(?m)^Latest 6 entries' -and $script:OutT[-1] -like '2026-11-30 09:30:00 Service Control Manager: `[event 7031`] The Print Spooler service terminated unexpectedly.  It has done this 3 time(s).') $lgOut
+$script:EvThrow = 'none'; $script:OutT.Clear()
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
+Check 'logs.errors: no matching events -> done 0, says so' ($rc -eq 0 -and ($script:OutT -join "`n") -match 'No error or fault entries in the last 24 hours\.' -and ($script:OutT -join "`n") -notmatch 'Top sources') ($script:OutT -join ' | ')
+$script:EvThrow = 'denied'; $script:OutT.Clear()
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
+Check 'logs.errors: the event logs cannot be read -> exit 1, says why' ($rc -eq 1 -and ($script:OutT -join ' ') -match '^failed: the event logs could not be read: Attempted') ($script:OutT -join ' | ')
+$script:EvThrow = $null
+# Bounded: more events than read, many different sources and messages.
+$savedMax = $LgMax; $LgMax = 60
+$script:EvT = @(for ($i = 0; $i -lt 80; $i++) { New-Ev ('2026-11-30 09:{0:d2}:00' -f ($i % 60)) ('Provider{0}' -f ($i % 30)) $i ('unique failure {0} in {1}' -f $i, ('x' * 400)) })
+$script:OutT.Clear()
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
+$lgOut = $script:OutT -join "`n"
+$secSrc = @($script:OutT[($script:OutT.IndexOf('Top sources (entries, source):') + 1)..($script:OutT.Count - 1)] | ForEach-Object { $_ } )
+Check 'logs.errors: capped at the newest N events, said so' ($rc -eq 0 -and $lgOut -match '(?m)^Entries: 60 ' -and $lgOut -match 'only the newest 60 entries were read') $lgOut
+Check 'logs.errors: top 15 sources, top 15 messages, 20 latest, no line over 300 characters, under 32 KiB' ((@($script:OutT | Where-Object { $_ -match '^ +[0-9]+  Provider[0-9]+$' }).Count -eq 15) -and (@($script:OutT | Where-Object { $_ -match '^ +[0-9]+  2026-' }).Count -eq 15) -and (@($script:OutT | Where-Object { $_ -match '^2026-' }).Count -eq 20) -and (@($script:OutT | Where-Object { $_.Length -gt 300 }).Count -eq 0) -and $lgOut.Length -lt 32768) $lgOut
+$LgMax = $savedMax
+# The time limit: reading stops, what was read is summarised.
+$savedTime = $LgTime; $LgTime = 1; $script:EvSleep = 400
+$script:EvT = @(for ($i = 0; $i -lt 10; $i++) { New-Ev ('2026-11-30 09:{0:d2}:00' -f $i) 'Slow' $i 'slow event' })
+$script:OutT.Clear(); $t0 = Get-Date
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
+$took = ((Get-Date) - $t0).TotalSeconds
+$lgOut = $script:OutT -join "`n"
+Check 'logs.errors: reading stops at the time limit; done 0, says so, summarises what was read' ($rc -eq 0 -and $took -lt 4 -and $lgOut -match 'reading the log stopped after 1 seconds' -and $lgOut -match '(?m)^Entries: [1-4] ') "took=$took $lgOut"
+$LgTime = $savedTime; $script:EvSleep = 0
+
 # _exec gives the task (and choco, and the Chocolatey installer) a private TEMP inside the run folder.
 $savedTemp = $env:TEMP; $savedTmp = $env:TMP
 [void](Initialize-TaskDirs)
@@ -648,7 +728,7 @@ $res = @()
 foreach ($v in @('', 'off', 'catalog', 'custom', 'Catalog', 'all', 'catalog;x')) { try { $res += ('{0}={1}' -f $v, (Get-RhTasksChoice $v)) } catch { $res += ('{0}=!' -f $v) } }
 Check 'bootstrap: RH_TASKS accepts off|catalog (default none); custom and anything else stop the script' (($res -join ' ') -ceq '= off=off catalog=catalog custom=! Catalog=! all=! catalog;x=!') ($res -join ' ')
 $bsText = [IO.File]::ReadAllText($twBootstrap)
-Check "bootstrap: ClientVersion is 3" ($bsText -cmatch "\`$ClientVersion = '3'")
+Check "bootstrap: ClientVersion is 4" ($bsText -cmatch "\`$ClientVersion = '4'")
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------
 $pp = New-RedirectedProcess $pwsh ('-NoProfile -NonInteractive -File {0} status' -f (Quote $twRunnerPath)) $twWork

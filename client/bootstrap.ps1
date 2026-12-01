@@ -80,7 +80,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '3'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9)
+    $ClientVersion = '4'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -1119,7 +1119,8 @@ $tasksPs1 = @'
 # only an Administrator on this computer can change:
 #   off      nothing (the default)
 #   catalog  the tasks built into this file: software.install (Chocolatey),
-#            software.update (choco upgrade all) and system.restart. The server
+#            software.update (choco upgrade all), system.restart and
+#            logs.errors (reads the event logs, changes nothing). The server
 #            only names a task and sends parameters; every parameter is checked
 #            against this file's own rules before anything runs.
 # Windows has no level custom: custom scripts and client updates are refused.
@@ -1200,6 +1201,7 @@ $TaskParams = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal
 $TaskParams['software.install'] = @('bundles', 'packages')
 $TaskParams['software.update'] = @()
 $TaskParams['system.restart'] = @('delay_minutes', 'force')
+$TaskParams['logs.errors'] = @('hours')
 $CustomTasks = @('script', 'client.update')
 
 # ---- small helpers ------------------------------------------------------------------
@@ -1464,6 +1466,11 @@ function Test-TaskParams([string]$Task, $Params) {
             if ($f -cne 'true' -and $f -cne 'false') { return @{ Err = "parameter 'force' must be one of: true false"; Ok = $ok } }
             $ok['force'] = $f
         }
+        'logs.errors' {
+            $hv = '24'; if ($Params.Contains('hours')) { $hv = [string]$Params['hours'] }
+            if (-not (Test-Value '^[0-9]{1,6}\z' $hv) -or [int]$hv -lt 1 -or [int]$hv -gt 168) { return @{ Err = "parameter 'hours' must be a whole number from 1 to 168"; Ok = $ok } }
+            $ok['hours'] = [string][int]$hv
+        }
     }
     return @{ Err = ''; Ok = $ok }
 }
@@ -1474,7 +1481,7 @@ function Get-InstallSet($Ok) {
     if ($Ok['packages']) { foreach ($i in ($Ok['packages'] -split ',')) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } }
     return , $ids.ToArray()
 }
-function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update') }
+function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update' -or $Task -ceq 'logs.errors') }
 function Get-Ceiling([string]$Task) { if ($Task -ceq 'software.install') { return 3600 } return 1800 }
 function Get-StartState([string]$Task) { if ($Task -ceq 'system.restart') { return 'reboot_pending' } return 'running' }
 
@@ -2136,6 +2143,113 @@ function Invoke-SystemRestart([string]$D, $Ok) {
     if ($rc -eq 0) { Write-Text (Join-Path $D 'restarting') '' }
     return $rc
 }
+# ---- logs.errors: the error log, summarised here (protocol 12.11) ------------------------------
+# Reads the Critical and Error events (levels 1, 2) of the System and
+# Application logs of the last <hours> hours, at most LgMax (the newest), for
+# at most LgTime seconds, and prints only a summary worked out here: how many,
+# the top sources, the most frequent messages (numbers, IDs and paths
+# replaced) and the latest entries, every line cut short. Read-only: no event
+# log, setting or service is touched.
+$LgMax = 10000; $LgTime = 300; $LgTop = 15; $LgLatest = 20
+# The events themselves (the tests replace this).
+function Get-RhWinEvents([datetime]$Since, [int]$Max) {
+    Get-WinEvent -FilterHashtable @{ LogName = @('System', 'Application'); Level = @(1, 2); StartTime = $Since } -MaxEvents $Max -ErrorAction Stop
+}
+function Get-RhLogSource([string]$s) {
+    $s = Clean ($s -replace '[^A-Za-z0-9 ._@/()-]', '') 48
+    if (-not $s.Trim()) { return 'unknown' }
+    return $s.Trim()
+}
+# A message pattern (as in the sh runner): paths, URLs, IDs (hex, GUIDs,
+# addresses, times) and every other number replaced, so repeats count together.
+function Get-RhLogPattern([string]$Msg) {
+    $o = ''
+    foreach ($t in ($Msg -split ' ')) {
+        if ($t -eq '') { continue }
+        if ($t -match '^["''(<\[{]*(/|~/|\.\.?/|[A-Za-z]:\\|\\\\)') { $t = '<path>' }
+        elseif ($t -match '^["''(<\[{]*[A-Za-z][A-Za-z0-9+.-]*://') { $t = '<url>' }
+        elseif ($t -match '^["''(<\[{]*0[xX][0-9A-Fa-f]+') { $t = '<hex>' }
+        elseif ($t.Length -ge 6 -and $t -match '[0-9]' -and $t -match '^["''(<\[{]*[0-9A-Fa-f][0-9A-Fa-f:./_-]*[0-9A-Fa-f][\]"''>),.;:}]*$') { $t = '<id>' }
+        else { $t = $t -replace '[0-9]+', '<n>' }
+        if ($o) { $o += ' ' }
+        $o += $t
+        if ($o.Length -gt 150) { $o = $o.Substring(0, 150) + '...'; break }
+    }
+    return $o
+}
+function Get-RhCut([string]$s, [int]$n) { if ($s.Length -gt $n) { return $s.Substring(0, $n) + '...' }; return $s }
+# Read-RhErrorEvents: @{ Records = time-ordered @{ Time; Source; Message }; Stopped = past LgTime }.
+function Read-RhErrorEvents([int]$Hours) {
+    $list = New-Object System.Collections.ArrayList
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $stopped = $false
+    try {
+        Get-RhWinEvents ((Get-Date).AddHours(-$Hours)) $LgMax | ForEach-Object {
+            $ev = $_
+            if ($sw.Elapsed.TotalSeconds -ge $LgTime) { throw 'RH-LG-STOP' }
+            $msg = [string]$ev.Message
+            $msg = (($msg -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+            $msg = Clean (([string]$msg) -replace "`t", ' ') 1024
+            # C1 controls, line separators and bidi overrides: they could make one line look like another.
+            $msg = $msg -replace '[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]', ''
+            if (-not $msg) { $msg = '(no message text)' }
+            $id = 0; try { $id = [int]$ev.Id } catch { }
+            $time = '0000-00-00 00:00:00'
+            try { $time = ([datetime]$ev.TimeCreated).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } catch { }
+            [void]$list.Add(@{ Time = $time; Source = (Get-RhLogSource ([string]$ev.ProviderName)); Message = ('[event {0}] {1}' -f $id, $msg.Trim()) })
+        }
+    } catch {
+        if ($_.Exception.Message -eq 'RH-LG-STOP') { $stopped = $true }
+        elseif ([string]$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { }
+        else { throw }
+    }
+    $sorted = @($list | Sort-Object -Property @{ Expression = { $_.Time } })
+    return @{ Records = $sorted; Stopped = $stopped }
+}
+# Format-RhErrorSummary: the summary lines, the same layout as the sh runner's.
+function Format-RhErrorSummary($Records, [int]$Hours, [string]$From, [bool]$Capped, [bool]$Stopped) {
+    $out = New-Object System.Collections.ArrayList
+    $n = @($Records).Count
+    [void]$out.Add(('Error log summary: the last {0} hours on this computer (from {1}).' -f $Hours, $From))
+    if ($n -eq 0) { [void]$out.Add(('No error or fault entries in the last {0} hours.' -f $Hours)) }
+    else { [void]$out.Add(('Entries: {0} ({1} to {2})' -f $n, $Records[0].Time, $Records[$n - 1].Time)) }
+    if ($Capped) { [void]$out.Add(('Note: only the newest {0} entries were read; the counts cover those.' -f $LgMax)) }
+    if ($Stopped) { [void]$out.Add(('Note: reading the log stopped after {0} seconds; the summary covers what was read by then.' -f $LgTime)) }
+    if ($n -eq 0) { return , $out.ToArray() }
+    $bys = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    $byk = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    foreach ($r in $Records) {
+        $bys[$r.Source] = 1 + [int]$bys[$r.Source]
+        $k = $r.Source + "`t" + (Get-RhLogPattern $r.Message)
+        if (-not $byk.ContainsKey($k)) { $byk[$k] = @{ N = 0; First = $r.Time; Last = $r.Time } }
+        $e = $byk[$k]; $e.N++
+        if ([string]::CompareOrdinal($r.Time, $e.First) -lt 0) { $e.First = $r.Time }
+        if ([string]::CompareOrdinal($r.Time, $e.Last) -gt 0) { $e.Last = $r.Time }
+    }
+    $order = { param($h, $count) @($h.Keys | Sort-Object -Property @{ Expression = $count; Descending = $true }, @{ Expression = { $_ }; Descending = $false } -CaseSensitive | Select-Object -First $LgTop) }
+    [void]$out.Add('')
+    [void]$out.Add('Top sources (entries, source):')
+    foreach ($k in (& $order $bys { $bys[$_] })) { [void]$out.Add(('{0,7}  {1}' -f $bys[$k], $k)) }
+    [void]$out.Add('')
+    [void]$out.Add('Most frequent messages (entries, first .. last seen, source: message; numbers, IDs and paths replaced):')
+    foreach ($k in (& $order $byk { $byk[$_].N })) {
+        $e = $byk[$k]; $p = $k.Split("`t")
+        [void]$out.Add(('{0,7}  {1} .. {2}  {3}: {4}' -f $e.N, $e.First, $e.Last, $p[0], $p[1]))
+    }
+    $j = [Math]::Min($n, $LgLatest)
+    [void]$out.Add('')
+    [void]$out.Add(('Latest {0} entries (oldest first, each cut at 240 characters):' -f $j))
+    for ($i = $n - $j; $i -lt $n; $i++) { [void]$out.Add((Get-RhCut ('{0} {1}: {2}' -f $Records[$i].Time, $Records[$i].Source, $Records[$i].Message) 240)) }
+    return , $out.ToArray()
+}
+function Invoke-LogsErrors($Ok) {
+    $h = 24; if (Test-Value '^[0-9]{1,3}\z' ([string]$Ok['hours'])) { $h = [int]$Ok['hours'] }
+    try { $r = Read-RhErrorEvents $h }
+    catch { Write-Out ('failed: the event logs could not be read: {0}' -f (Clean $_.Exception.Message 300)); return 1 }
+    $recs = @($r.Records)
+    foreach ($l in (Format-RhErrorSummary $recs $h 'the System and Application event logs, Critical and Error events' ($recs.Count -ge $LgMax) $r.Stopped)) { Write-Out $l }
+    return 0
+}
 function Invoke-Exec([string]$Id) {
     if (-not (Test-Value $RunRe $Id)) { return 1 }
     if (-not (Read-DeviceConf)) { return 1 }
@@ -2156,6 +2270,7 @@ function Invoke-Exec([string]$Id) {
         'software.install' { return Invoke-SoftwareInstall $ok }
         'software.update' { return Invoke-SoftwareUpdate }
         'system.restart' { return Invoke-SystemRestart $D $ok }
+        'logs.errors' { return Invoke-LogsErrors $ok }
     }
     return 1
 }

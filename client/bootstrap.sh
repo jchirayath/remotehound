@@ -112,8 +112,9 @@ RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
-RH_CLIENT_VERSION=3                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=4                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
+                                         # 4: logs.errors, the error log summarised here (section 12.11)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1363,8 +1364,8 @@ rh_write_tasks() {
 # What this computer runs is decided HERE, by its level in tasks.conf, which
 # only root on this computer can change:
 #   off      nothing (the default)
-#   catalog  the maintenance tasks built into this file (and system.inventory,
-#            which only reads facts). The server only names a task and sends
+#   catalog  the maintenance tasks built into this file (and system.inventory
+#            and logs.errors, which only read). The server only names a task and sends
 #            parameters; every parameter is checked against this file's own
 #            rules before anything runs.
 #   custom   the catalog, plus scripts written by RemoteHound admins (and client
@@ -1635,6 +1636,8 @@ p_enum() {   # NAME DEFAULT VALUE...
 p_int() {    # NAME DEFAULT MIN MAX ("" default: optional)
   if p_has "$1"; then pv=$(p_get "$1"); else pv=$2; fi
   [ -n "$pv" ] || return 0
+  # leading zeros dropped (007 -> 7), so no later $(( )) reads the value as octal
+  if valid '^[0-9]{1,6}$' "$pv"; then pv=$(printf '%s' "$pv" | sed 's/^0*\([0-9]\)/\1/'); fi
   if valid '^[0-9]{1,6}$' "$pv" && [ "$pv" -ge "$3" ] && [ "$pv" -le "$4" ]; then p_ok "$1" "$pv"; return 0; fi
   P_ERR="parameter '$1' must be a whole number from $3 to $4"; return 1
 }
@@ -1673,6 +1676,7 @@ check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
     power.set) pa="on sleep_minutes display_sleep_minutes disk_sleep_minutes" ;;
     system.restart) pa="delay_minutes force" ;;
     software.install) pa="bundles packages" ;;
+    logs.errors) pa="hours" ;;
     *) pa="" ;;
   esac
   sed -n 's/^params\.\([^=]*\)=.*/\1/p' "$KV" >"$PDIR/params.names"
@@ -1691,6 +1695,7 @@ check_params() {   # DIR TASK: writes DIR/params.ok, or sets P_ERR
       grep -Eq '^(sleep|display_sleep|disk_sleep)_minutes=' "$PDIR/params.ok" \
         || { P_ERR="give at least one of sleep_minutes, display_sleep_minutes, disk_sleep_minutes"; return 1; } ;;
     system.restart) p_int delay_minutes 1 1 60 && p_enum force false true false ;;
+    logs.errors) p_int hours 24 1 168 ;;
     software.install)
       p_set bundles "$SI_BUNDLES" && p_set packages "$SI_ALL" || return 1
       grep -Eq '^(bundles|packages)=.' "$PDIR/params.ok" \
@@ -1725,7 +1730,7 @@ consent() {
 
 idempotent() {   # DIR TASK
   case $2 in
-    os.patch|software.update|software.install|power.set|system.inventory) return 0 ;;
+    os.patch|software.update|software.install|power.set|system.inventory|logs.errors) return 0 ;;
     script) grep -q '^# remotehound: idempotent' "$1/script.sh" 2>/dev/null ;;
     *) return 1 ;;
   esac
@@ -1916,7 +1921,7 @@ process_run() {
   fi
   TASK=$(kvget "$KV" task)
   case $TASK in
-    os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory) need=catalog ;;
+    os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory|logs.errors) need=catalog ;;
     client.update|script) need=custom ;;
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
   esac
@@ -2732,6 +2737,174 @@ t_inventory() {
   rm -f "$D/work/probe.out"
   return 0
 }
+# ---- logs.errors: the error log, summarised here (protocol 12.11) -------------------
+# Reads the error and fault entries of the last <hours> hours, at most LG_MAX of
+# them (the newest), under one time limit, and prints only a summary worked out
+# on this computer: how many, the top sources, the most frequent messages (with
+# numbers, IDs and paths replaced) and the latest entries, every line cut short.
+# Read-only: nothing is written but the run's own work folder (the raw entries
+# there are deleted at the end); no log, setting or service is touched.
+LG_MAX=10000; LG_TIME=300; LG_SCAN=200000; LG_TOP=15; LG_LATEST=20
+lg_date() {   # EPOCH FORMAT: that time, local (GNU date -d, else BSD date -r)
+  date -d "@$1" "+$2" 2>/dev/null || date -r "$1" "+$2" 2>/dev/null
+}
+# lg_read CMD...: the last LG_MAX lines of CMD's stdout (cut at 1024 bytes,
+# control characters other than tab removed) in $LG_RAW; CMD and everything it
+# started are stopped after LG_TIME seconds (LG_TO=1). LG_RC = its exit status.
+lg_read() {
+  lgf="$D/work/lg.fifo"; rm -f "$LG_RAW" "$lgf" "$D/work/lg.to"; LG_TO=0; LG_RC=1
+  mkfifo "$lgf" || return 1
+  "$@" </dev/null 2>/dev/null >"$lgf" &
+  lp=$!
+  fold -b -w 1024 <"$lgf" | tr -d '\000-\010\013-\037\177' | tail -n "$LG_MAX" >"$LG_RAW" &
+  lr=$!
+  (
+    sleep "$LG_TIME" & sl=$!
+    trap 'kill "$sl" 2>/dev/null; exit 0' TERM
+    wait "$sl"
+    : >"$D/work/lg.to"; killtree TERM "$lp"; sleep 2; killtree KILL "$lp"
+  ) </dev/null >/dev/null 2>&1 &
+  lw=$!
+  wait "$lp"; LG_RC=$?
+  kill -TERM "$lw" 2>/dev/null; wait "$lw" 2>/dev/null
+  # Something CMD started may still hold the pipe open: give the reader 5 s, then stop it.
+  lk=0; while [ "$lk" -lt 5 ] && kill -0 "$lr" 2>/dev/null; do sleep 1; lk=$((lk + 1)); done
+  kill "$lr" 2>/dev/null; wait "$lr" 2>/dev/null
+  rm -f "$lgf"
+  if [ -f "$D/work/lg.to" ]; then rm -f "$D/work/lg.to"; LG_TO=1; fi
+  return 0
+}
+# lg_tsv FORMAT: $LG_RAW as "time<TAB>source<TAB>message" lines (time
+# "YYYY-MM-DD HH:MM:SS"); lines that do not parse (headers, cut-off pieces of
+# long lines) are left out. FORMAT: compact (log show) | iso (journalctl
+# short-iso) | syslog (RFC 3339 or traditional syslog, kept from LG_CUT on).
+lg_tsv() {
+  awk -v fmt="$1" -v cut="${LG_CUT:-}" -v now="${LG_NOWS:-}" '
+    BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mon[mn[i]] = sprintf("%02d", i) }
+    # C1 controls, line separators and bidi overrides (UTF-8) go too: they could make one line look like another
+    function plain(m) { gsub(/\302[\200-\237]|\342\200[\250-\256]|\342\201[\246-\251]/, "", m); return m }
+    function rest(n,   m, i) { m = $0; for (i = 1; i <= n; i++) sub(/^[ \t]*[^ \t]+/, "", m); sub(/^[ \t]+/, "", m); gsub(/\t/, " ", m); return plain(m) }
+    function src(s) { sub(/\[.*/, "", s); sub(/:$/, "", s); gsub(/[^A-Za-z0-9._@\/()-]/, "", s); if (s == "") s = "unknown"; return substr(s, 1, 48) }
+    function out(ts, s, m) { if (cut != "" && ts < cut) return; print ts "\t" s "\t" m }
+    fmt == "compact" && $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && $2 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ {
+      m = rest(4); sub(/^\([^ ]*\) /, "", m); sub(/^\[[^ ]*\] /, "", m)
+      out($1 " " substr($2, 1, 8), src($4), m); next
+    }
+    (fmt == "iso" || fmt == "syslog") && $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ {
+      out(substr($1, 1, 10) " " substr($1, 12, 8), src($3), rest(3)); next
+    }
+    fmt == "syslog" && ($1 in mon) && $2 ~ /^[0-9][0-9]?$/ && $3 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ {
+      # no year in this form: this year, or last year if that would be in the future
+      ts = substr(now, 1, 4) "-" mon[$1] "-" sprintf("%02d", $2) " " $3
+      if (ts > now) ts = (substr(now, 1, 4) - 1) substr(ts, 5)
+      out(ts, src($5), rest(5)); next
+    }'
+}
+# lg_summary HOURS FROM: the summary of the "time<TAB>source<TAB>message" lines on stdin.
+lg_summary() {
+  awk -F '\t' -v hours="$1" -v from="$2" -v cap="$LG_MAX" -v capped="$LG_CAPPED" -v to="$LG_TO" -v secs="$LG_TIME" \
+      -v top="$LG_TOP" -v latest="$LG_LATEST" '
+    # A message pattern: paths, URLs, IDs (hex, UUIDs, addresses, times) and
+    # every other number replaced, so repeats of one problem count together.
+    function pattern(m,   n, w, i, o, t) {
+      n = split(m, w, " "); o = ""
+      for (i = 1; i <= n; i++) {
+        t = w[i]
+        if (t ~ /^["'\''(<[{]*(\/|~\/|\.\.?\/|[A-Za-z]:\\)/) t = "<path>"
+        else if (t ~ /^["'\''(<[{]*[A-Za-z][A-Za-z0-9+.-]*:\/\//) t = "<url>"
+        else if (t ~ /^["'\''(<[{]*0[xX][0-9A-Fa-f]+/) t = "<hex>"
+        else if (length(t) >= 6 && t ~ /[0-9]/ && t ~ /^["'\''(<[{]*[0-9A-Fa-f][0-9A-Fa-f:.\/_-]*[0-9A-Fa-f][]"'\''>),.;:}]*$/) t = "<id>"
+        else gsub(/[0-9]+/, "<n>", t)
+        o = o (o == "" ? "" : " ") t
+        if (length(o) > 150) { o = substr(o, 1, 150) "..."; break }
+      }
+      return o
+    }
+    function cutl(s, n) { return length(s) > n ? substr(s, 1, n) "..." : s }
+    # topn ARRAY: the keys with the most entries (ties: alphabetical) in tk[1..]; returns how many
+    function topn(a,   i, k, best, nk) {
+      nk = 0
+      for (k in a) used[k] = 0
+      for (i = 1; i <= top; i++) {
+        best = ""
+        for (k in a) if (!used[k] && (best == "" || a[k] > a[best] || (a[k] == a[best] && k < best))) best = k
+        if (best == "") break
+        used[best] = 1; tk[i] = best; nk = i
+      }
+      for (k in used) delete used[k]
+      return nk
+    }
+    NF >= 3 {
+      n++; ts = $1; s = $2; m = $3
+      if (first == "" || ts < first) first = ts
+      if (ts > last) last = ts
+      bys[s]++
+      k = s "\t" pattern(m)
+      if (!(k in byk)) { kfirst[k] = ts; klast[k] = ts }
+      byk[k]++
+      if (ts < kfirst[k]) kfirst[k] = ts
+      if (ts > klast[k]) klast[k] = ts
+      ring[n % latest] = cutl(ts " " s ": " m, 240)
+    }
+    END {
+      printf "Error log summary: the last %d hours on this computer (from %s).\n", hours, from
+      if (n == 0) printf "No error or fault entries in the last %d hours.\n", hours
+      else printf "Entries: %d (%s to %s)\n", n, first, last
+      if (capped == 1) printf "Note: only the newest %d entries were read; the counts cover those.\n", cap
+      if (to == 1) printf "Note: reading the log stopped after %d seconds; the summary covers what was read by then.\n", secs
+      if (n == 0) exit
+      k = topn(bys)
+      printf "\nTop sources (entries, source):\n"
+      for (i = 1; i <= k; i++) printf "%7d  %s\n", bys[tk[i]], tk[i]
+      k = topn(byk)
+      printf "\nMost frequent messages (entries, first .. last seen, source: message; numbers, IDs and paths replaced):\n"
+      for (i = 1; i <= k; i++) { split(tk[i], kk, "\t"); printf "%7d  %s .. %s  %s: %s\n", byk[tk[i]], kfirst[tk[i]], klast[tk[i]], kk[1], kk[2] }
+      j = n > latest ? latest : n
+      printf "\nLatest %d entries (oldest first, each cut at 240 characters):\n", j
+      for (i = n - j + 1; i <= n; i++) print ring[i % latest]
+    }'
+}
+t_logs_errors() {
+  H=$(pv hours); valid '^[0-9]{1,3}$' "${H:-x}" || H=24
+  LGLOG=/usr/bin/log; JCTL=journalctl; LGDIR=/var/log
+  if [ "$TEST" = 1 ]; then
+    LGLOG=${RH_TEST_LOG_SHOW:-$LGLOG}; JCTL=${RH_TEST_JOURNALCTL:-$JCTL}; LGDIR=${RH_TEST_SYSLOG_DIR:-$T/test-varlog}
+    LG_TIME=${RH_TEST_PROBE_TIMEOUT:-$LG_TIME}
+  fi
+  LG_RAW="$D/work/lg.raw"; LG_TSV="$D/work/lg.tsv"; LG_CAPPED=0; LG_TO=0; LG_CUT=""; LG_NOWS=""; from=""; fmt=""; lf=""
+  # The raw entries never outlive the run, not even one stopped at the task's time limit.
+  trap 'rm -f "$LG_RAW" "$LG_TSV" "$D/work/lg.fifo"' EXIT
+  trap 'rm -f "$LG_RAW" "$LG_TSV" "$D/work/lg.fifo"; exit 143' TERM INT HUP
+  if [ "$OS" = macos ]; then
+    from="log show, error and fault entries"; fmt=compact
+    lg_read "$LGLOG" show --style compact --predicate 'messageType == error OR messageType == fault' --last "${H}h"
+    if [ "$LG_TO" = 0 ] && [ "$LG_RC" != 0 ] && ! [ -s "$LG_RAW" ]; then
+      rm -f "$LG_RAW"; echo "failed: log show could not read the log (exit $LG_RC)"; return 1
+    fi
+  else
+    if have "$JCTL"; then
+      from="journalctl -p err"; fmt=iso
+      lg_read "$JCTL" -q -p err --since "-${H}h" -o short-iso --no-pager -n "$LG_MAX"
+      if [ "$LG_TO" = 0 ] && [ "$LG_RC" != 0 ] && ! [ -s "$LG_RAW" ]; then
+        echo "journalctl could not read the journal (exit $LG_RC); reading the syslog file instead."; fmt=""
+      fi
+    fi
+    if [ -z "$fmt" ]; then
+      for f in "$LGDIR/syslog" "$LGDIR/messages"; do if [ -f "$f" ] && [ -r "$f" ]; then lf=$f; break; fi; done
+      if [ -z "$lf" ]; then
+        rm -f "$LG_RAW"; echo "failed: no journal (journalctl) and no readable $LGDIR/syslog or $LGDIR/messages on this computer"; return 1
+      fi
+      from="$lf, lines that mention an error or failure; the current file only"; fmt=syslog
+      ln=$(now); LG_CUT=$(lg_date "$((ln - H * 3600))" '%Y-%m-%d %H:%M:%S'); LG_NOWS=$(lg_date "$ln" '%Y-%m-%d %H:%M:%S')
+      lg_read /bin/sh -c 'tail -n "$1" "$2" 2>/dev/null | grep -Ei "error|fail|fatal|critical|panic|segfault|emerg|alert"' lg "$LG_SCAN" "$lf"
+    fi
+  fi
+  [ "$(wc -l <"$LG_RAW" | tr -d ' ')" -ge "$LG_MAX" ] && LG_CAPPED=1
+  lg_tsv "$fmt" <"$LG_RAW" >"$LG_TSV"
+  lg_summary "$H" "$from" <"$LG_TSV"
+  rm -f "$LG_RAW" "$LG_TSV"
+  return 0
+}
 exec_task() {
   valid "$RUN_RE" "$1" || exit 1
   load_conf || exit 1
@@ -2747,6 +2920,7 @@ exec_task() {
     power.set) t_power_set ;;
     system.restart) t_restart ;;
     system.inventory) t_inventory ;;
+    logs.errors) t_logs_errors ;;
     client.update|script) t_script ;;
     *) exit 1 ;;
   esac
