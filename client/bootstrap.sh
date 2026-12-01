@@ -3178,7 +3178,7 @@ main() {
   RH_BASE_URL=${RH_BASE_URL%/}
   rh_match '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "$RH_BASE_URL" || die "The server address in this script looks wrong."
   RH_DIAG_URL=$RH_BASE_URL
-  [ "$RH_ADOPT" = 1 ] || rh_match '^[a-hjkmnp-z2-9]{6}$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
+  [ "$RH_ADOPT" = 1 ] || rh_match '^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
   # Diagnostics only: anything but an IP literal / host:port is ignored.
   if rh_valid_ip "$RH_SEEN_IP"; then RH_DIAG_IP=$RH_SEEN_IP; fi
   if [ "$RH_ADOPT" = 1 ]; then :           # adopt mode: set by stage3_adopt once checked

@@ -128,6 +128,7 @@
       "how_to": [
         "Optionally type a **Device name** and pick a **Group**, then select **Create code**.",
         "Pick **Connection type**: **Install** for a machine you will reach again, **One-time** for a support session where nothing may be installed (or where security software blocks scripts).",
+        "Admins: pick **Provisioning** under **Connection type** for a reusable code a build script can use unattended (a VM rebuilt from a template). See **Provisioning codes** below and the build-script guide.",
         "On the device, open Terminal (macOS / Linux) or PowerShell (Windows) and type the command shown. Use an administrator shell to let the script turn on SSH or Remote Desktop.",
         "Keep this page open: it shows **Waiting for the device…** and switches to a success message with a link to the device when it joins.",
         "Revoke a code you no longer need from the list below."
@@ -147,7 +148,8 @@
       "tips": [
         "Codes are single use and expire after 15 minutes by default; change the default in **Settings**.",
         "Re-running the command with a new code on an already enrolled machine is safe; it replaces the old registration.",
-        "Security software (Defender, EDR) often blocks the install script. The **No script (ssh)** tab and **One-time** codes run only the ssh client the system already has; ssh opening a reverse tunnel can still be flagged, so tell your security team what to expect."
+        "Security software (Defender, EDR) often blocks the install script. The **No script (ssh)** tab and **One-time** codes run only the ssh client the system already has; ssh opening a reverse tunnel can still be flagged, so tell your security team what to expect.",
+        "A **provisioning code** is reusable and long, for build scripts only: store it in a secret manager, never in a script, and revoke it if it leaks. Every machine it enrols is e-mailed to admins with its label."
       ],
       "troubleshooting": [
         {
@@ -698,6 +700,49 @@
         }
       ],
       "doc": "/docs/tasks"
+    },
+    "provisioning": {
+      "title": "Provisioning codes",
+      "purpose": "Reusable enrolment codes for build scripts that rebuild machines without anyone watching, such as an Azure Virtual Desktop session host or a Linux server made from a template.",
+      "how_to": [
+        "On **Enroll**, pick **Connection type → Provisioning**, give the code a **Label**, a **Group** and a **Machine type**, and choose how many enrolments it allows and how long it is valid.",
+        "Copy the code into your secret manager (for example Azure Key Vault) straight away: it is shown only once.",
+        "In the build script, put the code in the environment variable `RH_PROVISION_CODE` and run the build-script command shown. It sends the code in a header, so it never appears in a URL or a log.",
+        "Turn on **Replace the old entry of a rebuilt machine** so a rebuilt machine does not leave its old, offline entry behind.",
+        "Watch **Uses left** and **Last used**; revoke a code you no longer need or that may have leaked."
+      ],
+      "columns": {
+        "label": "The name you gave the code. It is shown on every device the code enrols and in the new-device e-mail. The last four characters of the code are shown to whoever created it.",
+        "os": "The only machine type the code enrols. A machine reporting another operating system is refused and no use is taken.",
+        "group": "The group every machine enrolled with this code joins.",
+        "uses_left": "How many more machines the code can enrol. Each successful enrolment takes one.",
+        "last_used_at": "When a machine last enrolled with the code, and the address it came from. An address you do not recognise may mean the code leaked: revoke it.",
+        "expires_at": "When the code stops working (at most 365 days after it was made).",
+        "state": "Open: it can still enrol machines. Used up: no uses left. Expired: its time ran out.",
+        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine.",
+        "created_at": "When the code was made, and by whom."
+      },
+      "roles": "Admins only. Creating and revoking a code asks for your passkey when step-up confirmation is on.",
+      "tips": [
+        "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enrol machines into its group until then.",
+        "Enrolment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
+        "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was itself enrolled with a provisioning code. A machine a person enrolled is never touched."
+      ],
+      "troubleshooting": [
+        {
+          "problem": "The build script says the code is not valid",
+          "fix": "The code was revoked, mistyped or not passed to the script: check that `RH_PROVISION_CODE` holds the whole code, starting with rhp_."
+        },
+        {
+          "problem": "The build script says the code has reached its limit or has expired",
+          "fix": "Create a new provisioning code, store it in your secret manager in place of the old one, and revoke the old one."
+        },
+        {
+          "problem": "The old entry of a rebuilt machine is still there",
+          "fix": "It is kept when it is online, disabled, in another group, reports another hostname, or was enrolled by a person with a one-time code. Delete it by hand once; later rebuilds replace their own entries."
+        }
+      ],
+      "doc": "/docs/provisioning"
     }
   },
   "fields": {
@@ -790,7 +835,7 @@
     "enroll.expected_os": "Which kind of machine this code is for. A machine reporting a different OS is refused (the code stays usable), so a command pasted on the wrong machine cannot enrol it. Any = no check.",
     "enroll.command_unix_system": "Paste into Terminal and enter your password when sudo asks. The tunnel starts at boot and keeps running when nobody is logged in, and the script can turn on Remote Login (SSH) or Screen Sharing for you.",
     "device.connection_code": "The 4 characters the person at the device sees in their terminal. Ask them to read it out to be sure you are connected to the right machine. Shown only while a typed (no-script) session is live.",
-    "enroll.mode": "Install: the script sets up a tunnel that stays connected, or someone types ssh with a key and can reconnect later. One-time: they type one ssh command; nothing is installed, and the session ends when they close the window. One-time codes cannot run the script.",
+    "enroll.mode": "Install: the script sets up a tunnel that stays connected, or someone types ssh with a key and can reconnect later. One-time: they type one ssh command; nothing is installed, and the session ends when they close the window. One-time codes cannot run the script. Provisioning (admins): a reusable code for build scripts that enrol machines unattended.",
     "enroll.ssh_unix": "Paste into Terminal. No script runs and nothing needs sudo: it saves this server's key in ~/.remotehound, then connects with ssh. SSH or Screen Sharing must already be turned on.",
     "enroll.ssh_mac_legacy": "Only for a Mac too old for the command above: OS X 10.9 Mavericks and 10.10 Yosemite, whose ssh has neither ed25519 nor ECDSA. Newer Macs should use the command above (this one relies on older RSA signatures). It pins this server's RSA key, makes an RSA key in ~/.remotehound, keeps the Mac awake while the window is open, and reports the Mac's model, macOS version and who is signed in at the screen.",
     "enroll.ssh_windows": "Paste into Command Prompt (in PowerShell, type cmd and press Enter first). Uses the ssh built into Windows 10 1809+, 11 and Server 2019+. Remote Desktop must already be turned on.",
@@ -888,7 +933,17 @@
     "device.alerts": "Get a notification when this device comes online or goes offline. It goes to admins who keep \"Device online/offline\" on in their Profile, and to channels that take it. Short drops are ignored (see Settings → Notifications: device online/offline), and each device sends at most one of each every 30 minutes.",
     "devices.bulk_alerts": "Choose On or Off for either alert; \"Leave as it is\" keeps each device's current choice. Devices you cannot edit are skipped.",
     "devices.bulk_notify_online": "Turn \"Notify when it comes online\" on or off for every selected device.",
-    "devices.bulk_notify_offline": "Turn \"Notify when it goes offline\" on or off for every selected device."
+    "devices.bulk_notify_offline": "Turn \"Notify when it goes offline\" on or off for every selected device.",
+    "provisioning.label": "A name you will recognise in e-mails and on device pages, e.g. \"AVD session hosts\". Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
+    "provisioning.group_id": "Every machine enrolled with this code joins this group. Replacing an old entry only ever happens inside it.",
+    "provisioning.os": "Required. Only machines reporting this operating system can use the code; others are refused without taking a use.",
+    "provisioning.max_uses": "How many machines the code may enrol in total (1 to 100). Use the smallest number your rebuilds need.",
+    "provisioning.ttl_days": "How long the code works (up to 365 days). Plan to replace it in your secret manager before then.",
+    "provisioning.task_cap": "The most a device enrolled with this code may run. Each device still decides for itself (RH_TASKS / --tasks= in the build script); custom scripts can never be allowed by a reusable code.",
+    "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were themselves enrolled with a provisioning code. Online devices and devices a person enrolled are never deleted. Each deletion is audited and mailed to admins.",
+    "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address, in logs or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows).",
+    "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history.",
+    "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll."
   },
   "empty": {
     "filtered": {
@@ -1195,6 +1250,11 @@
       "title": "No devices to check",
       "body": "Health appears here once devices are enrolled.",
       "icon": "status.success"
+    },
+    "provisioning.codes": {
+      "title": "No provisioning codes",
+      "body": "Create one with Connection type → Provisioning when a build script needs to enrol machines unattended.",
+      "icon": "domain.nav.enroll"
     }
   },
   "errors": {

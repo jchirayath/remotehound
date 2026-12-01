@@ -43,6 +43,23 @@ func TestRedactEnrolmentCodesInPaths(t *testing.T) {
 	}
 }
 
+// A provisioning code (ADR-0011) is reusable for months: it must never reach a
+// log line, in a path or anywhere else (client logs, error text, task output).
+//
+// @feature:provisioning
+func TestRedactProvisioningCodes(t *testing.T) {
+	code := "rhp_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab"
+	for _, in := range []string{"/e/" + code, "GET /e/" + code + " HTTP/1.1", "https://rh.example.com/e/" + code + ".ps1",
+		"X-RemoteHound-Code: " + code, `{"code":"` + code + `"}`, "code=" + strings.ToUpper(code)} {
+		if out := Redact(in); strings.Contains(strings.ToLower(out), code[4:12]) {
+			t.Errorf("Redact(%q) = %q still contains the code", in, out)
+		}
+		if out := RedactText("line\n" + in); strings.Contains(strings.ToLower(out), code[4:12]) {
+			t.Errorf("RedactText(%q) = %q still contains the code", in, out)
+		}
+	}
+}
+
 func TestRedactStripsControlCharacters(t *testing.T) {
 	if out := Redact("line1\r\nfake INFO entry\x1b[31m"); strings.ContainsAny(out, "\r\n\x1b") {
 		t.Fatalf("control chars survived: %q", out)

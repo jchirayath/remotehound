@@ -89,6 +89,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /readyz", s.readyz)
 	mux.Handle("GET /e/{code}", pub(s.script))
+	mux.Handle("GET /e", pub(s.scriptByHeader)) // code in X-RemoteHound-Code (ADR-0011)
 	mux.Handle("POST /api/v1/enroll", pub(s.redeem))
 	mux.Handle("GET /api/v1/enroll/status", s.limit(newLimiter(120, 40), http.HandlerFunc(s.enrollStatus)))
 
@@ -155,6 +156,11 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/v1/enrollments/{id}", priv(s.revokeEnrollment))
 	mux.Handle("PATCH /api/v1/enrollments/{id}", priv(s.updateEnrollment))
 	mux.Handle("POST /api/v1/enrollments/cleanup", priv(s.cleanupEnrollments))
+
+	// Provisioning codes (ADR-0011).
+	mux.Handle("GET /api/v1/provisioning-codes", priv(s.listProvisioning))
+	mux.Handle("POST /api/v1/provisioning-codes", priv(s.createProvisioning))
+	mux.Handle("DELETE /api/v1/provisioning-codes/{id}", priv(s.revokeProvisioning))
 
 	// Groups and users.
 	mux.Handle("GET /api/v1/groups", priv(s.listGroups))

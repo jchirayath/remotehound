@@ -238,6 +238,7 @@ export default function render(ctx) {
             ? h('a', { href: `/enroll?name=${encodeURIComponent(device.name)}` }, 'Make it permanent') : null), fieldHelp('device.install_scope')],
         ['Client version', device.client_version ? h('span', { class: 'mono' }, device.client_version) : null],
         ['Enrolled', absoluteTime(device.created_at)],
+        device.provisioning_label ? ['Enrolled with', `Enrolled with provisioning code “${device.provisioning_label}”`, fieldHelp('device.provisioning')] : null,
         ['Updated', relTime(device.updated_at)],
       ]))
     append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device), installCard(), seenCard(), dangerZone())

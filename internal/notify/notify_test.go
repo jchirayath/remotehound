@@ -85,6 +85,30 @@ func TestNewDeviceSendsOneEMailWithTheDeviceAndALink(t *testing.T) {
 	}
 }
 
+// A device a provisioning code enrolled (ADR-0011) names the code, what is
+// left of it and the entries it replaced: unattended, so admins must notice.
+//
+// @feature:provisioning
+func TestProvisionedDeviceMailNamesTheCodeAndReplacedEntries(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success, Resource: "device:dev_ada", Attrs: map[string]any{
+		"client_ip": "203.0.113.7", "provisioning_code": "prv_x", "provisioning_label": "AVD hosts", "uses_left": 4,
+		"replaced": []any{"dev_old1", "dev_old2"}, "replaced_names": []any{"avd-0", "avd-0 (old)"}}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 {
+		t.Fatalf("got %d e-mails", len(m.msgs))
+	}
+	b := m.msgs[0].body
+	for _, want := range []string{`provisioning code "AVD hosts"`, "Provisioning code: AVD hosts", "Enrolments left: 4", "Replaced (deleted): avd-0, avd-0 (old)", "revoke the provisioning code"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("body lacks %q:\n%s", want, b)
+		}
+	}
+}
+
 func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)

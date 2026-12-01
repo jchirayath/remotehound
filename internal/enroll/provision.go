@@ -1,0 +1,349 @@
+package enroll
+
+// Provisioning codes (ADR-0011): reusable enrolment codes for build scripts
+// that rebuild machines unattended (an Azure Virtual Desktop session host, a
+// Linux server from CustomScript). An admin makes one for a group and one
+// machine type, with a use limit (1–100), an expiry (≤ 365 days), the task
+// level devices may reach (off or catalog, never custom) and whether a new
+// enrolment replaces the old entry of the same machine.
+//
+// Contract:
+//   - The code is "rhp_" + 32 symbols (ids.ProvisionCode, ~158 bits), shown
+//     once, stored only as HMAC-SHA256(enroll key, code) like a one-time code.
+//   - It goes through the same doors as a one-time code — GET /e/{code}
+//     (or GET /e with the X-RemoteHound-Code header, so it stays out of URLs)
+//     and POST /api/v1/enroll — with the same per-client and global wrong-code
+//     limits. Never over SSH (ids.ValidCode refuses it).
+//   - Each successful enrolment takes one use in the redeem transaction, so
+//     two machines racing for the last use cannot both get it.
+//   - Replace deletes only devices that are offline, active, in the code's
+//     group, report the same machine (device.SameMachine: OS + hostname) and
+//     were themselves enrolled with a provisioning code. Never an online
+//     device, never across groups, never one a person enrolled.
+//   - Admins only (authz.ProvisioningManage); create and revoke need step-up.
+//   - Audit: provisioning.create, provisioning.revoke here; the enrolment is
+//     enrollment.redeem (attrs provisioning_code, provisioning_label,
+//     replaced) and each replaced device a device.delete by the system.
+
+import (
+	"context"
+	"crypto/hmac"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/apierr"
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/device"
+	"github.com/jchirayath/remotehound/internal/model"
+)
+
+// Limits of a provisioning code.
+const (
+	ProvisionMaxUses     = 100
+	ProvisionDefaultUses = 10
+	ProvisionMaxDays     = 365
+	ProvisionDefaultDays = 90
+	// MaxProvisionCodes bounds how many may exist at once (each lookup of a
+	// provisioning code compares against all of them).
+	MaxProvisionCodes = 200
+	// ProvisionHeader carries the code to GET /e, so it is not in a URL.
+	ProvisionHeader = "X-RemoteHound-Code"
+	// ProvisionEnvVar is the environment variable the documented build-script
+	// commands read the code from (never echoed, never in argv).
+	ProvisionEnvVar = "RH_PROVISION_CODE"
+)
+
+// ProvisionInput is what an admin chooses (validated by the HTTP layer).
+type ProvisionInput struct {
+	Label   string
+	GroupID string // "" = the default group
+	OS      string // macos | linux | windows
+	MaxUses int
+	TTLDays int
+	TaskCap string // off | catalog
+	Replace bool
+}
+
+// ProvisionView is the API shape (the code itself is never included after creation).
+type ProvisionView struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	GroupID  string `json:"group_id"`
+	OS       string `json:"os"`
+	CodeHint string `json:"code_hint"` // the creator only
+	MaxUses  int    `json:"max_uses"`
+	Uses     int    `json:"uses"`
+	UsesLeft int    `json:"uses_left"`
+	State    string `json:"state"` // open | used_up | expired
+	// TaskCap: the console limit every device it enrols gets (off | catalog).
+	TaskCap       string     `json:"task_cap"`
+	Replace       bool       `json:"replace"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	LastUsedAt    *time.Time `json:"last_used_at"`
+	LastDeviceID  string     `json:"last_device_id"`
+	LastAddr      string     `json:"last_addr"`
+	CreatedBy     string     `json:"created_by"`
+	CreatedByName string     `json:"created_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+	// CommandUnattended: the build-script command that reads the code from
+	// $RH_PROVISION_CODE and sends it in a header (no secret in it); "" when
+	// the public URL in Settings fails its allow-list.
+	CommandUnattended string `json:"command_unattended"`
+}
+
+// ProvisionCreated adds the code, shown once, and the command with it.
+type ProvisionCreated struct {
+	ProvisionView
+	Code string `json:"code"`
+	// Command: the ordinary one-liner with the code in the URL (for trying it
+	// by hand; build scripts should use CommandUnattended).
+	Command string `json:"command"`
+}
+
+// ProvisionCommands returns the one-liner with code in the URL and the
+// unattended one that reads $RH_PROVISION_CODE (code may be "" for the
+// latter only). Both are "" when a value fails its allow-list: they are
+// pasted into a shell, so this fails closed. The task flag asks for the
+// level the code allows; the device's root still decides (ADR-0007).
+func ProvisionCommands(publicURL, code, os, taskCap string, allowHTTP bool) (withCode, unattended string) {
+	if !validate.PublicURL(publicURL, allowHTTP) {
+		return "", ""
+	}
+	host := strings.TrimRight(publicURL, "/")
+	if os == "windows" {
+		pre := ""
+		if taskCap == model.TaskLevelCatalog {
+			pre = "$env:RH_TASKS = 'catalog'; "
+		}
+		unattended = pre + "irm -Headers @{ '" + ProvisionHeader + "' = $env:" + ProvisionEnvVar + " } " + host + "/e | iex"
+		if ids.ValidProvisionCode(code) {
+			withCode = pre + "irm " + host + "/e/" + code + " | iex"
+		}
+		return withCode, unattended
+	}
+	if os != "linux" && os != "macos" {
+		return "", ""
+	}
+	sh := "sh"
+	if taskCap == model.TaskLevelCatalog {
+		sh = "sh -s -- --tasks=catalog"
+	}
+	// printf is a shell builtin and curl reads the header from stdin (-H @-,
+	// curl 7.55+): the code is in neither process's arguments nor the URL.
+	unattended = `printf '` + ProvisionHeader + `: %s\n' "$` + ProvisionEnvVar + `" | curl -fsSL -H @- ` + host + "/e | " + sh
+	if ids.ValidProvisionCode(code) {
+		withCode = "curl -fsSL " + host + "/e/" + code + " | sudo " + sh
+	}
+	return withCode, unattended
+}
+
+func toProvisionView(p *model.ProvisioningCode, now time.Time, viewer string, st model.Settings, allowHTTP bool) ProvisionView {
+	v := ProvisionView{ID: p.ID, Label: p.Label, GroupID: p.GroupID, OS: p.OS, MaxUses: p.MaxUses, Uses: p.Uses,
+		State: p.State(now), TaskCap: p.TaskCap, Replace: p.Replace, ExpiresAt: p.ExpiresAt, LastUsedAt: p.LastUsedAt,
+		LastDeviceID: p.LastDeviceID, LastAddr: p.LastAddr, CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt}
+	if v.UsesLeft = p.MaxUses - p.Uses; v.UsesLeft < 0 {
+		v.UsesLeft = 0
+	}
+	if viewer == p.CreatedBy {
+		v.CodeHint = p.CodeHint
+	}
+	_, v.CommandUnattended = ProvisionCommands(st.PublicURL, "", p.OS, p.TaskCap, allowHTTP)
+	return v
+}
+
+// provisionChecks are CreateProvision's checks against the state; it returns
+// the group the code is for (the default group when in.GroupID is "").
+func (s *Service) provisionChecks(x *model.State, a *authz.Actor, in ProvisionInput) (string, error) {
+	if !authz.Can(a, authz.ProvisioningManage, authz.Any) {
+		return "", apierr.Forbidden("Only an admin can manage provisioning codes.")
+	}
+	if !validate.PublicURL(x.Settings.PublicURL, s.AllowHTTP) {
+		return "", errPublicURL
+	}
+	g := in.GroupID
+	if g == "" {
+		g = x.Settings.DefaultGroupID
+	}
+	if g != "" {
+		if _, ok := x.Groups[g]; !ok {
+			return "", apierr.BadRequest(apierr.CodeGroupNotFound, "That group does not exist.")
+		}
+	}
+	if len(x.ProvisioningCodes) >= MaxProvisionCodes {
+		return "", apierr.Conflict(apierr.CodeValidation, "There are already 200 provisioning codes. Revoke the ones you no longer use first.")
+	}
+	return g, nil
+}
+
+// CheckProvision makes CreateProvision's checks without issuing a code (the
+// HTTP layer asks for step-up confirmation in between, ADR-0009).
+func (s *Service) CheckProvision(a *authz.Actor, in ProvisionInput) error {
+	var err error
+	s.Store.View(func(x *model.State) { _, err = s.provisionChecks(x, a, in) })
+	return err
+}
+
+// CreateProvision issues a provisioning code.
+func (s *Service) CreateProvision(ctx context.Context, a *authz.Actor, in ProvisionInput) (ProvisionCreated, error) {
+	now := time.Now().UTC()
+	code := ids.ProvisionCode()
+	if in.MaxUses == 0 {
+		in.MaxUses = ProvisionDefaultUses
+	}
+	if in.TTLDays == 0 {
+		in.TTLDays = ProvisionDefaultDays
+	}
+	if in.TaskCap != model.TaskLevelCatalog {
+		in.TaskCap = model.TaskLevelOff // never custom (ADR-0011)
+	}
+	var out *model.ProvisioningCode
+	var st model.Settings
+	err := s.Store.Update(func(x *model.State) error {
+		g, err := s.provisionChecks(x, a, in)
+		if err != nil {
+			return err
+		}
+		st = x.Settings
+		p := &model.ProvisioningCode{Meta: model.Meta{ID: ids.New("prv"), CreatedAt: now, UpdatedAt: now, Version: 1},
+			Label: in.Label, CodeHash: s.hash(code), CodeHint: code[len(code)-4:], GroupID: g, OS: in.OS,
+			MaxUses: in.MaxUses, ExpiresAt: now.Add(time.Duration(in.TTLDays) * 24 * time.Hour), TaskCap: in.TaskCap,
+			Replace: in.Replace, CreatedBy: a.UserID}
+		x.ProvisioningCodes[p.ID] = p
+		out = p
+		return nil
+	})
+	if err != nil {
+		s.Audit.Record(ctx, "provisioning.create", audit.Denied, "", map[string]any{"reason": apierr.As(err).Code})
+		return ProvisionCreated{}, err
+	}
+	s.Audit.Record(ctx, "provisioning.create", audit.Success, "provisioning:"+out.ID, map[string]any{"label": out.Label,
+		"group_id": out.GroupID, "os": out.OS, "max_uses": out.MaxUses, "ttl_days": in.TTLDays, "task_cap": out.TaskCap, "replace": out.Replace})
+	res := ProvisionCreated{ProvisionView: toProvisionView(out, now, a.UserID, st, s.AllowHTTP), Code: code}
+	res.Command, _ = ProvisionCommands(st.PublicURL, code, out.OS, out.TaskCap, s.AllowHTTP)
+	return res, nil
+}
+
+// ListProvisions returns every provisioning code, newest first (admins only:
+// the caller checked authz.ProvisioningManage).
+func (s *Service) ListProvisions(a *authz.Actor) []ProvisionView {
+	now := time.Now().UTC()
+	var out []ProvisionView
+	s.Store.View(func(x *model.State) {
+		for _, p := range x.ProvisioningCodes {
+			v := toProvisionView(p, now, a.UserID, x.Settings, s.AllowHTTP)
+			v.CreatedByName = creatorName(a, x.Users, p.CreatedBy)
+			out = append(out, v)
+		}
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// ProvisionExists reports whether id names a provisioning code (the HTTP
+// layer answers 404 before asking for step-up).
+func (s *Service) ProvisionExists(id string) bool {
+	ok := false
+	s.Store.View(func(x *model.State) { _, ok = x.ProvisioningCodes[id] })
+	return ok
+}
+
+// RevokeProvision deletes a provisioning code: it stops working at once.
+// Devices it enrolled stay (they keep its label).
+func (s *Service) RevokeProvision(ctx context.Context, a *authz.Actor, id string) error {
+	var p model.ProvisioningCode
+	err := s.Store.Update(func(x *model.State) error {
+		cur, ok := x.ProvisioningCodes[id]
+		if !ok || !authz.Can(a, authz.ProvisioningManage, authz.Any) {
+			return apierr.NotFound(apierr.CodeNotFound, "No provisioning code with that ID.")
+		}
+		p = *cur
+		delete(x.ProvisioningCodes, id)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.Audit.Record(ctx, "provisioning.revoke", audit.Success, "provisioning:"+id,
+		map[string]any{"label": p.Label, "uses": p.Uses, "state": p.State(time.Now().UTC())})
+	return nil
+}
+
+// findProvision returns the provisioning code whose hash is h, or nil.
+func findProvision(x *model.State, h string) *model.ProvisioningCode {
+	for _, p := range x.ProvisioningCodes {
+		if hmac.Equal([]byte(p.CodeHash), []byte(h)) {
+			return p
+		}
+	}
+	return nil
+}
+
+// lookupProvision is Lookup for a provisioning code (script rendering): one
+// reserved miss, refunded when the code exists. The state is open | used_up
+// | expired | invalid | throttled.
+func (s *Service) lookupProvision(code, ip string) string {
+	tok, ok := s.misses.reserve(ip)
+	if !ok {
+		return "throttled"
+	}
+	h := s.hash(code)
+	state := ""
+	s.Store.View(func(x *model.State) {
+		if p := findProvision(x, h); p != nil {
+			state = p.State(time.Now().UTC())
+		}
+	})
+	if state == "" {
+		s.wrongCode(ip)
+		return "invalid"
+	}
+	s.misses.refund(tok)
+	return state
+}
+
+// claimProvision checks (inside the redeem transaction) that p may enrol a
+// machine reporting osName now. It does not take the use: the caller does,
+// once the device exists.
+func claimProvision(x *model.State, p *model.ProvisioningCode, osName, hostname string, now time.Time) (wrongOS bool, err error) {
+	switch p.State(now) {
+	case model.ProvisionExpired:
+		return false, apierr.New(410, apierr.CodeEnrollExpired, "This provisioning code has expired. Ask an admin for a new one.")
+	case model.ProvisionUsedUp:
+		return false, apierr.New(410, apierr.CodeEnrollUsed, "This provisioning code has reached its limit of enrolments. Ask an admin for a new one.")
+	}
+	if osName != p.OS {
+		return true, apierr.BadRequest(apierr.CodeEnrollWrongOS, "This provisioning code is for "+osLabel(p.OS)+" machines, but this one reports "+
+			osLabel(osName)+" (hostname "+hostname+"). Use a code made for "+osLabel(osName)+".")
+	}
+	if p.GroupID != "" {
+		if _, ok := x.Groups[p.GroupID]; !ok { // the group was deleted after the code was made
+			return false, apierr.New(410, apierr.CodeEnrollExpired, "This provisioning code's group no longer exists. Ask an admin for a new code.")
+		}
+	}
+	return false, nil
+}
+
+// replacedDevice is one older entry a provisioned enrolment removed.
+type replacedDevice struct{ ID, Name string }
+
+// replaceOlder deletes, inside the redeem transaction, the devices the new
+// device d replaces (see the contract at the top). online is live presence.
+func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []replacedDevice {
+	var out []replacedDevice
+	for id, o := range x.Devices {
+		if id == d.ID || o.GroupID != d.GroupID || o.ProvisioningCodeID == "" || o.Status != model.DeviceActive ||
+			!device.SameMachine(o, d) || online(id) {
+			continue
+		}
+		out = append(out, replacedDevice{ID: id, Name: o.Name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	for _, r := range out {
+		device.RemoveFromState(x, r.ID)
+	}
+	return out
+}

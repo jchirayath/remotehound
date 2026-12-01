@@ -367,7 +367,7 @@ function Invoke-RemoteHoundEnrol {
         $BaseUrl = $BaseUrl.TrimEnd('/')
         if (-not (Test-Value '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\z' $BaseUrl)) { Fail 'The server address in this script looks wrong.' }
         $diag.Url = $BaseUrl
-        if (-not (Test-Value '^[a-hjkmnp-z2-9]{6}\z' $Code)) { Fail 'The enrolment code in this script looks wrong.' }
+        if (-not (Test-Value '^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})\z' $Code)) { Fail 'The enrolment code in this script looks wrong.' }
         # Diagnostics only: anything but an IP literal / host:port is ignored.
         if (Test-IpText $SeenIp) { $diag.Ip = $SeenIp }
         if (Test-Value '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}\z' $SshAddr) { $diag.Ssh = $SshAddr }

@@ -270,10 +270,18 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	devURL := urlRef("/devices/" + strings.TrimPrefix(e.Resource, "device:"))
 	switch e.Event {
 	case "enrollment.redeem":
+		lead, note := "A device was enrolled and can now be reached through RemoteHound.", "If you did not expect this device, disable it now."
+		if label, ok := e.Attrs["provisioning_label"].(string); ok {
+			// ADR-0011: unattended, so nobody watched it join; a leaked code shows here.
+			lead = fmt.Sprintf("A device was enrolled with provisioning code %q and can now be reached through RemoteHound.", label)
+			note = "If you did not expect this device, disable it now and revoke the provisioning code under Enroll."
+		}
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "New device joined: {{DEVICE}}",
-			lead:  "A device was enrolled and can now be reached through RemoteHound.",
-			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Method", e.Attrs["method"]), factOf("From", e.Attrs["client_ip"])),
-			note:  "If you did not expect this device, disable it now.", action: "Review the device", url: devURL})
+			lead: lead,
+			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Method", e.Attrs["method"]), factOf("From", e.Attrs["client_ip"]),
+				factOf("Provisioning code", e.Attrs["provisioning_label"]), factOf("Enrolments left", e.Attrs["uses_left"]),
+				factOf("Replaced (deleted)", listText(e.Attrs["replaced_names"]))),
+			note: note, action: "Review the device", url: devURL})
 	case "device.create":
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "Device created: {{DEVICE}}",
 			lead:  "A device was created by hand.",
@@ -444,6 +452,23 @@ func minutesText(v any) any {
 	default:
 		return fmt.Sprintf("%d h %d min", h, m%60)
 	}
+}
+
+// listText joins a list attribute ([]string, or []any after a JSON round
+// trip) with commas; anything else is returned as it is.
+func listText(v any) any {
+	var parts []string
+	switch l := v.(type) {
+	case []string:
+		parts = l
+	case []any:
+		for _, x := range l {
+			parts = append(parts, fmt.Sprint(x))
+		}
+	default:
+		return v
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (n *Notifier) describe(resource string) string {

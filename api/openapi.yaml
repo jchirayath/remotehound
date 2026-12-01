@@ -24,6 +24,7 @@ tags:
   - name: auth
   - name: devices
   - name: enrollments
+  - name: provisioning
   - name: groups
   - name: users
   - name: sessions
@@ -57,13 +58,31 @@ paths:
     get:
       tags: [public]
       security: []
-      summary: Bootstrap script for an enrolment code (does NOT consume the code)
+      summary: Bootstrap script for an enrolment or provisioning code (does NOT consume the code)
       description: |
         Returns a POSIX sh script, or a PowerShell script when the User-Agent contains "PowerShell"
-        or the path ends in `.ps1`. `/e/{code}.sh` forces sh. Unknown/expired codes return a
+        or the path ends in `.ps1`. `/e/{code}.sh` forces sh. Unknown/expired/used-up codes return a
         script that prints a friendly error and exits 1 (so `| sh` shows something useful).
+        A provisioning code (ADR-0011, `rhp_` + 32 characters) works here too; build scripts should
+        prefer `GET /e` with the code in a header, which keeps it out of URLs and access logs.
       parameters:
-        - { name: code, in: path, required: true, schema: { type: string, pattern: "^[a-hjkmnp-z2-9]{6}(\\.sh|\\.ps1)?$" } }
+        - { name: code, in: path, required: true, schema: { type: string, pattern: "^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})(\\.sh|\\.ps1)?$" } }
+      responses:
+        "200": { description: script, content: { text/plain: { schema: { type: string } } } }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /e:
+    get:
+      tags: [public]
+      security: []
+      summary: Bootstrap script for the code in the X-RemoteHound-Code header (does NOT consume the code; ADR-0011)
+      description: |
+        The same answer as `GET /e/{code}`, for build scripts that must not put a reusable provisioning
+        code in a URL (proxy and access logs, shell history). sh or PowerShell by User-Agent, as above.
+        The header is masked in the bundled Caddy's logs; the server never logs it. A missing or wrong
+        code gets the "not valid" script and counts as a wrong code.
+      parameters:
+        - { name: X-RemoteHound-Code, in: header, required: true, schema: { type: string, pattern: "^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$" } }
       responses:
         "200": { description: script, content: { text/plain: { schema: { type: string } } } }
         "429": { $ref: "#/components/responses/Problem" }
@@ -72,7 +91,7 @@ paths:
     post:
       tags: [public]
       security: []
-      summary: Redeem an enrolment code with the device's public key (consumes the code). 400 ENROLL_WRONG_METHOD for an attended code (not consumed; it works only over SSH, CLIENT_PROTOCOL.md §9)
+      summary: Redeem an enrolment code with the device's public key (consumes the code, or one use of a provisioning code). 400 ENROLL_WRONG_METHOD for an attended code (not consumed; it works only over SSH, CLIENT_PROTOCOL.md §9); 410 ENROLL_CODE_USED when a provisioning code has no uses left
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/EnrollRequest" } } }
@@ -290,6 +309,20 @@ paths:
     delete: { tags: [enrollments], summary: "Revoke an open code, or remove a used or expired one from the list (its device is not affected)", responses: { "204": { description: removed } } }
   /api/v1/enrollments/cleanup:
     post: { tags: [enrollments], summary: Remove every used and expired code the caller may delete; open codes stay, responses: { "200": { description: how many were removed, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { removed: { type: integer } } } } } } } } } }
+
+  /api/v1/provisioning-codes:
+    get:
+      tags: [provisioning]
+      summary: Every provisioning code with uses left, last use and expiry (admins only; never the code itself)
+      responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/ProvisioningCode" } }, meta: { $ref: "#/components/schemas/Meta" } } } } } }, "403": { $ref: "#/components/responses/Problem" } }
+    post:
+      tags: [provisioning]
+      summary: "Create a provisioning code: reusable, unattended enrolment for build scripts (admins only; step-up action provisioning.create; ADR-0011). 409 SETTINGS_PUBLIC_URL_INVALID when the stored public_url fails the allow-list"
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProvisioningCodeCreate" } } } }
+      responses: { "201": { description: created (the only time `code` is returned; Cache-Control no-store), content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ProvisioningCodeCreated" } } } } } }, "400": { $ref: "#/components/responses/Problem" }, "403": { $ref: "#/components/responses/Problem" } }
+  /api/v1/provisioning-codes/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+    delete: { tags: [provisioning], summary: "Revoke a provisioning code: it stops working at once; devices it enrolled stay and keep its label (admins only; step-up action provisioning.revoke)", responses: { "204": { description: revoked }, "403": { $ref: "#/components/responses/Problem" }, "404": { $ref: "#/components/responses/Problem" } } }
 
   /api/v1/groups:
     get: { tags: [groups], responses: { "200": { description: list, content: { application/json: { schema: { $ref: "#/components/schemas/GroupList" } } } } } }
@@ -646,6 +679,8 @@ components:
         task_cap: { type: string, enum: ["", catalog, "off"], description: "the console's own limit (it can only lower the level)" }
         task_effective: { type: string, enum: ["off", catalog, custom], description: "what the server will send: the lower of task_level and task_cap; off for typed, attended, user-scope and agent v1 devices; at most catalog for Windows devices" }
         health: { $ref: "#/components/schemas/HealthBrief" }
+        provisioning_code_id: { type: string, description: "the provisioning code this device enrolled with (ADR-0011); omitted otherwise" }
+        provisioning_label: { type: string, description: "that code's label, copied at enrolment (kept after the code is revoked); omitted otherwise" }
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }
         last_ip: { type: string }
@@ -680,7 +715,7 @@ components:
       type: object
       required: [code, public_key]
       properties:
-        code: { type: string, pattern: "^[a-hjkmnp-z2-9]{6}$" }
+        code: { type: string, pattern: "^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$", description: "a one-time code, or a provisioning code (ADR-0011)" }
         public_key: { type: string, description: "OpenSSH authorized_keys format, ssh-ed25519 only", maxLength: 1024 }
         hostname: { type: string, maxLength: 128 }
         os: { type: string, enum: [linux, macos, windows, unknown] }
@@ -726,6 +761,46 @@ components:
         created_by: { type: string }
         created_by_name: { type: string, description: "The creator's display name or email, only when the caller may see that user (as in GET /api/v1/directory, or yourself); empty otherwise" }
         created_at: { type: string, format: date-time }
+    ProvisioningCode:
+      type: object
+      properties:
+        id: { type: string }
+        label: { type: string, maxLength: 64 }
+        group_id: { type: string }
+        os: { type: string, enum: [macos, linux, windows] }
+        code_hint: { type: string, description: "the code's last 4 characters, for its creator only" }
+        max_uses: { type: integer, minimum: 1, maximum: 100 }
+        uses: { type: integer }
+        uses_left: { type: integer }
+        state: { type: string, enum: [open, used_up, expired] }
+        task_cap: { type: string, enum: ["off", catalog], description: "becomes task_cap of every device it enrols (the device still sets its own level)" }
+        replace: { type: boolean, description: "a successful enrolment deletes older offline, active devices of the same machine (group, OS, hostname) that a provisioning code enrolled" }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, nullable: true }
+        last_device_id: { type: string }
+        last_addr: { type: string, description: "the address of the last enrolment, as the server saw it" }
+        created_by: { type: string }
+        created_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+        command_unattended: { type: string, description: "the build-script command: reads the code from $RH_PROVISION_CODE ($env:RH_PROVISION_CODE) and sends it in X-RemoteHound-Code to GET /e; contains no secret; empty when the public URL is invalid" }
+    ProvisioningCodeCreate:
+      type: object
+      required: [label, os]
+      properties:
+        label: { type: string, maxLength: 64, description: "shown in e-mails and on every device it enrols" }
+        group_id: { type: string, description: "default: the default group" }
+        os: { type: string, enum: [macos, linux, windows], description: "required: a machine reporting another OS is refused (ENROLL_WRONG_OS), no use taken" }
+        max_uses: { type: integer, minimum: 1, maximum: 100, default: 10 }
+        ttl_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
+        task_cap: { type: string, enum: ["", "off", catalog], default: "off", description: "custom is refused (400): a reusable code never enables scripts as root" }
+        replace: { type: boolean, default: false }
+    ProvisioningCodeCreated:
+      allOf:
+        - $ref: "#/components/schemas/ProvisioningCode"
+        - type: object
+          properties:
+            code: { type: string, pattern: "^rhp_[a-hjkmnp-z2-9]{32}$", description: "shown once; store it in a secret manager" }
+            command: { type: string, description: "the ordinary one-liner with the code in the URL (for trying it by hand)" }
     EnrollmentCreate:
       type: object
       properties: { name: { type: string, maxLength: 64, description: "device name; defaults to the hostname the script reports" }, group_id: { type: string }, ttl_minutes: { type: integer, minimum: 5, maximum: 1440 }, expected_os: { type: string, enum: ["", macos, linux, windows], description: "refuse machines reporting another OS (ENROLL_WRONG_OS); the code stays usable" }, mode: { type: string, enum: ["", persistent, attended], description: "default persistent. attended: no script commands are returned and the scripts refuse the code (ENROLL_WRONG_METHOD); needs a valid ssh_public_host/port (409 SETTINGS_PUBLIC_URL_INVALID otherwise)" } }

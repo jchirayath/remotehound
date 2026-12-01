@@ -220,7 +220,7 @@ func securityHeaders(next http.Handler) http.Handler {
 // never create or modify a user (and costs no store access).
 func publicPath(p string) bool {
 	switch p {
-	case "/healthz", "/readyz", "/signed-out", "/auth/providers", "/api/v1/enroll", "/api/v1/enroll/status", "/favicon.ico":
+	case "/healthz", "/readyz", "/signed-out", "/auth/providers", "/api/v1/enroll", "/api/v1/enroll/status", "/favicon.ico", "/e":
 		return true
 	}
 	return strings.HasPrefix(p, "/ui/") || strings.HasPrefix(p, "/e/") || strings.HasPrefix(p, "/docs/")

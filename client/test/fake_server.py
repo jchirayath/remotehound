@@ -27,7 +27,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-CODE_RE = re.compile(r"^[a-hjkmnp-z2-9]{6}\Z")
+CODE_RE = re.compile(r"^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})\Z")  # one-time or provisioning (ADR-0011)
 HOST_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
 SERVER_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QtaG9zdC1rZXktbm90LXJlYWwtMDAwMDAwMA"  # gitleaks:allow (fake public host key fixture)
 LOCK = threading.Lock()

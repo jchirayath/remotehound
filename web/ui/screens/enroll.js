@@ -6,6 +6,8 @@
  * GET /api/v1/enrollments/{id} polled every 3 s while waiting; GET /api/v1/enrollments for the list;
  * DELETE /enrollments/{id}.
  * The plain code lives only in this screen's memory — it is never stored in the browser.
+ * Admins also get provisioning codes (ADR-0011, screens/provisioning.js): Connection type
+ * "Provisioning" swaps the wizard for its form, and their list follows the enrolment codes.
  */
 import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
@@ -18,6 +20,7 @@ import {
 } from '../lib/ui.js'
 import { countdown, toDate } from '../lib/format.js'
 import { baseFromCommand, MSG_DATA, MSG_READY } from '../lib/guide-data.js'
+import { provisioningForm, provisioningCreated, provisioningList } from './provisioning.js'
 
 const TTLS = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '24 hours']]
 const STATE_TONE = { open: 'info', used: 'success', expired: 'neutral' }
@@ -56,6 +59,7 @@ export default function render(ctx) {
   })
   const wizard = h('section', { class: 'card enroll', 'aria-live': 'polite', 'aria-labelledby': 'enroll-h' })
   let listGrid = null
+  const provList = can('provisioning.manage') ? provisioningList() : null
   let stopWaiting = () => {}
   ctx.onCleanup(() => stopWaiting())
 
@@ -73,8 +77,10 @@ export default function render(ctx) {
       ttl_minutes: field({ id: 'enroll.ttl_minutes', label: 'Code valid for', type: 'select', value: '15', options: TTLS.map(([v, l]) => ({ value: String(v), label: l })) }),
       mode: field({ id: 'enroll.mode', label: 'Connection type', type: 'select', value: 'persistent', options: [
         { value: 'persistent', label: 'Install: stays connected' },
-        { value: 'attended', label: 'One-time: nothing installed' }] }),
+        { value: 'attended', label: 'One-time: nothing installed' },
+        ...(provList ? [{ value: 'provisioning', label: 'Provisioning: reusable, for build scripts' }] : [])] }),
     }
+    f.mode.input.addEventListener('change', () => { if (f.mode.get() === 'provisioning') stepProvision() })
     groups().then(list => { for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name)) })
       .catch(() => f.group_id.setError('Groups could not be loaded; the default group will be used.'))
     const msg = h('div', { class: 'form__msg' })
@@ -106,6 +112,20 @@ export default function render(ctx) {
     })
     replace(wizard, form)
     if (again) requestAnimationFrame(() => { wizard.scrollIntoView({ block: 'start', behavior: 'smooth' }); f.name.input.focus({ preventScroll: true }) })
+  }
+
+  /* ── provisioning codes (ADR-0011): reusable, for build scripts ── */
+  function stepProvision() {
+    stopWaiting()
+    replace(wizard, provisioningForm({
+      onBack: stepCreate,
+      onCreated: (p) => {
+        replace(wizard, provisioningCreated(p, { onDone: stepCreate }))
+        wizard.querySelector('h2')?.focus()
+        provList?.refresh()
+      },
+    }))
+    wizard.querySelector('input')?.focus()
   }
 
   /* ── step 2: show the code and wait ── */
@@ -357,10 +377,12 @@ export default function render(ctx) {
     })
   }
 
-  stepCreate()
+  if (provList && ctx.query?.mode === 'provisioning') stepProvision()
+  else stepCreate()
   append(p.body, wizard,
     h('section', { class: 'section', 'aria-labelledby': 'codes-h' },
       h('h2', { id: 'codes-h', class: 'section__title' }, 'Enrolment codes'),
-      listGrid ? listGrid.el : emptyState('enroll.codes')))
+      listGrid ? listGrid.el : emptyState('enroll.codes')),
+    provList ? provList.el : null)
   return p.el
 }

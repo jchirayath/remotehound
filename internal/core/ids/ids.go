@@ -56,6 +56,32 @@ func New(prefix string) string { return prefix + "_" + randomString(idAlphabet, 
 // Code returns a fresh enrolment code.
 func Code() string { return randomString(CodeAlphabet, CodeLength) }
 
+// Provisioning codes (ADR-0011) are reusable and used unattended, so unlike
+// the 6-character code a person types they must resist guessing on their
+// own: "rhp_" + 32 symbols of CodeAlphabet, 31^32 ≈ 2^158. The prefix lets
+// log redaction and secret scanners recognise one; every character is safe
+// in a URL path, an HTTP header and a single-quoted sh or PowerShell literal.
+const (
+	ProvisionPrefix = "rhp_"
+	ProvisionLength = 32 // symbols after the prefix
+)
+
+// ProvisionCode returns a fresh provisioning code.
+func ProvisionCode() string { return ProvisionPrefix + randomString(CodeAlphabet, ProvisionLength) }
+
+// ValidProvisionCode reports whether s has the shape of a provisioning code.
+func ValidProvisionCode(s string) bool {
+	if len(s) != len(ProvisionPrefix)+ProvisionLength || s[:len(ProvisionPrefix)] != ProvisionPrefix {
+		return false
+	}
+	for i := len(ProvisionPrefix); i < len(s); i++ {
+		if !containsByte(CodeAlphabet, s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // Hex returns n random bytes hex-encoded (used for keys and CSRF secrets).
 func Hex(n int) string {
 	b := make([]byte, n)

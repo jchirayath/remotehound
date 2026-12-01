@@ -57,6 +57,10 @@ const (
 	TasksManageScripts = "tasks.manage_scripts" // write custom scripts
 )
 
+// ProvisioningManage: list, create and revoke provisioning codes, the
+// reusable enrolment codes for build scripts (ADR-0011). Admins only.
+const ProvisioningManage = "provisioning.manage"
+
 // grants per role. Group scoping is applied on top for non-admins.
 var grants = map[string][]string{
 	model.RoleViewer: {
@@ -73,6 +77,7 @@ var grants = map[string][]string{
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
 		FirewallRead, FirewallWrite, TasksRead, TasksRun, TasksManageScripts,
+		ProvisioningManage,
 	},
 }
 
