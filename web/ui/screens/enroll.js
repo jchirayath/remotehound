@@ -61,6 +61,7 @@ export default function render(ctx) {
   let listGrid = null
   const provList = can('provisioning.manage') ? provisioningList() : null
   let stopWaiting = () => {}
+  let waitingFor = null // the code step 2 is polling; revoking it must stop the poll first (or it fetches a 404)
   ctx.onCleanup(() => stopWaiting())
 
   /* ── step 1: options ── */
@@ -227,7 +228,8 @@ export default function render(ctx) {
             button({ label: 'Copy code', icon: 'action.copy', variant: 'ghost', size: 'sm', onClick: () => navigator.clipboard.writeText(enr.code).then(() => toast('Code copied', { tone: 'success', timeout: 2000 }), () => toast('Copy failed — select the code manually', { tone: 'warning' })) }),
             can('enrollment.delete') ? button({ label: 'Revoke', icon: 'domain.action.revoke', variant: 'ghost', size: 'sm', onClick: async () => {
               if (!(await confirmDialog({ title: 'Revoke this code?', body: 'Anyone who has it can no longer enrol a device with it.', confirmLabel: 'Revoke', tone: 'danger' }))) return
-              try { await api.del(`/api/v1/enrollments/${encodeURIComponent(enr.id)}`); toast('Code revoked', { tone: 'success' }); listGrid?.refresh(); stepCreate() } catch (err) { toastError(err) }
+              stopWaiting()
+              try { await api.del(`/api/v1/enrollments/${encodeURIComponent(enr.id)}`); toast('Code revoked', { tone: 'success' }); listGrid?.refresh(); stepCreate() } catch (err) { toastError(err); stepWaiting(enr) }
             } }) : null))),
       cmdTabs.el,
       status)
@@ -254,8 +256,9 @@ export default function render(ctx) {
         status.classList.add('is-degraded')
       } finally { polling = false }
     }, 3000)
-    function finish() { clearInterval(tick); clearInterval(poll); ctrl.abort() }
+    function finish() { clearInterval(tick); clearInterval(poll); ctrl.abort(); waitingFor = null }
     stopWaiting = finish
+    waitingFor = enr
   }
 
   function stepDone(enr) {
@@ -327,11 +330,17 @@ export default function render(ctx) {
       ? { title: `Revoke code ••••${e.code_hint || ''}?`, body: 'Anyone who has it can no longer enrol a device with it.', confirmLabel: 'Revoke', tone: 'danger' }
       : { title: `Delete this ${e.state} code?`, body: `Removes the ${e.name || 'unnamed'} code from this list.${e.device_id && !e.device_deleted ? ' The device it enrolled stays.' : ''}`, confirmLabel: 'Delete', tone: 'danger' })
     if (!ok) return
+    const shown = waitingFor && e.id === waitingFor.id ? waitingFor : null // step 2's code: stop its poll before it can fetch a 404
+    if (shown) stopWaiting()
     try {
       await api.del(`/api/v1/enrollments/${encodeURIComponent(e.id)}`)
       toast(open ? 'Code revoked' : 'Code deleted', { tone: 'success' })
       listGrid.refresh()
-    } catch (err) { toastError(err) }
+      if (shown) stepCreate()
+    } catch (err) {
+      toastError(err)
+      if (shown) stepWaiting(shown)
+    }
   }
 
   async function clearOld() {
