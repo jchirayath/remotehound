@@ -37,7 +37,8 @@ const (
 
 const (
 	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
-	instantPerHour    = 20            // instant e-mails per hour, all kinds (beyond: digest)
+	instantPerHour    = 20            // instant e-mails per hour, all kinds but device_status (beyond: digest)
+	statusPerHour     = 10            // device online/offline e-mails per hour, a budget of their own (beyond: digest)
 	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
 	taskFailQuiet     = time.Hour     // one e-mail per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
@@ -76,10 +77,12 @@ type Notifier struct {
 	chStats   map[string]ChannelStat
 	queue     []instant
 	sentTimes []time.Time
-	knockSeen map[string]time.Time
-	dg        digest
-	prev      Counters
-	stats     Stats
+	// statusTimes: the device_status budget (statusPerHour), separate from sentTimes.
+	statusTimes []time.Time
+	knockSeen   map[string]time.Time
+	dg          digest
+	prev        Counters
+	stats       Stats
 	// health: newly critical device rules waiting for the next digest (ADR-0010).
 	health     []healthLine
 	healthMore int
@@ -485,22 +488,31 @@ func (n *Notifier) countLocked(kind, src string) {
 
 // queueLocked adds an instant e-mail, or folds it into the digest when the
 // hourly cap or the queue is full (a burst of real events stays readable).
+//
+// Device online/offline notices have their own hourly budget (statusPerHour)
+// and never use the shared one: devices drive their volume and operators can
+// switch them on in bulk, so they must not be able to push new-device,
+// firewall or knock e-mails into the digest (THREAT_MODEL D3).
 func (n *Notifier) queueLocked(resource, category string, m message) {
 	now := n.now()
-	keep := n.sentTimes[:0]
-	for _, t := range n.sentTimes {
+	budget, limit := &n.sentTimes, instantPerHour
+	if category == CatDeviceStatus {
+		budget, limit = &n.statusTimes, statusPerHour
+	}
+	keep := (*budget)[:0]
+	for _, t := range *budget {
 		if now.Sub(t) < time.Hour {
 			keep = append(keep, t)
 		}
 	}
-	n.sentTimes = keep
-	if len(n.sentTimes) >= instantPerHour || len(n.queue) >= maxQueue {
+	*budget = keep
+	if len(*budget) >= limit || len(n.queue) >= maxQueue {
 		n.dg.folded++
 		n.dg.foldedBy[category]++
 		n.stats.Folded++
 		return
 	}
-	n.sentTimes = append(n.sentTimes, now)
+	*budget = append(*budget, now)
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 }
 
@@ -647,7 +659,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 			cats = append(cats, fmt.Sprintf("%s %d", c, k))
 		}
 		sort.Strings(cats)
-		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour): %d (%s) — see the Audit screen", instantPerHour, dg.folded, strings.Join(cats, ", ")))
+		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour, or %d device online/offline): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, dg.folded, strings.Join(cats, ", ")))
 		alarm = true
 	}
 	if !alarm || len(lines) == 0 {

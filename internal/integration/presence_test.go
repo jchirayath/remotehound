@@ -179,6 +179,12 @@ func TestDeviceOnlineOfflineAlerts(t *testing.T) {
 	on := map[string]any{"notify_online": true, "notify_offline": true}
 	h.as(viewer.Data.ID).do("PATCH", "/api/v1/devices/"+id+"/alerts", on, 403, nil)  // the role cannot edit devices
 	h.as(opOther.Data.ID).do("PATCH", "/api/v1/devices/"+id+"/alerts", on, 404, nil) // another group's device: not found
+	// An unknown, oversized ID is 404 and is not copied into the audit trail.
+	long := "dev_" + strings.Repeat("x", 300)
+	h.do("PATCH", "/api/v1/devices/"+long+"/alerts", on, 404, nil)
+	if auditCount(h, "device.update", "device:"+long) != 0 || auditCount(h, "device.update", "device:invalid") != 1 {
+		t.Fatal("the raw path ID reached the audit trail")
+	}
 	h.do("PATCH", "/api/v1/devices/"+id+"/alerts", map[string]any{}, 400, nil)
 	h.do("PATCH", "/api/v1/devices/"+id+"/alerts", map[string]any{"notify_online": "yes"}, 400, nil)
 	h.as(opSame.Data.ID).do("PATCH", "/api/v1/devices/"+id+"/alerts", on, 200, &dev)

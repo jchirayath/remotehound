@@ -45,7 +45,7 @@ import (
 // that keeps cycling with longer gaps (a laptop that sleeps every quarter of
 // an hour) at two notices an hour per direction. It is a noise guard, not a
 // policy choice, so it is a constant rather than another Setting; the
-// notifier's hourly cap still bounds a whole fleet.
+// notifier's own device_status budget (10 an hour) still bounds a whole fleet.
 const Cooldown = 30 * time.Minute
 
 // Audit events (the notifier formats them; docs/OBSERVABILITY.md).
@@ -196,15 +196,16 @@ func (w *Watcher) Connected(id string, prevSeen time.Time) {
 
 // Disconnected: the device's current tunnel closed.
 func (w *Watcher) Disconnected(id string) {
-	if w.online(id) {
-		return // a newer tunnel already took over (it closed the old one)
-	}
 	_, offAfter := w.thresholds()
 	now := w.clock().Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.running {
-		return
+	// Checked under w.mu, so a Connected for a newer tunnel is either already
+	// recorded (and online is true here) or comes after and corrects the state.
+	// (Lock order: w.mu, then the tunnel's lock inside Online; the tunnel never
+	// calls into the watcher while holding its lock.)
+	if !w.running || w.online(id) {
+		return // a newer tunnel already took over (it closed the old one)
 	}
 	st, _ := w.state(id)
 	st.online, st.offAt = false, now
@@ -214,6 +215,19 @@ func (w *Watcher) Disconnected(id string) {
 		st.timer.Stop()
 	}
 	st.timer = w.clock().AfterFunc(offAfter, func() { w.fireOffline(id, gen, now) })
+}
+
+// forget drops what this process knows of a device (it was deleted), so the
+// map does not keep every device ever seen.
+func (w *Watcher) forget(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if st := w.devs[id]; st != nil {
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+		delete(w.devs, id)
+	}
 }
 
 func (w *Watcher) fireOffline(id string, gen int, since time.Time) {
@@ -274,9 +288,10 @@ func (w *Watcher) afterGrace() {
 // cooldown. The check and the bookkeeping are one store transaction, so two
 // racing events cannot both send.
 func (w *Watcher) send(id string, online bool, since, now time.Time, afterRestart bool) {
-	sent := false
+	sent, gone := false, false
 	_ = w.Store.Update(func(s *model.State) error {
 		d, ok := s.Devices[id]
+		gone = !ok
 		if !ok || d.Status != model.DeviceActive {
 			return nil
 		}
@@ -292,6 +307,9 @@ func (w *Watcher) send(id string, online bool, since, now time.Time, afterRestar
 		*last, sent = &t, true
 		return nil
 	})
+	if gone {
+		w.forget(id) // a deleted device: nothing more to follow
+	}
 	if !sent {
 		return
 	}

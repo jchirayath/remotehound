@@ -319,6 +319,48 @@ func TestReplacedTunnelIsNotAPresenceChange(t *testing.T) {
 	r.c.Advance(20 * time.Minute)
 	r.up()                // replaces the live tunnel
 	r.w.Disconnected(dev) // the old tunnel's late close; live is still true
+	r.w.mu.Lock()
+	st := r.w.devs[dev]
+	still := st != nil && st.online && st.timer == nil
+	r.w.mu.Unlock()
+	if !still {
+		t.Fatal("a late Disconnected changed the state of a device that is online")
+	}
 	r.c.Advance(time.Hour)
 	r.want()
+}
+
+// Disconnected reads the tunnel's view under the watcher's lock: a Connected
+// cannot slip in between the check and the state change.
+func TestDisconnectedChecksPresenceUnderTheLock(t *testing.T) {
+	r := newRig(t, nil)
+	startSettled(r)
+	locked := false
+	r.w.Online = func(string) bool {
+		locked = !r.w.mu.TryLock() // held by Disconnected: TryLock fails
+		if !locked {
+			r.w.mu.Unlock()
+		}
+		return false
+	}
+	r.w.Disconnected(dev)
+	if !locked {
+		t.Fatal("Disconnected checked presence without holding the watcher's lock")
+	}
+}
+
+// A deleted device is forgotten once its pending notice finds it gone.
+func TestDeletedDeviceIsForgotten(t *testing.T) {
+	r := newRig(t, nil)
+	startSettled(r)
+	r.down()
+	_ = r.st.Update(func(s *model.State) error { delete(s.Devices, dev); return nil })
+	r.c.Advance(time.Hour)
+	r.want()
+	r.w.mu.Lock()
+	n := len(r.w.devs)
+	r.w.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("watcher still follows %d devices", n)
+	}
 }

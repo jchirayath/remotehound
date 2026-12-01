@@ -99,8 +99,13 @@ A new category, `device_status` ("Device online/offline"), for devices whose ale
 `device.update`, so operators on their groups' devices and admins anywhere — with
 `PATCH /api/v1/devices/{id}/alerts`). `internal/presence` owns the decision and the timing, fed by
 the device service's tunnel hooks; the notice is an audit event (`device.came_online`,
-`device.went_offline`) that `OnAudit` queues like any other instant e-mail, so the 20-an-hour cap,
-the digest fold-over, per-admin opt-outs and per-channel categories apply unchanged.
+`device.went_offline`) that `OnAudit` queues as an instant e-mail; the digest fold-over, per-admin
+opt-outs and per-channel categories apply unchanged.
+
+- **Own budget:** device_status has its own hourly budget (10; beyond it the notices are counted in
+  the digest) and never draws on the shared 20. Devices drive this volume and an operator can switch
+  alerts on for a whole group, so a few flapping laptops (or a device cycling its key) must not push
+  new-device, firewall and knock e-mails into the digest (THREAT_MODEL D3).
 
 - **Debounce:** "went offline" waits `alert_offline_after_minutes` (Setting, default 10) and is
   cancelled by a reconnect; "came online" needs the device to have been offline at least

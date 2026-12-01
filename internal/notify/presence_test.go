@@ -103,6 +103,52 @@ func TestPresenceRespectsTheOptOut(t *testing.T) {
 	}
 }
 
+// Device online/offline notices have their own hourly budget: a flood of
+// them (flapping laptops, alerts switched on in bulk) folds into the digest
+// and never takes the shared budget, so a new device still mails at once.
+func TestPresenceHasItsOwnBudget(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	off := presenceEvents()[0]
+	for i := 0; i < statusPerHour+5; i++ {
+		n.OnAudit(off)
+	}
+	n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success, Resource: "device:dev_new", Attrs: map[string]any{"client_ip": "203.0.113.9"}})
+	_ = n.SendQueued(context.Background())
+	status, joined := 0, 0
+	for _, s := range m.msgs {
+		switch {
+		case strings.Contains(s.subject, "Device went offline"):
+			status++
+		case strings.Contains(s.subject, "New device joined"):
+			joined++
+		}
+	}
+	if status != statusPerHour || joined != 1 {
+		t.Fatalf("offline e-mails %d (want %d), new-device e-mails %d (want 1)", status, statusPerHour, joined)
+	}
+	// The shared budget is untouched by device_status: 19 more instant e-mails fit.
+	for i := 0; i < instantPerHour-1; i++ {
+		n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_" + string(rune('a'+i))})
+	}
+	n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_over"}) // the 21st: folded
+	_ = n.SendQueued(context.Background())
+	if got := len(m.msgs); got != statusPerHour+instantPerHour {
+		t.Fatalf("e-mails = %d, want %d", got, statusPerHour+instantPerHour)
+	}
+	_ = n.Digest(context.Background())
+	if last := m.msgs[len(m.msgs)-1]; !strings.Contains(last.body, "device_status 5") || !strings.Contains(last.body, "devices 1") {
+		t.Fatalf("digest: %s", last.body)
+	}
+	// An hour later the device_status budget is free again.
+	now = now.Add(time.Hour)
+	n.OnAudit(off)
+	_ = n.SendQueued(context.Background())
+	if last := m.msgs[len(m.msgs)-1]; !strings.Contains(last.subject, "Device went offline") {
+		t.Fatalf("after an hour: %q", last.subject)
+	}
+}
+
 func TestMinutesText(t *testing.T) {
 	for in, want := range map[any]any{5: "5 min", 60: "1 h 0 min", 125: "2 h 5 min", float64(1500): "1 day 1 h", 3000: "2 days 2 h", "x": nil} {
 		if got := minutesText(in); got != want {

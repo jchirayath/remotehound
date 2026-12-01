@@ -19,6 +19,21 @@ type PresenceSink interface {
 	Disconnected(deviceID string)
 }
 
+// auditID is a path ID as the audit trail may record it: the ID itself when it
+// looks like one (at most 64 letters, digits, '_' or '-'), "invalid" otherwise,
+// so a refused request cannot write arbitrary text into the audit log.
+func auditID(id string) string {
+	if id == "" || len(id) > 64 {
+		return "invalid"
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return "invalid"
+		}
+	}
+	return id
+}
+
 // AlertsPatch turns a device's online/offline alert switches on or off; nil
 // leaves one as it is.
 type AlertsPatch struct {
@@ -54,7 +69,8 @@ func (s *Service) SetAlerts(ctx context.Context, a *authz.Actor, id string, p Al
 		return nil
 	})
 	if err != nil {
-		s.Audit.Record(ctx, "device.update", outcomeOf(err), "device:"+id, map[string]any{"fields": "notify_online,notify_offline"})
+		// id is the raw path value: bounded before it goes into the audit trail.
+		s.Audit.Record(ctx, "device.update", outcomeOf(err), "device:"+auditID(id), map[string]any{"fields": "notify_online,notify_offline"})
 		return View{}, err
 	}
 	if len(fields) > 0 { // nothing changed: nothing to audit
