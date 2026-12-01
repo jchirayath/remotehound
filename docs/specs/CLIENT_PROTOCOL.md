@@ -86,7 +86,7 @@ racing for the last use cannot both get it); with no uses left the redeem answer
 name is the reported hostname, its console task limit (`task_cap`) is the code's (`off` or `catalog`;
 the device still reports its own level, §12), and when the code has *replace* on, the server deletes
 older entries of the same machine (same group, OS and hostname) that are offline, active and were
-enrolled with a provisioning code. None of this changes what the scripts send or receive.
+enrolled with the same provisioning code or one since revoked. None of this changes what the scripts send or receive.
 
 Recommended unattended forms (the code in `RH_PROVISION_CODE`, never on a command line or in a URL):
 ```sh

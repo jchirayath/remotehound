@@ -719,14 +719,14 @@
         "last_used_at": "When a machine last enrolled with the code, and the address it came from. An address you do not recognise may mean the code leaked: revoke it.",
         "expires_at": "When the code stops working (at most 365 days after it was made).",
         "state": "Open: it can still enrol machines. Used up: no uses left. Expired: its time ran out.",
-        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine.",
+        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine that this code (or a revoked one) enrolled.",
         "created_at": "When the code was made, and by whom."
       },
       "roles": "Admins only. Creating and revoking a code asks for your passkey when step-up confirmation is on.",
       "tips": [
         "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enrol machines into its group until then.",
         "Enrolment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
-        "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was itself enrolled with a provisioning code. A machine a person enrolled is never touched."
+        "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was enrolled with the same provisioning code or one you have since revoked. A machine a person enrolled, or one another live code enrolled, is never touched."
       ],
       "troubleshooting": [
         {
@@ -739,7 +739,7 @@
         },
         {
           "problem": "The old entry of a rebuilt machine is still there",
-          "fix": "It is kept when it is online, disabled, in another group, reports another hostname, or was enrolled by a person with a one-time code. Delete it by hand once; later rebuilds replace their own entries."
+          "fix": "It is kept when it is online, disabled, in another group, reports another hostname, was enrolled by a person with a one-time code, or was enrolled by another provisioning code that is not revoked. Delete it by hand once (or revoke the old code); later rebuilds replace their own entries."
         }
       ],
       "doc": "/docs/provisioning"
@@ -940,7 +940,7 @@
     "provisioning.max_uses": "How many machines the code may enrol in total (1 to 100). Use the smallest number your rebuilds need.",
     "provisioning.ttl_days": "How long the code works (up to 365 days). Plan to replace it in your secret manager before then.",
     "provisioning.task_cap": "The most a device enrolled with this code may run. Each device still decides for itself (RH_TASKS / --tasks= in the build script); custom scripts can never be allowed by a reusable code.",
-    "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were themselves enrolled with a provisioning code. Online devices and devices a person enrolled are never deleted. Each deletion is audited and mailed to admins.",
+    "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were enrolled with this code or one you have since revoked. Online devices, devices a person enrolled and devices of other live codes are never deleted. Each deletion is audited and mailed to admins.",
     "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address, in logs or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows).",
     "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history.",
     "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll."

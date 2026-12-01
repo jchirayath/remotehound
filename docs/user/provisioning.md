@@ -60,7 +60,7 @@ The Enroll page shows these commands for your server, ready to copy, when you cr
 ## What happens on each rebuild
 
 - The machine enrols as a new device named after its hostname, in the code's group, and takes one use of the code. The device page says **Enrolled with provisioning code "<label>"**.
-- With **Replace** on, the machine's older entries are deleted — only those that are offline, not disabled, in the same group, report the same hostname and OS, and were themselves enrolled with a provisioning code. The first switch from a one-time code needs one manual delete.
+- With **Replace** on, the machine's older entries are deleted — only those that are offline, not disabled, in the same group, report the same hostname and OS, and were enrolled with the same provisioning code or one since revoked. The first switch from a one-time code needs one manual delete; when you move to a new code, revoke the old one.
 - Admins get the usual **New device joined** e-mail, naming the provisioning code, the enrolments it has left, and any entry it replaced.
 
 ## When something goes wrong

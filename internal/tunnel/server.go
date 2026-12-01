@@ -955,6 +955,14 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 			dc.manual = true
 		}
 		s.replace(dc)
+		// Re-check after registering: a device deleted between this login's
+		// auth and its registration (a delete kicks only the tunnels
+		// registered at that moment — e.g. an entry a provisioning code
+		// replaced, ADR-0011) must not keep a tunnel.
+		if s.cfg.Hooks.Device(dc.id) == nil {
+			dc.close("revoked")
+			return
+		}
 	}
 	dc.run(ctx, chans, reqs)
 }

@@ -23,7 +23,7 @@ const ROWS = {
 async function small(page, scope) {
   return page.locator(scope).evaluate((root, min) => {
     const out = []
-    for (const el of root.querySelectorAll('a[href], button, input:not([type=hidden]), select, [role=button], [role=tab], label.switch')) {
+    for (const el of root.querySelectorAll('a[href], button, input:not([type=hidden]):not(.switch__input), select, [role=button], [role=tab], label.switch')) {
       const r = el.getBoundingClientRect()
       if (r.width === 0 || r.height === 0 || el.closest('[hidden]')) continue
       if (r.width + 0.5 < min || r.height + 0.5 < min) out.push(`${el.tagName} "${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30)}" ${Math.round(r.width)}×${Math.round(r.height)}`)
@@ -42,14 +42,14 @@ test('@feature:provisioning the provisioning form and the list with data, light 
     await expect(list.locator('[aria-busy="true"]')).toHaveCount(0)
     await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('7 of 10 left')
     await expect(list.getByRole('row').filter({ hasText: 'Linux servers' })).toContainText('Used up') // words, not only colour
-    await expect(page.getByLabel('Device tasks allowed').locator('option')).toHaveText(['Off: no device tasks', 'Catalog: built-in tasks only'])
+    await expect(page.getByRole('combobox', { name: 'Device tasks allowed' }).locator('option')).toHaveText(['Off: no device tasks', 'Catalog: built-in tasks only'])
     await a11y(page)
     expect(await small(page, '.enroll')).toEqual([])
     expect(await small(page, '[aria-labelledby="prov-h"]')).toEqual([])
     await page.screenshot({ path: info.outputPath(`provisioning-${scheme}.png`), fullPage: true })
   }
   // The form checks itself before sending: machine type is required.
-  await page.getByLabel('Label').fill('Walk')
+  await page.getByRole('textbox', { name: 'Label' }).fill('Walk')
   await page.getByRole('button', { name: 'Create provisioning code' }).click()
   await expect(page.getByText('Choose the machine type: Linux, Windows or macOS.')).toBeVisible()
   // Back returns to the one-time code wizard.

@@ -73,7 +73,8 @@ those that are:
 - in the **code's group**,
 - the same machine by the DUPLICATE_HOST identity (OS + hostname, ".local" and case ignored, never a
   placeholder hostname), and
-- **themselves enrolled with a provisioning code**.
+- enrolled with **this provisioning code, or one since revoked** (a rotation: create a new code, update
+  the secret, revoke the old one).
 
 Each is removed exactly as a manual delete (credentials, firewall entries, knock credentials, health
 data; tunnel kicked), audited `device.delete` by the system with reason `replaced by <new id>`, and named
@@ -82,10 +83,14 @@ in the redeem's audit record and the new-device e-mail.
 *Delete* over *disable*: the old VM is gone for good, its key with it; disabled entries would pile up one
 per rebuild, keep raising DUPLICATE_HOST and keep their saved logins. The abuse case — a leaked code
 claiming another machine's hostname — is bounded by the conditions above instead: it can never touch an
-online device, another group, or anything a person enrolled with a one-time code (laptops, the user's
-Mac). The last condition means a machine moved from one-time codes to a provisioning code needs its old
-entry deleted by hand once. The new device inherits nothing (new ID and key; no credentials or settings),
-so there is nothing to take over.
+online device, another group, anything a person enrolled with a one-time code (laptops, the user's Mac),
+or what another live provisioning code enrolled (a leaked test-pipeline code cannot delete the production
+pool's entries). The last conditions mean a machine moved from one-time codes to a provisioning code
+needs its old entry deleted by hand once. The new device inherits nothing (new ID and key; no credentials
+or settings), so there is nothing to take over. The online check and the delete are one store
+transaction; a tunnel whose login was authenticated just before and registers just after is closed by
+the tunnel server, which looks the device up again right after registering a tunnel (a gap that ordinary
+deletes had too, closed here for both).
 
 ### Noticing misuse
 Every enrolment with a provisioning code is audited with the code's ID and label (refused ones too) and

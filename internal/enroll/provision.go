@@ -18,8 +18,9 @@ package enroll
 //     two machines racing for the last use cannot both get it.
 //   - Replace deletes only devices that are offline, active, in the code's
 //     group, report the same machine (device.SameMachine: OS + hostname) and
-//     were themselves enrolled with a provisioning code. Never an online
-//     device, never across groups, never one a person enrolled.
+//     were enrolled with this provisioning code or one since revoked (a
+//     rotation). Never an online device, never across groups, never one a
+//     person enrolled or another live code enrolled.
 //   - Admins only (authz.ProvisioningManage); create and revoke need step-up.
 //   - Audit: provisioning.create, provisioning.revoke here; the enrolment is
 //     enrollment.redeem (attrs provisioning_code, provisioning_label,
@@ -337,6 +338,11 @@ func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []r
 	for id, o := range x.Devices {
 		if id == d.ID || o.GroupID != d.GroupID || o.ProvisioningCodeID == "" || o.Status != model.DeviceActive ||
 			!device.SameMachine(o, d) || online(id) {
+			continue
+		}
+		// Only this code's own devices, or those of a code since revoked (a
+		// rotation): a leaked code cannot delete what another live code enrolled.
+		if o.ProvisioningCodeID != d.ProvisioningCodeID && x.ProvisioningCodes[o.ProvisioningCodeID] != nil {
 			continue
 		}
 		out = append(out, replacedDevice{ID: id, Name: o.Name})

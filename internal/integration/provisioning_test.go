@@ -346,6 +346,10 @@ func TestProvisioningReplaceDeletesOnlyTheOfflineSameMachine(t *testing.T) {
 	_ = h.app.Store.Update(func(s *model.State) error { s.Devices[online].Hostname = "web-1"; return nil })
 	bringOnline(t, h, online, signer, "linux")
 	_, other, _, _ := provRedeem(t, h, cb.Data.Code, "web-1", "linux") // group B: kept
+	// Another live code in the same group: its device is kept (a leaked code
+	// cannot delete what another code enrolled) until that code is revoked.
+	cx := createProv(t, h, map[string]any{"label": "Pool A other", "group_id": ga, "os": "linux", "max_uses": 2})
+	_, sibling, _, _ := provRedeem(t, h, cx.Data.Code, "web-1", "linux")
 	var enr struct{ Data struct{ Code string } }
 	h.do("POST", "/api/v1/enrollments", map[string]any{"group_id": ga}, 201, &enr)
 	_, human, _, _ := provRedeem(t, h, enr.Data.Code, "web-1", "linux") // a person's one-time code: kept
@@ -367,7 +371,7 @@ func TestProvisioningReplaceDeletesOnlyTheOfflineSameMachine(t *testing.T) {
 	if h.app.Devices.Device(older) != nil {
 		t.Fatal("the offline provisioned entry of the same machine was not replaced")
 	}
-	for name, id := range map[string]string{"online": online, "group B": other, "one-time code": human, "disabled": disabled, "new": nw} {
+	for name, id := range map[string]string{"online": online, "group B": other, "one-time code": human, "disabled": disabled, "other live code": sibling, "new": nw} {
 		if h.app.Devices.Device(id) == nil {
 			t.Errorf("the %s device was deleted", name)
 		}
@@ -394,6 +398,16 @@ func TestProvisioningReplaceDeletesOnlyTheOfflineSameMachine(t *testing.T) {
 	if !strings.Contains(auditDump(t, h), `"replaced":["`+older+`"]`) {
 		t.Fatal("enrollment.redeem does not name the replaced device")
 	}
+	// Once the other code is revoked (a rotation), its entries are fair game.
+	h.do("DELETE", "/api/v1/provisioning-codes/"+cx.Data.ID, nil, 204, nil)
+	_, nw2, _, _ := provRedeem(t, h, ca.Data.Code, "web-1", "linux")
+	if h.app.Devices.Device(sibling) != nil || h.app.Devices.Device(nw) != nil {
+		t.Fatal("a rebuild did not replace the entries of a revoked code and of its own previous rebuild")
+	}
+	if h.app.Devices.Device(online) == nil || h.app.Devices.Device(human) == nil {
+		t.Fatal("the online or person-enrolled device was deleted")
+	}
+	nw = nw2
 	// Without replace nothing is deleted.
 	cn := createProv(t, h, map[string]any{"label": "No replace", "group_id": ga, "os": "linux"})
 	_, n2, _, _ := provRedeem(t, h, cn.Data.Code, "web-1", "linux")

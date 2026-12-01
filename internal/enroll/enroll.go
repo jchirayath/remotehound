@@ -805,7 +805,27 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	knocked := false
 	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrolment
 	var gone []replacedDevice     // devices this enrolment replaced (provisioning codes with Replace)
-	err := s.Store.Update(func(x *model.State) error {
+	var err error
+	if prov {
+		// A provisioning code lives for months and is refunded like any code
+		// that exists, so refusals (wrong OS, expired, used up, unknown) are
+		// answered from a read lock: hammering it never takes the write lock.
+		// The transaction below checks everything again.
+		s.Store.View(func(x *model.State) {
+			p := findProvision(x, h)
+			if p == nil {
+				err = apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+				return
+			}
+			hit, pc = true, *p
+			wrongOS, err = claimProvision(x, p, req.OS, req.Hostname, now)
+		})
+	}
+	update := s.Store.Update
+	if pre := err; pre != nil { // refused already: no transaction
+		update = func(func(*model.State) error) error { return pre }
+	}
+	err = update(func(x *model.State) error {
 		var e *model.Enrollment
 		var p *model.ProvisioningCode
 		var name, groupID, enrID string

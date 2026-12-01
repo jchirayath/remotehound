@@ -18,13 +18,13 @@ test('@feature:provisioning create a provisioning code, enrol two rebuilds with 
   const label = `E2E builds ${stamp}`
   const host = `e2e-prov-${stamp}`
   await open(page, '/enroll')
-  await page.getByLabel('Connection type').selectOption('provisioning')
+  await page.getByRole('combobox', { name: 'Connection type' }).selectOption('provisioning')
   await expect(page.getByRole('heading', { name: 'Create a provisioning code' })).toBeVisible()
   await expect(page.getByText('Treat a provisioning code like a password').first()).toBeVisible()
-  await page.getByLabel('Label').fill(label)
-  await page.getByLabel('Machine type').selectOption('linux')
-  await page.getByLabel('Enrolments allowed').fill('2')
-  await page.getByLabel('Device tasks allowed').selectOption('catalog')
+  await page.getByRole('textbox', { name: 'Label' }).fill(label)
+  await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
+  await page.getByRole('spinbutton', { name: 'Enrolments allowed' }).fill('2')
+  await page.getByRole('combobox', { name: 'Device tasks allowed' }).selectOption('catalog')
   await page.getByText('Replace the old entry of a rebuilt machine').click()
   await page.getByRole('button', { name: 'Create provisioning code' }).click()
 
@@ -86,6 +86,6 @@ test('@feature:provisioning an operator gets neither the option nor the API', as
   expect((await api(request, OPERATOR, 'POST', '/api/v1/provisioning-codes', { label: 'Nope', os: 'linux' })).status).toBe(403)
   await page.goto(OPERATOR + '/enroll')
   await expect(page.locator('h1').first()).toBeVisible()
-  await expect(page.getByLabel('Connection type').locator('option[value=provisioning]')).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Connection type' }).locator('option[value=provisioning]')).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Provisioning codes' })).toHaveCount(0)
 })

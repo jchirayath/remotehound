@@ -37,6 +37,11 @@ type fakeHooks struct {
 
 	installFetched bool // set by fakeEnroller.InstallScript
 	rekeyed        bool // set by fakeEnroller.RekeyInstall
+
+	// goneOnceOnline: Device answers nil once srv lists the device's tunnel
+	// as registered, as if it was deleted between auth and registration.
+	goneOnceOnline bool
+	srv            *Server
 }
 
 func (f *fakeHooks) PromoteTyped(id, keyFP string) error {
@@ -55,7 +60,7 @@ func (f *fakeHooks) PromoteTyped(id, keyFP string) error {
 func (f *fakeHooks) Device(id string) *model.Device {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.dev == nil || f.dev.ID != id {
+	if f.dev == nil || f.dev.ID != id || (f.goneOnceOnline && f.srv != nil && f.srv.Online(id)) {
 		return nil
 	}
 	cp := *f.dev
@@ -137,6 +142,34 @@ func TestDisabledDeviceIsRefused(t *testing.T) {
 	h.dev.Status = model.DeviceDisabled
 	if _, err := dial(t, srv, "dev_test01", signer); err == nil {
 		t.Fatal("disabled device accepted")
+	}
+}
+
+// A device deleted after its login was authenticated but before its tunnel
+// was registered (a delete kicks only registered tunnels; e.g. an entry a
+// provisioning code replaced, ADR-0011) does not keep a tunnel: the server
+// looks the device up again right after registering it.
+func TestDeviceDeletedDuringLoginKeepsNoTunnel(t *testing.T) {
+	srv, signer, h := setup(t)
+	h.mu.Lock()
+	h.goneOnceOnline, h.srv = true, srv
+	h.mu.Unlock()
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err == nil {
+		defer c.Close()
+		done := make(chan error, 1)
+		go func() { done <- c.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the tunnel of a deleted device stayed open")
+		}
+	}
+	for i := 0; i < 100 && srv.Online("dev_test01"); i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if srv.Online("dev_test01") {
+		t.Fatal("a device deleted during its login is online")
 	}
 }
 

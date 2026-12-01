@@ -235,8 +235,8 @@ type ProvisioningCode struct {
 	// catalog, never custom (ADR-0011). The device still sets its own level.
 	TaskCap string `json:"task_cap"`
 	// Replace: a successful enrolment deletes older, offline, active devices
-	// that are the same machine (group, OS, hostname) and were themselves
-	// enrolled with a provisioning code.
+	// that are the same machine (group, OS, hostname) and were enrolled with
+	// this provisioning code or one since revoked.
 	Replace      bool       `json:"replace"`
 	CreatedBy    string     `json:"created_by"`
 	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`

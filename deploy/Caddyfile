@@ -15,7 +15,7 @@
 		fields {
 			request>uri multi_regexp {
 				regexp "([?&](?:data|token)=)[^&#]*" "${1}REDACTED"
-				regexp "^/e/[A-Za-z0-9_]+" "/e/REDACTED"
+				regexp "^/+e/[A-Za-z0-9_]+" "/e/REDACTED"
 			}
 			request>headers>X-Remotehound-Code replace REDACTED
 		}

@@ -92,6 +92,8 @@ func TestProvisioningCodeStateAndClaim(t *testing.T) {
 
 func TestReplaceOlderOnlyTouchesOfflineProvisionedSameMachine(t *testing.T) {
 	x := model.NewState()
+	x.ProvisioningCodes["prv_1"] = &model.ProvisioningCode{Meta: model.Meta{ID: "prv_1"}}
+	x.ProvisioningCodes["prv_3"] = &model.ProvisioningCode{Meta: model.Meta{ID: "prv_3"}} // another live code
 	dev := func(id, group, os, host, prov, status string) *model.Device {
 		d := &model.Device{Meta: model.Meta{ID: id}, GroupID: group, OS: os, Hostname: host, ProvisioningCodeID: prov, Status: status}
 		x.Devices[id] = d
@@ -99,7 +101,8 @@ func TestReplaceOlderOnlyTouchesOfflineProvisionedSameMachine(t *testing.T) {
 	}
 	nw := dev("dev_new", "grp_a", "windows", "avd-0", "prv_1", model.DeviceActive)
 	dev("dev_old", "grp_a", "windows", "AVD-0.local", "prv_1", model.DeviceActive)    // replaced (case and .local ignored)
-	dev("dev_oldcode", "grp_a", "windows", "avd-0", "prv_2", model.DeviceActive)      // replaced: another provisioning code, same group
+	dev("dev_oldcode", "grp_a", "windows", "avd-0", "prv_2", model.DeviceActive)      // replaced: its code (prv_2) was revoked — a rotation
+	dev("dev_livecode", "grp_a", "windows", "avd-0", "prv_3", model.DeviceActive)     // another live code enrolled it: kept
 	dev("dev_online", "grp_a", "windows", "avd-0", "prv_1", model.DeviceActive)       // online: kept
 	dev("dev_human", "grp_a", "windows", "avd-0", "", model.DeviceActive)             // a person enrolled it: kept
 	dev("dev_disabled", "grp_a", "windows", "avd-0", "prv_1", model.DeviceDisabled)   // an admin disabled it: kept
@@ -116,7 +119,7 @@ func TestReplaceOlderOnlyTouchesOfflineProvisionedSameMachine(t *testing.T) {
 			t.Errorf("%s still exists", id)
 		}
 	}
-	for _, id := range []string{"dev_new", "dev_online", "dev_human", "dev_disabled", "dev_othergroup", "dev_otheros", "dev_otherhost"} {
+	for _, id := range []string{"dev_new", "dev_online", "dev_human", "dev_disabled", "dev_othergroup", "dev_otheros", "dev_otherhost", "dev_livecode", "dev_placeholder"} {
 		if x.Devices[id] == nil {
 			t.Errorf("%s was removed", id)
 		}
