@@ -45,3 +45,25 @@ for (const scheme of ['light', 'dark']) {
     await page.screenshot({ path: info.outputPath(`enroll-install-ssh-${scheme}.png`), fullPage: true })
   })
 }
+
+// Revoking, from the list, the code the page is waiting on stops the wait at
+// once: no more polling of a code that is gone (it used to fetch a 404 within
+// 3 s, which the browser logs — and failed the journeys now and then).
+test('@feature:enroll revoking the waited-on code from the list stops polling it', async ({ page }) => {
+  const name = `poll-${Date.now()}`
+  await open(page, '/enroll')
+  await page.getByLabel('Device name (optional)').first().fill(name)
+  await page.getByRole('button', { name: 'Create code' }).click()
+  await expect(page.getByText('Waiting for the device…')).toBeVisible()
+  const polls = []
+  const onePath = /^\/api\/v1\/enrollments\/enr_[A-Za-z0-9]+$/
+  page.on('request', r => { if (r.method() === 'GET' && onePath.test(new URL(r.url()).pathname)) polls.push(Date.now()) })
+  const codes = page.getByRole('region', { name: 'Enrolment codes' }).or(page.locator('section[aria-labelledby=codes-h]'))
+  await codes.getByRole('row').filter({ hasText: name }).first().getByRole('button', { name: 'Revoke' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click()
+  await expect(page.getByText('Code revoked')).toBeVisible()
+  const revokedAt = Date.now()
+  await expect(page.getByRole('button', { name: 'Create code' })).toBeVisible() // back to step 1
+  await page.waitForTimeout(4000) // nosemgrep: std.web.test-fixed-sleep -- proving an absence: no poll within one 3 s interval
+  expect(polls.filter(t => t >= revokedAt)).toEqual([])
+})
