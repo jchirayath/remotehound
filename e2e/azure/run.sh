@@ -464,7 +464,7 @@ W11T=$DEV
 # Installed with RH_TASKS=catalog as Administrator: the runner installs Chocolatey itself, then
 # admin-tools; the second run must find everything present. A typed install and a custom script
 # are refused by the server (not_eligible). system.restart reboots the VM; the watchdog comes back.
-stage "Tasks / Windows" "catalog install: software.install admin-tools twice, software.update, refusals, system.restart"
+stage "Tasks / Windows" "catalog install: software.install admin-tools twice, software.update, refusals, logs.errors, system.restart"
 grep -q 'Device tasks: catalog' "$OUT/w11-script.out" && tpass "Windows 11 install says Device tasks: catalog" || tfail "Windows 11 install: no 'Device tasks: catalog' line (see $OUT/w11-script.out)"
 t rh device "$W11S" --tasks catalog
 t rh task-run software.install "$W11S" '{"bundles":"admin-tools"}' "$OUT/task-install1"
@@ -479,6 +479,8 @@ printf '#!/bin/sh\n# remotehound: idempotent\necho e2e\n' > "$WORK/e2e-script.sh
 t rh task-script "e2e custom $RUN_ID" "$WORK/e2e-script.sh" "$WORK/script-id"
 t rh task-run script "$W11S" '{}' "$OUT/task-script" "$(cat "$WORK/script-id" 2>/dev/null)"
 t rh task-wait "$OUT/task-script" not_eligible 30
+t rh task-run logs.errors "$W11S" '{"hours":"2"}' "$OUT/task-logs"
+t rh task-wait "$OUT/task-logs" done 600 --has '^Error log summary: the last 2 hours' --lacks '^failed:'
 t rh task-run system.restart "$W11S" '{"delay_minutes":"1","force":"true"}' "$OUT/task-restart"
 t rh wait-online "$W11S" false 300
 t rh task-wait "$OUT/task-restart" done 900
