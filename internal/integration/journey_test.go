@@ -55,7 +55,25 @@ func start(t *testing.T) *harness { t.Helper(); return startWith(t, nil) }
 // startWith is start with extra/overridden environment (e.g. RH_CONTROL_URL).
 func startWith(t *testing.T, extra map[string]string) *harness {
 	t.Helper()
-	dir := t.TempDir()
+	// Not t.TempDir: a tunnel handler finishing after shutdown can still write
+	// a state file while the folder is removed, and TempDir's single RemoveAll
+	// then fails the test ("directory not empty", seen in CI). Registered
+	// first, so it runs last, after the app has stopped; it retries briefly.
+	dir, err := os.MkdirTemp("", "rh-integration-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; ; i++ {
+			if err := os.RemoveAll(dir); err == nil || i == 30 {
+				if err != nil {
+					t.Logf("temp dir not removed: %v", err)
+				}
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	portMin := 20000 + int(time.Now().UnixNano()%30000) // a range unlikely to collide between parallel test binaries
 	env := map[string]string{
 		"RH_ENV": "development", "RH_AUTH_MODE": "dev", "RH_HTTP_ADDR": "127.0.0.1:0",
