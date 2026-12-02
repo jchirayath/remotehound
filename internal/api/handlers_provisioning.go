@@ -36,6 +36,8 @@ func (s *Server) createProvisioning(w http.ResponseWriter, r *http.Request) {
 		TTLDays *int   `json:"ttl_days"`
 		TaskCap string `json:"task_cap"`
 		Replace bool   `json:"replace"`
+		// KeepNewest: absent or null = off; else the pool size (1–100).
+		KeepNewest *int `json:"keep_newest"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -59,6 +61,10 @@ func (s *Server) createProvisioning(w http.ResponseWriter, r *http.Request) {
 	if in.TTLDays != nil {
 		v.Range("/ttl_days", *in.TTLDays, 1, enroll.ProvisionMaxDays)
 		pin.TTLDays = *in.TTLDays
+	}
+	if in.KeepNewest != nil {
+		v.Range("/keep_newest", *in.KeepNewest, 1, enroll.ProvisionMaxKeep)
+		pin.KeepNewest = *in.KeepNewest
 	}
 	// custom is refused, not lowered: a reusable code must not be able to ask
 	// for scripts as root (ADR-0011).

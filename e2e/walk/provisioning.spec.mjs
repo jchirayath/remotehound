@@ -10,11 +10,11 @@ const LIST = (url) => url.pathname === '/api/v1/provisioning-codes'
 const ROWS = {
   data: [
     { id: 'prv_walk000000000001', label: 'AVD session hosts', group_id: '', os: 'windows', code_hint: 'k7q2', max_uses: 10, uses: 3, uses_left: 7, state: 'open',
-      task_cap: 'catalog', replace: true, expires_at: new Date(Date.now() + 80 * 864e5).toISOString(), last_used_at: new Date(Date.now() - 36e5).toISOString(),
+      task_cap: 'catalog', replace: true, keep_newest: 3, expires_at: new Date(Date.now() + 80 * 864e5).toISOString(), last_used_at: new Date(Date.now() - 36e5).toISOString(),
       last_device_id: 'dev_walk', last_addr: '203.0.113.7', created_by: 'usr_x', created_by_name: 'E2E Admin', created_at: new Date(Date.now() - 864e6).toISOString(),
       command_unattended: "irm -Headers @{ 'X-RemoteHound-Code' = $env:RH_PROVISION_CODE } https://localhost:8443/e | iex" },
     { id: 'prv_walk000000000002', label: 'Linux servers', group_id: '', os: 'linux', code_hint: '', max_uses: 2, uses: 2, uses_left: 0, state: 'used_up',
-      task_cap: 'off', replace: false, expires_at: new Date(Date.now() + 864e5).toISOString(), last_used_at: null, last_device_id: '', last_addr: '',
+      task_cap: 'off', replace: false, keep_newest: 0, expires_at: new Date(Date.now() + 864e5).toISOString(), last_used_at: null, last_device_id: '', last_addr: '',
       created_by: 'usr_y', created_by_name: '', created_at: new Date(Date.now() - 864e5).toISOString(), command_unattended: '' },
   ],
   meta: { total: 2 },
@@ -41,6 +41,8 @@ test('@feature:provisioning the provisioning form and the list with data, light 
     const list = page.getByRole('region', { name: 'Provisioning codes' })
     await expect(list.locator('[aria-busy="true"]')).toHaveCount(0)
     await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('7 of 10 left')
+    await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('keeps newest 3')
+    await expect(page.getByRole('spinbutton', { name: 'Keep only the newest machines' })).toHaveValue('') // off by default
     await expect(list.getByRole('row').filter({ hasText: 'Linux servers' })).toContainText('Used up') // words, not only colour
     await expect(page.getByRole('combobox', { name: 'Device tasks allowed' }).locator('option')).toHaveText(['Off: no device tasks', 'Catalog: built-in tasks only'])
     await a11y(page)
@@ -52,6 +54,11 @@ test('@feature:provisioning the provisioning form and the list with data, light 
   await page.getByRole('textbox', { name: 'Label' }).fill('Walk')
   await page.getByRole('button', { name: 'Create provisioning code' }).click()
   await expect(page.getByText('Choose the machine type: Linux, Windows or macOS.')).toBeVisible()
+  // Keep only the newest machines: 1 to 100, checked before sending.
+  await page.getByRole('combobox', { name: 'Machine type' }).selectOption('windows')
+  await page.getByRole('spinbutton', { name: 'Keep only the newest machines' }).fill('101')
+  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await expect(page.getByText('Between 1 and 100, or leave it empty to keep every machine.')).toBeVisible()
   // Back returns to the one-time code wizard.
   await page.getByRole('button', { name: 'Back' }).click()
   await expect(page.getByRole('button', { name: 'Create code', exact: true })).toBeVisible()

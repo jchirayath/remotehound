@@ -46,6 +46,10 @@ type Service struct {
 	Secrets *secrets.Set
 	Devices *device.Service
 	Tunnel  *tunnel.Server
+	// StartedAt: when this server started (app.New). For PoolRecentGuard
+	// after it, no provisioning pool is trimmed (presence is still unknown);
+	// zero counts as now.
+	StartedAt time.Time
 	// Firewall issues the device's own knock credential at enrolment when the
 	// host firewall helper has knocking on (ADR-0006 auto-knock). May be nil.
 	Firewall *firewall.Service
@@ -805,6 +809,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	knocked := false
 	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrolment
 	var gone []replacedDevice     // devices this enrolment replaced (provisioning codes with Replace)
+	var trimmed []replacedDevice  // devices this enrolment trimmed from the code's pool (KeepNewest)
 	var err error
 	if prov {
 		// A provisioning code lives for months and is refunded like any code
@@ -890,13 +895,16 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 			p.Uses++
 			p.LastUsedAt, p.LastDeviceID, p.LastAddr = &now, d.ID, scriptIP(ip)
 			p.Touch(now)
+			online := func(string) bool { return true } // presence unknown: delete nothing
+			if s.Tunnel != nil {
+				online = s.Tunnel.Online
+			}
+			// Hostname replace first, then the pool trim (ADR-0011 addendum):
+			// what replace removed is no longer in the pool.
 			if p.Replace {
-				online := func(string) bool { return true } // presence unknown: replace nothing
-				if s.Tunnel != nil {
-					online = s.Tunnel.Online
-				}
 				gone = replaceOlder(x, d, online)
 			}
+			trimmed = trimPool(x, p, d, online, s.poolActive(now), now)
 			pc = *p
 		} else {
 			e.UsedAt, e.DeviceID = now, d.ID
@@ -955,12 +963,25 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 			}
 			detail["replaced"], detail["replaced_names"] = gids, names
 		}
+		if len(trimmed) > 0 {
+			tids, names := make([]string, len(trimmed)), make([]string, len(trimmed))
+			for i, g := range trimmed {
+				tids[i], names[i] = g.ID, g.Name
+			}
+			detail["trimmed"], detail["trimmed_names"], detail["keep_newest"] = tids, names, pc.KeepNewest
+		}
 	}
 	// Each replaced device: removed by the system, not by whoever ran the code.
 	for _, g := range gone {
 		s.Devices.AfterRemoved(g.ID)
 		s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+g.ID, map[string]any{"by": "system",
 			"reason": "replaced by " + dev.ID, "replaced_by": dev.ID, "name": g.Name, "provisioning_code": pc.ID})
+	}
+	for _, g := range trimmed {
+		s.Devices.AfterRemoved(g.ID)
+		s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+g.ID, map[string]any{"by": "system",
+			"reason": "pool: kept newest " + itoa(pc.KeepNewest) + " of code " + pc.Label, "trimmed_by": dev.ID,
+			"keep_newest": pc.KeepNewest, "name": g.Name, "provisioning_code": pc.ID})
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
 	if knocked {

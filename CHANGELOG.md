@@ -5,6 +5,9 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Added
+- **Provisioning codes can keep only the newest N machines** ([ADR-0011](docs/adr/0011-provisioning-codes.md) addendum), for machines that get a new hostname on every rebuild, such as AVD session hosts (`avdh<hex>`), which *replace* never matches. When creating a code, admins can set **Keep only the newest machines** (1–100; empty = off, the default). After each successful enrolment with the code (and after *replace*, when both are on), the devices **this same code** enrolled into its group and machine type beyond the newest N by enrolment time are deleted — only those that are offline, not disabled, and were not connected or enrolled in the last 15 minutes, so the pool can exceed N for a while and a burst of enrolments with a leaked code cannot wipe a host that is only rebooting. Devices of other codes (also revoked ones), of other groups and those a person enrolled are never touched. Each deletion is audited as `device.delete` by the system ("pool: kept newest N of code <label>") and listed in the new-device e-mail under **Removed from the pool (deleted)**; the codes list shows "keeps newest N". Each rebuild still takes one use, so the help suggests e.g. 100 enrolments over 365 days. Guide: [Machines that get a new name on every rebuild (AVD)](docs/user/provisioning.md#machines-that-get-a-new-name-on-every-rebuild-avd). API: `keep_newest` on `POST /api/v1/provisioning-codes` and in the list.
+
 ## [0.5.0] — 2026-12-01
 
 Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install, although this release changes `client/bootstrap.sh` (it accepts the longer provisioning code). That change is covered by `client/test`; the gate's Linux and Windows script installs pass.

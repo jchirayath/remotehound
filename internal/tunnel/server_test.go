@@ -42,6 +42,8 @@ type fakeHooks struct {
 	// as registered, as if it was deleted between auth and registration.
 	goneOnceOnline bool
 	srv            *Server
+	// goneAtHook: srv.GoneAt as the Disconnected hook saw it (srv set).
+	goneAtHook time.Time
 }
 
 func (f *fakeHooks) PromoteTyped(id, keyFP string) error {
@@ -68,7 +70,13 @@ func (f *fakeHooks) Device(id string) *model.Device {
 }
 func (f *fakeHooks) AllocatePort(string, string, []int) (int, error) { return f.port, nil }
 func (f *fakeHooks) Connected(id, ip string, fa Facts)               { f.mu.Lock(); f.facts = fa; f.mu.Unlock() }
-func (f *fakeHooks) Disconnected(string)                             {}
+func (f *fakeHooks) Disconnected(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.srv != nil {
+		f.goneAtHook = f.srv.GoneAt(id)
+	}
+}
 func (f *fakeHooks) SessionOpened(string, string, string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -298,6 +306,53 @@ func TestNewLoginReplacesOldAndKickRevokes(t *testing.T) {
 	case <-done2:
 	case <-time.After(3 * time.Second):
 		t.Fatal("kick did not close the tunnel")
+	}
+}
+
+// GoneAt (the provisioning pool trim's recent-activity guard, ADR-0011
+// addendum) is set when the live tunnel is removed — already when the
+// Disconnected hook runs, before it records LastSeenAt — and cleared when the
+// device connects again.
+func TestGoneAtIsSetBeforeTheDisconnectedHookAndClearedOnReconnect(t *testing.T) {
+	srv, signer, h := setup(t)
+	h.mu.Lock()
+	h.srv = srv
+	h.mu.Unlock()
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300 && !srv.Online("dev_test01"); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !srv.GoneAt("dev_test01").IsZero() {
+		t.Fatal("GoneAt set while online")
+	}
+	before := time.Now().UTC()
+	c.Close()
+	for i := 0; i < 300 && srv.Online("dev_test01"); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	var hook time.Time
+	for i := 0; i < 300 && hook.IsZero(); i++ {
+		time.Sleep(10 * time.Millisecond)
+		h.mu.Lock()
+		hook = h.goneAtHook
+		h.mu.Unlock()
+	}
+	if g := srv.GoneAt("dev_test01"); g.Before(before) || !hook.Equal(g) {
+		t.Fatalf("GoneAt %v, as the hook saw it %v (closed after %v)", g, hook, before)
+	}
+	c2, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	for i := 0; i < 300 && !srv.Online("dev_test01"); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !srv.GoneAt("dev_test01").IsZero() {
+		t.Fatal("GoneAt not cleared on reconnect")
 	}
 }
 

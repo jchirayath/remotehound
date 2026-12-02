@@ -237,7 +237,12 @@ type ProvisioningCode struct {
 	// Replace: a successful enrolment deletes older, offline, active devices
 	// that are the same machine (group, OS, hostname) and were enrolled with
 	// this provisioning code or one since revoked.
-	Replace      bool       `json:"replace"`
+	Replace bool `json:"replace"`
+	// KeepNewest (0 = off, else 1–100): after a successful enrolment, active
+	// offline devices this code enrolled into its group and OS beyond the
+	// newest KeepNewest (by enrolment time) are deleted — never an online one
+	// or one active in the last few minutes (ADR-0011 addendum).
+	KeepNewest   int        `json:"keep_newest,omitempty"`
 	CreatedBy    string     `json:"created_by"`
 	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
 	LastDeviceID string     `json:"last_device_id,omitempty"`

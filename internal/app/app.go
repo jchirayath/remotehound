@@ -131,7 +131,7 @@ func New(cfg *config.Config) (*App, error) {
 	// Online/offline alerts: presence changes become notices (Run starts it).
 	pres := &presence.Watcher{Store: st, Audit: aud, Online: tun.Online}
 	devs.Presence = pres
-	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development()}
+	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development(), StartedAt: time.Now().UTC()}
 	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
 	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
 
