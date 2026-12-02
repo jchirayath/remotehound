@@ -746,6 +746,7 @@
     }
   },
   "fields": {
+    "app.version": "The RemoteHound version this server runs. Quote it when you report a problem or read the release notes.",
     "device.name": "Shown everywhere in RemoteHound and in Guacamole's tab title. Up to 64 characters.",
     "device.group_id": "Decides who can see and connect to this device.",
     "device.tags": "Comma-separated labels to help you search, for example kiosk, floor-2. Up to 20 tags of 32 characters.",
