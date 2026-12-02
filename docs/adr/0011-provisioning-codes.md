@@ -119,10 +119,18 @@ the redeem transaction and **after** *replace* (both may be on; what replace rem
 - the **pool** is the active devices enrolled with **this same code**, in the code's group and OS, ranked by
   enrolment time with the new device first; a disabled device is neither counted nor deleted;
 - of the members beyond the newest N, only those **offline** (live presence; presence unknown deletes
-  nothing) and **not connected or enrolled within the last 15 minutes** (`PoolRecentGuard`, on
-  `LastSeenAt`, which every tunnel login and logout writes, and `CreatedAt`) are deleted, exactly as a
+  nothing) and **not active within the last 15 minutes** (`PoolRecentGuard`) are deleted, exactly as a
   manual delete, audited `device.delete` by the system with reason `pool: kept newest N of code <label>`,
   named in the redeem record (`trimmed`, `trimmed_names`, `keep_newest`) and in the new-device e-mail.
+
+*Active* is the latest of the device's enrolment (`CreatedAt`), the last login or logout of its registered
+agent tunnel (`LastSeenAt`; install and task logins do not count), when the tunnel server removed its live
+tunnel (`GoneAt`, in memory, set in the same critical section that makes it offline, before the
+Disconnected hook writes `LastSeenAt` — otherwise a redeem in between would see a host that was up for
+days as offline since its last login), and the server's start (`enroll.Service.StartedAt`): after a
+restart presence is empty, a crash leaves `LastSeenAt` at the last login, and clients reconnect with up to
+~7.5 minutes of backoff, so nothing is trimmed for 15 minutes after a start. Pool membership uses the OS
+the device last reported; a device can only leave its code's pool that way, never join another.
 
 *Same code only, not revoked ones* (unlike replace): a pool is defined by its code, and a hostname match
 is what made replace safe to extend across a rotation; without it, a new code would sweep up every

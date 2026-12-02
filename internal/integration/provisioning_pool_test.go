@@ -90,6 +90,14 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 		}
 	}
 
+	// Just after a server start presence is unknown: nothing is trimmed.
+	dr := enrol("avdhrest")
+	if h.app.Devices.Device(d1) == nil {
+		t.Fatal("a pool member was trimmed within 15 minutes of the server's start")
+	}
+	h.do("DELETE", "/api/v1/devices/"+dr, nil, 204, nil)
+	h.app.Enroll.StartedAt = time.Now().UTC().Add(-time.Hour)
+
 	// The fourth rebuild: pool newest first d4, d3 | d2 (online: kept), d1 (offline: deleted).
 	d4 := enrol("avdh8a9b")
 	if h.app.Devices.Device(d1) != nil {
@@ -111,6 +119,9 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 	h.do("GET", "/api/v1/audit?page_size=500&event=device.delete", nil, 200, &aud)
 	n := 0
 	for _, e := range aud.Data {
+		if e.Attrs["by"] == "system" && e.Resource != "device:"+d1 {
+			t.Fatalf("unexpected system delete: %+v", e)
+		}
 		if e.Resource == "device:"+d1 {
 			n++
 			if e.UserID != "" || e.Attrs["by"] != "system" || e.Attrs["reason"] != "pool: kept newest 2 of code AVD pool" ||
@@ -119,7 +130,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 			}
 		}
 	}
-	if n != 1 || len(aud.Data) != 1 {
+	if n != 1 {
 		t.Fatalf("device.delete events: %+v", aud.Data)
 	}
 	dump := auditDump(t, h)
@@ -158,7 +169,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 	// Each enrolment still takes one use.
 	h.do("GET", "/api/v1/provisioning-codes", nil, 200, &list)
 	for _, p := range list.Data {
-		if p["id"] == c.Data.ID && p["uses"].(float64) != 7 {
+		if p["id"] == c.Data.ID && p["uses"].(float64) != 8 {
 			t.Fatalf("uses: %v", p)
 		}
 	}

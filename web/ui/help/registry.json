@@ -728,7 +728,7 @@
         "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enrol machines into its group until then.",
         "Enrolment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
         "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was enrolled with the same provisioning code or one you have since revoked. A machine a person enrolled, or one another live code enrolled, is never touched.",
-        "Keep only the newest machines deletes only this code's own machines in its group and machine type, only when they are offline, not disabled and have not been connected or enrolled in the last 15 minutes. Online machines are never deleted, so the list can show more than the number you chose until the next rebuild."
+        "Keep only the newest machines deletes only this code's own machines in its group and machine type, only when they are offline, not disabled and have not been connected or enrolled in the last 15 minutes. Online machines are never deleted, so the list can show more than the number you chose until the next rebuild. Nothing is removed in the first 15 minutes after RemoteHound restarts."
       ],
       "troubleshooting": [
         {

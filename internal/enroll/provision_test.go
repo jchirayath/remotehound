@@ -160,7 +160,7 @@ func TestTrimPoolKeepsTheNewestAndOnlyDeletesOldOfflineMembers(t *testing.T) {
 	dev("dev_human", "grp_a", "windows", "", model.DeviceActive, ago(8), ago(8))                           // a person enrolled it: kept
 	dev("dev_grp", "grp_b", "windows", "prv_pool", model.DeviceActive, ago(8), ago(8))                     // moved to another group: kept
 	dev("dev_os", "grp_a", "linux", "prv_pool", model.DeviceActive, ago(8), ago(8))                        // another OS: kept
-	got := trimPool(x, p, nw, func(id string) bool { return id == "dev_on" }, now)
+	got := trimPool(x, p, nw, func(id string) bool { return id == "dev_on" }, poolActive, now)
 	if len(got) != 2 || got[0].ID != "dev_p3" || got[1].ID != "dev_p4" {
 		t.Fatalf("trimmed %+v", got)
 	}
@@ -176,20 +176,20 @@ func TestTrimPoolKeepsTheNewestAndOnlyDeletesOldOfflineMembers(t *testing.T) {
 	}
 	// Off, or a pool not yet over N: nothing.
 	p.KeepNewest = 0
-	if got := trimPool(x, p, nw, func(string) bool { return false }, now); got != nil {
+	if got := trimPool(x, p, nw, func(string) bool { return false }, poolActive, now); got != nil {
 		t.Fatalf("off trimmed %+v", got)
 	}
 	p.KeepNewest = 100
-	if got := trimPool(x, p, nw, func(string) bool { return false }, now); got != nil {
+	if got := trimPool(x, p, nw, func(string) bool { return false }, poolActive, now); got != nil {
 		t.Fatalf("under N trimmed %+v", got)
 	}
 	// Presence unknown (every device counts as online): nothing.
 	p.KeepNewest = 1
-	if got := trimPool(x, p, nw, func(string) bool { return true }, now); got != nil {
+	if got := trimPool(x, p, nw, func(string) bool { return true }, poolActive, now); got != nil {
 		t.Fatalf("presence unknown trimmed %+v", got)
 	}
 	// N = 1 keeps only the new device; the online and recent ones survive anyway.
-	got = trimPool(x, p, nw, func(id string) bool { return id == "dev_on" }, now)
+	got = trimPool(x, p, nw, func(id string) bool { return id == "dev_on" }, poolActive, now)
 	if len(got) != 2 || got[0].ID != "dev_p1" || got[1].ID != "dev_p2" || x.Devices["dev_on"] == nil || x.Devices["dev_recent"] == nil || x.Devices["dev_new"] == nil {
 		t.Fatalf("N=1 trimmed %+v", got)
 	}
@@ -213,10 +213,47 @@ func TestTrimPoolRecentGuard(t *testing.T) {
 	add("dev_fake1", now.Add(-2*time.Second), time.Time{})
 	add("dev_fake2", now.Add(-time.Second), time.Time{})
 	nw := add("dev_fake3", now, time.Time{})
-	got := trimPool(x, p, nw, func(string) bool { return false }, now)
+	got := trimPool(x, p, nw, func(string) bool { return false }, poolActive, now)
 	// Pool newest first: fake3, fake2 | fake1, real_fresh, real_reboot, real_edge.
 	if len(got) != 1 || got[0].ID != "dev_real_edge" {
 		t.Fatalf("trimmed %+v", got)
+	}
+}
+
+// After a server start, presence is unknown and clients reconnect with up to
+// ~7.5 minutes of backoff: for PoolRecentGuard every device counts as
+// recently active, so a leaked code cannot trim running hosts that have not
+// reconnected yet. An unknown start trims nothing.
+func TestPoolActiveCoversTheWindowAfterAStart(t *testing.T) {
+	now := time.Now().UTC()
+	mk := func() (*model.State, *model.ProvisioningCode, *model.Device) {
+		x := model.NewState()
+		p := &model.ProvisioningCode{Meta: model.Meta{ID: "prv_pool"}, OS: "linux", KeepNewest: 1}
+		x.ProvisioningCodes[p.ID] = p
+		// Up for days before a crash: LastSeenAt is its last login, 2 days ago.
+		x.Devices["dev_up"] = &model.Device{Meta: model.Meta{ID: "dev_up", CreatedAt: now.Add(-72 * time.Hour)}, OS: "linux",
+			ProvisioningCodeID: p.ID, Status: model.DeviceActive, LastSeenAt: now.Add(-48 * time.Hour)}
+		nw := &model.Device{Meta: model.Meta{ID: "dev_new", CreatedAt: now}, OS: "linux", ProvisioningCodeID: p.ID, Status: model.DeviceActive}
+		x.Devices[nw.ID] = nw
+		return x, p, nw
+	}
+	off := func(string) bool { return false }
+	for _, c := range []struct {
+		name    string
+		started time.Time
+		trimmed bool
+	}{
+		{"started a minute ago", now.Add(-time.Minute), false},
+		{"started just under the guard ago", now.Add(-PoolRecentGuard + time.Second), false},
+		{"unknown start", time.Time{}, false},
+		{"started 30 minutes ago", now.Add(-30 * time.Minute), true},
+	} {
+		x, p, nw := mk()
+		s := &Service{StartedAt: c.started}
+		got := trimPool(x, p, nw, off, s.poolActive(now), now)
+		if (len(got) == 1) != c.trimmed {
+			t.Errorf("%s: trimmed %+v", c.name, got)
+		}
 	}
 }
 
@@ -240,7 +277,7 @@ func TestReplaceThenTrim(t *testing.T) {
 	nw := add("dev_new", "web-1", 0)
 	off := func(string) bool { return false }
 	gone := replaceOlder(x, nw, off)
-	trimmed := trimPool(x, p, nw, off, now)
+	trimmed := trimPool(x, p, nw, off, poolActive, now)
 	if len(gone) != 1 || gone[0].ID != "dev_same" || len(trimmed) != 1 || trimmed[0].ID != "dev_c" || x.Devices["dev_b"] == nil {
 		t.Fatalf("replaced %+v, trimmed %+v", gone, trimmed)
 	}

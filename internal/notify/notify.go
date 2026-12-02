@@ -457,16 +457,6 @@ func minutesText(v any) any {
 
 // listText joins a list attribute ([]string, or []any after a JSON round
 // trip) with commas; anything else is returned as it is.
-// poolText is the entries trimmed from a provisioning code's pool, with the
-// pool size: "avd-1, avd-2 (keeps the newest 3)". Unchanged when none were.
-func poolText(names, keep any) any {
-	l := listText(names)
-	if s, ok := l.(string); ok && s != "" && keep != nil {
-		return fmt.Sprintf("%s (keeps the newest %v)", s, keep)
-	}
-	return l
-}
-
 func listText(v any) any {
 	var parts []string
 	switch l := v.(type) {
@@ -480,6 +470,16 @@ func listText(v any) any {
 		return v
 	}
 	return strings.Join(parts, ", ")
+}
+
+// poolText is the entries trimmed from a provisioning code's pool, with the
+// pool size: "avd-1, avd-2 (keeps the newest 3)". Unchanged when none were.
+func poolText(names, keep any) any {
+	l := listText(names)
+	if s, ok := l.(string); ok && s != "" && keep != nil {
+		return fmt.Sprintf("%s (keeps the newest %v)", s, keep)
+	}
+	return l
 }
 
 func (n *Notifier) describe(resource string) string {

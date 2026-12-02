@@ -24,7 +24,8 @@ package enroll
 //   - Keep newest N (KeepNewest, off by default; ADR-0011 addendum): after
 //     replace, the code's pool — active devices this same code enrolled into
 //     its group and OS — is trimmed to the newest N by enrolment time. Only
-//     offline devices not seen or enrolled in the last PoolRecentGuard are
+//     offline devices not active (enrolled, tunnel up or down, or the server
+//     starting) in the last PoolRecentGuard are
 //     deleted, so the pool may exceed N for a while. Never another code's
 //     devices (not even a revoked one's), never a disabled one.
 //   - Admins only (authz.ProvisioningManage); create and revoke need step-up.
@@ -376,11 +377,14 @@ func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []r
 // top). The pool is the active devices enrolled with this same code (not a
 // revoked one: a rotation's old entries are deleted by hand once) in its group
 // and OS, ranked by enrolment time with the new device d first. Of those
-// beyond the newest N, only the offline ones not connected or enrolled within
-// PoolRecentGuard are deleted, so the pool may exceed N until the next
+// beyond the newest N, only the offline ones whose lastActive is at least
+// PoolRecentGuard ago are deleted, so the pool may exceed N until the next
 // enrolment with the code. A disabled device is outside the pool: neither
 // counted nor deleted. online is live presence.
-func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online func(string) bool, now time.Time) []replacedDevice {
+//
+// lastActive is the latest time the device is known, or may have been, active
+// (poolActive, plus what only the running server knows: see Service.poolActive).
+func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online func(string) bool, lastActive func(*model.Device) time.Time, now time.Time) []replacedDevice {
 	if p == nil || p.KeepNewest < 1 {
 		return nil
 	}
@@ -402,7 +406,7 @@ func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online
 	}
 	var out []replacedDevice
 	for _, o := range pool[keep:] {
-		if online(o.ID) || recentlyActive(o, now) {
+		if online(o.ID) || now.Sub(lastActive(o)) < PoolRecentGuard {
 			continue
 		}
 		out = append(out, replacedDevice{ID: o.ID, Name: o.Name})
@@ -414,8 +418,37 @@ func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online
 	return out
 }
 
-// recentlyActive: o was connected (its tunnel logged in or out) or enrolled
-// within PoolRecentGuard of now.
-func recentlyActive(o *model.Device, now time.Time) bool {
-	return now.Sub(o.LastSeenAt) < PoolRecentGuard || now.Sub(o.CreatedAt) < PoolRecentGuard
+// poolActive is the latest time the state shows o active: its enrolment or
+// the last login or logout of its registered (agent) tunnel. Install and task
+// logins do not count.
+func poolActive(o *model.Device) time.Time {
+	if o.LastSeenAt.After(o.CreatedAt) {
+		return o.LastSeenAt
+	}
+	return o.CreatedAt
+}
+
+// poolActive adds what the running server knows to the state's poolActive:
+// when the device's tunnel last dropped (the tunnel server records it before
+// LastSeenAt is written), and the server's start — presence before it is
+// unknown, and clients reconnect with up to ~7.5 minutes of backoff, so for
+// PoolRecentGuard after a start every device counts as recently active. An
+// unknown start (zero) counts as now: nothing is trimmed.
+func (s *Service) poolActive(now time.Time) func(*model.Device) time.Time {
+	started := s.StartedAt
+	if started.IsZero() {
+		started = now
+	}
+	return func(o *model.Device) time.Time {
+		t := poolActive(o)
+		if started.After(t) {
+			t = started
+		}
+		if s.Tunnel != nil {
+			if g := s.Tunnel.GoneAt(o.ID); g.After(t) {
+				t = g
+			}
+		}
+		return t
+	}
 }

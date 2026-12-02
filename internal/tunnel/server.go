@@ -203,6 +203,7 @@ type Server struct {
 
 	mu    sync.RWMutex
 	conns map[string]*deviceConn // deviceID -> live connection
+	gone  map[string]time.Time   // deviceID -> when its live tunnel was last removed (since start; cleared on reconnect)
 
 	pending        *pending      // unauthenticated handshakes
 	preauthTimeout time.Duration // pre-auth budget (tests shorten it)
@@ -265,7 +266,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{},
+	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{}, gone: map[string]time.Time{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
@@ -1154,6 +1155,7 @@ func (s *Server) replace(dc *deviceConn) {
 	s.mu.Lock()
 	old := s.conns[dc.id]
 	s.conns[dc.id] = dc
+	delete(s.gone, dc.id)
 	s.mu.Unlock()
 	if old != nil {
 		logx.L().Info("Replacing previous tunnel for device", logx.Event("tunnel.replace"), slog.String("app.device.id", dc.id))
@@ -1165,6 +1167,7 @@ func (s *Server) remove(dc *deviceConn) {
 	s.mu.Lock()
 	if s.conns[dc.id] == dc {
 		delete(s.conns, dc.id)
+		s.gone[dc.id] = time.Now().UTC()
 	}
 	s.mu.Unlock()
 }
@@ -1187,6 +1190,18 @@ func (s *Server) Online(deviceID string) bool {
 	defer s.mu.RUnlock()
 	_, ok := s.conns[deviceID]
 	return ok
+}
+
+// GoneAt returns when the device's live tunnel was last removed since this
+// server started (zero if it was not, or it is online again). It is set in
+// the same critical section that makes Online false, before the
+// Disconnected hook records LastSeenAt, so a reader never sees a device that
+// just dropped as offline since its last login (the provisioning pool trim's
+// recent-activity guard, ADR-0011 addendum).
+func (s *Server) GoneAt(deviceID string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gone[deviceID]
 }
 
 // Forwarded returns the remote ports the device is currently forwarding.

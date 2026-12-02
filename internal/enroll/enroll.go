@@ -46,6 +46,10 @@ type Service struct {
 	Secrets *secrets.Set
 	Devices *device.Service
 	Tunnel  *tunnel.Server
+	// StartedAt: when this server started (app.New). For PoolRecentGuard
+	// after it, no provisioning pool is trimmed (presence is still unknown);
+	// zero counts as now.
+	StartedAt time.Time
 	// Firewall issues the device's own knock credential at enrolment when the
 	// host firewall helper has knocking on (ADR-0006 auto-knock). May be nil.
 	Firewall *firewall.Service
@@ -900,7 +904,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 			if p.Replace {
 				gone = replaceOlder(x, d, online)
 			}
-			trimmed = trimPool(x, p, d, online, now)
+			trimmed = trimPool(x, p, d, online, s.poolActive(now), now)
 			pc = *p
 		} else {
 			e.UsedAt, e.DeviceID = now, d.ID
