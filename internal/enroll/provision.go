@@ -21,10 +21,17 @@ package enroll
 //     were enrolled with this provisioning code or one since revoked (a
 //     rotation). Never an online device, never across groups, never one a
 //     person enrolled or another live code enrolled.
+//   - Keep newest N (KeepNewest, off by default; ADR-0011 addendum): after
+//     replace, the code's pool — active devices this same code enrolled into
+//     its group and OS — is trimmed to the newest N by enrolment time. Only
+//     offline devices not seen or enrolled in the last PoolRecentGuard are
+//     deleted, so the pool may exceed N for a while. Never another code's
+//     devices (not even a revoked one's), never a disabled one.
 //   - Admins only (authz.ProvisioningManage); create and revoke need step-up.
 //   - Audit: provisioning.create, provisioning.revoke here; the enrolment is
 //     enrollment.redeem (attrs provisioning_code, provisioning_label,
-//     replaced) and each replaced device a device.delete by the system.
+//     replaced, trimmed) and each replaced or trimmed device a device.delete
+//     by the system.
 
 import (
 	"context"
@@ -48,6 +55,12 @@ const (
 	ProvisionDefaultUses = 10
 	ProvisionMaxDays     = 365
 	ProvisionDefaultDays = 90
+	// ProvisionMaxKeep bounds KeepNewest (the pool size); 0 means off.
+	ProvisionMaxKeep = 100
+	// PoolRecentGuard: a pool member that was connected or enrolled this
+	// recently is never trimmed, so a burst of enrolments with a leaked code
+	// cannot wipe a real host that is only rebooting (ADR-0011 addendum).
+	PoolRecentGuard = 15 * time.Minute
 	// MaxProvisionCodes bounds how many may exist at once (each lookup of a
 	// provisioning code compares against all of them).
 	MaxProvisionCodes = 200
@@ -67,6 +80,8 @@ type ProvisionInput struct {
 	TTLDays int
 	TaskCap string // off | catalog
 	Replace bool
+	// KeepNewest: 0 = off, else the pool size (1–ProvisionMaxKeep).
+	KeepNewest int
 }
 
 // ProvisionView is the API shape (the code itself is never included after creation).
@@ -83,6 +98,7 @@ type ProvisionView struct {
 	// TaskCap: the console limit every device it enrols gets (off | catalog).
 	TaskCap       string     `json:"task_cap"`
 	Replace       bool       `json:"replace"`
+	KeepNewest    int        `json:"keep_newest"` // 0 = off
 	ExpiresAt     time.Time  `json:"expires_at"`
 	LastUsedAt    *time.Time `json:"last_used_at"`
 	LastDeviceID  string     `json:"last_device_id"`
@@ -144,7 +160,7 @@ func ProvisionCommands(publicURL, code, os, taskCap string, allowHTTP bool) (wit
 
 func toProvisionView(p *model.ProvisioningCode, now time.Time, viewer string, st model.Settings, allowHTTP bool) ProvisionView {
 	v := ProvisionView{ID: p.ID, Label: p.Label, GroupID: p.GroupID, OS: p.OS, MaxUses: p.MaxUses, Uses: p.Uses,
-		State: p.State(now), TaskCap: p.TaskCap, Replace: p.Replace, ExpiresAt: p.ExpiresAt, LastUsedAt: p.LastUsedAt,
+		State: p.State(now), TaskCap: p.TaskCap, Replace: p.Replace, KeepNewest: p.KeepNewest, ExpiresAt: p.ExpiresAt, LastUsedAt: p.LastUsedAt,
 		LastDeviceID: p.LastDeviceID, LastAddr: p.LastAddr, CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt}
 	if v.UsesLeft = p.MaxUses - p.Uses; v.UsesLeft < 0 {
 		v.UsesLeft = 0
@@ -212,7 +228,7 @@ func (s *Service) CreateProvision(ctx context.Context, a *authz.Actor, in Provis
 		p := &model.ProvisioningCode{Meta: model.Meta{ID: ids.New("prv"), CreatedAt: now, UpdatedAt: now, Version: 1},
 			Label: in.Label, CodeHash: s.hash(code), CodeHint: code[len(code)-4:], GroupID: g, OS: in.OS,
 			MaxUses: in.MaxUses, ExpiresAt: now.Add(time.Duration(in.TTLDays) * 24 * time.Hour), TaskCap: in.TaskCap,
-			Replace: in.Replace, CreatedBy: a.UserID}
+			Replace: in.Replace, KeepNewest: in.KeepNewest, CreatedBy: a.UserID}
 		x.ProvisioningCodes[p.ID] = p
 		out = p
 		return nil
@@ -222,7 +238,8 @@ func (s *Service) CreateProvision(ctx context.Context, a *authz.Actor, in Provis
 		return ProvisionCreated{}, err
 	}
 	s.Audit.Record(ctx, "provisioning.create", audit.Success, "provisioning:"+out.ID, map[string]any{"label": out.Label,
-		"group_id": out.GroupID, "os": out.OS, "max_uses": out.MaxUses, "ttl_days": in.TTLDays, "task_cap": out.TaskCap, "replace": out.Replace})
+		"group_id": out.GroupID, "os": out.OS, "max_uses": out.MaxUses, "ttl_days": in.TTLDays, "task_cap": out.TaskCap, "replace": out.Replace,
+		"keep_newest": out.KeepNewest})
 	res := ProvisionCreated{ProvisionView: toProvisionView(out, now, a.UserID, st, s.AllowHTTP), Code: code}
 	res.Command, _ = ProvisionCommands(st.PublicURL, code, out.OS, out.TaskCap, s.AllowHTTP)
 	return res, nil
@@ -352,4 +369,53 @@ func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []r
 		device.RemoveFromState(x, r.ID)
 	}
 	return out
+}
+
+// trimPool keeps, inside the redeem transaction and after replaceOlder, only
+// the newest p.KeepNewest devices of code p's pool (see the contract at the
+// top). The pool is the active devices enrolled with this same code (not a
+// revoked one: a rotation's old entries are deleted by hand once) in its group
+// and OS, ranked by enrolment time with the new device d first. Of those
+// beyond the newest N, only the offline ones not connected or enrolled within
+// PoolRecentGuard are deleted, so the pool may exceed N until the next
+// enrolment with the code. A disabled device is outside the pool: neither
+// counted nor deleted. online is live presence.
+func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online func(string) bool, now time.Time) []replacedDevice {
+	if p == nil || p.KeepNewest < 1 {
+		return nil
+	}
+	var pool []*model.Device
+	for id, o := range x.Devices {
+		if id != d.ID && o.ProvisioningCodeID == p.ID && o.GroupID == d.GroupID && o.OS == d.OS && o.Status == model.DeviceActive {
+			pool = append(pool, o)
+		}
+	}
+	sort.Slice(pool, func(i, j int) bool {
+		if !pool[i].CreatedAt.Equal(pool[j].CreatedAt) {
+			return pool[i].CreatedAt.After(pool[j].CreatedAt)
+		}
+		return pool[i].ID > pool[j].ID
+	})
+	keep := p.KeepNewest - 1 // the new device d takes the first place
+	if keep >= len(pool) {
+		return nil
+	}
+	var out []replacedDevice
+	for _, o := range pool[keep:] {
+		if online(o.ID) || recentlyActive(o, now) {
+			continue
+		}
+		out = append(out, replacedDevice{ID: o.ID, Name: o.Name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	for _, r := range out {
+		device.RemoveFromState(x, r.ID)
+	}
+	return out
+}
+
+// recentlyActive: o was connected (its tunnel logged in or out) or enrolled
+// within PoolRecentGuard of now.
+func recentlyActive(o *model.Device, now time.Time) bool {
+	return now.Sub(o.LastSeenAt) < PoolRecentGuard || now.Sub(o.CreatedAt) < PoolRecentGuard
 }

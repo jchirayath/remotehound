@@ -107,3 +107,33 @@ code "<label>"", enrolments left, entries replaced. The device page shows "Enrol
 - No client version change: the scripts only accept a longer code. Older saved scripts never see one.
 - Not covered: rotating a code automatically, per-code address restrictions, carrying a replaced device's
   name, tags or saved logins over to its successor.
+
+## Addendum (2026-12-01) — keep only the newest N machines
+
+**Context.** AVD session hosts get a new random hostname on every rebuild (`avdh<hex>`), so *replace*
+(same group + OS + hostname) never matches: each rebuild leaves an offline entry behind.
+
+**Decision.** A code may have a pool size `keep_newest` (1–100; absent or null = off, the default; chosen
+at creation, so step-up gated and audited with `provisioning.create`). After a successful enrolment, inside
+the redeem transaction and **after** *replace* (both may be on; what replace removed no longer counts):
+- the **pool** is the active devices enrolled with **this same code**, in the code's group and OS, ranked by
+  enrolment time with the new device first; a disabled device is neither counted nor deleted;
+- of the members beyond the newest N, only those **offline** (live presence; presence unknown deletes
+  nothing) and **not connected or enrolled within the last 15 minutes** (`PoolRecentGuard`, on
+  `LastSeenAt`, which every tunnel login and logout writes, and `CreatedAt`) are deleted, exactly as a
+  manual delete, audited `device.delete` by the system with reason `pool: kept newest N of code <label>`,
+  named in the redeem record (`trimmed`, `trimmed_names`, `keep_newest`) and in the new-device e-mail.
+
+*Same code only, not revoked ones* (unlike replace): a pool is defined by its code, and a hostname match
+is what made replace safe to extend across a rotation; without it, a new code would sweep up every
+offline device the old one ever enrolled. After a rotation, the old code's leftovers are deleted by hand
+once. *The 15-minute guard:* a leaked code can enrol N fake machines in seconds and push real pool
+members out; the guard keeps a host that is rebooting, or that enrolled moments ago and has not
+connected yet, and the e-mail names every deletion. It also means the entry of a host that went away
+moments before its replacement enrolled — and any member still online — is trimmed only at a later
+enrolment, so the pool may exceed N for a while. Each rebuild still takes a use; the help suggests
+generous limits for pools (e.g. 100 uses / 365 days).
+
+**Consequences.** A leaked code with keep newest N can, with N uses, delete every pool member that has
+been offline for more than 15 minutes (THREAT_MODEL E5); repaired by the next rebuild or a
+re-enrolment. Not covered: trimming without an enrolment (a periodic sweep), a per-code guard time.

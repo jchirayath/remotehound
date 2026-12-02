@@ -80,6 +80,39 @@ test('@feature:provisioning create a provisioning code, enrol two rebuilds with 
   expect((await api(request, ADMIN, 'DELETE', `/api/v1/devices/${second.body.data.device_id}`)).status).toBe(204)
 })
 
+// Keep only the newest machines (ADR-0011 addendum) through the real UI: the option is stored and
+// shown; two rebuilds with new hostnames moments apart are both kept, because a machine enrolled in
+// the last 15 minutes is never trimmed (the trim itself is covered in internal/integration).
+test('@feature:provisioning keep only the newest machines: created, listed, recent machines kept', async ({ page, request }) => {
+  const stamp = Date.now().toString(36)
+  const label = `E2E pool ${stamp}`
+  await open(page, '/enroll?mode=provisioning')
+  await page.getByRole('textbox', { name: 'Label' }).fill(label)
+  await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
+  await page.getByRole('spinbutton', { name: 'Enrolments allowed' }).fill('100')
+  await page.getByRole('spinbutton', { name: 'Keep only the newest machines' }).fill('1')
+  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await expect(page.getByText('keeps only the newest 1 machines')).toBeVisible()
+  const code = (await page.locator('.code pre').nth(0).textContent()).trim()
+  await page.getByRole('button', { name: 'Done, I stored the code' }).click()
+  const row = page.getByRole('region', { name: 'Provisioning codes' }).getByRole('row').filter({ hasText: label })
+  await expect(row).toContainText('keeps newest 1')
+  const prov = (await api(request, ADMIN, 'GET', '/api/v1/provisioning-codes')).body.data.find(p => p.label === label)
+  expect(prov.keep_newest).toBe(1)
+  const audit = await auditFor(request, 'provisioning.create', `provisioning:${prov.id}`)
+  expect(audit[0].attrs.keep_newest).toBe(1)
+
+  const a = await redeem(request, code, `avdh${stamp}a`)
+  const b = await redeem(request, code, `avdh${stamp}b`)
+  expect(a.status).toBe(201)
+  expect(b.status).toBe(201)
+  for (const d of [a, b]) expect((await api(request, ADMIN, 'GET', `/api/v1/devices/${d.body.data.device_id}`)).status).toBe(200)
+  expect(await auditFor(request, 'device.delete', `device:${a.body.data.device_id}`)).toHaveLength(0)
+
+  expect((await api(request, ADMIN, 'DELETE', `/api/v1/provisioning-codes/${prov.id}`)).status).toBe(204)
+  for (const d of [a, b]) expect((await api(request, ADMIN, 'DELETE', `/api/v1/devices/${d.body.data.device_id}`)).status).toBe(204)
+})
+
 test('@feature:provisioning an operator gets neither the option nor the API', async ({ page, request }) => {
   page.allowedErrors = [/status of 403/]
   expect((await api(request, OPERATOR, 'GET', '/api/v1/provisioning-codes')).status).toBe(403)

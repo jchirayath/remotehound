@@ -4,7 +4,7 @@
  * The limits must match internal/enroll/provision.go (a UI test checks them).
  */
 
-export const PROV_LIMITS = { maxUses: 100, defaultUses: 10, maxDays: 365, defaultDays: 90 }
+export const PROV_LIMITS = { maxUses: 100, defaultUses: 10, maxDays: 365, defaultDays: 90, maxKeep: 100 }
 
 /** Machine types a provisioning code can be for: one of them is required (never "any"). */
 export const PROV_OS = [
@@ -33,7 +33,7 @@ export const PROV_ENV = 'RH_PROVISION_CODE'
 /**
  * Checks the create form before it is sent; returns {field: message} (empty when fine). The server
  * checks the same again.
- * @param {{label:string, os:string, max_uses:number|null, ttl_days:number|null, task_cap:string}} f
+ * @param {{label:string, os:string, max_uses:number|null, ttl_days:number|null, task_cap:string, keep_newest?:string|number|null}} f
  */
 export function validateProvision(f) {
   const e = {}
@@ -46,6 +46,10 @@ export function validateProvision(f) {
   const d = Number(f.ttl_days)
   if (!Number.isInteger(d) || d < 1 || d > PROV_LIMITS.maxDays) e.ttl_days = `Between 1 and ${PROV_LIMITS.maxDays} days.`
   if (!PROV_TASKS.some(t => t.value === f.task_cap)) e.task_cap = 'Off or catalog.'
+  if (!keepOff(f.keep_newest)) {
+    const k = Number(f.keep_newest)
+    if (!Number.isInteger(k) || k < 1 || k > PROV_LIMITS.maxKeep) e.keep_newest = `Between 1 and ${PROV_LIMITS.maxKeep}, or leave it empty to keep every machine.`
+  }
   return e
 }
 
@@ -53,7 +57,19 @@ export function validateProvision(f) {
 export function provisionBody(f) {
   const b = { label: String(f.label).trim(), os: f.os, max_uses: Number(f.max_uses), ttl_days: Number(f.ttl_days), task_cap: f.task_cap, replace: !!f.replace }
   if (f.group_id) b.group_id = f.group_id
+  if (!keepOff(f.keep_newest)) b.keep_newest = Number(f.keep_newest)
   return b
+}
+
+/** Keep newest N is off when the field is empty (or 0, as the server reports off). */
+function keepOff(v) {
+  return v === undefined || v === null || String(v).trim() === '' || Number(v) === 0
+}
+
+/** The list's Options column: "tasks: catalog, replaces, keeps newest 3". */
+export function optionsText(p) {
+  return [p.task_cap === 'catalog' ? 'tasks: catalog' : 'tasks: off', p.replace ? 'replaces' : '',
+    p.keep_newest > 0 ? `keeps newest ${p.keep_newest}` : ''].filter(Boolean).join(', ')
 }
 
 /** "3 of 10 left". */

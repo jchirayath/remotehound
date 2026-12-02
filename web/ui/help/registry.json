@@ -709,6 +709,7 @@
         "Copy the code into your secret manager (for example Azure Key Vault) straight away: it is shown only once.",
         "In the build script, put the code in the environment variable `RH_PROVISION_CODE` and run the build-script command shown. It sends the code in a header, so it never appears in a URL or a log.",
         "Turn on **Replace the old entry of a rebuilt machine** so a rebuilt machine does not leave its old, offline entry behind.",
+        "Machines that get a new name on every rebuild (such as AVD session hosts): set **Keep only the newest machines** to the size of the pool instead, and allow enough enrolments for all your rebuilds (for example 100 over 365 days).",
         "Watch **Uses left** and **Last used**; revoke a code you no longer need or that may have leaked."
       ],
       "columns": {
@@ -719,14 +720,15 @@
         "last_used_at": "When a machine last enrolled with the code, and the address it came from. An address you do not recognise may mean the code leaked: revoke it.",
         "expires_at": "When the code stops working (at most 365 days after it was made).",
         "state": "Open: it can still enrol machines. Used up: no uses left. Expired: its time ran out.",
-        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine that this code (or a revoked one) enrolled.",
+        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine that this code (or a revoked one) enrolled. Keeps newest N: a new enrolment deletes this code's older offline machines beyond the newest N.",
         "created_at": "When the code was made, and by whom."
       },
       "roles": "Admins only. Creating and revoking a code asks for your passkey when step-up confirmation is on.",
       "tips": [
         "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enrol machines into its group until then.",
         "Enrolment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
-        "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was enrolled with the same provisioning code or one you have since revoked. A machine a person enrolled, or one another live code enrolled, is never touched."
+        "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was enrolled with the same provisioning code or one you have since revoked. A machine a person enrolled, or one another live code enrolled, is never touched.",
+        "Keep only the newest machines deletes only this code's own machines in its group and machine type, only when they are offline, not disabled and have not been connected or enrolled in the last 15 minutes. Online machines are never deleted, so the list can show more than the number you chose until the next rebuild."
       ],
       "troubleshooting": [
         {
@@ -740,6 +742,10 @@
         {
           "problem": "The old entry of a rebuilt machine is still there",
           "fix": "It is kept when it is online, disabled, in another group, reports another hostname, was enrolled by a person with a one-time code, or was enrolled by another provisioning code that is not revoked. Delete it by hand once (or revoke the old code); later rebuilds replace their own entries."
+        },
+        {
+          "problem": "There are more machines than Keep only the newest machines allows",
+          "fix": "Older entries are deleted only when a machine enrols with the code, and only when they are offline and were not connected in the last 15 minutes, so the old machine of a rebuild that just went away is removed at the next rebuild. Machines another code enrolled, including a code you revoked, are never deleted by the pool: delete those by hand once."
         }
       ],
       "doc": "/docs/provisioning"
@@ -942,6 +948,7 @@
     "provisioning.ttl_days": "How long the code works (up to 365 days). Plan to replace it in your secret manager before then.",
     "provisioning.task_cap": "The most a device enrolled with this code may run. Each device still decides for itself (RH_TASKS / --tasks= in the build script); custom scripts can never be allowed by a reusable code.",
     "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were enrolled with this code or one you have since revoked. Online devices, devices a person enrolled and devices of other live codes are never deleted. Each deletion is audited and mailed to admins.",
+    "provisioning.keep_newest": "Optional, for machines that get a new name on every rebuild (such as AVD session hosts). After a machine enrols with this code, older machines this code enrolled into the same group and machine type beyond the newest N are deleted — only those that are offline, not disabled and were not connected or enrolled in the last 15 minutes. Leave it empty to keep every machine. Each rebuild still uses one enrolment, so allow enough (up to 100).",
     "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address, in logs or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows).",
     "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history.",
     "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll."

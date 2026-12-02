@@ -775,6 +775,7 @@ components:
         state: { type: string, enum: [open, used_up, expired] }
         task_cap: { type: string, enum: ["off", catalog], description: "becomes task_cap of every device it enrols (the device still sets its own level)" }
         replace: { type: boolean, description: "a successful enrolment deletes older offline, active devices of the same machine (group, OS, hostname) that a provisioning code enrolled" }
+        keep_newest: { type: integer, minimum: 0, maximum: 100, description: "0 = off. Otherwise the pool size: after a successful enrolment (and after replace), active devices this same code enrolled into its group and OS beyond the newest keep_newest by enrolment time are deleted, but only offline ones not connected or enrolled in the last 15 minutes (ADR-0011 addendum)" }
         expires_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time, nullable: true }
         last_device_id: { type: string }
@@ -794,6 +795,7 @@ components:
         ttl_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
         task_cap: { type: string, enum: ["", "off", catalog], default: "off", description: "custom is refused (400): a reusable code never enables scripts as root" }
         replace: { type: boolean, default: false }
+        keep_newest: { type: integer, minimum: 1, maximum: 100, nullable: true, description: "keep only the newest N machines this code enrolled (see ProvisioningCode.keep_newest); omit or null for off" }
     ProvisioningCodeCreated:
       allOf:
         - $ref: "#/components/schemas/ProvisioningCode"

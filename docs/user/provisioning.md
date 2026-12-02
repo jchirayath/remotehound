@@ -61,7 +61,21 @@ The Enroll page shows these commands for your server, ready to copy, when you cr
 
 - The machine enrols as a new device named after its hostname, in the code's group, and takes one use of the code. The device page says **Enrolled with provisioning code "<label>"**.
 - With **Replace** on, the machine's older entries are deleted — only those that are offline, not disabled, in the same group, report the same hostname and OS, and were enrolled with the same provisioning code or one since revoked. The first switch from a one-time code needs one manual delete; when you move to a new code, revoke the old one.
-- Admins get the usual **New device joined** e-mail, naming the provisioning code, the enrolments it has left, and any entry it replaced.
+- With **Keep only the newest machines** set, older machines of the code's pool are deleted too (see the next section).
+- Admins get the usual **New device joined** e-mail, naming the provisioning code, the enrolments it has left, and any entry it replaced or removed from the pool.
+
+## Machines that get a new name on every rebuild (AVD)
+
+An Azure Virtual Desktop session host usually gets a new random hostname each time it is rebuilt (for example `avdh3f9a`). **Replace** matches the old entry by hostname, so it never finds one, and every rebuild would leave an offline entry behind. For such machines set **Keep only the newest machines** to the size of the pool (1 to 100) when you create the code:
+
+- After each successful enrolment with the code, RemoteHound ranks the machines **this code** enrolled into its group and machine type by enrolment time, newest first, and deletes those beyond the number you chose.
+- It deletes only machines that are **offline**, **not disabled**, and were **not connected or enrolled in the last 15 minutes**. An online machine is never deleted, so the list can show more machines than you chose for a while: an old host that only just went away is removed at the next rebuild.
+- Machines enrolled with another code — including a code you have since revoked — a person's one-time code, or moved to another group are never touched. After you move to a new code, delete the old code's leftover entries by hand once.
+- Each deletion is audited as **device.delete** by the system ("pool: kept newest 3 of code AVD pool") and listed in the **New device joined** e-mail under **Removed from the pool (deleted)**.
+- You can turn on **Replace** as well: it runs first (same hostname), then the pool is trimmed.
+- Every rebuild still uses one enrolment. For a long-lived pool allow plenty, for example **100 enrolments** valid for **365 days**, and replace the code before it runs out.
+
+If the code leaks, its holder could enrol fake machines to push real, offline ones out of the pool. That is why online machines and those active in the last 15 minutes are kept, and why every deletion is e-mailed: revoke the code if you see enrolments you did not expect.
 
 ## When something goes wrong
 

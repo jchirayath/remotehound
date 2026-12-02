@@ -280,7 +280,8 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			lead: lead,
 			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Method", e.Attrs["method"]), factOf("From", e.Attrs["client_ip"]),
 				factOf("Provisioning code", e.Attrs["provisioning_label"]), factOf("Enrolments left", e.Attrs["uses_left"]),
-				factOf("Replaced (deleted)", listText(e.Attrs["replaced_names"]))),
+				factOf("Replaced (deleted)", listText(e.Attrs["replaced_names"])),
+				factOf("Removed from the pool (deleted)", poolText(e.Attrs["trimmed_names"], e.Attrs["keep_newest"]))),
 			note: note, action: "Review the device", url: devURL})
 	case "device.create":
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "Device created: {{DEVICE}}",
@@ -456,6 +457,16 @@ func minutesText(v any) any {
 
 // listText joins a list attribute ([]string, or []any after a JSON round
 // trip) with commas; anything else is returned as it is.
+// poolText is the entries trimmed from a provisioning code's pool, with the
+// pool size: "avd-1, avd-2 (keeps the newest 3)". Unchanged when none were.
+func poolText(names, keep any) any {
+	l := listText(names)
+	if s, ok := l.(string); ok && s != "" && keep != nil {
+		return fmt.Sprintf("%s (keeps the newest %v)", s, keep)
+	}
+	return l
+}
+
 func listText(v any) any {
 	var parts []string
 	switch l := v.(type) {

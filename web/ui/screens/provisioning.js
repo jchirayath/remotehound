@@ -15,7 +15,7 @@ import {
 } from '../lib/ui.js'
 import { osLabel } from '../lib/format.js'
 import {
-  PROV_LIMITS, PROV_OS, PROV_TASKS, PROV_EXPIRY, PROV_STATE, PROV_ENV, validateProvision, provisionBody, usesText, buildScriptExample,
+  PROV_LIMITS, PROV_OS, PROV_TASKS, PROV_EXPIRY, PROV_STATE, PROV_ENV, validateProvision, provisionBody, usesText, buildScriptExample, optionsText,
 } from '../lib/provisioning-data.js'
 
 /** The "treat it like a password" warning, shown on the form and with the new code. */
@@ -37,6 +37,7 @@ export function provisioningForm(o) {
     ttl_days: field({ id: 'provisioning.ttl_days', label: 'Valid for', type: 'select', value: String(PROV_LIMITS.defaultDays), options: PROV_EXPIRY.map(([v, l]) => ({ value: String(v), label: l })) }),
     task_cap: field({ id: 'provisioning.task_cap', label: 'Device tasks allowed', type: 'select', value: 'off', options: PROV_TASKS }),
     replace: field({ id: 'provisioning.replace', label: 'Replace the old entry of a rebuilt machine', type: 'checkbox', value: false }),
+    keep_newest: field({ id: 'provisioning.keep_newest', label: 'Keep only the newest machines', type: 'number', min: 1, max: PROV_LIMITS.maxKeep, value: '', placeholder: 'Off: keep every machine' }),
   }
   groups().then(list => { for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name)) })
     .catch(() => f.group_id.setError('Groups could not be loaded; the default group will be used.'))
@@ -46,7 +47,7 @@ export function provisioningForm(o) {
     h('p', { class: 'muted' }, 'A reusable code for build scripts that enrol machines without anyone watching, such as a VM rebuilt from a template. Admins only.'),
     secretWarning(),
     msg,
-    h('div', { class: 'form__grid' }, f.label.el, f.group_id.el, f.os.el, f.max_uses.el, f.ttl_days.el, f.task_cap.el),
+    h('div', { class: 'form__grid' }, f.label.el, f.group_id.el, f.os.el, f.max_uses.el, f.ttl_days.el, f.task_cap.el, f.keep_newest.el),
     f.replace.el,
     h('div', { class: 'form__actions' },
       button({ label: 'Back', icon: 'action.back', variant: 'ghost', onClick: o.onBack }),
@@ -54,7 +55,7 @@ export function provisioningForm(o) {
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     replace(msg)
-    const vals = { label: f.label.get(), group_id: f.group_id.get(), os: f.os.get(), max_uses: f.max_uses.get(), ttl_days: f.ttl_days.get(), task_cap: f.task_cap.get(), replace: f.replace.get() }
+    const vals = { label: f.label.get(), group_id: f.group_id.get(), os: f.os.get(), max_uses: f.max_uses.get(), ttl_days: f.ttl_days.get(), task_cap: f.task_cap.get(), replace: f.replace.get(), keep_newest: f.keep_newest.get() }
     const errs = validateProvision(vals)
     for (const [k, fl] of Object.entries(f)) fl.setError(errs[k] || '')
     const first = Object.keys(errs)[0]
@@ -86,7 +87,8 @@ export function provisioningCreated(p, o) {
     codeBlock(p.code || '', { label: 'Copy code' }),
     h('p', { class: 'muted' }, `${osLabel(os)} machines only · ${usesText(p)} · expires `, relTime(p.expires_at),
       p.task_cap === 'catalog' ? ' · devices may run built-in tasks if their build script allows them' : ' · device tasks off',
-      p.replace ? ' · replaces the old entry of a rebuilt machine' : ''),
+      p.replace ? ' · replaces the old entry of a rebuilt machine' : '',
+      p.keep_newest > 0 ? ` · keeps only the newest ${p.keep_newest} machines (older offline entries are deleted)` : ''),
     h('h3', { class: 'cmd-choice' }, badge('Recommended', 'success'), ` For a build script: reads the code from ${PROV_ENV}`),
     h('p', { class: 'muted' }, fieldHelp('provisioning.command_unattended')),
     codeBlock(buildScriptExample(os, p.command_unattended), { label: 'Copy script' }),
@@ -117,7 +119,7 @@ export function provisioningList() {
       { id: 'last_used_at', label: 'Last used', value: (p) => p.last_used_at || '', render: (p) => (p.last_used_at ? h('span', null, relTime(p.last_used_at), p.last_addr ? h('span', { class: 'muted' }, ` from ${p.last_addr}`) : null) : h('span', { class: 'muted' }, 'Never')) },
       { id: 'expires_at', label: 'Expires', render: (p) => relTime(p.expires_at) },
       { id: 'state', label: 'State', value: (p) => PROV_STATE[p.state]?.label || p.state, render: (p) => badge(PROV_STATE[p.state]?.label || p.state, PROV_STATE[p.state]?.tone || 'neutral') },
-      { id: 'options', label: 'Options', sortable: false, value: (p) => [p.task_cap === 'catalog' ? 'tasks: catalog' : 'tasks: off', p.replace ? 'replaces' : ''].filter(Boolean).join(', ') },
+      { id: 'options', label: 'Options', sortable: false, value: optionsText },
       { id: 'created_at', label: 'Created', render: (p) => h('span', null, relTime(p.created_at), p.created_by_name ? h('span', { class: 'muted' }, ` by ${p.created_by_name}`) : null) },
       { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (p) => h('span', { class: 'btn-row btn-row--tight' },
         button({ label: 'Revoke', icon: 'domain.action.revoke', variant: 'ghost', size: 'sm', onClick: () => revoke(p) })) },

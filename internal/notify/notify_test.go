@@ -109,6 +109,25 @@ func TestProvisionedDeviceMailNamesTheCodeAndReplacedEntries(t *testing.T) {
 	}
 }
 
+// Entries a pool trim deleted (keep newest N, ADR-0011 addendum) are listed
+// like replaced ones, with the pool size.
+//
+// @feature:provisioning
+func TestProvisionedDeviceMailNamesTrimmedPoolEntries(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success, Resource: "device:dev_ada", Attrs: map[string]any{
+		"provisioning_code": "prv_x", "provisioning_label": "AVD hosts", "uses_left": 90,
+		"trimmed": []any{"dev_a", "dev_b"}, "trimmed_names": []any{"avdh1a2b", "avdh3c4d"}, "keep_newest": 3}})
+	if err := n.SendQueued(context.Background()); err != nil || len(m.msgs) != 1 {
+		t.Fatalf("e-mails %d, %v", len(m.msgs), err)
+	}
+	b := m.msgs[0].body
+	if !strings.Contains(b, "Removed from the pool (deleted): avdh1a2b, avdh3c4d (keeps the newest 3)") || strings.Contains(b, "Replaced (deleted)") {
+		t.Fatalf("body:\n%s", b)
+	}
+}
+
 func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
