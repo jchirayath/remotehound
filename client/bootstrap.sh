@@ -49,9 +49,19 @@
 #   (--tasks=custom also allows scripts written by your RemoteHound admins).
 #   Later, as root:  sh "<folder>/remotehound-tasks" enable catalog | disable
 #
+#  PASSKEY SIGN-IN OVER SSH (off unless you turn it on)
+#   RemoteHound can open a terminal here as ONE account without its password,
+#   after the person helping you confirmed with a passkey, only if root here
+#   allows it. To allow it for the account ada at enrolment, run as root with:
+#      | sudo sh -s -- --ssh-login=ada
+#   It adds one marked line to that account's ~/.ssh/authorized_keys. Later, as
+#   root:  sh "<folder>/remotehound-login" enable ada | disable | status
+#   (The folder then also holds login.conf.) Never for root itself.
+#
 #  HOW TO UNDO
 #   sh "<folder>/uninstall.sh"      (prefix with sudo if you installed with sudo)
-#   It stops the tunnel, removes the service entry and deletes the folder.
+#   It stops the tunnel, removes the service entry and the passkey sign-in line,
+#   and deletes the folder.
 #   It leaves sshd / Remote Login / Screen Sharing as they are, because you
 #   may rely on them; turn those off yourself if you want.
 #
@@ -112,10 +122,12 @@ RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
-RH_CLIENT_VERSION=5                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
+RH_CLIENT_VERSION=6                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
+                                         # 6: passkey sign-in over SSH, remotehound-login (section 13)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -426,6 +438,18 @@ stage1() {
     catalog) ok "Device tasks: catalog (RemoteHound may run the built-in maintenance tasks as root)" ;;
     custom) ok "Device tasks: custom (built-in tasks and admin-written scripts, as root)" ;;
   esac
+  # Passkey sign-in: wrong accounts are refused now, before anything changes;
+  # remotehound-login checks again, and the SSH server's settings, in stage 6.
+  if [ -n "$RH_LOGIN_ACCT" ]; then
+    case $rh_troot:$RH_CODE in
+      1:rhp_*) warn "--ssh-login does not work with a provisioning code: passkey sign-in stays off."; RH_LOGIN_ACCT="" ;;
+      1:*)
+        rh_lu=$(id -u "$RH_LOGIN_ACCT" 2>/dev/null) || die "There is no account '$RH_LOGIN_ACCT' on this computer. Fix: use an existing account in --ssh-login=, or leave it out."
+        [ "$rh_lu" != 0 ] || die "--ssh-login cannot be used for $RH_LOGIN_ACCT: it has user ID 0, like root. Fix: use an ordinary account."
+        ok "Passkey sign-in: for $RH_LOGIN_ACCT, turned on once this computer is connected" ;;
+      *) warn "--ssh-login needs a system-wide install (root): passkey sign-in stays off."; RH_LOGIN_ACCT="" ;;
+    esac
+  fi
 
   # Which services are listening already? (localhost only, 1 s timeout)
   if [ "$RH_TEST" = 1 ] && [ -n "${RH_TEST_SERVICES:-}" ]; then
@@ -748,6 +772,7 @@ stage5() {
   RH_LOGSTART=$({ wc -l <"$RH_DIR/tunnel.log"; } 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
   if [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
   rh_stop_existing
+  rh_login_reset
   rh_retire_user_install
   if [ -n "$RH_NEWKEY" ]; then
     rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_rsa" "$RH_DIR/id_rsa.pub"   # one key per install
@@ -790,6 +815,10 @@ stage5() {
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp"; chmod 700 "$RH_DIR/tunnel.sh.tmp"; mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp"; chmod 700 "$RH_DIR/uninstall.sh.tmp"; mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
   rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp"; chmod 700 "$RH_DIR/remotehound-tasks.tmp"; mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
+  if [ "$rh_troot" = 1 ]; then
+    rh_write_login >"$RH_DIR/remotehound-login.tmp"; chmod 700 "$RH_DIR/remotehound-login.tmp"; mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
+    rh_files="$rh_files, remotehound-login"
+  fi
   # The task level: set with --tasks, else an earlier choice made at this computer stays.
   if [ "$RH_TASKS_SET" = 1 ] || [ ! -f "$RH_DIR/tasks.conf" ]; then
     printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=0\n' "$RH_TASKS_LEVEL" >"$RH_DIR/tasks.conf.tmp"
@@ -862,6 +891,19 @@ stage5() {
       warn "No service manager found, so it will not start again after a reboot. To fix,"
       info "add this line with 'crontab -e':  @reboot /bin/sh '$rh_tunnel'" ;;
   esac
+}
+
+# Passkey sign-in belongs to one enrolment: enrolled again as another device, the
+# line made for the old one is removed (--ssh-login or remotehound-login turns it
+# on again).
+rh_login_reset() {
+  [ -f "$RH_DIR/login.conf" ] || return 0
+  [ "$(sed -n 's/^RH_LOGIN_DEVICE=//p' "$RH_DIR/login.conf" | head -n 1)" != "$RH_DEVICE_ID" ] || return 0
+  if /bin/sh "$RH_DIR/remotehound-login" _forget </dev/null >"$RH_TMP/forget" 2>&1; then
+    ok "Passkey sign-in of the earlier enrolment turned off"
+  else
+    while IFS= read -r rh_l; do warn "$(rh_clean "$rh_l" '[:print:]' 300)"; done <"$RH_TMP/forget"
+  fi
 }
 
 # Stop a running tunnel before its key and config are replaced (re-enrolment).
@@ -951,6 +993,9 @@ rh_write_tunnel() {
 #    (tasks.conf, set by root with remotehound-tasks) as tasks=<level>; on
 #    "task <run-id>" it starts remotehound-tasks, which fetches and checks the
 #    task itself, and after every "ok" it lets the runner re-send results.
+#  - Passkey sign-in (system install only): while root has it on
+#    (remotehound-login, login.conf), it reports the account as login=<account>.
+#    "revoked" removes it from this computer.
 #  - "revoked": writes "revoked" to ./state and exits 0, which the service
 #    manager treats as "stay down". Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -1062,6 +1107,27 @@ tasks_setup() {
   return 0
 }
 
+# Passkey sign-in (protocol section 13.3): LOGIN is the account to report, only
+# when the line for the server's current key is in place for this device.
+login_setup() {
+  LOGIN=""
+  [ "$root" = 1 ] && [ -r "$DIR/login.conf" ] || return 0
+  la=""; ld=""; lr=0
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in RH_LOGIN_ACCOUNT) la=$v ;; RH_LOGIN_DEVICE) ld=$v ;; RH_LOGIN_READY) lr=$v ;; esac
+  done <"$DIR/login.conf"
+  [ "$lr" = 1 ] && [ "$ld" = "$DEVICE_ID" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$la" || return 0
+  if /bin/sh "$DIR/remotehound-login" _check </dev/null >/dev/null 2>&1; then LOGIN=$la
+  else log WARN "passkey sign-in: the line for $la is missing or cannot be read; not offering it (run remotehound-login status)"; fi
+}
+
+# This device was revoked: take the passkey sign-in line back out.
+login_forget() {
+  [ -f "$DIR/login.conf" ] && [ -f "$DIR/remotehound-login" ] || return 0
+  out=$(/bin/sh "$DIR/remotehound-login" _forget 2>&1 </dev/null)
+  log INFO "$(clean "$out" 300)"
+}
+
 # Starts the runner outside this watchdog's lifetime, so stopping or
 # restarting the tunnel never kills a running task: a transient systemd unit
 # where systemd runs, else a new process group (launchd ends the job's group).
@@ -1103,6 +1169,7 @@ run_session() {
   rm -f "$FIFO"
   mkfifo "$FIFO" || { log ERROR "cannot create $FIFO"; return 1; }
   tasks_setup                              # read before the reader starts: it needs TASKS_ON
+  login_setup
   reader <"$FIFO" &
   READER_PID=$!
   set -f                                   # forwards are expanded unquoted below
@@ -1114,6 +1181,7 @@ run_session() {
   for f in $FORWARDS; do set -- "$@" -R "$f"; done
   set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v2 "os=$OS" "ver=$CLIENT_VERSION" \
     "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')" "tasks=$TASK_LEVEL"
+  [ -z "$LOGIN" ] || set -- "$@" "login=$LOGIN"
   if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
   set +f
   ssh "$@" <"$TAILF" >"$FIFO" 2>"$ERRF" &
@@ -1187,6 +1255,7 @@ main() {
   while :; do
     if [ "$(cat "$STATE" 2>/dev/null)" = revoked ]; then
       log INFO "device is revoked; not connecting (run the enrol command again to reconnect)"
+      login_forget
       rm -f "$PIDF"; exit 0
     fi
     if [ "$knock_next" = 1 ]; then knock; fi
@@ -1197,6 +1266,7 @@ main() {
     if [ "$(cat "$LAST" 2>/dev/null)" = revoked ]; then
       printf 'revoked\n' >"$STATE"
       log WARN "the server revoked this device; stopping for good"
+      login_forget
       rm -f "$PIDF" "$LAST"; exit 0
     fi
     knock_next=$NETFAIL                    # refused / timed out: knock before the next try
@@ -1335,6 +1405,11 @@ main() {
       run kill "$pid"
     fi ;;
   esac
+  # The passkey sign-in line, while what removes it is still here.
+  if [ -f "$DIR/login.conf" ]; then
+    if [ "${RH_TEST_MODE:-0}" = 1 ]; then echo "  (test mode) would run: remotehound-login _forget"
+    else /bin/sh "$DIR/remotehound-login" _forget </dev/null || :; fi     # it says what to delete by hand
+  fi
   # A child still finishing (a knock writing .knock_window, ssh closing its
   # log) can create a file while rm runs and leave the folder behind: retry.
   run rm -rf "$DIR"
@@ -2982,6 +3057,480 @@ main "$@"
 RH_TASKS_EOF
 }
 
+# -----------------------------------------------------------------------------
+#  remotehound-login - SSH sign-in with a passkey (ADR-0012, protocol section
+#  13). Written verbatim, system installs only.
+# -----------------------------------------------------------------------------
+rh_write_login() {
+  cat <<'RH_LOGIN_EOF'
+#!/bin/sh
+# RemoteHound passkey sign-in (written by the RemoteHound bootstrap; protocol
+# section 13). Off unless root on this computer turns it on here:
+#
+#   sh remotehound-login enable <account> | disable | status
+#
+# While it is on, the RemoteHound server can open a terminal on this computer
+# as that ONE account without its password: it signs a certificate that lasts a
+# few minutes, after the person confirmed with a passkey. Whoever controls the
+# RemoteHound server can do the same. The server cannot turn this on or choose
+# the account; root and every other account with user ID 0 are refused.
+#
+# What "enable" does:
+#   1. Asks this computer's SSH server (sshd -T) whether it would accept such a
+#      sign-in. It never changes the SSH server's settings.
+#   2. Gets a public key from the RemoteHound server, over a connection of its
+#      own with this device's key and the pinned server key. Only the key itself
+#      is taken from the server, and only if it is one plain ed25519 key.
+#   3. Adds one line, built here, to the account's ~/.ssh/authorized_keys. It is
+#      written AS that account, so a link in its home cannot redirect root.
+# "disable" and uninstall.sh remove that line, and so does the tunnel when the
+# server says this device was revoked. Only lines that end in
+# remotehound:<device ID> or name it as principal are ever changed.
+#
+# login.conf: the account, its home, the device ID its line was made for, and
+# whether the line for the server's current key is in place (RH_LOGIN_READY).
+# tunnel.sh reports the account to the server only then.
+set -u
+umask 077
+LC_ALL=C; export LC_ALL
+
+SELF=$0
+TEST=${RH_TEST_MODE:-0}
+# A fixed PATH before any other command runs (see remotehound-tasks).
+if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
+export PATH
+DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
+CONF="$DIR/device.conf"; LCONF="$DIR/login.conf"; ERRF="$DIR/.login_err"; LOCK="$DIR/.login_lock"
+LIMIT=20; [ "$TEST" != 1 ] || LIMIT=${RH_TEST_LIMIT:-20}     # seconds for anything the account or the server could hold up
+ACCOUNT_RE='^[A-Za-z_][A-Za-z0-9._-]{0,31}$'; DEVICE_RE='^dev_[a-z0-9]{6,40}$'
+# One ed25519 public key and nothing else: the fixed header, then 32 bytes.
+KEY_RE='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$'
+case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac
+if [ "$TEST" = 1 ] && [ -n "${RH_TEST_OS:-}" ]; then OS=$RH_TEST_OS; fi
+RES=""; ACCOUNT=""; LDEV=""; LHOME=""; READY=0
+
+have() { command -v "$1" >/dev/null 2>&1; }
+clean() { printf '%s' "$1" | tr -cd '\040-\176' | cut -c "1-$2"; }
+valid() {
+  case $2 in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -Eq "$1"
+}
+die() { printf 'remotehound-login: %s\n' "$*" >&2; exit 1; }
+
+need_root() {
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then return 0; fi
+  [ "$(id -u)" -eq 0 ] || die "run this as root: sudo sh '$SELF' $(clean "$*" 80)"
+  case $DIR in
+    /etc/remotehound|"/Library/Application Support/RemoteHound") ;;
+    *) [ "$TEST" = 1 ] || die "this needs a system-wide install (the enrol command with '| sudo sh')" ;;
+  esac
+}
+
+# One at a time: two "enable" could leave the line for the older key. Taking
+# the line out (force) goes on without the lock after longer than "enable" takes.
+lock() {
+  n=0; max=45; [ "$1" != force ] || max=130
+  while ! ( set -C; echo "$$" >"$LOCK" ) 2>/dev/null; do
+    n=$((n + 1)); o=$(cat "$LOCK" 2>/dev/null)
+    case $o in
+      ''|*[!0-9]*) n=$((n + max / 3)) ;;        # being written, or the disk is full
+      *) if ! kill -0 "$o" 2>/dev/null && rm -f "$LOCK" 2>/dev/null; then continue; fi ;;
+    esac
+    if [ "$n" -ge "$max" ]; then
+      [ "$1" != force ] || { rm -f "$LOCK"; break; }
+      die "another remotehound-login is still running (if not, delete $LOCK)"
+    fi
+    sleep 1
+  done
+  trap '[ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"' EXIT
+  trap 'exit 143' INT TERM HUP
+}
+
+# bounded BYTES COMMAND... 3<INPUT: at most BYTES of its output; after LIMIT
+# seconds it is killed. What root waits for (the shell and head) is killed
+# whatever the account does; of the account's own processes, what is found.
+killtree() {
+  kt=$1; kq=$1; kn=0
+  while [ -n "$kq" ] && [ "$kn" -lt 40 ]; do     # never a walk the account can make long
+    kp=${kq%% *}; kq=${kq#"$kp"}; kq=${kq# }; kn=$((kn + 1))
+    for kc in $(pgrep -P "$kp" 2>/dev/null | head -n 40); do kt="$kc $kt"; kq="$kq${kq:+ }$kc"; done
+  done
+  kill -s KILL -- "-$1" 2>/dev/null
+  kill -s KILL $kt 2>/dev/null
+}
+bounded() {
+  set -- sh -c 'm=$1; shift; "$@" | head -c "$m"' sh "$@"
+  if have setsid; then set -- setsid "$@"; elif ! have pgrep; then return 1; fi
+  "$@" <&3 3<&- 2>/dev/null & bp=$!
+  ( exec 3<&-; sleep "$LIMIT"; killtree "$bp" ) </dev/null >/dev/null 2>&1 & bk=$!
+  wait "$bp" 2>/dev/null
+  kill -s KILL "$bk" 2>/dev/null; wait "$bk" 2>/dev/null
+  return 0
+}
+
+# device.conf: parsed, never sourced; the same rules as tunnel.sh.
+load_conf() {
+  DEVICE_ID=""; SSH_HOST=""; SSH_PORT=""; KEYFILE=id_ed25519
+  [ -r "$CONF" ] || return 1
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in
+      RH_DEVICE_ID) DEVICE_ID=$v ;; RH_SSH_HOST) SSH_HOST=$v ;; RH_SSH_PORT) SSH_PORT=$v ;; RH_KEYFILE) KEYFILE=$v ;;
+    esac
+  done <"$CONF"
+  valid "$DEVICE_RE" "$DEVICE_ID" || return 1
+  valid '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$SSH_HOST" || return 1
+  valid '^[0-9]{1,5}$' "$SSH_PORT" || return 1
+  case $KEYFILE in id_ed25519|id_rsa) ;; *) return 1 ;; esac
+  HOSTKEYALG=$(awk 'NR == 1 { print $2 }' "$DIR/known_hosts" 2>/dev/null)
+  case $HOSTKEYALG in ssh-ed25519|ssh-rsa) ;; *) return 1 ;; esac
+  [ -r "$DIR/$KEYFILE" ]
+}
+need_conf() { load_conf || die "device.conf, the key or known_hosts in $DIR is missing or invalid"; }
+
+# login.conf: ACCOUNT is "" when this is off.
+read_login() {
+  ACCOUNT=""; LDEV=""; LHOME=""; READY=0
+  [ -r "$LCONF" ] || return 0
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    case $k in RH_LOGIN_ACCOUNT) ACCOUNT=$v ;; RH_LOGIN_HOME) LHOME=$v ;; RH_LOGIN_DEVICE) LDEV=$v ;; RH_LOGIN_READY) READY=$v ;; esac
+  done <"$LCONF"
+  if ! valid "$ACCOUNT_RE" "$ACCOUNT" || ! valid "$DEVICE_RE" "$LDEV"; then ACCOUNT=""; LDEV=""; READY=0; fi
+  case $READY in 1) ;; *) READY=0 ;; esac
+}
+write_login() {   # ACCOUNT HOME DEVICE READY
+  ACCOUNT=$1; LHOME=$2; LDEV=$3; READY=$4
+  { printf 'RH_LOGIN_ACCOUNT=%s\nRH_LOGIN_HOME=%s\nRH_LOGIN_DEVICE=%s\nRH_LOGIN_READY=%s\n' "$@" >"$LCONF.tmp" \
+    && chmod 600 "$LCONF.tmp" && mv -f "$LCONF.tmp" "$LCONF"; } 2>/dev/null
+}
+
+# The setup login (protocol 13.1): its own connection, never the tunnel.
+ssh_login() {
+  bounded 1024 sh -c 'e=$1; shift; ulimit -f 64; exec "$@" 2>"$e"' sh "$ERRF" \
+    ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o "HostKeyAlgorithms=$HOSTKEYALG" -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
+    -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+    -p "$SSH_PORT" "$DEVICE_ID+login@$SSH_HOST" "$@" 3</dev/null
+}
+# Why the last ssh_login gave no usable answer.
+server_reason() {
+  e=$(clean "$(head -n 1 "$ERRF" 2>/dev/null)" 300)
+  case $e in
+    "RemoteHound: "*) printf 'the server refused: %s' "${e#RemoteHound: }" ;;
+    *'Permission denied'*) printf 'the server does not support it, or no longer accepts this device. Fix: update the RemoteHound server, or check that this device is enabled there' ;;
+    *refused*|*'timed out'*|*resolve*|*unreachable*) printf 'the server could not be reached (%s). Fix: run the command again when this device is online in RemoteHound' "$e" ;;
+    *) printf 'the server gave no usable answer%s. Fix: wait a minute and run the command again' "${e:+ ($e)}" ;;
+  esac
+}
+
+account_home() {   # ACCOUNT
+  if [ "$TEST" = 1 ] && [ -n "${RH_TEST_HOMES:-}" ]; then printf '%s' "$RH_TEST_HOMES/$1"; return 0; fi
+  if [ "$OS" = macos ]; then   # a value with spaces is on the next line
+    dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk '
+      NR == 1 && sub(/^NFSHomeDirectory: /, "") { print; exit }
+      NR == 2 { sub(/^ +/, ""); print; exit }'
+  else getent passwd "$1" 2>/dev/null | cut -d: -f6; fi
+}
+
+# What runs as the account (never as root). Reads four lines: what to do
+# (check | has | put | drop), the home folder, the mark at the end of our line,
+# and the line itself (check: "strict" when sshd insists on private folders).
+# Its last line of output is "ok", or the reason.
+inner() {
+  cat <<'RH_INNER_EOF'
+set -u; umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; LC_ALL=C; export PATH LC_ALL
+IFS= read -r op; IFS= read -r home; IFS= read -r tag; IFS= read -r line
+no() { echo "$*"; exit 1; }
+cd "$home" 2>/dev/null || no "its home folder $home cannot be opened"
+f="$home/.ssh/authorized_keys"; n=0
+while [ -L "$f" ]; do            # a linked file is changed where it really is
+  t=$(readlink "$f"); case $t in /*) f=$t ;; *) f="$(dirname "$f")/$t" ;; esac
+  n=$((n + 1)); [ "$n" -lt 9 ] || no "$home/.ssh/authorized_keys is a link that leads nowhere"
+done
+if [ -e "$f" ] && [ ! -f "$f" ]; then no "$f is not a file"; fi
+d=$(dirname "$f")
+own='($NF == tag || index($0, "principals=\"" substr(tag, 13) "\"")) && $1 !~ /^#/'
+ours() {   # 0 yes, 1 no, else it cannot tell
+  if [ ! -e "$f" ]; then      # not there, unless a folder is closed or a link leads to something not mounted
+    [ "$n" = 0 ] && [ ! -L "$d" ] && [ ! -e "$d" ] && return 1
+    [ "$n" = 0 ] && [ -d "$d" ] && [ -x "$d" ] && return 1
+    return 2
+  fi
+  cat "$f" >/dev/null || return 2      # busybox awk says 1 for "cannot read"
+  awk -v tag="$tag" "$own"' { n = 1 } END { exit !n }' "$f"
+}
+new() {
+  if [ -e "$f" ]; then cat "$f" >/dev/null && awk -v tag="$tag" "!($own)" "$f" || return 1; fi
+  if [ "$op" = put ]; then printf '%s\n' "$line"; fi
+}
+case $op in
+  has) ours; case $? in 0) echo ok ;; 1) echo "the line is missing from $f" ;; *) echo "it cannot read $f" ;; esac ;;
+  check)
+    for p in "$home" "$home/.ssh" "$f"; do
+      [ "$line" = strict ] && [ -e "$p" ] || continue
+      case $(ls -ldL "$p" | cut -c6,9) in *w*) no "other accounts can change $p, so the SSH server ignores the keys in it. Fix, signed in as $(id -un): chmod go-w '$p'" ;; esac
+    done
+    if [ -d "$d" ]; then [ -w "$d" ] || no "it cannot write to $d"
+    else [ -w "$home" ] || no "it cannot write to $home"; fi
+    if [ -f "$f" ] && [ ! -r "$f" ]; then no "it cannot read $f"; fi
+    echo ok ;;
+  put|drop)
+    if [ "$op" = drop ]; then ours; case $? in 0) ;; 1) echo ok; exit 0 ;; *) no "it cannot read $f" ;; esac; fi
+    [ -d "$d" ] || mkdir "$d" || no "it cannot create $d"
+    t=$(mktemp "$d/.authorized_keys.XXXXXX") || no "it cannot write to $d"
+    trap 'rm -f "$t"' EXIT
+    new >"$t" || no "it cannot read $f or write to $d"
+    # A full disk can cut the copy short without an error (busybox awk).
+    [ "$(new | cksum)" = "$(cksum <"$t")" ] || no "it cannot write to $d (is the disk full?)"
+    mv -f "$t" "$f" || no "it cannot replace $f"
+    if command -v restorecon >/dev/null 2>&1; then restorecon "$d" "$f" >/dev/null 2>&1; fi
+    if [ "$op" = put ]; then grep -qxF -- "$line" "$f" || no "the line is not in $f after writing it"; fi
+    echo ok ;;
+esac
+RH_INNER_EOF
+}
+INNER=$(inner)
+
+# account_do WHAT MARK LINE: runs INNER as $A with home $H; 0 and RES=ok, or RES
+# = the reason. It gets none of root's environment, which the account could read.
+account_do() {
+  if [ "$TEST" = 1 ]; then set -- "$@" /bin/sh -c "${RH_TEST_INNER:-$INNER}"
+  elif [ "$OS" = macos ]; then set -- "$@" sudo -u "$A" /bin/sh -c "$INNER"
+  elif have runuser; then set -- "$@" runuser -u "$A" -- /bin/sh -c "$INNER"
+  else set -- "$@" su -s /bin/sh "$A" -c "$INNER"; fi
+  RES=$(cd / && printf '%s\n%s\n%s\n%s\n' "$1" "$H" "$2" "$3" | {
+    exec 3<&0; shift 3; bounded 2000 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@"; } | tail -n 1)
+  RES=$(clean "$RES" 400)
+  [ "$RES" = ok ] && return 0
+  [ -n "$RES" ] || RES="nothing could be run as $A, or it took too long"
+  return 1
+}
+
+# find_account ACCOUNT: sets A and H, or WHY. Never an account with user ID 0.
+find_account() {
+  A=$1; H=""; WHY=""
+  if ! valid "$ACCOUNT_RE" "$A"; then WHY="'$(clean "$A" 40)' is not an account name this can be used for"; return 1; fi
+  u=$(id -u "$A" 2>/dev/null) || u=""
+  case $u in ''|*[!0-9]*) WHY="there is no account '$A' on this computer"; return 1 ;; esac
+  if [ "$A" = root ] || [ "$u" -eq 0 ]; then WHY="$A has user ID 0: choose an ordinary account (sudo still works there, with its password)"; return 1; fi
+  if [ "$(id -un "$A" 2>/dev/null)" != "$A" ]; then WHY="'$A' is another name for the account '$(clean "$(id -un "$A" 2>/dev/null)" 40)': use that one"; return 1; fi
+  H=$(account_home "$A")
+  case $H in /?*) ;; *) WHY="the home folder of $A is not known"; return 1 ;; esac
+  valid '^[^[:cntrl:]]+$' "$H" || { WHY="the home folder of $A has an unusable name"; return 1; }
+}
+
+# ---- would this computer's sshd accept it? ---------------------------------------
+cfg() { printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { sub(/^[^ ]+ */, ""); print; exit }'; }
+allows() {   # LIST NAME: an empty list or one with patterns says nothing
+  case $1 in ''|*'*'*|[+^-]*) return 0 ;; esac
+  case ",$1," in *",$2,"*) return 0 ;; esac
+  return 1
+}
+unfit() { die "the SSH server $1, so this cannot work. Its settings were not changed"; }
+# shellcheck disable=SC2194,SC2254
+listed() {   # KEY NAMES: 0 when a pattern in sshd's list KEY fits one, 2 when there is no such list
+  l=$(printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { $1 = ""; gsub(/\\/, "&&"); print }')   # DOMAIN\group
+  [ -n "$l" ] || return 2
+  set -f; lr=1
+  for p in $l; do
+    case $1:$p in *users:*@*)      # user@address
+      h=${p##*@}; p=${p%@*}
+      case $h in 127.*/*|::1/*|0.0.0.0/0|::/0) h='*' ;; esac
+      case $a in $h) ;; *) case localhost in $h) ;; *) continue ;; esac ;; esac ;;
+    esac
+    for x in $2; do case $x in $p) lr=0 ;; esac; done
+  done
+  set +f; return "$lr"
+}
+check_sshd() {   # for $A, $H
+  SSHD=$(command -v sshd) || die "no OpenSSH server (sshd) was found on this computer"
+  v=$("$SSHD" -V 2>&1 </dev/null | sed -n 's/.*OpenSSH_\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)
+  if [ -n "$v" ] && { [ "${v% *}" -lt 7 ] || { [ "${v% *}" -eq 7 ] && [ "${v#* }" -lt 2 ]; }; }; then
+    die "this computer's OpenSSH is too old (${v% *}.${v#* }; 7.2 or newer is needed)"
+  fi
+  for a in 127.0.0.1 ::1; do             # where the tunnel's connections come from
+    if ! SC=$("$SSHD" -T -C "user=$A,host=localhost,addr=$a" 2>"$ERRF" </dev/null); then
+      # sshd makes this folder itself when it starts; with socket activation it may not have yet.
+      if grep -q 'Missing privilege separation directory: /run/sshd' "$ERRF" && mkdir -m 755 /run/sshd 2>/dev/null; then
+        SC=$("$SSHD" -T -C "user=$A,host=localhost,addr=$a" 2>"$ERRF" </dev/null) || SC=""
+      else SC=""; fi
+    fi
+    if [ -z "$SC" ]; then
+      e=$(clean "$(tail -n 1 "$ERRF")" 200)
+      case $e in *hostkeys*) die "the SSH server has not been set up yet. Fix: turn it on (macOS: Sharing settings > Remote Login), then run this again" ;; esac
+      die "could not read the SSH server's settings (sshd -T): ${e:-no answer}"
+    fi
+    [ "$(cfg pubkeyauthentication)" != no ] || unfit "does not accept keys for $A (PubkeyAuthentication no)"
+    m=$(cfg authenticationmethods)
+    case " ${m:-any} " in *' any '*|*' publickey '*) ;; *) unfit "asks $A for more than a key (AuthenticationMethods $(clean "$m" 80))" ;; esac
+    found=0
+    set -f
+    for p in $(cfg authorizedkeysfile); do
+      p=$(printf '%s' "$p" | awk -v h="$H" -v u="$A" '{
+        out = ""
+        while ((i = index($0, "%")) > 0) {
+          c = substr($0, i + 1, 1); out = out substr($0, 1, i - 1) (c == "h" ? h : c == "u" ? u : c == "%" ? "%" : "%" c); $0 = substr($0, i + 2)
+        }
+        print out $0 }')
+      case $p in /*) ;; *) p="$H/$p" ;; esac
+      [ "$p" = "$H/.ssh/authorized_keys" ] && found=1
+    done
+    set +f
+    [ "$found" = 1 ] || unfit "does not read $H/.ssh/authorized_keys (AuthorizedKeysFile $(clean "$(cfg authorizedkeysfile)" 120))"
+    k=$(cfg pubkeyacceptedalgorithms); [ -n "$k" ] || k=$(cfg pubkeyacceptedkeytypes)
+    if ! allows "$k" ssh-ed25519-cert-v01@openssh.com || ! allows "$(cfg casignaturealgorithms)" ssh-ed25519; then
+      unfit "does not accept ed25519 certificates (a FIPS or other crypto policy?)"
+    fi
+    for k in denyusers denygroups allowusers allowgroups; do
+      case $k in *users) x=$A ;; *) x=$(id -Gn "$A" 2>/dev/null) ;; esac
+      listed "$k" "$x"; case $k:$? in deny*:0|allow*:1) unfit "does not let $A sign in ($k)" ;; esac
+    done
+  done
+  # A Mac's Remote Login can be limited to some people.
+  if [ "$OS" = macos ] && dseditgroup -o read com.apple.access_ssh >/dev/null 2>&1 \
+     && ! dseditgroup -o checkmember -m "$A" com.apple.access_ssh >/dev/null 2>&1; then
+    die "Remote Login on this Mac does not allow $A. Fix: Sharing settings > Remote Login > Allow access for, add $A, then run this again"
+  fi
+}
+
+reconnect() {
+  if [ "$TEST" = 1 ]; then echo "(test mode) would reconnect the tunnel"; return 0; fi
+  tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
+  case $tp in ''|*[!0-9]*) echo "RemoteHound sees the change the next time the tunnel connects."; return 0 ;; esac
+  echo "The tunnel reconnects now. RemoteHound sees the change once it is back: usually in"
+  echo "seconds, up to a few minutes after several changes in a row."
+  pkill -P "$tp" -x ssh 2>/dev/null || :
+}
+
+# drop_line: removes our line from the account login.conf names. 0 when it is
+# not there (any more), else 1 and says what to delete by hand.
+drop_line() {
+  if ! id -u "$ACCOUNT" >/dev/null 2>&1; then
+    [ -d "$LHOME" ] || { echo "The account $ACCOUNT and its home are gone, so there was nothing to remove."; return 0; }
+    WHY="the account cannot be looked up now, but its home $LHOME is there (if it was deleted, delete $LCONF too)"
+  elif find_account "$ACCOUNT"; then
+    account_do drop "remotehound:$LDEV" "" && return 0
+    WHY=$RES
+  fi
+  echo "Could not remove RemoteHound's line for $ACCOUNT: $WHY." >&2
+  echo "Delete it by hand: in $ACCOUNT's .ssh/authorized_keys, the line ending in remotehound:$LDEV" >&2
+  return 1
+}
+
+# ---- commands --------------------------------------------------------------------
+# not_on WHY: "enable" failed, so nothing stays trusted: an earlier line goes too.
+not_on() {
+  rm -f "$ERRF"
+  if drop_line; then rm -f "$LCONF"; fi
+  if [ "$was" = 1 ]; then reconnect; fi
+  die "passkey sign-in is not on: $1"
+}
+cmd_enable() {
+  need_root enable "$1"; need_conf
+  lock enable
+  find_account "$1" || die "$WHY"
+  check_sshd
+  strict=strict; [ "$(cfg strictmodes)" != no ] || strict=""
+  account_do check "remotehound:$DEVICE_ID" "$strict" || die "$A cannot be used: $RES"
+  read_login
+  was=$READY
+  if [ -n "$ACCOUNT" ] && { [ "$ACCOUNT" != "$A" ] || [ "$LDEV" != "$DEVICE_ID" ]; }; then
+    new=$A
+    drop_line || die "nothing else was changed"
+    find_account "$new" || die "$WHY"
+  fi
+  # From here until the new line is written the tunnel must not say "ready": the
+  # server may already have replaced its key when an answer gets lost.
+  write_login "$A" "$H" "$DEVICE_ID" 0 || die "could not write $LCONF"
+  key=$(ssh_login login-ca v1 enable "$A")
+  if ! valid "$KEY_RE" "$key"; then
+    why=$(server_reason)
+    [ -z "$key" ] || why="the server's answer is not a plain ed25519 key"
+    not_on "$why"
+  fi
+  line="cert-authority,restrict,pty,from=\"127.0.0.1,::1\",principals=\"$DEVICE_ID\" $key remotehound:$DEVICE_ID"
+  if ! account_do put "remotehound:$DEVICE_ID" "$line"; then
+    why=$RES
+    ssh_login login-ca v1 disable >/dev/null
+    not_on "as $A, $why"
+  fi
+  rm -f "$ERRF"
+  write_login "$A" "$H" "$DEVICE_ID" 1 || not_on "could not write $LCONF"
+  echo "Passkey sign-in is on for $A."
+  echo "RemoteHound admins can open a terminal on this computer as $A after confirming"
+  echo "with a passkey, without $A's password. To turn it off:"
+  echo "  sudo sh '$SELF' disable"
+  reconnect
+}
+
+cmd_disable() {
+  need_root disable
+  lock force
+  read_login
+  rc=0
+  if [ -n "$ACCOUNT" ]; then
+    write_login "$ACCOUNT" "$LHOME" "$LDEV" 0 || :
+    if drop_line; then rm -f "$LCONF"; else rc=1; fi
+  fi
+  why=""
+  if ! load_conf; then why="device.conf, the key or known_hosts in $DIR is missing or invalid"
+  elif [ "$(ssh_login login-ca v1 disable)" != ok ]; then why=$(server_reason); fi
+  if [ -n "$why" ] && [ -n "$ACCOUNT" ]; then
+    echo "The server was not told: $why."
+    [ "$rc" = 1 ] || echo "That changes nothing here: without the line, nobody can sign in this way."
+  fi
+  rm -f "$ERRF"
+  if [ "$rc" = 0 ]; then echo "Passkey sign-in is off on this computer."; fi
+  if [ -n "$ACCOUNT" ]; then reconnect; fi
+  return "$rc"
+}
+
+cmd_status() {
+  need_root status
+  read_login
+  if [ -z "$ACCOUNT" ]; then
+    echo "Passkey sign-in: off"
+    echo "To turn it on:  sudo sh '$SELF' enable <account>"
+    return 0
+  fi
+  if ! load_conf || [ "$LDEV" != "$DEVICE_ID" ]; then READY=0; fi
+  if ! find_account "$ACCOUNT"; then echo "Passkey sign-in: not working for $ACCOUNT ($WHY)"
+  elif [ "$READY" != 1 ]; then echo "Passkey sign-in: not finished for $ACCOUNT. Run 'enable $ACCOUNT' again, or 'disable'."
+  elif ! account_do has "remotehound:$LDEV" ""; then echo "Passkey sign-in: not working for $ACCOUNT ($RES). Run 'enable $ACCOUNT' again."
+  else echo "Passkey sign-in: on for $ACCOUNT"; fi
+  echo "To turn it off:  sudo sh '$SELF' disable"
+}
+
+# Used by uninstall.sh, by tunnel.sh when this device was revoked, and by the
+# bootstrap when it is enrolled again as another device.
+cmd_forget() {
+  need_root _forget
+  lock force
+  read_login
+  if [ -n "$ACCOUNT" ]; then
+    write_login "$ACCOUNT" "$LHOME" "$LDEV" 0 || :
+    drop_line || return 1
+    echo "Passkey sign-in for $ACCOUNT was removed."
+  fi
+  rm -f "$LCONF"
+}
+
+main() {
+  case ${1:-}:$# in
+    enable:2) cmd_enable "$2" ;;
+    disable:1) cmd_disable ;;
+    status:1) cmd_status ;;
+    _forget:1) cmd_forget ;;
+    _check:1) need_root _check; read_login; [ "$READY" = 1 ] && find_account "$ACCOUNT" && account_do has "remotehound:$LDEV" "" ;;   # tunnel.sh, before it says login=
+    *) echo "usage: sh remotehound-login enable <account> | disable | status" >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
+RH_LOGIN_EOF
+}
+
 # =============================================================================
 #  Stage 6: wait for the server to see the tunnel (every 2 s, up to 60 s).
 # =============================================================================
@@ -3004,6 +3553,7 @@ stage6() {
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
       rh_tasks_hint
+      rh_login_enable
       rh_sharing_check
       return 0
     fi
@@ -3018,6 +3568,7 @@ stage6() {
   [ -n "$RH_WHY" ] || rh_ssh_diagnose "$RH_TMP/newlog" || :
   info "Last lines of $RH_DIR/tunnel.log:"
   tail -n 6 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $(rh_clean "$rh_l" '[:print:]' 200)"; done
+  rh_login_later
   info "The device is registered and keeps retrying in the background: once the"
   info "problem is fixed it connects by itself. To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
   rh_fail 2 "${RH_WHY:-the server has not seen the tunnel within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you; they also appear on the device page in RemoteHound once it connects}."
@@ -3030,6 +3581,22 @@ rh_tasks_hint() {
   rh_tl=$(sed -n 's/^RH_TASKS=//p' "$RH_DIR/tasks.conf" 2>/dev/null | head -n 1)
   case $rh_tl in catalog|custom) ;; *) rh_tl=off ;; esac
   info "Device tasks: $rh_tl. To change it (as root):  sh '$RH_DIR/remotehound-tasks' enable catalog|custom | disable"
+}
+
+# rh_login_enable: --ssh-login, once connected. A failure leaves the rest working.
+rh_login_enable() {
+  [ -n "$RH_LOGIN_ACCT" ] || return 0
+  info ""
+  /bin/sh "$RH_DIR/remotehound-login" enable "$RH_LOGIN_ACCT" </dev/null >"$RH_TMP/login" 2>&1 && rh_lrc=0 || rh_lrc=1
+  while IFS= read -r rh_l; do
+    if [ "$rh_lrc" = 0 ]; then info "$rh_l"; else warn "$rh_l"; fi
+  done <"$RH_TMP/login"
+  [ "$rh_lrc" = 0 ] || rh_login_later
+}
+rh_login_later() {
+  [ -n "$RH_LOGIN_ACCT" ] || return 0
+  warn "Passkey sign-in was not turned on. To do it later:"
+  info "  sudo sh '$RH_DIR/remotehound-login' enable $RH_LOGIN_ACCT"
 }
 
 # rh_newlog: the lines tunnel.log gained since stage 5, in $RH_TMP/newlog.
@@ -3111,6 +3678,7 @@ stage6_adopt() {
       info "Log file:   $RH_DIR/tunnel.log"
       info "To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
       rh_tasks_hint
+      rh_login_enable
       rh_sharing_check
       return 0
     fi
@@ -3120,15 +3688,16 @@ stage6_adopt() {
   rh_ssh_diagnose "$RH_TMP/newlog" || :
   info "Last lines of $RH_DIR/tunnel.log:"
   tail -n 6 "$RH_DIR/tunnel.log" 2>/dev/null | while IFS= read -r rh_l; do info "  $(rh_clean "$rh_l" '[:print:]' 200)"; done
+  rh_login_later
   info "It keeps retrying in the background. To remove:  ${rh_sudo}sh '$RH_DIR/uninstall.sh'"
   rh_fail 2 "${RH_WHY:-the tunnel has not connected within 60 s}. Fix: ${RH_FIX:-read the log lines above to the person helping you}."
 }
 
 # Update mode (client.update, protocol section 12.6): run by the task runner
 # as root, from the server over the pinned SSH connection, hash-checked.
-# Rewrites tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh in the existing
-# system install, keeps the key, known_hosts, device.conf and tasks.conf, and
-# restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
+# Rewrites tunnel.sh, knock.sh, remotehound-tasks, remotehound-login and
+# uninstall.sh in the existing system install, keeps the key, known_hosts,
+# device.conf, tasks.conf and login.conf, and restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
 update_main() {
   case $(uname -s) in Linux) RH_OS=linux ;; Darwin) RH_OS=macos ;; *) echo "RemoteHound update: unsupported OS" >&2; exit 1 ;; esac
   if [ "$RH_TEST" = 1 ]; then
@@ -3153,11 +3722,13 @@ update_main() {
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp" && chmod 700 "$RH_DIR/tunnel.sh.tmp" \
     && rh_write_knock >"$RH_DIR/knock.sh.tmp" && chmod 700 "$RH_DIR/knock.sh.tmp" \
     && rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp" && chmod 700 "$RH_DIR/remotehound-tasks.tmp" \
+    && rh_write_login >"$RH_DIR/remotehound-login.tmp" && chmod 700 "$RH_DIR/remotehound-login.tmp" \
     && rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp" && chmod 700 "$RH_DIR/uninstall.sh.tmp" \
     || { rm -f "$RH_DIR"/*.tmp; echo "RemoteHound update: could not write to $RH_DIR; nothing changed" >&2; exit 1; }
   mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
+  mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
   mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
   if rh_match '^[0-9]{1,6}$' "$rh_uver" && [ "$RH_CLIENT_VERSION" -gt "$rh_uver" ]; then
     sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$RH_CLIENT_VERSION/" "$RH_DIR/device.conf" >"$RH_DIR/device.conf.tmp" \
@@ -3187,7 +3758,11 @@ main() {
   for rh_a in "$@"; do
     case $rh_a in
       --tasks=off|--tasks=catalog|--tasks=custom) RH_TASKS_LEVEL=${rh_a#--tasks=}; RH_TASKS_SET=1 ;;
-      *) die "Unknown option '$(rh_clean "$rh_a" 'A-Za-z0-9=._-' 40)'. The only option is --tasks=off|catalog|custom." ;;
+      --ssh-login=*)
+        RH_LOGIN_ACCT=${rh_a#--ssh-login=}
+        rh_match '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$RH_LOGIN_ACCT" && [ "$RH_LOGIN_ACCT" != root ] \
+          || die "--ssh-login needs the name of an ordinary account on this computer (not root), for example --ssh-login=ada." ;;
+      *) die "Unknown option '$(rh_clean "$rh_a" 'A-Za-z0-9=._-' 40)'. The options are --tasks=off|catalog|custom and --ssh-login=<account>." ;;
     esac
   done
   if [ "$RH_UPDATE" = 1 ]; then

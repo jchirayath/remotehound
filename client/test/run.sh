@@ -26,6 +26,7 @@
 #     bash/openssl
 # (e) adopt mode (install over SSH); update mode (client.update)
 # (f) device tasks (tasks.sh): the remotehound-tasks runner's state machine
+# (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
 # Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
@@ -58,6 +59,7 @@ shcmd()  { case $1 in zsh-sh) echo "zsh --emulate sh" ;; *) echo "$1" ;; esac; }
 shabs()  { case $1 in zsh-sh) echo "$(command -v zsh) --emulate sh" ;; *) command -v "$1" ;; esac; }   # for a reduced PATH
 extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
 . "$HERE/tasks.sh"                                     # tpass/tfail/tcheck, tasks_setup, tasks_suite
+. "$HERE/login.sh"                                     # login_setup_stubs, login_suite (@feature:passkeys)
 . "$HERE/inventory.sh"                                 # inventory_setup, inventory_suite (@feature:health)
 . "$HERE/logs.sh"                                      # logs_setup, logs_suite (logs.errors)
 
@@ -87,6 +89,7 @@ extract "$BS" RH_TUNNEL_EOF >"$WORK/tunnel.sh"
 extract "$BS" RH_UNINSTALL_EOF >"$WORK/uninstall.sh"
 extract "$BS" RH_KNOCK_EOF >"$WORK/knock.sh"
 extract "$BS" RH_TASKS_EOF >"$WORK/remotehound-tasks"
+extract "$BS" RH_LOGIN_EOF >"$WORK/remotehound-login"
 check "syntax: tunnel.sh heredoc extracted" test -s "$WORK/tunnel.sh"
 check "syntax: knock.sh heredoc extracted" test -s "$WORK/knock.sh"
 for b in bash /bin/bash; do   # /bin/bash is 3.2 on macOS (as on OS X 10.9)
@@ -94,8 +97,9 @@ for b in bash /bin/bash; do   # /bin/bash is 3.2 on macOS (as on OS X 10.9)
 done
 check "syntax: uninstall.sh heredoc extracted" test -s "$WORK/uninstall.sh"
 tcheck "syntax: remotehound-tasks heredoc extracted" test -s "$WORK/remotehound-tasks"
+lcheck "syntax: remotehound-login heredoc extracted" test -s "$WORK/remotehound-login"
 for s in $SHELLS; do
-  for f in "$BS" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks"; do
+  for f in "$BS" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login"; do
     check "syntax: $s -n $(basename "$f")" $(shcmd "$s") -n "$f"
   done
 done
@@ -106,12 +110,16 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
     -a "$(grep -c '__RH_KNOCK_BASE__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_RANGE__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_HOST__' "$BS")" = 1 \
     -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1
+# Enrolled devices refuse a client.update over 196608 bytes (MAX_UPDATE); 2 KB are left for the filled-in values.
+check "size: bootstrap.sh fits in the client.update of enrolled devices ($(wc -c <"$BS" | tr -d ' ') of 194560 bytes)" \
+  test "$(wc -c <"$BS")" -le 194560
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"
   check "shellcheck: tunnel.sh" shellcheck -s sh -S warning "$WORK/tunnel.sh"
   check "shellcheck: knock.sh" shellcheck -s bash -S warning "$WORK/knock.sh"
   tcheck "shellcheck: remotehound-tasks" shellcheck -s sh -S warning "$WORK/remotehound-tasks"
+  lcheck "shellcheck: remotehound-login" shellcheck -s sh -S warning "$WORK/remotehound-login"
 fi
 
 # The knock receiver (stands in for rh-firewall's UDP listener) and the test
@@ -228,7 +236,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "5" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "6" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -274,6 +282,7 @@ STUB_EOF
 chmod 755 "$STUB/caffeinate"
 REAL_SSH=$(command -v ssh); export REAL_SSH
 tasks_setup
+login_setup_stubs
 inventory_setup
 logs_setup
 
@@ -294,7 +303,7 @@ for s in $SHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=5' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=6' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -322,7 +331,7 @@ for s in $SHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v5, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v6, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -513,7 +522,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=5' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=6' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -724,7 +733,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v5); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v6); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
@@ -744,6 +753,11 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   # (f) device tasks: the runner's state machine (tasks.sh)
   # ---------------------------------------------------------------------------
   tasks_suite "$s"
+
+  # ---------------------------------------------------------------------------
+  # (f2) passkey sign-in over SSH (login.sh)
+  # ---------------------------------------------------------------------------
+  login_suite "$s"
 
   # ---------------------------------------------------------------------------
   # (g) device health: the read-only system.inventory task (inventory.sh)

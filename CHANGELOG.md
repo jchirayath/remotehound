@@ -5,8 +5,10 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+Client version 6 for macOS and Linux. Devices keep working on version 5; update the client to get these changes.
+
 ### Added
-- **SSH sign-in with a passkey instead of the machine's password: the server part.** Not usable yet: it needs a client version that is not out, and the screens for it. Nothing changes for any enrolled device. Once an administrator of a Mac or Linux machine turns it on there, for one account, **Connect SSH** will ask for your passkey and sign you in with a certificate that lasts a few minutes. The server can't turn it on, admins choose who may use it, and the passkey is always asked for, whatever the step-up setting. A passkey works for this 24 hours after you add it. API: `login` on `POST /devices/{id}/connect`, `PUT /devices/{id}/passkey-login`, `passkey_login` on a device. ([ADR-0012](docs/adr/0012-ssh-passkey-sign-in.md))
+- **SSH sign-in with a passkey instead of the machine's password: the server and the client.** The screens for it are not there yet. Nothing changes for an enrolled device until someone with root on it runs `sudo sh "<folder>/remotehound-login" enable <account>`, or enrols it with `--ssh-login=<account>`. Once an administrator of a Mac or Linux machine turns it on there, for one account, **Connect SSH** will ask for your passkey and sign you in with a certificate that lasts a few minutes. The server can't turn it on, admins choose who may use it, and the passkey is always asked for, whatever the step-up setting. A passkey works for this 24 hours after you add it. API: `login` on `POST /devices/{id}/connect`, `PUT /devices/{id}/passkey-login`, `passkey_login` on a device. ([ADR-0012](docs/adr/0012-ssh-passkey-sign-in.md))
 
 ### Security
 - **An added passkey is mailed at once** to the person it belongs to and to admins, if e-mail is set up. Until now it was only counted in the security digest, which went out only when something more serious happened too. The owner's copy cannot be turned off.

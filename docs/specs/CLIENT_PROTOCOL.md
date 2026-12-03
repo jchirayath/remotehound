@@ -161,6 +161,9 @@ ACL on Windows, exactly like the private key) and `.knock_window` (the last wind
 Re-enrolment removes `knock.conf` when the new answer has no credential.
 Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
 `tasks.conf` (the task level, §12.1; `off` unless root chose otherwise) and, once tasks run, `tasks/`.
+Linux/macOS root installs from client v6: `remotehound-login` (§13) and, while passkey sign-in is set up,
+`login.conf` (mode 600). That feature is the only one that also writes outside the directory: one line in
+one account's `~/.ssh/authorized_keys`.
 Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and `tasks\` (§12.9).
 
 ## 4. The tunnel connection
@@ -171,12 +174,13 @@ Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and 
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
   -p <RH_SSH_PORT> -R 22:localhost:22 -R 3389:localhost:3389 … \
   <RH_DEVICE_ID>@<RH_SSH_HOST> agent v2 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
-  tasks=<off|catalog|custom> [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
+  tasks=<off|catalog|custom> [login=<account>] [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
 ```
 (`agent v2` = the v1 facts plus `tasks=`, §12.2. Older watchdogs send `agent v1 …` without it; the
 server accepts both. Windows sends `agent v2 os=windows ver=… host=… services=… tasks=<off|catalog>`
 from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
 - Username = device id. Auth = public key only.
+- `login=` (client v6, root installs): passkey sign-in is in place for that account, §13.3.
 - Mac facts (optional, each left out when empty): `model` = `sysctl -n hw.model` (e.g. `MacBookPro11,1`),
   `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
   `osver` = `sw_vers -productVersion` (`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`). Device-reported, shown as such.
@@ -192,7 +196,8 @@ from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
   - `ping` — informational heartbeat (every 60 s).
   - `reconnect` — server asks the client to reconnect (session will be closed by the server).
   - `revoked` — the device was disabled or deleted. The watchdog must **stop** (exit 0 and not restart):
-    it writes `revoked` into `<dir>/state` and the supervisor sees it and stays down.
+    it writes `revoked` into `<dir>/state` and the supervisor sees it and stays down. Client v6 also
+    removes its passkey sign-in line (§13.2).
   - `task <run-id>` — (`agent v2`, level not `off`) a device task waits: a root watchdog starts
     `remotehound-tasks run <run-id>`, which fetches and checks it itself (§12.3). After `ok` a root
     watchdog also starts `remotehound-tasks flush`. The runner is started outside the tunnel's service
@@ -273,7 +278,9 @@ log that ssh error twice, as the watchdog would; `RH_TEST_SHARING=off|ssh` simul
 ## 8. Uninstall
 
 `uninstall.sh|ps1` in the directory: stop + remove the supervisor entry, delete the directory (with
-the task runner, `tasks.conf` and every run folder). It does not disable sshd/RDP (the person may rely
+the task runner, `tasks.conf` and every run folder). Before the directory goes, client v6 removes its
+passkey sign-in line from the account's `authorized_keys` (§13.2); if it cannot, it says which line to
+delete by hand. It does not disable sshd/RDP (the person may rely
 on them) but says so. Changes a task made (updates, a user, power settings) stay.
 
 ## 9. Script-free enrolment over SSH (ADR-0005)
@@ -624,7 +631,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
-| `client.update` | custom | no | — (`script_b64` = the server's install script in update mode) | `sh` of the hash-checked script | same |
+| `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, at most 196608 bytes; `client/test/run.sh` checks the size) | `sh` of the hash-checked script | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
@@ -1129,12 +1136,29 @@ those who may read logs (admins); others with access to the run see a notice ins
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 
-**Status: the server side is implemented; no released client uses it yet** (planned for client v6). This
-section is what that client must do.
+Client v6 (`remotehound-login`, written next to `tunnel.sh`) and the server from the same release.
 
 macOS and Linux, **system-scope script installs only** (`ssh-r`, root). Off by default. Root on the device
 turns it on for one account. The server can never turn it on or choose the account: no control line for it
 exists. The console can only limit who uses it, or turn it off.
+
+Root turns it on and off:
+- at enrolment: `… | sudo sh -s -- --ssh-login=ada`. A name that is malformed, unknown, `root` or has UID 0
+  stops the script before anything changes. Without root, or with a provisioning code (§1b), it warns and
+  stays off. It is turned on after "Connected"; a failure there leaves the enrolment working.
+- later: `sudo sh "<dir>/remotehound-login" enable <account> | disable | status`
+
+`enable`, before it asks the server for anything:
+1. The account exists, is not UID 0, and the name is its own (not an alias).
+2. For that account and both loopback addresses, `sshd -T -C user=…,host=localhost,addr=…` shows:
+   `PubkeyAuthentication` on, a key alone is enough (`AuthenticationMethods`), `AuthorizedKeysFile` includes
+   the account's `.ssh/authorized_keys`, ed25519 certificates are accepted, and `AllowUsers`, `DenyUsers`, `AllowGroups` and `DenyGroups` let the
+   account in. OpenSSH is 7.2 or newer. On a
+   Mac, Remote Login allows the account. If not, it stops with the reason. It never edits `sshd_config`. It
+   may create an empty `/run/sshd`, which `sshd -T` needs and sshd makes itself when it starts.
+3. As the account: its file can be written and, with `StrictModes`, other accounts cannot change the home,
+   `.ssh` or the file.
+4. A line it made earlier for another account or device ID is removed.
 
 ### 13.1 The setup login: `login-ca v1`
 
@@ -1155,7 +1179,13 @@ is refused (the session ends).
 - A refusal prints `RemoteHound: <reason>` on stderr and exits 1. A server without this feature refuses the
   login itself: the client says the server does not support it.
 - The setting for who may use it (admins by default) is kept when `enable` runs again for the same account.
-- The client accepts the answer only if it is exactly one line that parses as one `ssh-ed25519` key.
+- The client accepts the answer only if it is exactly one line that parses as one `ssh-ed25519` key:
+  `^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$` (the fixed header, then 32 bytes).
+- If the line cannot be written afterwards, the client runs `disable`, so the server drops the new key.
+- When `enable` fails after it asked the server, an earlier line of ours is removed too: "not on" then also
+  holds against a server that kept the old key.
+- The client gives up on this login after 20 s and limits the size of what it accepts. `enable`, `disable` and
+  removal run one at a time (`.login_lock`); `disable` and removal go ahead without the lock after about 130 s.
 
 ### 13.2 What the device writes
 
@@ -1165,15 +1195,31 @@ One line in the account's own `~/.ssh/authorized_keys`, written as that account:
 cert-authority,restrict,pty,from="127.0.0.1,::1",principals="<device_id>" ssh-ed25519 <base64> remotehound:<device_id>
 ```
 
-The client builds everything except the key itself. `disable`, `uninstall.sh` and a `revoked` answer remove
-the line with the same `remotehound:<device_id>` comment, and no other.
+The client builds everything except the key itself. Everything that touches the home folder runs **as the
+account** (`runuser`, else `su`; `sudo -u` on a Mac), never as root, so a link planted there cannot redirect
+a root write. That process gets none of root's environment, so the account cannot read secrets from it. After
+20 s root stops waiting and kills it (a process the account hid may live on, as that account), so the account
+cannot hold root up. The file is replaced by rename (a linked `authorized_keys` is replaced where it points),
+and only after it was read without an error and the copy was compared, so neither a full disk nor a file that
+cannot be read loses keys. Only lines that end in
+`remotehound:<device_id>` or name `principals="<device_id>"` are changed.
+
+`disable`, `uninstall.sh`, a `revoked` answer and enrolling again as another device remove that line, and no
+other. `disable` removes it first and then tells the server; it succeeds without the server and with a damaged
+`device.conf`. If the line cannot be removed, each of them says so and names the line. That includes a file or
+folder that cannot be read, a linked `authorized_keys` whose target is away, and an account that cannot be looked up while its home is still there (a directory server
+that is away).
+
+`login.conf` (KEY=VALUE, 600): `RH_LOGIN_ACCOUNT`, `RH_LOGIN_HOME`, `RH_LOGIN_DEVICE` (the device ID in the line) and
+`RH_LOGIN_READY` (`1`: the line for the server's current key is in place). `client.update` keeps it.
 
 ### 13.3 The agent line: `login=`
 
 After writing the line the client reconnects the tunnel with one more fact: `agent v2 … login=<account>`.
-It is left out when the feature is off. The fact says "the line for the **current** CA is in place", so the
-client removes it from its configuration **before** it runs `login-ca v1 enable`, and puts it back only after
-the new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
+It is sent only with `RH_LOGIN_READY=1`, for this device ID, by a root install, and after checking at each
+connect that a line of ours is still in the file. The fact says "the line for the **current** CA is in
+place", so the client sets `RH_LOGIN_READY=0` **before** it runs `login-ca v1 enable`, and `1` only after the
+new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
 not know. The server reads the fact from `agent v2` only, ignores a malformed name or `root`, forgets it
 when a CA is made or deleted, and signs certificates only while the device is online and its last agent line
 named the account the CA was made for.
