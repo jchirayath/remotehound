@@ -1116,8 +1116,9 @@ login_setup() {
   while IFS='=' read -r k v || [ -n "$k" ]; do
     case $k in RH_LOGIN_ACCOUNT) la=$v ;; RH_LOGIN_DEVICE) ld=$v ;; RH_LOGIN_READY) lr=$v ;; esac
   done <"$DIR/login.conf"
-  [ "$lr" = 1 ] && [ "$ld" = "$DEVICE_ID" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$la" && LOGIN=$la
-  return 0
+  [ "$lr" = 1 ] && [ "$ld" = "$DEVICE_ID" ] && valid '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$la" || return 0
+  if /bin/sh "$DIR/remotehound-login" _check </dev/null >/dev/null 2>&1; then LOGIN=$la
+  else log WARN "passkey sign-in: the line for $la is missing or cannot be read; not offering it (run remotehound-login status)"; fi
 }
 
 # This device was revoked: take the passkey sign-in line back out.
@@ -3086,9 +3087,9 @@ rh_write_login() {
 # server says this device was revoked. Only the line ending in
 # remotehound:<device ID> is ever changed.
 #
-# login.conf: the account, the device ID its line was made for, and whether the
-# line for the server's current key is in place (RH_LOGIN_READY). tunnel.sh
-# reports the account to the server only when it is.
+# login.conf: the account, its home, the device ID its line was made for, and
+# whether the line for the server's current key is in place (RH_LOGIN_READY).
+# tunnel.sh reports the account to the server only then.
 set -u
 umask 077
 LC_ALL=C; export LC_ALL
@@ -3099,16 +3100,17 @@ TEST=${RH_TEST_MODE:-0}
 if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
 export PATH
 DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
-CONF="$DIR/device.conf"; LCONF="$DIR/login.conf"; ERRF="$DIR/.login_err"
+CONF="$DIR/device.conf"; LCONF="$DIR/login.conf"; ERRF="$DIR/.login_err"; LOCK="$DIR/.login_lock"
+LIMIT=20; [ "$TEST" != 1 ] || LIMIT=${RH_TEST_LIMIT:-20}     # seconds for anything the account or the server could hold up
 ACCOUNT_RE='^[A-Za-z_][A-Za-z0-9._-]{0,31}$'; DEVICE_RE='^dev_[a-z0-9]{6,40}$'
 # One ed25519 public key and nothing else: the fixed header, then 32 bytes.
 KEY_RE='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$'
 case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac
 if [ "$TEST" = 1 ] && [ -n "${RH_TEST_OS:-}" ]; then OS=$RH_TEST_OS; fi
-RES=""; ACCOUNT=""; LDEV=""; READY=0
+RES=""; ACCOUNT=""; LDEV=""; LHOME=""; READY=0
 
 have() { command -v "$1" >/dev/null 2>&1; }
-clean() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -c "1-$2"; }
+clean() { printf '%s' "$1" | tr -cd '\040-\176' | cut -c "1-$2"; }
 valid() {
   case $2 in *'
 '*) return 1 ;; esac
@@ -3123,6 +3125,39 @@ need_root() {
     /etc/remotehound|"/Library/Application Support/RemoteHound") ;;
     *) [ "$TEST" = 1 ] || die "this needs a system-wide install (the enrol command with '| sudo sh')" ;;
   esac
+}
+
+# One at a time: two "enable" could leave the line for the older key. Taking
+# the line out (force) goes on even when the lock cannot be had.
+lock() {
+  n=0
+  while ! ( set -C; echo "$$" >"$LOCK" ) 2>/dev/null; do
+    n=$((n + 1)); o=$(cat "$LOCK" 2>/dev/null)
+    case $o in
+      ''|*[!0-9]*) n=$((n + 15)) ;;        # being written, or the disk is full
+      *) if ! kill -0 "$o" 2>/dev/null && rm -f "$LOCK" 2>/dev/null; then continue; fi ;;
+    esac
+    if [ "$n" -ge 45 ]; then
+      [ "$1" != force ] || break
+      die "another remotehound-login is still running (if not, delete $LOCK)"
+    fi
+    sleep 1
+  done
+  trap 'rm -f "$LOCK"' EXIT
+  trap 'exit 143' INT TERM HUP
+}
+
+# bounded COMMAND... 3<INPUT: kills it and all it started after LIMIT seconds.
+killtree() {
+  for kc in $(pgrep -P "$1" 2>/dev/null); do killtree "$kc"; done
+  kill -s KILL "$1" 2>/dev/null
+}
+bounded() {
+  "$@" <&3 3<&- 2>/dev/null & bp=$!
+  ( exec 3<&-; sleep "$LIMIT"; killtree "$bp" ) </dev/null >/dev/null 2>&1 & bk=$!
+  wait "$bp" 2>/dev/null
+  killtree "$bk"; wait "$bk" 2>/dev/null
+  return 0
 }
 
 # device.conf: parsed, never sourced; the same rules as tunnel.sh.
@@ -3146,27 +3181,29 @@ need_conf() { load_conf || die "device.conf, the key or known_hosts in $DIR is m
 
 # login.conf: ACCOUNT is "" when this is off.
 read_login() {
-  ACCOUNT=""; LDEV=""; READY=0
+  ACCOUNT=""; LDEV=""; LHOME=""; READY=0
   [ -r "$LCONF" ] || return 0
   while IFS='=' read -r k v || [ -n "$k" ]; do
-    case $k in RH_LOGIN_ACCOUNT) ACCOUNT=$v ;; RH_LOGIN_DEVICE) LDEV=$v ;; RH_LOGIN_READY) READY=$v ;; esac
+    case $k in RH_LOGIN_ACCOUNT) ACCOUNT=$v ;; RH_LOGIN_HOME) LHOME=$v ;; RH_LOGIN_DEVICE) LDEV=$v ;; RH_LOGIN_READY) READY=$v ;; esac
   done <"$LCONF"
   if ! valid "$ACCOUNT_RE" "$ACCOUNT" || ! valid "$DEVICE_RE" "$LDEV"; then ACCOUNT=""; LDEV=""; READY=0; fi
   case $READY in 1) ;; *) READY=0 ;; esac
 }
-write_login() {   # ACCOUNT DEVICE READY
-  printf 'RH_LOGIN_ACCOUNT=%s\nRH_LOGIN_DEVICE=%s\nRH_LOGIN_READY=%s\n' "$1" "$2" "$3" >"$LCONF.tmp" \
-    && chmod 600 "$LCONF.tmp" && mv -f "$LCONF.tmp" "$LCONF" || die "could not write $LCONF"
-  ACCOUNT=$1; LDEV=$2; READY=$3
+write_login() {   # ACCOUNT HOME DEVICE READY
+  ACCOUNT=$1; LHOME=$2; LDEV=$3; READY=$4
+  { printf 'RH_LOGIN_ACCOUNT=%s\nRH_LOGIN_HOME=%s\nRH_LOGIN_DEVICE=%s\nRH_LOGIN_READY=%s\n' "$@" >"$LCONF.tmp" \
+    && chmod 600 "$LCONF.tmp" && mv -f "$LCONF.tmp" "$LCONF"; } 2>/dev/null
 }
 
 # The setup login (protocol 13.1): its own connection, never the tunnel.
-ssh_login() {
-  ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+ssh_login() { bounded ssh_run "$@" 3</dev/null | head -c 1024; }
+ssh_run() (
+  ulimit -f 64
+  exec ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o "HostKeyAlgorithms=$HOSTKEYALG" -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
     -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-    -p "$SSH_PORT" "$DEVICE_ID+login@$SSH_HOST" "$@" </dev/null 2>"$ERRF" | head -c 1024
-}
+    -p "$SSH_PORT" "$DEVICE_ID+login@$SSH_HOST" "$@" 2>"$ERRF"
+)
 # Why the last ssh_login gave no usable answer.
 server_reason() {
   e=$(clean "$(head -n 1 "$ERRF" 2>/dev/null)" 300)
@@ -3205,27 +3242,31 @@ while [ -L "$f" ]; do            # a linked file is changed where it really is
 done
 if [ -e "$f" ] && [ ! -f "$f" ]; then no "$f is not a file"; fi
 d=$(dirname "$f")
-ours() { [ -f "$f" ] && awk -v tag="$tag" '$NF == tag && $1 !~ /^#/ { n = 1 } END { exit !n }' "$f"; }
+own='($NF == tag || index($0, "principals=\"" substr(tag, 13) "\"")) && $1 !~ /^#/'
+ours() {   # 0 yes, 1 no, else it cannot tell
+  [ -e "$f" ] || return 1
+  awk -v tag="$tag" "$own"' { n = 1 } END { exit !n }' "$f"
+}
+new() { if [ -f "$f" ]; then awk -v tag="$tag" "!($own)" "$f"; fi; if [ "$op" = put ]; then printf '%s\n' "$line"; fi; }
 case $op in
   has) if ours; then echo ok; else echo "the line is missing from $f"; fi ;;
   check)
     for p in "$home" "$home/.ssh" "$f"; do
       [ "$line" = strict ] && [ -e "$p" ] || continue
-      case $(ls -ldL "$p" | cut -c6,9) in *w*) no "other accounts can change $p, so the SSH server ignores the keys in it. Fix: chmod go-w '$p'" ;; esac
+      case $(ls -ldL "$p" | cut -c6,9) in *w*) no "other accounts can change $p, so the SSH server ignores the keys in it. Fix, signed in as $(id -un): chmod go-w '$p'" ;; esac
     done
     if [ -d "$d" ]; then [ -w "$d" ] || no "it cannot write to $d"
     else [ -w "$home" ] || no "it cannot write to $home"; fi
     if [ -f "$f" ] && [ ! -r "$f" ]; then no "it cannot read $f"; fi
     echo ok ;;
   put|drop)
-    if [ "$op" = drop ] && ! ours; then echo ok; exit 0; fi
+    if [ "$op" = drop ]; then ours; case $? in 0) ;; 1) echo ok; exit 0 ;; *) no "it cannot read $f" ;; esac; fi
     [ -d "$d" ] || mkdir "$d" || no "it cannot create $d"
     t=$(mktemp "$d/.authorized_keys.XXXXXX") || no "it cannot write to $d"
     trap 'rm -f "$t"' EXIT
-    if [ -f "$f" ]; then
-      awk -v tag="$tag" '!($NF == tag && $1 !~ /^#/)' "$f" >"$t" || no "it cannot copy $f"
-    fi
-    if [ "$op" = put ]; then printf '%s\n' "$line" >>"$t" || no "it cannot write to $d"; fi
+    new >"$t" || no "it cannot write to $d"
+    # A full disk can cut the copy short without an error (busybox awk).
+    [ "$(new | cksum)" = "$(cksum <"$t")" ] || no "it cannot write to $d (is the disk full?)"
     mv -f "$t" "$f" || no "it cannot replace $f"
     if command -v restorecon >/dev/null 2>&1; then restorecon "$d" "$f" >/dev/null 2>&1; fi
     if [ "$op" = put ]; then grep -qxF -- "$line" "$f" || no "the line is not in $f after writing it"; fi
@@ -3235,21 +3276,24 @@ RH_INNER_EOF
 }
 INNER=$(inner)
 
-as_account() {   # ACCOUNT: runs INNER as it, outside root's terminal where possible
-  if [ "$TEST" = 1 ]; then /bin/sh -c "$INNER"; return; fi
+# Runs INNER as $A: without root's environment, which the account could read,
+# and outside root's terminal where possible.
+as_account() {
+  if [ "$TEST" = 1 ]; then /bin/sh -c "${RH_TEST_INNER:-$INNER}" | head -c 2000; return; fi
   cd / || return 1
-  if [ "$OS" = macos ]; then sudo -u "$1" /bin/sh -c "$INNER"; return; fi
-  if have runuser; then set -- runuser -u "$1" -- /bin/sh -c "$INNER"
-  else set -- su -s /bin/sh "$1" -c "$INNER"; fi
-  if have setsid; then setsid "$@"; else "$@"; fi
+  if [ "$OS" = macos ]; then set -- sudo -u "$A" /bin/sh -c "$INNER"
+  elif have runuser; then set -- runuser -u "$A" -- /bin/sh -c "$INNER"
+  else set -- su -s /bin/sh "$A" -c "$INNER"; fi
+  if have setsid; then set -- setsid "$@"; fi
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@" | head -c 2000
 }
 
 # account_do WHAT MARK LINE: for $A with home $H; 0 and RES=ok, or RES = the reason.
 account_do() {
-  RES=$(printf '%s\n%s\n%s\n%s\n' "$1" "$H" "$2" "$3" | as_account "$A" 2>/dev/null | tail -n 1)
+  RES=$(printf '%s\n%s\n%s\n%s\n' "$1" "$H" "$2" "$3" | { exec 3<&0; bounded as_account; } | tail -n 1)
   RES=$(clean "$RES" 400)
   [ "$RES" = ok ] && return 0
-  [ -n "$RES" ] || RES="nothing could be run as $A"
+  [ -n "$RES" ] || RES="nothing could be run as $A, or it took too long"
   return 1
 }
 
@@ -3273,6 +3317,17 @@ allows() {   # LIST NAME: an empty list or one with patterns says nothing
   case ",$1," in *",$2,"*) return 0 ;; esac
   return 1
 }
+unfit() { die "the SSH server $1, so this cannot work. Its settings were not changed"; }
+listed() {   # KEY NAMES: 0 when sshd's list KEY names one of them, 2 when there is no such list
+  l=$(printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { $1 = ""; print }')
+  [ -n "$l" ] || return 2
+  set -f; lr=1
+  for p in $l; do
+    case $1:$p in deny*@*) continue ;; esac
+    for x in $2; do case $x in ${p%%@*}) lr=0 ;; esac; done
+  done
+  set +f; return "$lr"
+}
 check_sshd() {   # for $A, $H
   SSHD=$(command -v sshd) || die "no OpenSSH server (sshd) was found on this computer"
   v=$("$SSHD" -V 2>&1 </dev/null | sed -n 's/.*OpenSSH_\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)
@@ -3291,9 +3346,9 @@ check_sshd() {   # for $A, $H
       case $e in *hostkeys*) die "the SSH server has not been set up yet. Fix: turn it on (macOS: Sharing settings > Remote Login), then run this again" ;; esac
       die "could not read the SSH server's settings (sshd -T): ${e:-no answer}"
     fi
-    [ "$(cfg pubkeyauthentication)" != no ] || die "the SSH server does not accept keys for $A (PubkeyAuthentication no), so this cannot work. Its settings were not changed"
+    [ "$(cfg pubkeyauthentication)" != no ] || unfit "does not accept keys for $A (PubkeyAuthentication no)"
     m=$(cfg authenticationmethods)
-    case " ${m:-any} " in *' any '*|*' publickey '*) ;; *) die "the SSH server asks $A for more than a key (AuthenticationMethods $(clean "$m" 80)), so this cannot work. Its settings were not changed" ;; esac
+    case " ${m:-any} " in *' any '*|*' publickey '*) ;; *) unfit "asks $A for more than a key (AuthenticationMethods $(clean "$m" 80))" ;; esac
     found=0
     set -f
     for p in $(cfg authorizedkeysfile); do
@@ -3307,11 +3362,15 @@ check_sshd() {   # for $A, $H
       [ "$p" = "$H/.ssh/authorized_keys" ] && found=1
     done
     set +f
-    [ "$found" = 1 ] || die "the SSH server does not read $H/.ssh/authorized_keys (AuthorizedKeysFile $(clean "$(cfg authorizedkeysfile)" 120)), so this cannot work. Its settings were not changed"
+    [ "$found" = 1 ] || unfit "does not read $H/.ssh/authorized_keys (AuthorizedKeysFile $(clean "$(cfg authorizedkeysfile)" 120))"
     k=$(cfg pubkeyacceptedalgorithms); [ -n "$k" ] || k=$(cfg pubkeyacceptedkeytypes)
     if ! allows "$k" ssh-ed25519-cert-v01@openssh.com || ! allows "$(cfg casignaturealgorithms)" ssh-ed25519; then
-      die "the SSH server does not accept ed25519 certificates (a FIPS or other crypto policy?), so this cannot work. Its settings were not changed"
+      unfit "does not accept ed25519 certificates (a FIPS or other crypto policy?)"
     fi
+    for k in denyusers denygroups allowusers allowgroups; do
+      case $k in *users) x=$A ;; *) x=$(id -Gn "$A" 2>/dev/null) ;; esac
+      listed "$k" "$x"; case $k:$? in deny*:0|allow*:1) unfit "does not let $A sign in ($k)" ;; esac
+    done
   done
   # A Mac's Remote Login can be limited to some people.
   if [ "$OS" = macos ] && dseditgroup -o read com.apple.access_ssh >/dev/null 2>&1 \
@@ -3324,7 +3383,8 @@ reconnect() {
   if [ "$TEST" = 1 ]; then echo "(test mode) would reconnect the tunnel"; return 0; fi
   tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
   case $tp in ''|*[!0-9]*) echo "RemoteHound sees the change the next time the tunnel connects."; return 0 ;; esac
-  echo "The tunnel reconnects now, so RemoteHound sees the change in a few seconds."
+  echo "The tunnel reconnects now. RemoteHound sees the change once it is back: usually in"
+  echo "seconds, up to a few minutes after several changes in a row."
   pkill -P "$tp" -x ssh 2>/dev/null || :
 }
 
@@ -3332,9 +3392,9 @@ reconnect() {
 # not there (any more), else 1 and says what to delete by hand.
 drop_line() {
   if ! id -u "$ACCOUNT" >/dev/null 2>&1; then
-    echo "The account $ACCOUNT was not found on this computer, so there was nothing to remove."; return 0
-  fi
-  if find_account "$ACCOUNT"; then
+    [ -d "$LHOME" ] || { echo "The account $ACCOUNT and its home are gone, so there was nothing to remove."; return 0; }
+    WHY="the account cannot be looked up now, but its home $LHOME is there (if it was deleted, delete $LCONF too)"
+  elif find_account "$ACCOUNT"; then
     account_do drop "remotehound:$LDEV" "" && return 0
     WHY=$RES
   fi
@@ -3344,8 +3404,16 @@ drop_line() {
 }
 
 # ---- commands --------------------------------------------------------------------
+# not_on WHY: "enable" failed, so nothing stays trusted: an earlier line goes too.
+not_on() {
+  rm -f "$ERRF"
+  if drop_line; then rm -f "$LCONF"; fi
+  if [ "$was" = 1 ]; then reconnect; fi
+  die "passkey sign-in is not on: $1"
+}
 cmd_enable() {
   need_root enable "$1"; need_conf
+  lock enable
   find_account "$1" || die "$WHY"
   check_sshd
   strict=strict; [ "$(cfg strictmodes)" != no ] || strict=""
@@ -3359,24 +3427,21 @@ cmd_enable() {
   fi
   # From here until the new line is written the tunnel must not say "ready": the
   # server may already have replaced its key when an answer gets lost.
-  write_login "$A" "$DEVICE_ID" 0
+  write_login "$A" "$H" "$DEVICE_ID" 0 || die "could not write $LCONF"
   key=$(ssh_login login-ca v1 enable "$A")
   if ! valid "$KEY_RE" "$key"; then
-    why=$(server_reason); rm -f "$ERRF"
+    why=$(server_reason)
     [ -z "$key" ] || why="the server's answer is not a plain ed25519 key"
-    if [ "$was" = 1 ]; then reconnect; fi
-    die "passkey sign-in is not on: $why"
+    not_on "$why"
   fi
   line="cert-authority,restrict,pty,from=\"127.0.0.1,::1\",principals=\"$DEVICE_ID\" $key remotehound:$DEVICE_ID"
   if ! account_do put "remotehound:$DEVICE_ID" "$line"; then
     why=$RES
     ssh_login login-ca v1 disable >/dev/null
-    rm -f "$ERRF"
-    if [ "$was" = 1 ]; then reconnect; fi
-    die "passkey sign-in is not on: as $A, $why"
+    not_on "as $A, $why"
   fi
   rm -f "$ERRF"
-  write_login "$A" "$DEVICE_ID" 1
+  write_login "$A" "$H" "$DEVICE_ID" 1 || not_on "could not write $LCONF"
   echo "Passkey sign-in is on for $A."
   echo "RemoteHound admins can open a terminal on this computer as $A after confirming"
   echo "with a passkey, without $A's password. To turn it off:"
@@ -3385,15 +3450,19 @@ cmd_enable() {
 }
 
 cmd_disable() {
-  need_root disable; need_conf
+  need_root disable
+  lock force
   read_login
   rc=0
   if [ -n "$ACCOUNT" ]; then
-    write_login "$ACCOUNT" "$LDEV" 0
+    write_login "$ACCOUNT" "$LHOME" "$LDEV" 0 || :
     if drop_line; then rm -f "$LCONF"; else rc=1; fi
   fi
-  if [ "$(ssh_login login-ca v1 disable)" != ok ] && [ -n "$ACCOUNT" ]; then
-    echo "The server was not told: $(server_reason)."
+  why=""
+  if ! load_conf; then why="device.conf, the key or known_hosts in $DIR is missing or invalid"
+  elif [ "$(ssh_login login-ca v1 disable)" != ok ]; then why=$(server_reason); fi
+  if [ -n "$why" ] && [ -n "$ACCOUNT" ]; then
+    echo "The server was not told: $why."
     [ "$rc" = 1 ] || echo "That changes nothing here: without the line, nobody can sign in this way."
   fi
   rm -f "$ERRF"
@@ -3422,9 +3491,10 @@ cmd_status() {
 # bootstrap when it is enrolled again as another device.
 cmd_forget() {
   need_root _forget
+  lock force
   read_login
   if [ -n "$ACCOUNT" ]; then
-    write_login "$ACCOUNT" "$LDEV" 0
+    write_login "$ACCOUNT" "$LHOME" "$LDEV" 0 || :
     drop_line || return 1
     echo "Passkey sign-in for $ACCOUNT was removed."
   fi
@@ -3437,6 +3507,7 @@ main() {
     disable:1) cmd_disable ;;
     status:1) cmd_status ;;
     _forget:1) cmd_forget ;;
+    _check:1) need_root _check; read_login; [ "$READY" = 1 ] && find_account "$ACCOUNT" && account_do has "remotehound:$LDEV" "" ;;   # tunnel.sh, before it says login=
     *) echo "usage: sh remotehound-login enable <account> | disable | status" >&2; exit 2 ;;
   esac
 }

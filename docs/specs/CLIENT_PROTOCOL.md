@@ -1152,7 +1152,8 @@ Root turns it on and off:
 1. The account exists, is not UID 0, and the name is its own (not an alias).
 2. For that account and both loopback addresses, `sshd -T -C user=…,host=localhost,addr=…` shows:
    `PubkeyAuthentication` on, a key alone is enough (`AuthenticationMethods`), `AuthorizedKeysFile` includes
-   the account's `.ssh/authorized_keys`, and ed25519 certificates are accepted. OpenSSH is 7.2 or newer. On a
+   the account's `.ssh/authorized_keys`, ed25519 certificates are accepted, and `AllowUsers`, `DenyUsers`, `AllowGroups` and `DenyGroups` let the
+   account in. OpenSSH is 7.2 or newer. On a
    Mac, Remote Login allows the account. If not, it stops with the reason. It never edits `sshd_config`. It
    may create an empty `/run/sshd`, which `sshd -T` needs and sshd makes itself when it starts.
 3. As the account: its file can be written and, with `StrictModes`, other accounts cannot change the home,
@@ -1181,6 +1182,10 @@ is refused (the session ends).
 - The client accepts the answer only if it is exactly one line that parses as one `ssh-ed25519` key:
   `^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$` (the fixed header, then 32 bytes).
 - If the line cannot be written afterwards, the client runs `disable`, so the server drops the new key.
+- When `enable` fails after it asked the server, an earlier line of ours is removed too: "not on" then also
+  holds against a server that kept the old key.
+- The client gives up on this login after 20 s and limits the size of what it accepts. `enable`, `disable` and
+  removal run one at a time (`.login_lock`).
 
 ### 13.2 What the device writes
 
@@ -1192,22 +1197,27 @@ cert-authority,restrict,pty,from="127.0.0.1,::1",principals="<device_id>" ssh-ed
 
 The client builds everything except the key itself. Everything that touches the home folder runs **as the
 account** (`runuser`, else `su`; `sudo -u` on a Mac), never as root, so a link planted there cannot redirect
-a root write. The file is replaced by rename (a linked `authorized_keys` is replaced where it points), and
-only lines ending in `remotehound:<device_id>` are changed.
+a root write. That process gets none of root's environment and is killed after 20 s, so the account cannot
+read secrets from it or hold root up. The file is replaced by rename (a linked `authorized_keys` is replaced
+where it points) after the copy was compared, so a full disk loses no keys. Only lines that end in
+`remotehound:<device_id>` or name `principals="<device_id>"` are changed.
 
 `disable`, `uninstall.sh`, a `revoked` answer and enrolling again as another device remove that line, and no
-other. `disable` removes it first and then tells the server; it succeeds without the server. If the line
-cannot be removed, it says so, exits 1 and names the line.
+other. `disable` removes it first and then tells the server; it succeeds without the server and with a damaged
+`device.conf`. If the line cannot be removed, each of them says so and names the line. That includes a file
+that cannot be read, and an account that cannot be looked up while its home is still there (a directory server
+that is away).
 
-`login.conf` (KEY=VALUE, 600): `RH_LOGIN_ACCOUNT`, `RH_LOGIN_DEVICE` (the device ID in the line) and
+`login.conf` (KEY=VALUE, 600): `RH_LOGIN_ACCOUNT`, `RH_LOGIN_HOME`, `RH_LOGIN_DEVICE` (the device ID in the line) and
 `RH_LOGIN_READY` (`1`: the line for the server's current key is in place). `client.update` keeps it.
 
 ### 13.3 The agent line: `login=`
 
 After writing the line the client reconnects the tunnel with one more fact: `agent v2 … login=<account>`.
-It is sent only with `RH_LOGIN_READY=1`, for this device ID, by a root install. The fact says "the line for
-the **current** CA is in place", so the client sets `RH_LOGIN_READY=0` **before** it runs
-`login-ca v1 enable`, and `1` only after the new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
+It is sent only with `RH_LOGIN_READY=1`, for this device ID, by a root install, and after checking at each
+connect that a line of ours is still in the file. The fact says "the line for the **current** CA is in
+place", so the client sets `RH_LOGIN_READY=0` **before** it runs `login-ca v1 enable`, and `1` only after the
+new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
 not know. The server reads the fact from `agent v2` only, ignores a malformed name or `root`, forgets it
 when a CA is made or deleted, and signs certificates only while the device is online and its last agent line
 named the account the CA was made for.

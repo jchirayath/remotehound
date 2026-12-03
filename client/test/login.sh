@@ -36,7 +36,8 @@ sed -n 's/^RH_LOGIN_READY=/ready-during-call=/p' "$LS_DIR/login.conf" >>"$LS/cal
 case $(cat "$LS/mode" 2>/dev/null) in
   denied) echo "dev@rh.test.invalid: Permission denied (publickey)." >&2; exit 255 ;;
   down)   echo "ssh: connect to host rh.test.invalid port 2222: Connection refused" >&2; exit 255 ;;
-  no)     printf 'RemoteHound: this device is disabled\033[31m\n' >&2; exit 1 ;;
+  no)     printf 'RemoteHound: this device is disabled\033[31m\2331m\n' >&2; exit 1 ;;
+  hang)   exec sleep 60 ;;
   lost)   exit 255 ;;
 esac
 case $cmd in
@@ -68,7 +69,7 @@ EOF
 if [ $# = 2 ]; then
   case $1:$2 in
     -u:ada|-u:Ada) [ ! -f "$LS/ada.gone" ] || exit 1; echo 501 ;; -u:bob) echo 502 ;; -u:toor|-u:root) echo 0 ;;
-    -un:ada|-un:Ada) echo ada ;; -un:bob) echo bob ;; -un:toor|-un:root) echo root ;;
+    -un:ada|-un:Ada) echo ada ;; -un:bob) echo bob ;; -Gn:*) echo "staff lgroup" ;; -un:toor|-un:root) echo root ;;
     *) echo "id: no such user" >&2; exit 1 ;;
   esac
   exit 0
@@ -101,7 +102,7 @@ login_suite() {
   }
   lrun() {   # lrun ARGS...: remotehound-login as root (unless LR_ROOT=0), sets RC, output in $LO/last
     env PATH="$LSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${LR_ROOT:-1}" RH_TEST_OS="${LR_OS:-linux}" RH_TEST_HOMES="$HM" \
-      LS="$LO" LS_DIR="$L" LS_SSHD_VER="${LR_VER:-9.6p1}" $(shcmd "$s") "$L/remotehound-login" "$@" >"$LO/last" 2>&1
+      LS="$LO" LS_DIR="$L" LS_SSHD_VER="${LR_VER:-9.6p1}" RH_TEST_LIMIT="${LR_LIMIT:-20}" RH_TEST_INNER="${LR_INNER:-}" $(shcmd "$s") "$L/remotehound-login" "$@" >"$LO/last" 2>&1
     RC=$?
   }
   aline() { printf 'cert-authority,restrict,pty,from="127.0.0.1,::1",principals="%s" %s remotehound:%s\n' "$2" "$1" "$2"; }
@@ -194,6 +195,10 @@ authorizedkeysfile /etc/ssh/keys/%u|does not read
 authorizedkeysfile none|does not read
 casignaturealgorithms rsa-sha2-512,ecdsa-sha2-nistp256|does not accept ed25519 certificates
 pubkeyacceptedalgorithms rsa-sha2-512,ssh-ed25519|does not accept ed25519 certificates
+allowusers bob carol|does not let ada sign in (allowusers)
+denyusers a*|does not let ada sign in (denyusers)
+allowgroups nosuchgroup|does not let ada sign in (allowgroups)
+denygroups lgroup|does not let ada sign in (denygroups)
 EOF
   while IFS= read -r cf; do
     lreset; printf '%s\n' "$cf" >"$LO/sshd"; lrun enable ada
@@ -202,6 +207,9 @@ EOF
 authorizedkeysfile /etc/ssh/keys/%u %h/.ssh/authorized_keys
 authenticationmethods publickey password
 pubkeyacceptedalgorithms ssh-*
+allowusers bob ada@localhost
+denyusers bob ada@203.0.113.9
+allowgroups lgroup
 EOF
   for v in 6.6p1 7.1p2; do
     lreset; LR_VER=$v; lrun enable ada
@@ -222,7 +230,7 @@ EOF
   lcheck "[$s] macOS: Remote Login limited to people including ada: fine" test "$RC" = 0
   LR_OS=linux
   lreset; chmod 775 "$HM/ada"; lrun enable ada
-  lcheck "[$s] a home others can change: refused with the fix" sh -c "test $RC = 1 && grep -q 'Fix: chmod go-w' '$LO/last'"
+  lcheck "[$s] a home others can change: refused with the fix" sh -c "test $RC = 1 && grep -q 'Fix, signed in as .*: chmod go-w' '$LO/last'"
   lcheck "[$s] a home others can change: nothing changed" untouched
   echo 'strictmodes no' >"$LO/sshd"; lrun enable ada
   lcheck "[$s] a home others can change, StrictModes off: fine" test "$RC" = 0
@@ -232,8 +240,8 @@ EOF
   while IFS= read -r ans; do
     na=$((na + 1))
     lreset; printf "$ans" | sed "s#KEY#$LKEY1#g; s#HEAD#$LHEAD#g" >"$LO/answer"; lrun enable ada
-    lcheck "[$s] unusable server answer $na of 10: refused, no line, not ready" sh -c "
-      test $RC = 1 && grep -q 'passkey sign-in is not on' '$LO/last' && test ! -e '$AKF' && grep -qx 'RH_LOGIN_READY=0' '$L/login.conf'"
+    lcheck "[$s] unusable server answer $na of 10: refused, no line, off" sh -c "
+      test $RC = 1 && grep -q 'passkey sign-in is not on' '$LO/last' && test ! -e '$AKF' && test ! -e '$L/login.conf'"
   done <<'EOF'
 KEY comment\n
 KEY\nKEY\n
@@ -249,18 +257,37 @@ EOF
   for c in "denied|the server does not support it" "down|could not be reached" "no|the server refused: this device is disabled" "lost|no usable answer"; do
     lreset; echo "${c%%|*}" >"$LO/mode"; lrun enable ada
     lcheck "[$s] server ${c%%|*}: exit 1, says why, no line" sh -c "test $RC = 1 && grep -qF \"\$1\" '$LO/last' && test ! -e '$AKF'" rh "${c#*|}"
-    lcheck "[$s] server ${c%%|*}: no control characters reach the terminal" sh -c "! tr -d '\n' <'$LO/last' | LC_ALL=C grep -q '[[:cntrl:]]'"
+    lcheck "[$s] server ${c%%|*}: no control characters reach the terminal" sh -c "! tr -d '\n' <'$LO/last' | LC_ALL=C grep -q '[^ -~]'"
   done
-  # the answer got lost while it was on: no longer reported, and the tunnel reconnects to say so
-  lreset; lrun enable ada; echo lost >"$LO/mode"; lrun enable ada
-  lcheck "[$s] a lost answer while on: not ready any more, the tunnel reconnects" sh -c "
-    test $RC = 1 && grep -qx 'RH_LOGIN_READY=0' '$L/login.conf' && grep -q 'would reconnect' '$LO/last'"
-  lrun status
-  lcheck "[$s] status after that: not finished" says "not finished for ada"
-  # disable works without the server
-  lrun disable
+  # "enable" fails while it was on: "not on" is true for the old line too, and the tunnel reconnects to say so
+  for m in lost no down; do
+    lreset; lrun enable ada; printf 'ssh-rsa AAAAB3Nza ada@laptop\n' >>"$AKF"; echo "$m" >"$LO/mode"; lrun enable ada
+    lcheck "[$s] enable again, server $m: exit 1, the earlier line is gone, own keys stay, the tunnel reconnects" sh -c "
+      test $RC = 1 && test \"\$(cat '$AKF')\" = 'ssh-rsa AAAAB3Nza ada@laptop' && test ! -e '$L/login.conf' && grep -q 'would reconnect' '$LO/last'"
+  done
+  # disable works without the server, and without a usable device.conf
+  lreset; lrun enable ada; echo lost >"$LO/mode"; lrun disable
   lcheck "[$s] disable while the server is away: the line is gone all the same" sh -c "
     test $RC = 0 && ! grep -q remotehound '$AKF' && test ! -e '$L/login.conf' && grep -q 'The server was not told' '$LO/last'"
+  lreset; lrun enable ada; echo broken >"$L/device.conf"; lrun disable
+  lcheck "[$s] disable with a damaged device.conf: the line is gone all the same" sh -c "
+    test $RC = 0 && ! grep -q remotehound '$AKF' && test ! -e '$L/login.conf' && grep -q 'The server was not told: device.conf' '$LO/last'"
+  # login.conf cannot be written (full disk): the line still goes
+  for c in disable _forget; do
+    lreset; lrun enable ada; mkdir -p "$L/login.conf.tmp/x"; lrun "$c"
+    lcheck "[$s] $c when login.conf cannot be written: the line is gone all the same" sh -c "test $RC = 0 && ! grep -q remotehound '$AKF'"
+  done
+  # something holds it up for ever: bounded
+  lreset; echo hang >"$LO/mode"; LR_LIMIT=1; lrun enable ada
+  lcheck "[$s] a server that never answers: given up after the limit, off" sh -c "test $RC = 1 && grep -q 'no usable answer' '$LO/last' && test ! -e '$AKF' && test ! -e '$L/login.conf'"
+  rm "$LO/mode"; LR_LIMIT=20; lrun enable ada; LR_LIMIT=1; LR_INNER='sleep 60; echo ok'; lrun _forget; LR_INNER=""; LR_LIMIT=20
+  lcheck "[$s] an account that stops the helper: given up after the limit, says what to delete" sh -c "
+    test $RC = 1 && grep -q 'took too long' '$LO/last' && grep -q 'the line ending in remotehound:$DID' '$LO/last' && test -e '$L/login.conf'"
+  lcheck "[$s] nothing is left running or behind after that" sh -c "! ls -A '$L' | grep -q '^\.login_'"
+  # one at a time; a lock left by a dead one is taken over
+  lreset; sleep 60 & LPID=$!; echo "$LPID" >"$L/.login_lock"
+  lrun enable ada & EPID=$!; sleep 2; LCALLS=$(ncalls); kill "$LPID"; wait "$LPID" 2>/dev/null; wait "$EPID"
+  lcheck "[$s] a second enable waits for the first, then works" sh -c "test '$LCALLS' = 0 && grep -qx 'RH_LOGIN_READY=1' '$L/login.conf' && test ! -e '$L/.login_lock'"
 
   # -- it cannot be written: the server's new key is thrown away ---------------------------------
   if [ "$(id -u)" != 0 ]; then
@@ -273,9 +300,19 @@ EOF
       ! grep -q 'is off on this computer' '$LO/last' && tail -n 2 '$LO/calls' | grep -qx 'login-ca v1 disable'"
     chmod 700 "$HM/ada/.ssh"
   fi
-  # the account was deleted
+  # what cannot be read is not "not there"
+  if [ "$(id -u)" != 0 ]; then
+    lreset; lrun enable ada; chmod 000 "$AKF"; lrun _forget; chmod 600 "$AKF"
+    lcheck "[$s] an unreadable authorized_keys: exit 1, says what to delete" sh -c "test $RC = 1 && grep -q 'cannot read' '$LO/last' && test -e '$L/login.conf'"
+  fi
+  lreset; lrun enable ada; sed 's/$/ edited/' "$AKF" >"$LO/ed"; cp "$LO/ed" "$AKF"; lrun disable
+  lcheck "[$s] disable: our line goes even with text added to its end" sh -c "test $RC = 0 && test ! -s '$AKF'"
+  # the account cannot be looked up: deleted, or a directory server that is away
   lreset; lrun enable ada; : >"$LO/ada.gone"; lrun disable
-  lcheck "[$s] disable after the account was deleted: exit 0" sh -c "test $RC = 0 && test ! -e '$L/login.conf'"
+  lcheck "[$s] disable, the account unknown but its home there: exit 1, says what to delete" sh -c "
+    test $RC = 1 && grep -q 'cannot be looked up' '$LO/last' && grep -q 'the line ending in remotehound:$DID' '$LO/last' && test -e '$L/login.conf'"
+  rm -rf "$HM/ada"; lrun disable
+  lcheck "[$s] disable after the account and its home were deleted: exit 0" sh -c "test $RC = 0 && test ! -e '$L/login.conf'"
 
   # -- the watchdog: login= only when ready, for this device, as root; revoked removes it ----------
   extract "$BS" RH_TUNNEL_EOF >"$WORK/lt-tunnel.sh"
@@ -297,7 +334,10 @@ EOF
     sed "$e" "$LO/lc" >"$L/login.conf"; lwd fail 1
     lcheck "[$s] watchdog, login.conf $e: no login=" sh -c "grep -qx v2 '$LO/args' && ! grep -q '^login=' '$LO/args' && grep -qx 'tasks=off' '$LO/args'"
   done
-  cp "$LO/lc" "$L/login.conf"; printf 'ssh-rsa AAAAB3Nza ada@laptop\n' >>"$AKF"; lwd revoke 1
+  cp "$LO/lc" "$L/login.conf"; cp "$AKF" "$LO/ak"; : >"$AKF"; lwd fail 1
+  lcheck "[$s] watchdog, the line is gone from the file: no login=, logged" sh -c "
+    grep -qx v2 '$LO/args' && ! grep -q '^login=' '$LO/args' && grep -q 'WARN passkey sign-in: the line for ada is missing' '$L/tunnel.log'"
+  cp "$LO/ak" "$AKF"; printf 'ssh-rsa AAAAB3Nza ada@laptop\n' >>"$AKF"; lwd revoke 1
   lcheck "[$s] watchdog, revoked: our line and login.conf are removed, logged, other keys stay" sh -c "
     test ! -e '$L/login.conf' && test \"\$(cat '$AKF')\" = 'ssh-rsa AAAAB3Nza ada@laptop' && grep -q 'Passkey sign-in for ada was removed' '$L/tunnel.log' && test \"\$(cat '$L/state')\" = revoked"
 
