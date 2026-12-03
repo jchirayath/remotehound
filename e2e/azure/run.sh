@@ -349,8 +349,8 @@ win_put() { # win_put <windows path> <file>: write the file's text there (ASCII)
   az vm run-command invoke -g "$RG" -n "$WVM" --command-id RunPowerShellScript --scripts @"$WORK/place.ps1" -o none
 }
 win_place() { win_put 'C:\rh\test.cmd' "$1"; }   # one line for cmd.exe
-win_ps() { # win_ps <ps file> [out]: as SYSTEM (run-command), wait, keep the output
-  az vm run-command invoke -g "$RG" -n "$WVM" --command-id RunPowerShellScript --scripts @"$1" --query "value[0].message" -o tsv > "${2:-$WORK/ps.out}" 2>&1
+win_ps() { # win_ps <ps file> [out]: as SYSTEM (run-command), wait, keep the output and the errors
+  az vm run-command invoke -g "$RG" -n "$WVM" --command-id RunPowerShellScript --scripts @"$1" --query "value[].message" -o tsv > "${2:-$WORK/ps.out}" 2>&1
 }
 win_start() { srv "rm -f ~/win-out.txt; (setsid nohup ~/wr/bin/python ~/winrm_hold.py $WVM_IP rhadmin ~/winpass ~/win-out.txt /tmp/rh-stop > ~/hold.log 2>&1 < /dev/null &)"; }
 win_stop() { srv "touch /tmp/rh-stop"; sleep 4; }

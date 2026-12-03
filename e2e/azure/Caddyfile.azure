@@ -39,7 +39,7 @@ localhost:8444 {
 # run by run.sh (its own throwaway CA) for the server's private and public IP.
 https://:8445 {
 	tls /etc/caddy/enrol-tls/cert.pem /etc/caddy/enrol-tls/key.pem
-	@enrol path /e/* /api/v1/enroll /api/v1/enroll/*
+	@enrol path /e /e/* /api/v1/enroll /api/v1/enroll/*
 	handle @enrol {
 		reverse_proxy remotehound:8080 {
 			header_up -X-Forwarded-Email
