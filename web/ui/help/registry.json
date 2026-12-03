@@ -707,7 +707,7 @@
       "how_to": [
         "On **Enroll**, pick **Connection type → Provisioning**, give the code a **Label**, a **Group** and a **Machine type**, and choose how many enrolments it allows and how long it is valid.",
         "Copy the code into your secret manager (for example Azure Key Vault) straight away: it is shown only once.",
-        "In the build script, put the code in the environment variable `RH_PROVISION_CODE` and run the build-script command shown. It sends the code in a header, so it never appears in a URL or a log.",
+        "In the build script, put the code in the environment variable `RH_PROVISION_CODE` and run the build-script command shown. It sends the code in a header, so it is not in a URL. On Windows, never pass the code as a run-command parameter, not even a protected one: Windows logs it. The guide shows how to hand it over.",
         "Turn on **Replace the old entry of a rebuilt machine** so a rebuilt machine does not leave its old, offline entry behind.",
         "Machines that get a new name on every rebuild (such as AVD session hosts): set **Keep only the newest machines** to the size of the pool instead, and allow enough enrolments for all your rebuilds (for example 100 over 365 days).",
         "Watch **Uses left** and **Last used**; revoke a code you no longer need or that may have leaked."
@@ -949,8 +949,8 @@
     "provisioning.task_cap": "The most a device enrolled with this code may run. Each device still decides for itself (RH_TASKS / --tasks= in the build script); custom scripts can never be allowed by a reusable code.",
     "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were enrolled with this code or one you have since revoked. Online devices, devices a person enrolled and devices of other live codes are never deleted. Each deletion is audited and mailed to admins.",
     "provisioning.keep_newest": "Optional, for machines that get a new name on every rebuild (such as AVD session hosts). After a machine enrols with this code, older machines this code enrolled into the same group and machine type beyond the newest N are deleted — only those that are offline, not disabled and were not connected or enrolled in the last 15 minutes. Leave it empty to keep every machine. Each rebuild still uses one enrolment, so allow enough (up to 100).",
-    "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address, in logs or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows).",
-    "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history.",
+    "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows). On Windows, do not pass the code as a run-command parameter, not even a protected one: Windows logs it.",
+    "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history, and Windows may log the whole command.",
     "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll."
   },
   "empty": {

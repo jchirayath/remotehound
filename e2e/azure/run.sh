@@ -437,8 +437,55 @@ grep -q 'ampersand (&) character is not allowed' "$OUT/powershell.out" && tpass 
 
 # ---- Windows 11 desktop ------------------------------------------------------------
 WVM=rh-win11; WVM_IP=$W11_IP; WHOST=RHWIN11
-stage "Windows 11 / script + diagnostics" "irm … | iex as administrator, Diagnostics block, RDP probe, a wrong-machine code"
+stage "Windows 11 / provisioning code" "The guide's commands as SYSTEM (code encrypted to a one-time key); the code is in no PowerShell log"
 win_setup -
+# Every script block and every command's parameters are logged on this VM, so a code in either is found for certain.
+GUIDE="$REPO/docs/user/provisioning.md"
+{ echo "New-Item -Force HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging | Out-Null"
+  echo "Set-ItemProperty HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging EnableScriptBlockLogging 1 -Type DWord"
+  echo "New-Item -Force HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging\\ModuleNames | Out-Null"
+  echo "Set-ItemProperty HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging EnableModuleLogging 1 -Type DWord"
+  echo "Set-ItemProperty HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging\\ModuleNames '*' '*'"; } > "$WORK/w11-sbl.ps1"
+win_ps "$WORK/w11-sbl.ps1"
+t rh prov-code "Windows 11 build" windows "$WORK/w11-prov.json"
+rh guide "$GUIDE" "Runs on the machine: makes a key" > "$WORK/rh-key.ps1"
+win_ps "$WORK/rh-key.ps1" "$WORK/w11-key.out"
+read -r _ THUMB CERT < <(tr -d '\r' < "$WORK/w11-key.out" | grep -E '^CERT [0-9A-F]{40} ') || true
+{ echo "-----BEGIN CERTIFICATE-----"; printf '%s\n' "${CERT:-}" | fold -w 64; echo "-----END CERTIFICATE-----"; } > "$WORK/w11-key.pem"
+ENC=$(jget "$WORK/w11-prov.json" code | tr -d '\r\n' | openssl pkeyutl -encrypt -certin -inkey "$WORK/w11-key.pem" \
+  -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | openssl base64 -A) || true
+[ "${#ENC}" = 344 ] && tpass "Windows 11: one-time key made, code encrypted to it" || tfail "Windows 11: no one-time key, or the code could not be encrypted"
+{ rh guide "$GUIDE" "Runs on the machine: decrypts the code" | sed -e "s#<thumbprint>#${THUMB:-}#" -e "s#<encrypted>#$ENC#"
+  # The lines that run on the machine, with the command this server shows in place of the example one.
+  rh guide "$GUIDE" "with the code already in RH_PROVISION_CODE" | grep -v '^irm ' | sed '/^\$rc = /,$d'
+  jget "$WORK/w11-prov.json" command_unattended
+  rh guide "$GUIDE" "with the code already in RH_PROVISION_CODE" | sed -n '/^\$rc = /,$p'
+  } > "$WORK/w11-prov.ps1"
+win_ps "$WORK/w11-prov.ps1" "$OUT/w11-prov.out"
+grep -q 'this machine is enrolled (exit 0)' "$OUT/w11-prov.out" && tpass "Windows 11 provisioning install exits 0 (Connected)" || tfail "Windows 11 provisioning install: see $OUT/w11-prov.out"
+W11P=$(rh prov-device "$WORK/w11-prov.json") || tfail "Windows 11 provisioning install: device not enrolled"
+t rh wait-online "$W11P" true 90
+t rh device "$W11P" --os windows --hostname RHWIN11
+# The pattern is split so that this check's own logged text cannot match. "bootstrap" proves the served script was logged.
+cat > "$WORK/w11-leak.ps1" <<'PS'
+$code = 'rhp' + '_[a-hjkmnp-z2-9]{32}|114, 104, ' + '112, 95'   # as text, or as a list of bytes
+$boot = 'function Invoke-Remote' + 'HoundEnrol'; $rest = 'ParameterBinding\(Invoke-Rest' + 'Method\)'
+foreach ($log in 'Windows PowerShell', 'Microsoft-Windows-PowerShell/Operational') {
+  $e = @(Get-WinEvent -LogName $log -ErrorAction SilentlyContinue | ForEach-Object { $_.Message })
+  '{0}: events={1} code={2} bootstrap={3} requests={4}' -f $log, $e.Count, @($e -match $code).Count, @($e -match $boot).Count, @($e -match $rest).Count
+}
+'one-time keys left={0}' -f @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq 'CN=rh-enrol' }).Count
+PS
+win_ps "$WORK/w11-leak.ps1" "$OUT/w11-leak.out"
+[ "$(grep -Ec '^(Windows PowerShell|Microsoft-Windows-PowerShell/Operational): events=[1-9][0-9]* code=0 ' "$OUT/w11-leak.out")" = 2 ] \
+  && tpass "Windows 11: the provisioning code is in no PowerShell event log" || tfail "Windows 11: provisioning code in an event log (see $OUT/w11-leak.out)"
+grep -Eq '^Microsoft-Windows-PowerShell/Operational: .* bootstrap=[1-9][0-9]* requests=[1-9]' "$OUT/w11-leak.out" \
+  && tpass "Windows 11: the served script and its requests were logged (so the check above means something)" || tfail "Windows 11: the served script or its requests are not in the log (see $OUT/w11-leak.out)"
+grep -q '^one-time keys left=0' "$OUT/w11-leak.out" && tpass "Windows 11: the one-time certificate is deleted" || tfail "Windows 11: a one-time certificate is left"
+t rh prov-revoke "$WORK/w11-prov.json"
+t rh device-delete "$W11P"   # the next stage installs over it with a one-time code
+
+stage "Windows 11 / script + diagnostics" "irm … | iex as administrator, Diagnostics block, RDP probe, a wrong-machine code"
 t rh code persistent "Windows 11 script" windows "$OUT/w11-script.json"
 win_script "Windows 11 script install" "$OUT/w11-script.json" "$OUT/w11-script.out" "\$env:RH_TASKS = 'catalog'"   # device tasks on (Tasks stage)
 W11S=$(rh wait-used "$(enr_id "$OUT/w11-script.json")" 30) || tfail "Windows 11 script install: device not enrolled"

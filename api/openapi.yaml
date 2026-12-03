@@ -79,8 +79,9 @@ paths:
       description: |
         The same answer as `GET /e/{code}`, for build scripts that must not put a reusable provisioning
         code in a URL (proxy and access logs, shell history). sh or PowerShell by User-Agent, as above.
-        The header is masked in the bundled Caddy's logs; the server never logs it. A missing or wrong
-        code gets the "not valid" script and counts as a wrong code.
+        The header is masked in the bundled Caddy's logs; the server never logs it. The PowerShell script
+        does not contain a provisioning code (Windows logs script text): it reads $env:RH_PROVISION_CODE.
+        A missing or wrong code gets the "not valid" script and counts as a wrong code.
       parameters:
         - { name: X-RemoteHound-Code, in: header, required: true, schema: { type: string, pattern: "^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$" } }
       responses:

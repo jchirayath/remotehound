@@ -727,7 +727,22 @@ $f = $twAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.Fu
 $res = @()
 foreach ($v in @('', 'off', 'catalog', 'custom', 'Catalog', 'all', 'catalog;x')) { try { $res += ('{0}={1}' -f $v, (Get-RhTasksChoice $v)) } catch { $res += ('{0}=!' -f $v) } }
 Check 'bootstrap: RH_TASKS accepts off|catalog (default none); custom and anything else stop the script' (($res -join ' ') -ceq '= off=off catalog=catalog custom=! Catalog=! all=! catalog;x=!') ($res -join ' ')
+# The code: filled in by the server, else $env:RH_PROVISION_CODE (protocol section 1b).
+foreach ($n in 'Test-Value', 'Get-RhCode') {
+    $f = $twAst.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
+    . ([scriptblock]::Create($f[0].Extent.Text))
+}
+$pc = 'rhp' + '_' + ('a2' * 16)
+Check 'bootstrap: a code filled in by the server wins over RH_PROVISION_CODE' ((Get-RhCode 'k7q2mx' $pc) -ceq 'k7q2mx')
+Check 'bootstrap: without one, the code comes from RH_PROVISION_CODE (spaces, newline and case forgiven)' ((Get-RhCode '' $pc) -ceq $pc -and (Get-RhCode '' (' ' + $pc.ToUpperInvariant() + "`r`n")) -ceq $pc)
+$res = @()
+foreach ($v in @($null, '', '  ', 'k7q2mx', ($pc + 'a'), $pc.Substring(0, 35), ($pc.Substring(0, 35) + "'"))) {
+    try { [void](Get-RhCode '' $v); $res += 'accepted' } catch { $m = $_.Exception.Message; $res += $(if ($m -notlike 'RH:RH_PROVISION_CODE *') { 'other' } elseif ($v -and $v.Trim() -and $m.Contains($v)) { 'printed' } else { '!' }) }
+}
+Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is never printed' (($res -join '') -ceq '!!!!!!!') ($res -join ' ')
 $bsText = [IO.File]::ReadAllText($twBootstrap)
+Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
+Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
 Check "bootstrap: ClientVersion is 4" ($bsText -cmatch "\`$ClientVersion = '4'")
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------

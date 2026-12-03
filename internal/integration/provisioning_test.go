@@ -156,12 +156,25 @@ func TestProvisioningCodeEnrolsUpToItsLimit(t *testing.T) {
 		t.Fatalf("list: %v", list.Data)
 	}
 
-	// The script, by URL and by header, carries the code in its literal.
+	// The sh script, by URL and by header, and the PowerShell one by URL carry the
+	// code in their literal. The PowerShell one by header must not contain it
+	// anywhere: Windows logs script text. It reads $env:RH_PROVISION_CODE.
 	if s := getScript(t, h.srv.URL+"/e/"+d.Code, "curl/8.6.0"); !strings.Contains(s, "RH_CODE='"+d.Code+"'") {
 		t.Fatalf("sh script by URL lacks the code: %.200s", s)
 	}
-	if s := scriptWithHeader(t, h, d.Code, "Mozilla/5.0 WindowsPowerShell/5.1"); !strings.Contains(s, "$Code = '"+d.Code+"'") {
-		t.Fatalf("ps1 script by header lacks the code: %.200s", s)
+	if s := scriptWithHeader(t, h, d.Code, "curl/8.6.0"); !strings.Contains(s, "RH_CODE='"+d.Code+"'") {
+		t.Fatalf("sh script by header lacks the code: %.200s", s)
+	}
+	const psUA = "Mozilla/5.0 WindowsPowerShell/5.1"
+	if s := getScript(t, h.srv.URL+"/e/"+d.Code, psUA); !strings.Contains(s, "$Code = '"+d.Code+"'") {
+		t.Fatalf("ps1 script by URL lacks the code: %.200s", s)
+	}
+	if s := scriptWithHeader(t, h, d.Code, psUA); strings.Contains(s, strings.TrimPrefix(d.Code, "rhp_")) ||
+		!strings.Contains(s, "$Code = ''") || !strings.Contains(s, "Get-RhCode $Code $env:RH_PROVISION_CODE") {
+		t.Fatalf("ps1 script by header: contains the code, or does not read RH_PROVISION_CODE")
+	}
+	if s := scriptWithHeader(t, h, "rhp_"+strings.Repeat("a", 32), psUA); !strings.Contains(s, "not valid or has expired") {
+		t.Fatalf("wrong code by header: %.200s", s)
 	}
 	if s := scriptWithHeader(t, h, "", "curl/8.6.0"); !strings.Contains(s, "not valid or has expired") {
 		t.Fatalf("no header: %.200s", s)

@@ -90,11 +90,13 @@ export function buildScriptExample(os, command) {
     return [
       '# Runs as SYSTEM / Administrator (az vm run-command, CustomScriptExtension).',
       `# ${PROV_ENV} comes from your secret store (e.g. Key Vault); never echo it.`,
+      '# Never pass it as a parameter, not even a protected one: Windows logs it. See /docs/provisioning.',
       `if (-not $env:${PROV_ENV}) { throw '${PROV_ENV} is not set' }`,
       command,
       '$rc = $LASTEXITCODE  # 0 connected, 2 enrolled but not online yet (it keeps trying)',
       `Remove-Item Env:${PROV_ENV}`,
       "if ($rc -ne 0 -and $rc -ne 2) { throw \"RemoteHound enrolment failed (exit $rc)\" }",
+      '"RemoteHound: this machine is enrolled (exit $rc)"',
     ].join('\n')
   }
   return [

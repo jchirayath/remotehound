@@ -106,7 +106,7 @@ func TestBadStoredPublicURLFailsClosed(t *testing.T) {
 	for _, bad := range badURLs {
 		setPublicURL(t, h, bad)
 		for _, ps := range []bool{false, true} {
-			s, _ := h.app.Enroll.Script(enr.Data.Code, "203.0.113.9", ps)
+			s, _ := h.app.Enroll.Script(enr.Data.Code, "203.0.113.9", ps, false)
 			check(bad, s, "service")
 		}
 		if u, w := enroll.Commands(bad, enr.Data.Code, true); u != "" || w != "" {
@@ -173,7 +173,7 @@ func TestEnrolBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
 			t.Fatalf("client %s: %q", ip, st)
 		}
 	}
-	if s, st := h.app.Enroll.Script(code, "203.0.113.1", false); st != "open" || !strings.HasPrefix(s, "#!/bin/sh") {
+	if s, st := h.app.Enroll.Script(code, "203.0.113.1", false, false); st != "open" || !strings.HasPrefix(s, "#!/bin/sh") {
 		t.Fatalf("a real code stopped working after 130 spread-out misses: %q", st)
 	}
 	// One client (an IPv6 /64, whatever address it rotates to) that guesses too often is throttled…
@@ -181,7 +181,7 @@ func TestEnrolBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
 		h.app.Enroll.Lookup("zzzzzz", "2001:db8:7:7::"+strconv.Itoa(i+1))
 	}
 	for _, ps := range []bool{false, true} {
-		s, st := h.app.Enroll.Script(code, "2001:db8:7:7:dead::1", ps)
+		s, st := h.app.Enroll.Script(code, "2001:db8:7:7:dead::1", ps, false)
 		if st != "throttled" || strings.Contains(s, "not valid") || !strings.Contains(s, "try again in a minute") {
 			t.Fatalf("throttled client (ps=%v): %q %s", ps, st, s)
 		}
@@ -191,7 +191,7 @@ func TestEnrolBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
 		t.Fatalf("throttled redeem: %v", err)
 	}
 	// …while everyone else still enrols.
-	if _, st := h.app.Enroll.Script(code, "2001:db8:8::1", false); st != "open" {
+	if _, st := h.app.Enroll.Script(code, "2001:db8:8::1", false, false); st != "open" {
 		t.Fatalf("another client: %q", st)
 	}
 }

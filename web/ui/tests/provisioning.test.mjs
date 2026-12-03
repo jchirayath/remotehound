@@ -90,6 +90,8 @@ test('@feature:provisioning help, empty state and docs exist; the screen uses li
   assert.match(guide, /RH_PROVISION_CODE/)
   assert.match(guide, /X-RemoteHound-Code/)
   assert.match(guide, /```powershell/)
+  assert.match(guide, /### Getting the code onto the machine/)
+  assert.doesNotMatch(guide, /--protected-parameters|param\(\[string\]\$RhCode\)/, 'Windows logs parameters, protected ones included')
   assert.match(guide, /```sh/)
   assert.match(readFileSync(join(root, 'docs', 'user', 'enroll.md'), 'utf8'), /## Provisioning codes \(for build scripts\)/)
   const screen = readFileSync(join(here, '..', 'screens', 'provisioning.js'), 'utf8')

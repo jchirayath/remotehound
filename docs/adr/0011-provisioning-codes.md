@@ -108,6 +108,28 @@ code "<label>"", enrolments left, entries replaced. The device page shows "Enrol
 - Not covered: rotating a code automatically, per-code address restrictions, carrying a replaced device's
   name, tags or saved logins over to its successor.
 
+## Addendum (2026-12-02) — the code is not in the PowerShell script
+Found on an AVD host built by the documented commands: the code was in its event logs twice. Windows
+PowerShell logs its command line (`Windows PowerShell` log, events 400/403/600), which includes the
+*protected* parameters of an Azure run command, and script text it finds suspicious or is told to log
+(event 4104), which included the served script with the code in its literal. Interactive users can read
+both logs.
+
+- `GET /e` with the header serves the PowerShell script **without** a provisioning code; the script reads
+  `$env:RH_PROVISION_CODE`, which the documented command already uses. A build script that kept the code
+  under another name now stops with a line saying so (nothing changed, no use taken).
+- `GET /e/{code}` still fills it in: the address is in the typed command anyway, and it is for trying a
+  code by hand. One-time codes are unchanged: they are normally spent within
+  seconds of being logged, and otherwise expire within their short life.
+- The script sends the redeem request from a stream: with module logging on (event 4103, off by default)
+  PowerShell records text and byte-array parameters, and the request holds the code.
+- A connected install now sets `$LASTEXITCODE` to 0, as CLIENT_PROTOCOL §1a says. It was left unset, so
+  the documented build script reported a failure after a successful enrolment in a fresh process.
+- The guide no longer recommends protected parameters for Windows. It uses custom data (deleted by the first script)
+  for a new VM and a one-time key on the machine for a running one.
+- Not chosen: giving the machine an identity that can read the code from the vault, since anything running
+  on the machine could then read it at any time.
+
 ## Addendum (2026-12-01) — keep only the newest N machines
 
 **Context.** AVD session hosts get a new random hostname on every rebuild (`avdh<hex>`), so *replace*

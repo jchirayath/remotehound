@@ -11,6 +11,7 @@ A build pipeline that rebuilds machines — an Azure Virtual Desktop session hos
 The rules for the script:
 
 - **Never echo the code**, and do not turn on shell tracing (`set -x`, `Set-PSDebug -Trace`) around it.
+- **Do not pass the code as a parameter on Windows**, protected or not: Windows logs it. See [Getting the code onto the machine](#getting-the-code-onto-the-machine).
 - **Do not put the code in a URL.** The commands below send it in the `X-RemoteHound-Code` header to `/e`. A URL ends up in proxy logs and shell history; RemoteHound and its bundled Caddy mask the code in their logs either way, but other proxies may not.
 - **Run as root** (Linux, macOS) or **Administrator / SYSTEM** (Windows), so the tunnel is installed system-wide and starts at boot.
 - The script is non-interactive: it asks nothing. It ends with exit status (or `$LASTEXITCODE`) **0** when connected, **2** when enrolled but not online within 60 seconds (its background service keeps trying), and **1** on any other failure.
@@ -21,26 +22,76 @@ The rules for the script:
 The part that runs on the machine:
 
 ```powershell
-# Runs as SYSTEM / Administrator. RH_PROVISION_CODE comes from the deployment (see below).
+# Runs as SYSTEM / Administrator, with the code already in RH_PROVISION_CODE (see below).
 if (-not $env:RH_PROVISION_CODE) { throw 'RH_PROVISION_CODE is not set' }
 $env:RH_TASKS = 'catalog'   # leave out to keep device tasks off
 irm -Headers @{ 'X-RemoteHound-Code' = $env:RH_PROVISION_CODE } https://rh.example.com/e | iex
 $rc = $LASTEXITCODE
 Remove-Item Env:RH_PROVISION_CODE
 if ($rc -ne 0 -and $rc -ne 2) { throw "RemoteHound enrolment failed (exit $rc)" }
+"RemoteHound: this machine is enrolled (exit $rc)"
 ```
 
-Hand the code over as a **protected** value, so Azure does not show it in the VM's run-command or extension status. For example, with a managed run command whose script starts with `param([string]$RhCode)` and sets `$env:RH_PROVISION_CODE = $RhCode` before the lines above:
+The downloaded script does not contain the code; it reads `RH_PROVISION_CODE` itself, so the variable must have exactly that name.
+
+### Getting the code onto the machine
+
+**Windows logs PowerShell's command lines and script text**, and people signed in to the machine can usually read those logs. So the code must not be:
+
+- a **parameter** of a run command or a Custom Script Extension. *Protected* parameters and `protectedSettings` hide the value in Azure, but the agent still starts PowerShell with it on the command line, and that line is in the **Windows PowerShell** event log;
+- written into the **text** of a script, also not one you generate for each build;
+- in the **address** (`irm https://…/e/<code> | iex`), which is only for trying a code by hand.
+
+**A new Azure VM: custom data.** Custom data arrives as `C:\AzureData\CustomData.bin`, which only SYSTEM and Administrators can read. Pass it when you create the VM, from a file only you can read (`az vm create … --custom-data <file>`), and delete that file afterwards. With a Bicep template, use a `@secure()` parameter and pass its value in a parameter file or a Key Vault reference, not on the `az` command line, where other users of the build host can see it. The first script on the machine deletes `CustomData.bin`. Put these lines before the ones above:
 
 ```powershell
-# On the build host: read the code from Key Vault into a variable; never print it.
-$rhCode = az keyvault secret show --vault-name <vault> --name <secret> --query value -o tsv
-az vm run-command create -g <resource-group> --vm-name <vm> --name rh-enrol `
-  --script "@enrol.ps1" --protected-parameters "name=RhCode value=$rhCode" | Out-Null
-Remove-Variable rhCode
+$file = 'C:\AzureData\CustomData.bin'   # holds only the code
+$text = [IO.File]::ReadAllText($file).Trim()
+Remove-Item $file -Force
+if ($text -notmatch '^rhp_') { $text = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($text)).Trim() }
+$env:RH_PROVISION_CODE = $text
 ```
 
-With the Custom Script Extension, pass it in `protectedSettings` the same way.
+**A machine that is already running: encrypt the code to it.** The machine makes a one-time key, and only the encrypted code is sent. Save this as `rh-key.ps1`:
+
+```powershell
+# Runs on the machine: makes a key that cannot leave it and prints the public half.
+$c = New-SelfSignedCertificate -Subject 'CN=rh-enrol' -CertStoreLocation Cert:\LocalMachine\My -KeyAlgorithm RSA -KeyLength 2048 `
+  -KeyExportPolicy NonExportable -KeyUsage KeyEncipherment, DataEncipherment -Provider 'Microsoft Software Key Storage Provider' -NotAfter (Get-Date).AddHours(1)
+'CERT ' + $c.Thumbprint + ' ' + [Convert]::ToBase64String($c.RawData)
+```
+
+Save this as `rh-enrol.ps1`, followed by the lines that run on the machine from the top of this section:
+
+```powershell
+# Runs on the machine: decrypts the code and deletes the key.
+$path = 'Cert:\LocalMachine\My\<thumbprint>'
+$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey((Get-Item $path))
+$env:RH_PROVISION_CODE = [Text.Encoding]::ASCII.GetString($key.Decrypt([Convert]::FromBase64String('<encrypted>'), [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256))
+Remove-Item $path -DeleteKey
+```
+
+Then, on the build host:
+
+```powershell
+$vm = @('-g', '<resource-group>', '-n', '<vm>', '--command-id', 'RunPowerShellScript', '--query', 'value[].message', '-o', 'tsv')
+$out = (az vm run-command invoke @vm --scripts '@rh-key.ps1') -join "`n"
+if ($out -notmatch 'CERT ([0-9A-F]{40}) ([A-Za-z0-9+/=]+)') { throw 'the machine returned no key' }
+$thumb = $Matches[1]
+$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($Matches[2]))
+$rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+# The code goes from Key Vault into a variable; never print it.
+$code = az keyvault secret show --vault-name <vault> --name <secret> --query value -o tsv
+$enc = [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::ASCII.GetBytes($code.Trim()), [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256))
+Remove-Variable code
+(Get-Content rh-enrol.ps1 -Raw).Replace('<thumbprint>', $thumb).Replace('<encrypted>', $enc) | Set-Content rh-enrol-run.ps1
+$out = (az vm run-command invoke @vm --scripts '@rh-enrol-run.ps1') -join "`n"
+$out
+# az succeeds even when the script on the machine fails, so look for its last line.
+if ($out -notmatch 'this machine is enrolled \(exit [02]\)') { throw 'RemoteHound enrolment failed' }
+```
+
+**If you used protected parameters before**, as this guide recommended until RemoteHound 0.5.2, or an older RemoteHound, the code is probably in the event logs of the machines it enrolled. Create a new code, store it in place of the old one and revoke the old one. Enrolled machines stay connected.
 
 ## Linux (CustomScript, cloud-init)
 
@@ -53,7 +104,7 @@ printf 'X-RemoteHound-Code: %s\n' "$RH_PROVISION_CODE" | curl -fsSL -H @- https:
 unset RH_PROVISION_CODE
 ```
 
-`printf` is built into the shell and `curl -H @-` reads the header from its input, so the code never appears in any process's command line (which other users on the machine could see). Leave out `-s -- --tasks=catalog` to keep device tasks off. A managed run command passes Linux protected parameters as environment variables: name the parameter `RH_PROVISION_CODE`.
+`printf` is built into the shell and `curl -H @-` reads the header from its input, so the code never appears in any process's command line (which other users on the machine could see). Leave out `-s -- --tasks=catalog` to keep device tasks off. A managed run command passes Linux protected parameters as environment variables: name the parameter `RH_PROVISION_CODE`. Run that `az` command on a build host you do not share: the value is in its process list while `az` runs.
 
 The Enroll page shows these commands for your server, ready to copy, when you create the code; the **Provisioning codes** list shows them again later (without the code).
 
@@ -81,6 +132,7 @@ If the code leaks, its holder could enrol fake machines to push real, offline on
 
 | The build log says | What to do |
 |---|---|
+| **RH_PROVISION_CODE is not set** / **does not hold a whole provisioning code** | Windows: the script reads the code from that variable. Set it in the same PowerShell process, under exactly that name. |
 | **this code is not valid or has expired** | The code was revoked, or `RH_PROVISION_CODE` is empty or cut short. Check the secret. |
 | **has reached its limit of enrolments** / **has expired** | Create a new provisioning code, update the secret, revoke the old code. |
 | **This provisioning code is for … machines, but this one reports …** | The code was made for another machine type. No use was taken. |
