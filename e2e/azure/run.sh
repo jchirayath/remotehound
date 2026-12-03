@@ -482,6 +482,14 @@ win_ps "$WORK/w11-leak.ps1" "$OUT/w11-leak.out"
 grep -Eq '^Microsoft-Windows-PowerShell/Operational: .* bootstrap=[1-9][0-9]* requests=[1-9]' "$OUT/w11-leak.out" \
   && tpass "Windows 11: the served script and its requests were logged (so the check above means something)" || tfail "Windows 11: the served script or its requests are not in the log (see $OUT/w11-leak.out)"
 grep -q '^one-time keys left=0' "$OUT/w11-leak.out" && tpass "Windows 11: the one-time certificate is deleted" || tfail "Windows 11: a one-time certificate is left"
+# Logging off again: it records about a thousand events a minute while Chocolatey runs, and the Tasks stage then times out.
+cat > "$WORK/w11-log-off.ps1" <<'PS'
+$p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+Remove-Item "$p\ScriptBlockLogging", "$p\ModuleLogging" -Recurse -Force
+'logging policies left={0}' -f @(Get-ChildItem $p -ErrorAction SilentlyContinue).Count
+PS
+win_ps "$WORK/w11-log-off.ps1" "$OUT/w11-log-off.out"
+grep -q '^logging policies left=0' "$OUT/w11-log-off.out" && tpass "Windows 11: the extra logging is off again" || tfail "Windows 11: the extra logging is still on (see $OUT/w11-log-off.out)"
 t rh prov-revoke "$WORK/w11-prov.json"
 t rh device-delete "$W11P"   # the next stage installs over it with a one-time code
 
