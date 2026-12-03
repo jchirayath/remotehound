@@ -155,6 +155,7 @@ $union = @(); foreach ($b in $Bundles.Keys) { $union += $Bundles[$b] }
 $mapKeys = @($ChocoMap.Keys)
 Check 'map: the allowlist is the bundles of 12.8 plus standalone whatsapp (41 IDs, every one mapped)' (($union.Count -eq 40) -and (@($union | Sort-Object -Unique).Count -eq 40) -and ($mapKeys.Count -eq 41) -and (@($union | Where-Object { $mapKeys -notcontains $_ }).Count -eq 0) -and ($mapKeys -contains 'whatsapp') -and ($union -notcontains 'whatsapp'))
 Check 'map: whatsapp is not available through Chocolatey (package deprecated/rejected)' ($ChocoMap['whatsapp'] -eq '')
+Check 'map: whatsapp is the only Store app; no Store app is also a Chocolatey one; IDs are plain' ((@($StoreMap.Keys) -join ' ') -ceq 'whatsapp' -and $StoreMap['whatsapp'].Id -cmatch '^[0-9A-Z]{12}$' -and $StoreMap['whatsapp'].Family -ceq '5319275A.WhatsAppDesktop_cv1g1gvanyjgm' -and @($StoreMap.Keys | Where-Object { $ChocoMap[$_] }).Count -eq 0)
 Check 'map: admin-tools are the AVD build choco IDs' ((@($Bundles['admin-tools'] | ForEach-Object { $ChocoMap[$_] }) -join ' ') -ceq 'googlechrome putty sysinternals powershell-core vscode 7zip notepadplusplus winscp wireshark git')
 Check 'map: Linux-only tools are not available on Windows' (@(@('iftop', 'nethogs', 'conntrack', 'ethtool', 'tcpdump', 'lsof', 'net-tools', 'iptraf-ng') | Where-Object { $ChocoMap[$_] }).Count -eq 0)
 Check 'map: choco IDs are plain package IDs' (@($ChocoMap.Values | Where-Object { $_ -and $_ -cnotmatch '^[a-z0-9][a-z0-9.-]{0,63}$' }).Count -eq 0)
@@ -582,6 +583,78 @@ Check 'software.install: only unavailable packages skipped and 3010 (restart nee
 $script:OutT.Clear(); $script:LoggedT.Clear()
 $rc = Invoke-SoftwareInstall ([ordered]@{ bundles = 'network-tools' })
 Check 'software.install network-tools: the Windows-mapped ones installed, the rest skipped, exit 0' ($rc -eq 0 -and ($script:OutT -contains 'installed: iperf3 speedtest httpie nmap dig whois') -and (@($script:OutT | Where-Object { $_ -like 'not available on windows: mtr *' }).Count -eq 1))
+# Store apps (protocol 12.9): who they are installed for, and how winget is run. The real functions, over stubbed cmdlets.
+$sidA = 'S-1-5-21-1-2-3-1001'; $sidB = 'S-1-12-1-4-5-6-7'
+$script:DeskT = @(); $script:ConT = ''
+function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) foreach ($x in $script:DeskT) { [pscustomobject]@{ OwnerSid = $x } } }
+function Invoke-CimMethod { param($InputObject, $MethodName, $ErrorAction) [pscustomobject]@{ Sid = $InputObject.OwnerSid } }
+$script:DeskT = @($sidA, $sidA, 'S-1-5-18', 'S-1-5-90-0-1', "$sidB`n", 'S-1-5-21-1-2-3-1001" /x'); $d1 = Get-RhDesktopSids; $script:DeskT = @(); $d0 = Get-RhDesktopSids
+Check 'store: desktop owners are people only (no service accounts, no malformed SIDs), without repeats' ($d1.Count -eq 1 -and $d1[0] -ceq $sidA -and $d0.Count -eq 0) ($d1 -join '|')
+Remove-Item function:Get-CimInstance, function:Invoke-CimMethod
+function Get-RhDesktopSids { if ($script:DeskT -contains 'throw') { throw 'x' }; return , @($script:DeskT) }
+function Get-RhConsoleSid { return $script:ConT }
+$bad = @()
+foreach ($c in @(@(@(), '', '', 'nobody is signed in'), @(@($sidA), '', $sidA, ''), @(@($sidA, $sidB), $sidB, $sidB, ''), @(@($sidA, $sidB), '', '', 'several people are signed in'),
+        @(@($sidA, $sidB), 'S-1-5-21-9-9-9-9', '', 'several people are signed in'), @(@('throw'), '', '', 'the signed-in user could not be found'))) {
+    $script:DeskT = $c[0]; $script:ConT = $c[1]; $u = Get-RhStoreUser
+    if ($u.Sid -cne $c[2] -or $u.Why -cne $c[3]) { $bad += ('{0}/{1}' -f $u.Sid, $u.Why) }
+}
+Check 'store: one desktop -> that person; several -> the one at the console; else nobody, with the reason' ($bad.Count -eq 0) ($bad -join ' | ')
+$script:DeskT = @()
+Check 'store pre-check: only a Store app and nobody signed in -> skipped; with other packages it runs; not for other tasks' ((Get-Precheck 'software.install' ([ordered]@{ packages = 'whatsapp' })) -match '^nobody is signed in: whatsapp ' -and (Get-Precheck 'software.install' ([ordered]@{ packages = 'whatsapp,git' })) -eq '' -and (Get-Precheck 'software.update' ([ordered]@{})) -eq '')
+$script:DeskT = @($sidA)
+Check 'store pre-check: someone signed in -> runs' ((Get-Precheck 'software.install' ([ordered]@{ packages = 'whatsapp' })) -eq '')
+
+# Task Scheduler and Get-AppxPackage stubs: winget "installs" unless told otherwise.
+$script:StT = @{}; $script:StHave = @(); $script:StInstalls = $true; $script:StRc = @(0); $script:StState = @('Ready')
+$wgFam = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'; $waFam = '5319275A.WhatsAppDesktop_cv1g1gvanyjgm'
+function Get-AppxPackage { param($User, $Name, $ErrorAction) $script:StT.AppxUser = $User; foreach ($x in $script:StHave) { if ($x.StartsWith($Name + '_')) { [pscustomobject]@{ PackageFamilyName = $x } } } }
+function New-ScheduledTaskAction { param($Execute, $Argument) $script:StT.Exe = $Execute; $script:StT.Arg = $Argument; 'a' }
+function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) $script:StT.Who = "$UserId $LogonType $RunLevel"; 'p' }
+function New-ScheduledTaskSettingsSet { param([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, $ExecutionTimeLimit) 's' }
+function Register-ScheduledTask { param($TaskName, $Action, $Principal, $Settings, $ErrorAction) $script:StLeft += $TaskName; $script:StT.Reg = 1 + [int]$script:StT.Reg; 'task object' }
+function Start-ScheduledTask { param($TaskName, $ErrorAction) $script:StT.N = 0; $script:StT.Name = $TaskName; if ($script:StInstalls) { $script:StHave += $waFam } }
+function Stop-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction) }
+$script:StLeft = @()
+function Unregister-ScheduledTask { param($TaskPath, $TaskName, [switch]$Confirm, $ErrorAction) $script:StLeft = @($script:StLeft | Where-Object { $_ -ne $TaskName }); $script:StT.Unreg = 1 + [int]$script:StT.Unreg }
+function Get-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction) if ($TaskPath) { foreach ($x in @($script:StLeft | Where-Object { $_ -like $TaskName })) { [pscustomobject]@{ TaskName = $x } }; return }; [pscustomobject]@{ State = $script:StState[[Math]::Min([int]$script:StT.N, $script:StState.Count - 1)] } }
+function Get-ScheduledTaskInfo { param($TaskName, $ErrorAction) $r = $script:StRc[[Math]::Min([int]$script:StT.N, $script:StRc.Count - 1)]; $script:StT.N++; [pscustomobject]@{ LastTaskResult = $r } }
+$StorePoll = 0
+$oldWinDir = $env:WINDIR; if (-not $env:WINDIR) { $env:WINDIR = $twWork }
+$script:StHave = @($wgFam); $script:StRc = @(0x41303, 0x41301, 0); $script:StState = @('Queued', 'Running', 'Ready')
+$script:OutT.Clear(); $script:LoggedT.Clear(); $script:LoggedRc = @{}
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp,git,iftop' })
+Check 'store: whatsapp installed next to a Chocolatey package and an unavailable one; exit 0' ($rc -eq 0 -and ($script:OutT -contains 'installed: git whatsapp') -and ($script:OutT -contains 'not available on windows: iftop') -and $script:LoggedT.Count -eq 1) ($script:OutT -join ' | ')
+Check 'store: winget runs as the signed-in user, not elevated, with fixed arguments; waited for; the Scheduled Task is deleted' ($script:StT.Who -ceq "$sidA Interactive Limited" -and $script:StT.Exe -like '*System32*cmd.exe' -and $script:StT.Arg -ceq '/d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" install --id 9NKSQGP7F2NH --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"' -and $script:StT.N -eq 3 -and $script:StT.Reg -eq 1 -and $script:StT.Unreg -eq 1 -and $script:StT.AppxUser -ceq $sidA) ($script:StT | ConvertTo-Json -Compress)
+$script:OutT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp' })
+Check 'store: already there for that person -> already present, winget not run' ($rc -eq 0 -and ($script:OutT -contains 'already present: whatsapp') -and $script:StT.Reg -eq 1)
+$script:StHave = @($wgFam, '5319275A.WhatsAppDesktop_0000000000000'); $script:StInstalls = $false; $script:StRc = @(-1978335212); $script:StState = @('Ready'); $script:OutT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp' })
+Check 'store: winget failed (a package of that name from another publisher does not count) -> failed with its exit code, exit 1' ($rc -eq 1 -and ($script:OutT -contains 'failed: whatsapp') -and ($script:OutT -join ' ') -match 'exit code 0x8A150014 and the app is not installed' -and $script:StT.Unreg -eq 2) ($script:OutT -join ' | ')
+$script:StHave = @(); $script:OutT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp' })
+Check 'store: no winget for that person -> failed, says so, nothing started' ($rc -eq 1 -and ($script:OutT -join ' ') -match 'winget \(the App Installer' -and $script:StT.Reg -eq 2) ($script:OutT -join ' | ')
+$script:StHave = @($wgFam); $script:StRc = @(0x41303); $script:StState = @('Ready'); $StoreStartWait = 0; $script:OutT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp' })
+Check 'store: winget never starts -> failed, the Scheduled Task is deleted' ($rc -eq 1 -and ($script:OutT -join ' ') -match 'did not start' -and $script:StT.Unreg -eq 3) ($script:OutT -join ' | ')
+$script:StRc = @(0x41301); $script:StState = @('Running'); $StoreWait = 0; $script:OutT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp' })
+Check 'store: winget does not finish in time -> failed, the Scheduled Task is deleted' ($rc -eq 1 -and ($script:OutT -join ' ') -match 'did not finish' -and $script:StT.Unreg -eq 4) ($script:OutT -join ' | ')
+$StoreWait = 1200; $StoreStartWait = 60
+Check 'store: every Scheduled Task has its own name' ($script:StT.Name -cmatch '^RemoteHound Store install [0-9a-f]{32}$') $script:StT.Name
+$script:StLeft = @('RemoteHound Store install abc', 'RemoteHound Tunnel', 'Other'); Clear-StoreTasks
+Check 'store: tasks left by a killed run are stopped and deleted, no others' (($script:StLeft -join '|') -ceq 'RemoteHound Tunnel|Other') ($script:StLeft -join '|')
+$script:Killed = @(); $wgArgs = $script:StT.Arg.Substring($script:StT.Arg.IndexOf('install ')).TrimEnd('"')
+function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) foreach ($x in @(@(11, ('"C:\x\winget.exe" ' + $wgArgs)), @(12, ('cmd.exe ' + $script:StT.Arg)), @(13, 'winget.exe install --id 9NKSQGP7F2NH'), @(14, 'cmd.exe'), @(15, $null))) { [pscustomobject]@{ ProcessId = $x[0]; CommandLine = $x[1] } } }
+function Stop-Process { param($Id, [switch]$Force, $ErrorAction) $script:Killed += $Id }
+Clear-StoreTasks
+Remove-Item function:Get-CimInstance, function:Stop-Process
+Check 'store: winget and cmd left by a killed run are stopped, matched by the exact arguments; no other process' (($script:Killed -join ' ') -ceq '11 12') ($script:Killed -join ' ')
+$script:DeskT = @(); $script:OutT.Clear(); $script:LoggedT.Clear()
+$rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp,git' })
+Check 'store: nobody signed in -> listed with the reason, the rest installed, exit 0' ($rc -eq 0 -and ($script:OutT -contains 'not available on windows (nobody is signed in): whatsapp') -and ($script:OutT -contains 'installed: git')) ($script:OutT -join ' | ')
+$env:WINDIR = $oldWinDir
 function Get-Choco { return $null }
 function Install-Chocolatey { throw 'the downloaded Chocolatey installer is not validly signed' }
 $script:OutT.Clear(); $script:LoggedT.Clear()
@@ -629,7 +702,7 @@ $script:EvT = @(
     (New-Ev '2026-11-30 09:30:00' 'Service Control Manager' 7031 "The Print Spooler service terminated unexpectedly.  It has done this 3 time(s).`r`nThe following corrective action will be taken in 60000 milliseconds."),
     (New-Ev '2026-11-30 09:00:00' 'Microsoft-Windows-Kernel-Power' 41 'The system has rebooted without cleanly shutting down first.'),
     (New-Ev '2026-11-30 08:30:00' 'Application Error' 1000 'Faulting application name: app.exe, version: 1.2.3.4, faulting module C:\Program Files\App\x.dll, exception code 0xc0000005'),
-    (New-Ev '2026-11-30 08:00:00' 'Service Control Manager' 7031 "The Print Spooler service terminated unexpectedly.  It has done this 1 time(s).`r`nMore text."),
+    (New-Ev '2026-11-30 08:00:00' 'Service Control Manager' 7031 "The Print Spooler service terminated unexpectedly.  It has done this 1 time(s).`r`nThe following corrective action will be taken in 90000 milliseconds."),
     (New-Ev '2026-11-30 07:00:00' 'Service Control Manager' 7000 ''),
     (New-Ev '2026-11-30 06:00:00' "Evil`e[2J`aSource" 1 ("Line with`ttab and`e]0;title`a bell, C1" + [char]0x9B + "2J, bidi" + [char]0x202E + "desrever" + [char]0x2028 + "sep"))
 )
@@ -640,11 +713,25 @@ $lgOut = $script:OutT -join "`n"
 Check 'logs.errors: done 0, last 6 hours asked of the System and Application logs, at most 10000 events' ($rc -eq 0 -and $script:EvArgs.Max -eq 10000 -and [Math]::Abs((($t0.AddHours(-6)) - $script:EvArgs.Since).TotalSeconds) -lt 60 -and $lgOut -match 'the last 6 hours on this computer \(from the System and Application event logs') $lgOut
 Check 'logs.errors: counts and time span, oldest to newest' ($lgOut -match '(?m)^Entries: 6 \(2026-11-30 06:00:00 to 2026-11-30 09:30:00\)$') $lgOut
 Check 'logs.errors: top sources by count' ($lgOut -match '(?m)^      3  Service Control Manager$' -and $lgOut -match '(?m)^      1  Microsoft-Windows-Kernel-Power$') $lgOut
-Check 'logs.errors: repeats grouped (numbers replaced, first line only), with first and last seen' ($lgOut -match '(?m)^      2  2026-11-30 08:00:00 \.\. 2026-11-30 09:30:00  Service Control Manager: \[event <n>\] The Print Spooler service terminated unexpectedly\. It has done this <n> time\(s\)\.$') $lgOut
+Check 'logs.errors: repeats grouped (numbers replaced), with first and last seen' ($lgOut -match '(?m)^      2  2026-11-30 08:00:00 \.\. 2026-11-30 09:30:00  Service Control Manager: \[event <n>\] The Print Spooler service terminated unexpectedly\. It has done this <n> time\(s\)\. The following corrective action will be taken in <n> mill') $lgOut
 Check 'logs.errors: paths and hex codes replaced' ($lgOut -match 'Application Error: \[event <n>\] Faulting application name: app\.exe, version: <id> faulting module <path> Files\\App\\x\.dll, exception code <hex>') $lgOut
 Check 'logs.errors: an event without text says so' ($lgOut -match '\[event 7000\] \(no message text\)') $lgOut
 Check 'logs.errors: no escape, bell, tab, C1, line separator or bidi characters reach the output' ($lgOut -notmatch "[`e`a`t]" -and $lgOut -notmatch '[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]' -and $lgOut -match 'C12J, bididesreversep') $lgOut
-Check 'logs.errors: the latest entries, as written (oldest first)' ($lgOut -match '(?m)^Latest 6 entries' -and $script:OutT[-1] -like '2026-11-30 09:30:00 Service Control Manager: `[event 7031`] The Print Spooler service terminated unexpectedly.  It has done this 3 time(s).') $lgOut
+Check 'logs.errors: the latest entries, as written (oldest first)' ($lgOut -match '(?m)^Latest 6 entries' -and $script:OutT[-1] -like '2026-11-30 09:30:00 Service Control Manager: `[event 7031`] The Print Spooler service terminated unexpectedly. It has done this 3 time(s). The following corrective action will be taken in 60000 milliseconds.') $lgOut
+# Several lines: the first is often only a heading, the error itself is below it.
+$savedEv = $script:EvT
+$script:EvT = @(
+    (New-Ev '2026-11-30 09:10:00' 'App' 5 "Install failed.`r`n`r`n  Reason:`tdisk full`nFORGED 2026-11-30 09:11:00 x"),
+    (New-Ev '2026-11-30 09:00:00' 'App' 5 "Install failed.`r`n`r`n  Reason:`taccess denied"),
+    (New-Ev '2026-11-30 08:00:00' 'Huge' 6 (('y' * 300000) + "`r`nend"))
+)
+$script:OutT.Clear()
+$rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
+$lgOut = $script:OutT -join "`n"
+Check 'logs.errors: a message of several lines is one line, with the error below the heading' ($rc -eq 0 -and $lgOut -match '(?m)^2026-11-30 09:00:00 App: \[event 5\] Install failed\. Reason: access denied$' -and $lgOut -match '(?m)^2026-11-30 09:10:00 App: \[event 5\] Install failed\. Reason: disk full FORGED ') $lgOut
+Check 'logs.errors: the same heading with different errors below is two messages; a line in a message cannot start an output line' (@($script:OutT | Where-Object { $_ -match '^ +1  2026.*App: \[event <n>\] Install failed\. Reason: ' }).Count -eq 2 -and $lgOut -notmatch '(?m)^FORGED') $lgOut
+Check 'logs.errors: a 300 KB message is cut' (@($script:OutT | Where-Object { $_.Length -gt 300 }).Count -eq 0) $lgOut
+$script:EvT = $savedEv
 $script:EvThrow = 'none'; $script:OutT.Clear()
 $rc = Invoke-LogsErrors ([ordered]@{ hours = '24' })
 Check 'logs.errors: no matching events -> done 0, says so' ($rc -eq 0 -and ($script:OutT -join "`n") -match 'No error or fault entries in the last 24 hours\.' -and ($script:OutT -join "`n") -notmatch 'Top sources') ($script:OutT -join ' | ')
@@ -743,7 +830,7 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 4" ($bsText -cmatch "\`$ClientVersion = '4'")
+Check "bootstrap: ClientVersion is 5" ($bsText -cmatch "\`$ClientVersion = '5'")
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------
 $pp = New-RedirectedProcess $pwsh ('-NoProfile -NonInteractive -File {0} status' -f (Quote $twRunnerPath)) $twWork

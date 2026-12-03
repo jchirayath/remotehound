@@ -4,7 +4,10 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **3**.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **5**.
+Version 5 adds Microsoft Store apps on Windows (§12.9), joins the lines of a Windows event message
+(§12.9, §12.11) and no longer lets `mkdir` decide who holds the sh runner's lock (§12.5); no command,
+control line or payload changes. Version 4 adds `logs.errors` (§12.11).
 Version 3 adds `software.install` (§12.8) and, on Windows, the task runner and `agent v2` (§12.9).
 Version 2 adds the watchdog's own knock (§11) and the read-only `system.inventory` task (§12.7); the
 commands and control lines are unchanged, and the server keeps accepting version 1 clients (they get no
@@ -549,10 +552,14 @@ other command is refused (the session ends). The connection is closed after 60 s
   full path. Known limit: the runner's task login uses the `ssh` found on that `PATH` (the system's, in
   `/usr/bin`); an `ssh` built by hand or installed elsewhere (`/usr/local/bin`, `/opt/…`) is used by
   the tunnel but not by the runner.
-- **One run at a time**: a lock directory `tasks/lock` holding `pid`; a lock whose PID is gone (or is
-  not a `remotehound-tasks` process) is stale and taken over — by one runner only: the one that creates
-  `tasks/lock.takeover` and then still finds the same dead PID in the lock (a takeover marker older than
-  a minute is removed). A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
+- **One run at a time**: whoever creates `tasks/lock/pid` holds the lock. The file is created by the
+  shell itself with `set -C` (`O_CREAT|O_EXCL`), never decided by `mkdir` (client v5): uutils coreutils'
+  `mkdir` (Ubuntu 26.04) checks first and creates afterwards, so several runners "created" one folder
+  and all held the lock. A lock whose PID is gone (or is not a `remotehound-tasks` process) is stale and
+  taken over — by one runner only: the one that creates the file `tasks/lock.takeover` the same way and
+  then still finds the same dead PID in the lock, which it replaces by rename (a takeover marker older
+  than a minute is removed; a pid file still empty after a minute is stale). A v4 runner that takes the
+  lock at the very moment `client.update` starts the first v5 one can still overlap it, once. A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
   processed afterwards.
 - **Per run** `tasks/runs/<run-id>/`: `payload.json` (with `secret_b64` and `script_b64` blanked:
   the fetch answer is held in memory and only this blanked copy is written, so the password is never on
@@ -848,9 +855,9 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 | `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
 | `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
-### 12.9 Windows tasks (client v3; `logs.errors` from v4)
+### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '4'`; v3 brought tasks, v4 `logs.errors`). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '5'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -939,9 +946,9 @@ task names match case-sensitively, as everywhere in the protocol — `Software.I
 
 | Task | Idempotent | Parameters | What runs |
 |---|---|---|---|
-| `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. Output lines `installed:`, `already present:`, `not available on windows:`, `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed |
+| `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. An ID that comes from the Microsoft Store (`whatsapp`) is installed for the signed-in user instead (**Microsoft Store apps** below). Output lines `installed:`, `already present:`, `not available on windows:`, `not available on windows (<reason>):` (Store apps with no one to install them for), `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed. **Pre-check** (v5): skipped when only Store apps are asked for and there is no one to install them for |
 | `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
-| `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalised: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarised on the device (§12.11). The source is the event's provider; the message is `[event <id>] <first non-empty line of the event text>` (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
+| `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalised: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarised on the device (§12.11). The source is the event's provider; the message is `[event <id>] <the event text, every run of line breaks, tabs and spaces made one space>` (v4: only the first line, often just a heading) (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
 
 **Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
@@ -983,6 +990,27 @@ and deletes it. The installer itself downloads the Chocolatey package from commu
 packages come from the Chocolatey community repository (its moderation is the trust for package
 contents). Never adds sources.
 
+**Microsoft Store apps** (client v5). SYSTEM cannot use winget's `msstore` source, and a Store app is
+installed for one user. The runner therefore installs it for the **signed-in user**: the owner of the
+open desktops (`explorer.exe`; local, domain and Entra ID accounts only). With several people signed in
+it is the one at the console; if none of them is, nobody is picked (`several people are signed in`). With
+nobody to install for, the IDs are listed under `not available on windows (<reason>):` and are no failure.
+- **Already present** means `Get-AppxPackage -User <SID>` lists the exact package family of the map.
+- winget runs **as that user, not elevated** (`LogonType Interactive`, `RunLevel Limited`), in their
+  session, through a Scheduled Task `RemoteHound Store install <random>` (no trigger, started once,
+  deleted afterwards. One left by a run that was killed is deleted, and its `cmd.exe` and `winget.exe`,
+  found by these exact arguments, are stopped: when the run is ended at its time limit, at the next
+  `flush` that recovers it and at the end of the next Store install. The uninstaller deletes the task. A
+  download the Store itself has already started may still finish):
+  `%WINDIR%\System32\cmd.exe /d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" install --id <Store ID> --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"`.
+  The Store ID comes from the runner's own map; nothing from the server is in the command. A console
+  window is visible to the user while it runs.
+- SYSTEM opens no file the user can write. It reads the task's exit code, used only in the failure line
+  (the user controls their own `winget.exe`, so it proves nothing), then asks Windows again whether the
+  package family is installed for them: only that counts as `installed`. winget missing for
+  the user, not started within 60 s or not finished within 20 minutes → `failed`.
+- `software.update` does not touch Store apps; the Store updates them.
+
 **Windows package map** (every ID of §12.8; `—` = not available on Windows: listed under
 `not available on windows:` and skipped, not a failure). Checked against the community repository
 (community.chocolatey.org, 2026-11-30):
@@ -1009,7 +1037,7 @@ contents). Never adds sources.
 | `iftop` | — | | `dig` | `bind-toolsonly` |
 | `nload` | — | | `whois` | `whois` (Sysinternals) |
 | `bmon` | — | | `netcat` | — |
-| `whatsapp` (standalone, in no bundle) | — (Chocolatey's `WhatsApp` package is deprecated and was rejected 2023-07-27; WhatsApp for Windows ships through the Microsoft Store) | | | |
+| `whatsapp` (standalone, in no bundle) | Microsoft Store `9NKSQGP7F2NH`, family `5319275A.WhatsAppDesktop_cv1g1gvanyjgm` (client v5; checked against the Store's manifest 2026-12-03. Chocolatey's `WhatsApp` package is deprecated and was rejected 2023-07-27; a v4 client lists it as not available) | | | |
 
 A client that does not know an ID (one added to §12.8 later) refuses the run (§12.8).
 

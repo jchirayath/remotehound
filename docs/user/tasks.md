@@ -41,7 +41,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 
 | Task | Tab | What it does | Settings |
 |---|---|---|---|
-| **Install software** (`software.install`) | Software | Installs packages the platform deploys, chosen as bundles plus individual packages (see [Install software](#install-software)). macOS: Homebrew; Linux: apt or dnf; Windows: Chocolatey. Safe to repeat. | Bundles; packages (at least one of the two). |
+| **Install software** (`software.install`) | Software | Installs packages the platform deploys, chosen as bundles plus individual packages (see [Install software](#install-software)). macOS: Homebrew; Linux: apt or dnf; Windows: Chocolatey, and the Microsoft Store for WhatsApp. Safe to repeat. | Bundles; packages (at least one of the two). |
 | **Update software** (`software.update`) | Software | macOS: Homebrew (as the signed-in user) and the App Store tool where present; Linux: apt, dnf, snap and flatpak where present; Windows: every Chocolatey package. Safe to repeat. | — |
 | **OS patches** (`os.patch`) | Platform updates | macOS: `softwareupdate`; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
 | **Restart** (`system.restart`) | Platform updates | Restarts after a delay (macOS, Linux and Windows). | Delay in minutes; restart even if someone is logged in. |
@@ -84,7 +84,7 @@ What happens on each kind of device:
 |---|---|---|
 | **Mac** | Homebrew, run as the person signed in at the screen | Uses Homebrew if an administrator installed it; RemoteHound does not install Homebrew (an administrator can install it from brew.sh). Without Homebrew, a run that asks only for Homebrew packages is **skipped**; tools macOS ships (traceroute, lsof, whois) are still checked, and the Homebrew packages are listed as `not available on macos (Homebrew is not installed)`. The person signed in at the screen must be an administrator, and if nobody is signed in, the run is **skipped**. |
 | **Linux** | apt (Debian, Ubuntu), else dnf (Fedora, RHEL) | Non-interactive, after refreshing the package lists. A machine with neither **fails**. |
-| **Windows** | Chocolatey | With the Windows client's task runner. |
+| **Windows** | Chocolatey; WhatsApp from the Microsoft Store | With the Windows client's task runner. **WhatsApp** installs for the person signed in to the computer (at the screen or over Remote Desktop), who briefly sees a command window; the run accepts the Store's terms for them. If nobody is signed in it is listed as `not available on windows (nobody is signed in)`, and a run that asks only for WhatsApp is **skipped**: run it again while they are signed in. It needs client version 5; to update a Windows device, run the enrol command on it again as Administrator. |
 
 Packages already installed are left alone, so the task is safe to repeat and can run daily or weekly to keep a set of machines complete. A package that is **not available on a device's OS** (for example Notepad++ on Linux, or Sysinternals on a Mac) is **skipped, not failed**: the output lists it under `not available on <os>:`. The output also lists what was `installed:`, `already present:` and what `failed:`; the run fails only if an available package could not be installed. The time limit is 1 hour.
 
