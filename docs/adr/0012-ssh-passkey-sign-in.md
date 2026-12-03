@@ -1,7 +1,7 @@
 # ADR-0012 — SSH sessions without the machine's password (short-lived certificates)
 
-Status: **proposed** (2026-12-03), not implemented. Builds on ADR-0007 (consent on the device) and
-ADR-0009 (passkey step-up). Four decisions are open; see the end.
+Status: accepted (2026-12-03), not implemented; build step 1 (the proof) is done. Builds on ADR-0007
+(consent on the device) and ADR-0009 (passkey step-up).
 
 ## Context
 To open an SSH session today, a person types the machine's password, or RemoteHound stores one: a
@@ -115,21 +115,38 @@ once the device turns the feature on), or `operators` (people who may already co
   command to run on the device when it is off.
 
 ## Evidence
-Tested on 2026-12-03 in throwaway containers: our pinned `guacamole/guacd:1.6.0`, OpenSSH 9.6 on Ubuntu
-24.04, the `authorized_keys` line above, and an account with no password.
+Tested on 2026-12-03 with certificates signed by Go, through the real tunnel server, a real `ssh -R`, our
+Guacamole 1.6.0 build and the pinned guacd, to a real sshd. The valid case typed a command into the session
+and checked that it ran as the account. The Ubuntu account had no password.
 
-| Case | Result |
-|---|---|
-| Valid certificate, over loopback | shell opened |
-| The same key without its certificate | refused |
-| Expired certificate | refused ("expired") |
-| Certificate for another device | refused ("not contain an authorized principal") |
-| Certificate from another CA | refused |
-| Valid certificate, not over loopback | refused ("not from a permitted host") |
+| Device | OpenSSH | Valid certificate | Six bad cases | Port forwarding |
+|---|---|---|---|---|
+| macOS 26.6.2 | 10.3 | shell opened | all refused | refused |
+| Ubuntu 20.04 | 8.2 | shell opened | all refused | refused |
+| Ubuntu 22.04 | 8.9 | shell opened | all refused | refused |
+| Ubuntu 24.04 | 9.6 | shell opened | all refused | refused |
+| Ubuntu 26.04 | 10.2 | shell opened | all refused | refused |
 
-**Not tested yet:** macOS's sshd, other Linux distributions and older OpenSSH, certificates signed by Go,
-and the whole path through the Guacamole web app and our tunnel. The first implementation step covers
-these, because a failure on macOS would change the design.
+The bad cases: the key without its certificate, expired, not valid yet, another device's certificate,
+another CA, and a source address the line does not permit.
+
+**Not tested yet:**
+- the Mac's own Remote Login service. The test ran Apple's sshd as an ordinary user on loopback with its
+  own settings, so PAM and the Remote Login access list were not involved.
+- RemoteHound's `/guacamole` proxy and a browser (the test spoke to Guacamole directly)
+- older Macs, and Linux distributions other than Ubuntu
+
+### Found by the test: failed sign-ins block everyone for a while
+OpenSSH 9.8 and later pauses an address after failed sign-ins (`PerSourcePenalties`, on by default). Every
+RemoteHound session reaches the device from loopback, so they all share one address. On macOS 26, a few
+failures in a row made sshd drop **every** connection through the tunnel for about 20 seconds; the limit is
+10 minutes. (The table above was measured with this turned off, so each case was judged alone.)
+
+This already happens today with a wrong saved password. Certificates make it rarer, since a fresh one does
+not normally fail. The design does not edit `sshd_config` to avoid it. Instead:
+- RemoteHound never retries a failed certificate sign-in by itself, or falls back to a password after one
+- the error text and the user docs say to wait a minute and check the device's clock
+- someone on the device can cause the pause on purpose; that blocks SSH sessions but gives no access
 
 ## Security
 **What gets better.** No reusable password for this path is stored, typed or sent. A leaked connect token
@@ -170,21 +187,22 @@ THREAT_MODEL gets a new row (S9) and a new asset (device CA keys) with the imple
 | Do nothing: saved logins and saved keys | Works today; leaves the long-lived secrets |
 
 ## Build order
-1. **Prove it on real machines:** a Go-signed certificate through our tunnel and Guacamole to a Mac and to
-   Ubuntu. Stop here if macOS refuses.
+1. **Prove it** (done, see Evidence): a Go-signed certificate through our tunnel and Guacamole to a Mac and
+   to Ubuntu.
 2. **Server:** CA keys, the `+login` command, signing in Connect, the always-on passkey gate, audit.
    Denied-path tests for each refusal above, including other groups (404), no passkey and recovery mode.
 3. **Client v6** for macOS and Linux: `remotehound-login`, the flag, uninstall; with CLIENT_PROTOCOL and
    `client/test/run.sh`.
-4. **UI, help, user docs, THREAT_MODEL**, then a security review and the release gate.
+4. **UI, help, user docs, THREAT_MODEL**, then a security review, a check against a Mac's own Remote Login
+   in a browser, and the release gate.
 
 Existing devices need client v6 and then `enable` run on the machine. Nothing changes for a device that
 does neither.
 
-## Open decisions
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | Who may use it by default once a device turns it on? | Admins only; widen per device |
-| 2 | Ask for the passkey on every connection, or once per 5 minutes? | Once per 5 minutes, like other dangerous actions |
-| 3 | One account per device, or several? | One; several can be added later without changing the protocol's shape |
-| 4 | Should SFTP file transfer work with it? | Not in the first version: it needs a second certificate path in guacd that has not been tested |
+## Decided (2026-12-03)
+| Question | Decision |
+|---|---|
+| Who may use it by default once a device turns it on? | Admins only; widen per device |
+| Passkey on every connection, or once per 5 minutes? | Once per 5 minutes, like other dangerous actions |
+| One account per device, or several? | One; several can be added later without changing the protocol's shape |
+| SFTP file transfer? | Not in the first version: it needs a second certificate path in guacd that has not been tested |
