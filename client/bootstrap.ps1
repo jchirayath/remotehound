@@ -2174,13 +2174,24 @@ function Get-ChocoCacheArg { return ('--cache-location=' + $env:TEMP) }
 # Each Scheduled Task has a name of its own (another account cannot take it first); Clear-StoreTasks
 # finds them by the prefix.
 $StoreTask = 'RemoteHound Store install'; $StoreWait = 1200; $StoreStartWait = 60; $StorePoll = 3
+$StoreArgs = 'install --id {0} --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity'
 # Stops and deletes any left behind: Task Scheduler started winget, so killing
-# the task's process tree at its time limit does not reach it.
+# the task's process tree at its time limit does not reach it, and ending a
+# Scheduled Task ends only its first process (cmd), not winget. Processes are
+# matched by these exact arguments and stopped one by one, never as a tree: a
+# user can only give them to processes of their own.
 function Clear-StoreTasks {
     try {
         foreach ($st in @(Get-ScheduledTask -TaskPath '\' -TaskName "$StoreTask *" -ErrorAction SilentlyContinue)) {
             try { Stop-ScheduledTask -TaskPath '\' -TaskName $st.TaskName -ErrorAction SilentlyContinue } catch { }
             try { Unregister-ScheduledTask -TaskPath '\' -TaskName $st.TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+        }
+    } catch { }
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='winget.exe' OR Name='cmd.exe'" -ErrorAction Stop)) {
+            foreach ($app in $StoreMap.Values) {
+                if ($p.CommandLine -and ([string]$p.CommandLine).Contains(($StoreArgs -f $app.Id))) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
         }
     } catch { }
 }
@@ -2190,7 +2201,7 @@ function Test-StoreFamily([string]$Sid, [string]$Family) {
 }
 function Get-StoreArguments([string]$StoreId) {
     # /d: no AutoRun commands; /s: the outer quotes are dropped, the rest is run as it is. cmd expands the user's own %LOCALAPPDATA%.
-    return ('/d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" install --id {0} --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"' -f $StoreId)
+    return ('/d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" {0}"' -f ($StoreArgs -f $StoreId))
 }
 # Runs winget as $Sid; returns its exit code, throws when it did not start or finish.
 function Invoke-StoreInstall([string]$Sid, [string]$StoreId) {

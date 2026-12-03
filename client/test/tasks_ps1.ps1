@@ -645,6 +645,12 @@ $StoreWait = 1200; $StoreStartWait = 60
 Check 'store: every Scheduled Task has its own name' ($script:StT.Name -cmatch '^RemoteHound Store install [0-9a-f]{32}$') $script:StT.Name
 $script:StLeft = @('RemoteHound Store install abc', 'RemoteHound Tunnel', 'Other'); Clear-StoreTasks
 Check 'store: tasks left by a killed run are stopped and deleted, no others' (($script:StLeft -join '|') -ceq 'RemoteHound Tunnel|Other') ($script:StLeft -join '|')
+$script:Killed = @(); $wgArgs = $script:StT.Arg.Substring($script:StT.Arg.IndexOf('install ')).TrimEnd('"')
+function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) foreach ($x in @(@(11, ('"C:\x\winget.exe" ' + $wgArgs)), @(12, ('cmd.exe ' + $script:StT.Arg)), @(13, 'winget.exe install --id 9NKSQGP7F2NH'), @(14, 'cmd.exe'), @(15, $null))) { [pscustomobject]@{ ProcessId = $x[0]; CommandLine = $x[1] } } }
+function Stop-Process { param($Id, [switch]$Force, $ErrorAction) $script:Killed += $Id }
+Clear-StoreTasks
+Remove-Item function:Get-CimInstance, function:Stop-Process
+Check 'store: winget and cmd left by a killed run are stopped, matched by the exact arguments; no other process' (($script:Killed -join ' ') -ceq '11 12') ($script:Killed -join ' ')
 $script:DeskT = @(); $script:OutT.Clear(); $script:LoggedT.Clear()
 $rc = Invoke-SoftwareInstall ([ordered]@{ packages = 'whatsapp,git' })
 Check 'store: nobody signed in -> listed with the reason, the rest installed, exit 0' ($rc -eq 0 -and ($script:OutT -contains 'not available on windows (nobody is signed in): whatsapp') -and ($script:OutT -contains 'installed: git')) ($script:OutT -join ' | ')

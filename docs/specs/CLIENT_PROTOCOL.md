@@ -998,8 +998,10 @@ nobody to install for, the IDs are listed under `not available on windows (<reas
 - **Already present** means `Get-AppxPackage -User <SID>` lists the exact package family of the map.
 - winget runs **as that user, not elevated** (`LogonType Interactive`, `RunLevel Limited`), in their
   session, through a Scheduled Task `RemoteHound Store install <random>` (no trigger, started once,
-  deleted afterwards; one left by a run that was killed is stopped and deleted when the run is ended at
-  its time limit, at the next `flush` that recovers it, at the next Store install and by the uninstaller):
+  deleted afterwards. One left by a run that was killed is deleted, and its `cmd.exe` and `winget.exe`,
+  found by these exact arguments, are stopped: when the run is ended at its time limit, at the next
+  `flush` that recovers it and at the end of the next Store install. The uninstaller deletes the task. A
+  download the Store itself has already started may still finish):
   `%WINDIR%\System32\cmd.exe /d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" install --id <Store ID> --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"`.
   The Store ID comes from the runner's own map; nothing from the server is in the command. A console
   window is visible to the user while it runs.
