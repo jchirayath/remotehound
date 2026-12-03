@@ -80,6 +80,7 @@
         "In **Services**, add or edit the port on the device, a username and an optional stored password.",
         "If connecting fails, open **Diagnostics** and select **Run probe** to test each service through the tunnel.",
         "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
+        "Where a Mac or Linux machine allows it, **Connect SSH** signs you in with your passkey instead of the machine's password. **Overview → Passkey sign-in (SSH)** shows whether it is on and the command that turns it on.",
         "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before.",
         "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears."
       ],
@@ -110,6 +111,10 @@
         {
           "problem": "Connect is disabled: service not forwarded",
           "fix": "The device is online but did not forward that port. Add the service, then use **Diagnostics → Ask device to reconnect** so it picks up the change."
+        },
+        {
+          "problem": "SSH with a passkey opens and is refused",
+          "fix": "Wait a minute before you try again: the machine pauses sign-ins after several failures. Then check the machine's clock (a certificate lasts a few minutes) and run the **status** command from **Passkey sign-in (SSH)** on it. **Connect with a password instead** still works."
         },
         {
           "problem": "RDP opens and immediately disconnects",
@@ -937,6 +942,12 @@
     "settings.health_inventory_stale_days": "While daily collection is on, a device whose latest inventory is older than this is a warning.",
     "settings.alert_online_after_minutes": "A device with \"Notify when it comes online\" on is announced only if it had been offline at least this long, so a short network blip is not news. Default 5 minutes.",
     "settings.alert_offline_after_minutes": "A device with \"Notify when it goes offline\" on is announced only once it has stayed offline this long; if it reconnects first, nothing is sent. After RemoteHound restarts, devices reconnecting within this time are not announced either. Default 10 minutes.",
+    "device.passkey_login": "Lets people open a terminal on this machine with their passkey instead of its password. RemoteHound signs a certificate that lasts a few minutes, for one account. Only someone with root on the machine can turn it on. sudo there still asks for the account's password.",
+    "device.passkey_state": "On: the machine has confirmed it. Waiting: it was turned on there, but the machine's tunnel has not confirmed the account yet.",
+    "device.passkey_account": "The one account people are signed in as. Someone with root on the machine chooses it; root itself is never allowed.",
+    "device.passkey_enable_account": "The account people will be signed in as. root is never allowed. This only fills in the command below; nothing is sent.",
+    "device.passkey_who": "Admins only at first. An admin can allow operators too: then everyone who may connect to this device can use it, with a passkey of their own added at least 24 hours ago.",
+    "device.passkey_ca": "Fingerprint of the key RemoteHound signs this device's certificates with. Each device has its own; turning passkey sign-in off deletes it.",
     "device.alerts": "Get a notification when this device comes online or goes offline. It goes to admins who keep \"Device online/offline\" on in their Profile, and to channels that take it. Short drops are ignored (see Settings → Notifications: device online/offline), and each device sends at most one of each every 30 minutes.",
     "devices.bulk_alerts": "Choose On or Off for either alert; \"Leave as it is\" keeps each device's current choice. Devices you cannot edit are skipped.",
     "devices.bulk_notify_online": "Turn \"Notify when it comes online\" on or off for every selected device.",
@@ -1478,7 +1489,7 @@
     },
     "PASSKEY_LOGIN_UNAVAILABLE": {
       "title": "Passkey sign-in is not available on this machine",
-      "fix": "The machine has not turned on SSH sign-in with a passkey, or has not confirmed the account yet. Connect with a password instead. Only an administrator of the machine can turn it on, on the machine itself.",
+      "fix": "The machine has not turned on SSH sign-in with a passkey, or has not confirmed the account yet. Connect with a password instead. Only an administrator of the machine can turn it on, on the machine itself: the device's page shows the command under Passkey sign-in (SSH).",
       "doc": "/docs/errors"
     },
     "RDP_CERT_UNVERIFIABLE": {
