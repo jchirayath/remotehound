@@ -83,7 +83,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '4'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11)
+    $ClientVersion = '5'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -1110,6 +1110,9 @@ if ($Dir.StartsWith($env:ProgramData, [StringComparison]::OrdinalIgnoreCase) -an
 }
 try { Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue } catch { }
 try { Unregister-ScheduledTask -TaskName 'RemoteHound Tunnel' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+if ($isAdmin) {   # a Microsoft Store install that was cut short
+    try { Get-ScheduledTask -TaskPath '\' -TaskName 'RemoteHound Store install *' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+}
 $key = Join-Path $Dir 'id_ed25519'
 $script = Join-Path $Dir 'tunnel.ps1'
 $runner = Join-Path $Dir 'remotehound-tasks.ps1'
@@ -1137,8 +1140,8 @@ $tasksPs1 = @'
 # What this computer runs is decided HERE, by its level in tasks.conf, which
 # only an Administrator on this computer can change:
 #   off      nothing (the default)
-#   catalog  the tasks built into this file: software.install (Chocolatey),
-#            software.update (choco upgrade all), system.restart and
+#   catalog  the tasks built into this file: software.install (Chocolatey; the
+#            Microsoft Store, as the signed-in user), software.update (choco upgrade all), system.restart and
 #            logs.errors (reads the event logs, changes nothing). The server
 #            only names a task and sends parameters; every parameter is checked
 #            against this file's own rules before anything runs.
@@ -1208,8 +1211,14 @@ $ChocoMap = @{
     'ipcalc' = ''; 'drill' = ''; 'lsof' = ''; 'httpie' = 'httpie'; 'swaks' = ''; 'nmap' = 'nmap'; 'tcpdump' = ''
     'dig' = 'bind-toolsonly'; 'whois' = 'whois'; 'netcat' = ''
     # Standalone (in no bundle). Chocolatey's WhatsApp package is deprecated and
-    # was rejected (2023-07-27); WhatsApp for Windows ships through the Microsoft Store.
+    # was rejected (2023-07-27); it comes from the Microsoft Store ($StoreMap).
     'whatsapp' = ''
+}
+# IDs installed from the Microsoft Store for the person signed in (protocol
+# 12.9): the Store ID and the package family Windows knows the app by (its last
+# part is derived from the publisher's certificate).
+$StoreMap = @{
+    'whatsapp' = @{ Id = '9NKSQGP7F2NH'; Family = '5319275A.WhatsAppDesktop_cv1g1gvanyjgm' }
 }
 # A set: at most 64 IDs, each at most 31 characters (protocol 12.8).
 $SetRe = '^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}\z'
@@ -1593,7 +1602,42 @@ function Get-SignedInUsers {
     } catch { }
     return , $users
 }
+# Store apps install for one person: the one whose desktop is open (console or
+# Remote Desktop). With several, the one at the console; otherwise nobody is
+# picked. @{ Sid; Why }: Sid is '' when there is no one to install for.
+function Get-RhDesktopSids {
+    $sids = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)) {
+        $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        # Local, domain (S-1-5-21-...) and Entra ID (S-1-12-1-...) people only, never a service account.
+        if ($o -and (Test-Value '^S-1-(5-21|12-1)(-[0-9]{1,10}){4}\z' ([string]$o.Sid)) -and $sids -notcontains [string]$o.Sid) { $sids += [string]$o.Sid }
+    }
+    return , $sids
+}
+function Get-RhConsoleSid {
+    try {
+        $n = [string](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
+        if ($n) { return (New-Object System.Security.Principal.NTAccount $n).Translate([System.Security.Principal.SecurityIdentifier]).Value }
+    } catch { }
+    return ''
+}
+function Get-RhStoreUser {
+    try { $sids = Get-RhDesktopSids } catch { return @{ Sid = ''; Why = 'the signed-in user could not be found' } }
+    if ($sids.Count -eq 0) { return @{ Sid = ''; Why = 'nobody is signed in' } }
+    if ($sids.Count -eq 1) { return @{ Sid = $sids[0]; Why = '' } }
+    $c = Get-RhConsoleSid
+    if ($c -and $sids -contains $c) { return @{ Sid = $c; Why = '' } }
+    return @{ Sid = ''; Why = 'several people are signed in' }
+}
 function Get-Precheck([string]$Task, $Ok) {
+    if ($Task -ceq 'software.install') {
+        # Only Store apps asked for and no one to install them for: nothing to do now.
+        $ids = Get-InstallSet $Ok
+        if ($ids.Count -gt 0 -and @($ids | Where-Object { -not $StoreMap.ContainsKey($_) }).Count -eq 0) {
+            $w = (Get-RhStoreUser).Why
+            if ($w) { return ('{0}: {1} installs from the Microsoft Store for the person signed in' -f $w, ($ids -join ', ')) }
+        }
+    }
     if ($Task -ceq 'system.restart' -and $Ok['force'] -cne 'true') {
         $u = Get-SignedInUsers
         if ($u.Count -gt 0) { return ("someone is signed in ({0}); force=true restarts anyway" -f ($u -join ', ')) }
@@ -1663,6 +1707,7 @@ function Invoke-RunTask([string]$D, [string]$Id, [string]$State) {
     $how = Invoke-Pump $p $sink $tick
     if (-not $p.HasExited) { [void]$p.WaitForExit(5000) }
     if ($cap.TimedOut -or $how -eq 'held') { Stop-RhTree $p.Id }
+    if ($cap.TimedOut) { Clear-StoreTasks }
     $rc = 255; try { $rc = $p.ExitCode } catch { }
     if ($rc -lt 0 -or $rc -gt 255) { $rc = 255 }
     Join-Output $D
@@ -1769,6 +1814,7 @@ function Invoke-Recover {
         if ($st -ne 'running' -and $st -ne 'reboot_pending') { continue }
         $same = Test-SameBoot $cur $old
         if ($same -and (Test-ProcAlive (Read-Text (Join-Path $D 'pid')))) { continue }
+        Clear-StoreTasks
         Join-Output $D
         $ex = Read-Text (Join-Path $D 'exit'); if (-not (Test-Value '^-?[0-9]{1,3}\z' $ex)) { $ex = '-1' }
         $restarting = Test-Path -LiteralPath (Join-Path $D 'restarting')
@@ -2119,10 +2165,72 @@ function Test-ChocoPresent([string]$Root, [string]$ChocoId) {
 $ChocoOk = @(0, 1641, 3010)      # 1641 / 3010: installed, a restart finishes it
 # choco's downloads go to the run's private temp folder (Invoke-Exec sets TEMP), never a shared one.
 function Get-ChocoCacheArg { return ('--cache-location=' + $env:TEMP) }
+# ---- Microsoft Store apps, for the signed-in user (protocol 12.9) -------------------------------
+# SYSTEM cannot use winget's Store source, and a Store app belongs to one user.
+# So winget runs as that user, without elevation, in their own session, through
+# a Scheduled Task with fixed arguments that is deleted afterwards. Nothing the
+# user could write is read back: only the task's exit code, and then Windows is
+# asked whether the package is installed for them.
+# Each Scheduled Task has a name of its own (another account cannot take it first); Clear-StoreTasks
+# finds them by the prefix.
+$StoreTask = 'RemoteHound Store install'; $StoreWait = 1200; $StoreStartWait = 60; $StorePoll = 3
+# Stops and deletes any left behind: Task Scheduler started winget, so killing
+# the task's process tree at its time limit does not reach it.
+function Clear-StoreTasks {
+    try {
+        foreach ($st in @(Get-ScheduledTask -TaskPath '\' -TaskName "$StoreTask *" -ErrorAction SilentlyContinue)) {
+            try { Stop-ScheduledTask -TaskPath '\' -TaskName $st.TaskName -ErrorAction SilentlyContinue } catch { }
+            try { Unregister-ScheduledTask -TaskPath '\' -TaskName $st.TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+        }
+    } catch { }
+}
+function Test-StoreFamily([string]$Sid, [string]$Family) {
+    $name = ($Family -split '_')[0]
+    return (@(Get-AppxPackage -User $Sid -Name $name -ErrorAction Stop | Where-Object { $_.PackageFamilyName -ceq $Family }).Count -gt 0)
+}
+function Get-StoreArguments([string]$StoreId) {
+    # /d: no AutoRun commands; /s: the outer quotes are dropped, the rest is run as it is. cmd expands the user's own %LOCALAPPDATA%.
+    return ('/d /s /c ""%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" install --id {0} --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"' -f $StoreId)
+}
+# Runs winget as $Sid; returns its exit code, throws when it did not start or finish.
+function Invoke-StoreInstall([string]$Sid, [string]$StoreId) {
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\cmd.exe') -Argument (Get-StoreArguments $StoreId)
+    $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds $StoreWait)
+    $name = '{0} {1}' -f $StoreTask, [guid]::NewGuid().ToString('N')
+    [void](Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -ErrorAction Stop)
+    try {
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            Start-Sleep -Seconds $StorePoll
+            $state = [string](Get-ScheduledTask -TaskName $name -ErrorAction Stop).State
+            $rc = [long](Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop).LastTaskResult
+            # 0x41303: not run yet; 0x41301: running.
+            if ($state -ne 'Running' -and $state -ne 'Queued' -and $rc -ne 0x41303 -and $rc -ne 0x41301) { return $rc }
+            if ($rc -eq 0x41303 -and $state -ne 'Running' -and $sw.Elapsed.TotalSeconds -ge $StoreStartWait) { throw 'winget did not start in the signed-in session' }
+            if ($sw.Elapsed.TotalSeconds -ge $StoreWait) { throw ('winget did not finish within {0} minutes' -f [int]($StoreWait / 60)) }
+        }
+    } finally { Clear-StoreTasks }
+}
+# 'present', 'installed' or 'failed' (the reason is printed).
+function Install-StoreApp([string]$Sid, [string]$Id) {
+    $app = $StoreMap[$Id]
+    try {
+        if (Test-StoreFamily $Sid $app.Family) { return 'present' }
+        if (-not (Test-StoreFamily $Sid 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe')) { throw 'winget (the App Installer from the Microsoft Store) is not there for the signed-in user' }
+        Write-Out ('+ winget install --id {0} --source msstore (as the signed-in user)' -f $app.Id)
+        $rc = Invoke-StoreInstall $Sid $app.Id
+        if (Test-StoreFamily $Sid $app.Family) { return 'installed' }
+        throw ('winget ended with exit code 0x{0:X8} and the app is not installed' -f ($rc -band 0xFFFFFFFFL))
+    } catch { Write-Out ('Microsoft Store: {0}: {1}' -f $Id, (Clean $_.Exception.Message 300)); return 'failed' }
+}
 function Invoke-SoftwareInstall($Ok) {
     $ids = Get-InstallSet $Ok
     $avail = @($ids | Where-Object { $ChocoMap[$_] })
-    $na = @($ids | Where-Object { -not $ChocoMap[$_] })
+    $store = @($ids | Where-Object { $StoreMap.ContainsKey($_) })
+    $na = @($ids | Where-Object { -not $ChocoMap[$_] -and -not $StoreMap.ContainsKey($_) })
+    $naStore = ''
     $installed = @(); $present = @(); $failed = @()
     if ($avail.Count -gt 0) {
         $choco = $null
@@ -2142,9 +2250,19 @@ function Invoke-SoftwareInstall($Ok) {
             if ($ChocoOk -contains $rc) { $installed += $id } else { $failed += $id }
         }
     }
+    if ($store.Count -gt 0) {
+        $su = Get-RhStoreUser
+        if (-not $su.Sid) { $naStore = 'not available on windows ({0}): {1}' -f $su.Why, ($store -join ' ') }
+        else {
+            foreach ($id in $store) {
+                switch (Install-StoreApp $su.Sid $id) { 'present' { $present += $id } 'installed' { $installed += $id } default { $failed += $id } }
+            }
+        }
+    }
     if ($installed.Count) { Write-Out ('installed: ' + ($installed -join ' ')) }
     if ($present.Count) { Write-Out ('already present: ' + ($present -join ' ')) }
     if ($na.Count) { Write-Out ('not available on windows: ' + ($na -join ' ')) }
+    if ($naStore) { Write-Out $naStore }
     if ($failed.Count) { Write-Out ('failed: ' + ($failed -join ' ')); return 1 }
     return 0
 }
@@ -2207,8 +2325,9 @@ function Read-RhErrorEvents([int]$Hours) {
             $ev = $_
             if ($sw.Elapsed.TotalSeconds -ge $LgTime) { throw 'RH-LG-STOP' }
             $msg = [string]$ev.Message
-            $msg = (($msg -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
-            $msg = Clean (([string]$msg) -replace "`t", ' ') 1024
+            # All its lines as one: the first is often only a heading, with the error itself below.
+            if ($msg.Length -gt 8192) { $msg = $msg.Substring(0, 8192) }
+            $msg = Clean ($msg -replace '[\r\n\t ]+', ' ').Trim() 1024
             # C1 controls, line separators and bidi overrides: they could make one line look like another.
             $msg = $msg -replace '[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]', ''
             if (-not $msg) { $msg = '(no message text)' }

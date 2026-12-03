@@ -712,11 +712,11 @@ tasks_suite() {
   tcheck "[$s] runner client.update: the update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
     test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
     grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
-  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 4)" sh -c "
+  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 5)" sh -c "
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=4' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=5' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   lvl catalog
   mkpay run_cliupd2 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"
@@ -746,29 +746,68 @@ tasks_suite() {
     test \$(wc -c <'$TO/result-run_flood01.out') -le 262144 && tail -n 1 '$TO/result-run_flood01.out' | grep -qx END-MARK"
   lvl catalog
 
-  # -- a stale lock taken over by several runners at once: exactly one holds it --------------
+  # -- one lock, several runners at once: exactly one holds it ------------------------------
   # The holder keeps the lock until all six have answered (not a fixed time: on a
   # slow CI runner a probe started late found the lock already released, and
   # rightly took it — two holders, a false failure).
-  # A fresh dead pid: $dead was taken minutes ago, and on a busy CI runner its
-  # number can belong to a live runner by now (all six then saw a live holder
-  # and answered BUSY — a false failure in about a second).
-  dead6=$(sh -c 'echo $$'); while ps -p "$dead6" >/dev/null 2>&1; do dead6=$(sh -c 'echo $$'); done
-  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"; rm -rf "$R/tasks/lock.takeover"
-  rm -f "$TO"/probe[1-6]; : >"$R/tasks/lock-probe.hold"
-  ppids=""
-  for i in 1 2 3 4 5 6; do
-    env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe >"$TO/probe$i" 2>&1 &
-    ppids="$ppids $!"
+  # racy-mkdir: a mkdir that looks first and creates later, as uutils coreutils'
+  # does (Ubuntu 26.04); with it several callers "create" one folder at once.
+  mkdir -p "$TR/racy"
+  printf '#!/bin/sh\ncase $1 in -*) exec /bin/mkdir "$@" ;; esac\n[ ! -e "$1" ] || exit 1\nsleep 0.3 2>/dev/null || sleep 1\nexec /bin/mkdir -p "$1"\n' >"$TR/racy/mkdir"
+  chmod 755 "$TR/racy/mkdir"
+  for lkcase in stale free stale-racy-mkdir free-racy-mkdir; do
+    rm -rf "$R/tasks/lock" "$R/tasks/lock.takeover"
+    case $lkcase in
+      stale*)
+        # A fresh dead pid: $dead was taken minutes ago, and on a busy CI runner its
+        # number can belong to a live runner by now (all six then saw a live holder
+        # and answered BUSY — a false failure in about a second).
+        dead6=$(sh -c 'echo $$'); while ps -p "$dead6" >/dev/null 2>&1; do dead6=$(sh -c 'echo $$'); done
+        mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid" ;;
+    esac
+    case $lkcase in *racy*) lkpath="$TR/racy:$PATH" ;; *) lkpath=$PATH ;; esac
+    rm -f "$TO"/probe[1-6]; : >"$R/tasks/lock-probe.hold"
+    ppids=""
+    for i in 1 2 3 4 5 6; do
+      env RH_TEST_MODE=1 PATH="$lkpath" $(shcmd "$s") "$R/remotehound-tasks" _lock-probe >"$TO/probe$i" 2>&1 &
+      ppids="$ppids $!"
+    done
+    i=0
+    while [ "$(cat "$TO"/probe[1-6] 2>/dev/null | grep -cxE 'HOLD|BUSY')" -lt 6 ] && [ "$i" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
+    rm -f "$R/tasks/lock-probe.hold"
+    for p in $ppids; do wait "$p"; done
+    [ "$(cat "$TO"/probe[1-6] | grep -cx HOLD)" = 1 ] || { echo "  lock probes answered:"; cat "$TO"/probe[1-6] | sed 's/^/    /'; }
+    tcheck "[$s] runner lock: six runners at once, $lkcase lock -> exactly one holder" sh -c "
+      test \$(cat '$TO'/probe[1-6] | grep -cx HOLD) = 1 && test \$(cat '$TO'/probe[1-6] | grep -cx BUSY) = 5 &&
+      test ! -e '$R/tasks/lock' && test ! -e '$R/tasks/lock.takeover'"
   done
-  i=0
-  while [ "$(cat "$TO"/probe[1-6] 2>/dev/null | grep -cxE 'HOLD|BUSY')" -lt 6 ] && [ "$i" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
-  rm -f "$R/tasks/lock-probe.hold"
-  for p in $ppids; do wait "$p"; done
-  [ "$(cat "$TO"/probe[1-6] | grep -cx HOLD)" = 1 ] || { echo "  lock probes answered:"; cat "$TO"/probe[1-6] | sed 's/^/    /'; }
-  tcheck "[$s] runner lock: six concurrent takeovers of one stale lock -> exactly one holder" sh -c "
-    test \$(cat '$TO'/probe[1-6] | grep -cx HOLD) = 1 && test \$(cat '$TO'/probe[1-6] | grep -cx BUSY) = 5 &&
-    test ! -d '$R/tasks/lock' && test ! -d '$R/tasks/lock.takeover'"
+  # A pid file created but never written (its writer died there): respected for a minute, then stale.
+  mkdir -p "$R/tasks/lock"; : >"$R/tasks/lock/pid"; rm -f "$R/tasks/lock-probe.hold"
+  lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  touch -t 202001010000 "$R/tasks/lock/pid"
+  lk2=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  tcheck "[$s] runner lock: an empty pid file is busy for a minute, then taken over" test "$lk1 $lk2" = "BUSY HOLD"
+  # A signal while the lock is being let go must not remove the next runner's lock: an rm
+  # that, once lock/pid is gone, puts another runner's pid there and signals the first one.
+  mkdir -p "$TR/sigrm"
+  cat >"$TR/sigrm/rm" <<'EOF'
+#!/bin/sh
+/bin/rm "$@"; rc=$?
+for a in "$@"; do
+  case $a in */lock/pid) if [ ! -e "$SIGRM_ONCE" ]; then : >"$SIGRM_ONCE"; echo 999999 >"$a"; kill -TERM "$PPID"; fi ;; esac
+done
+exit $rc
+EOF
+  chmod 755 "$TR/sigrm/rm"; rm -rf "$R/tasks/lock" "$TR/sigrm.once"
+  env RH_TEST_MODE=1 SIGRM_ONCE="$TR/sigrm.once" PATH="$TR/sigrm:$PATH" $(shcmd "$s") "$R/remotehound-tasks" _lock-probe >/dev/null 2>&1
+  tcheck "[$s] runner lock: a signal while letting go leaves the next runner's lock alone" sh -c "
+    test -e '$TR/sigrm.once' && grep -qx 999999 '$R/tasks/lock/pid'"
+  rm -rf "$R/tasks/lock"
+  # A takeover marker of an earlier client (a folder) is still cleared when old.
+  mkdir -p "$R/tasks/lock" "$R/tasks/lock.takeover"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"; touch -t 202001010000 "$R/tasks/lock.takeover"
+  lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  lk2=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  tcheck "[$s] runner lock: an old takeover folder (client v4) is cleared, the next runner takes over" test "$lk1 $lk2" = "BUSY HOLD"
 
   # -- run folders a hostile server could pile up are pruned --------------------------------
   mkdir -p "$R/tasks/runs/run_olddrop1"; printf 'dropped\n' >"$R/tasks/runs/run_olddrop1/state"; touch -t 202001010000 "$R/tasks/runs/run_olddrop1"

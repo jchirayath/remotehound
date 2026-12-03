@@ -25,7 +25,7 @@ can never raise it. `status` and `history` show what ran.
 
 ### Device tasks on Windows (Administrator installs only)
 
-`bootstrap.ps1` (client v4) writes `remotehound-tasks.ps1` and `tasks.conf` for an Administrator
+`bootstrap.ps1` (client v5) writes `remotehound-tasks.ps1` and `tasks.conf` for an Administrator
 install (protocol §12.9). Levels `off` (default) and `catalog` only: `software.install` and
 `software.update` with Chocolatey, `system.restart`, and the read-only `logs.errors` (§12.11). Set at enrolment with
 `$env:RH_TASKS = 'catalog'` in the Administrator PowerShell before the `irm … | iex` line, or later

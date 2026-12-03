@@ -112,9 +112,10 @@ RH_UPDATE='__RH_UPDATE__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
-RH_CLIENT_VERSION=4                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=5                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
+                                         # 5: the runner lock no longer relies on mkdir (section 12.5)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1560,29 +1561,60 @@ lock_alive() {
   [ "$1" != "$$" ] || return 1
   ps -p "$1" -o args= 2>/dev/null | grep -q 'remotehound-tasks'
 }
+# Creates FILE holding this runner's PID, only if FILE does not exist. The shell
+# does it itself (noclobber: O_CREAT|O_EXCL). mkdir must not decide who holds a
+# lock: the one in uutils coreutils (Ubuntu 26.04) looks first and creates
+# afterwards, so several callers "create" the same folder at once.
+lock_make() { ( set -C; echo "$$" >"$1" ) 2>/dev/null; }
+lock_mine() { [ "$(cat "$1" 2>/dev/null)" = "$$" ]; }
+lock_old() { [ -n "$(find "$1" -prune -mmin +1 2>/dev/null)" ]; }
+# Whoever creates lock/pid holds the lock.
 lock_take() {
   mkdir -p "$T" "$RUNS" "$INBOX" "$OUTBOX" && chmod 700 "$T" 2>/dev/null
-  if mkdir "$LOCK" 2>/dev/null; then echo "$$" >"$LOCK/pid"; HAVE_LOCK=1; return 0; fi
-  lp=$(cat "$LOCK/pid" 2>/dev/null || :)
-  if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null || :); fi
+  lt=0
+  while :; do
+    mkdir -p "$LOCK" 2>/dev/null
+    if lock_make "$LOCK/pid"; then HAVE_LOCK=1; return 0; fi
+    if lp=$(cat "$LOCK/pid" 2>/dev/null); then break; fi
+    # No pid file after all: its holder has just let go. Try again.
+    lt=$((lt + 1)); [ "$lt" -lt 5 ] || return 1
+  done
+  if [ -z "$lp" ]; then
+    # Created but not written yet; after a minute its writer is gone.
+    sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null) || return 1
+    if [ -z "$lp" ] && ! lock_old "$LOCK/pid"; then return 1; fi
+  fi
   if lock_alive "$lp"; then return 1; fi
   # Stale. Only one runner may take it over: the one that creates
   # lock.takeover, and only if the lock still names the same dead pid (another
   # runner may have taken it over meanwhile). A takeover marker left by a
   # runner that died inside this block is removed after a minute.
-  if ! mkdir "$LOCK.takeover" 2>/dev/null; then
-    if [ -n "$(find "$LOCK.takeover" -prune -mmin +1 2>/dev/null)" ]; then rm -rf "$LOCK.takeover"; fi
+  if ! lock_make "$LOCK.takeover"; then
+    if lock_old "$LOCK.takeover"; then rm -rf "$LOCK.takeover"; fi
     return 1
   fi
-  lp2=$(cat "$LOCK/pid" 2>/dev/null || :)
-  if [ "$lp2" != "$lp" ] || lock_alive "$lp2"; then rmdir "$LOCK.takeover" 2>/dev/null; return 1; fi
-  log WARN "taking over a stale lock (pid ${lp:-none} is gone)"
-  rm -rf "$LOCK"
-  if mkdir "$LOCK" 2>/dev/null; then echo "$$" >"$LOCK/pid"; HAVE_LOCK=1; fi
-  rmdir "$LOCK.takeover" 2>/dev/null
+  # Checked again now that no one else may: the same dead pid (an empty file must
+  # still be an old one, not a new holder's), and the marker is still this runner's.
+  if lp2=$(cat "$LOCK/pid" 2>/dev/null) && [ "$lp2" = "$lp" ] && ! lock_alive "$lp2" \
+     && { [ -n "$lp2" ] || lock_old "$LOCK/pid"; } && lock_mine "$LOCK.takeover"; then
+    log WARN "taking over a stale lock (pid ${lp:-none} is gone)"
+    rm -f "$LOCK/run"
+    # Replaced in one step: the pid file is never missing, so no one else can create it.
+    if echo "$$" >"$LOCK/pid.new" && mv -f "$LOCK/pid.new" "$LOCK/pid"; then HAVE_LOCK=1; fi
+  fi
+  if lock_mine "$LOCK.takeover"; then rm -f "$LOCK.takeover"; fi
   [ "$HAVE_LOCK" = 1 ]
 }
-lock_drop() { if [ "$HAVE_LOCK" = 1 ]; then rm -rf "$LOCK"; HAVE_LOCK=0; fi; }
+# HAVE_LOCK first: a signal in here runs lock_drop again, when the lock may
+# already be the next runner's. The pid file goes last; rmdir leaves the folder
+# alone if the next runner is already in it.
+lock_drop() {
+  [ "$HAVE_LOCK" = 1 ] || return 0
+  HAVE_LOCK=0
+  lock_mine "$LOCK/pid" || return 0
+  rm -f "$LOCK/run" "$LOCK/pid.new"; rm -f "$LOCK/pid"
+  rmdir "$LOCK" 2>/dev/null || :
+}
 
 # ---- results ---------------------------------------------------------------------
 # finish DIR ID STATUS EXIT [MESSAGE]: final state, then queue the result.

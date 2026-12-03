@@ -25,7 +25,7 @@ import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targe
 
 /** The catalog card tabs: intro line and list name. */
 const CARD_TABS = {
-  software: { intro: 'Install software from the packages the platform deploys, as bundles plus individual packages, or update what is installed. Each device uses its own package manager: Homebrew on Macs, apt or dnf on Linux, Chocolatey on Windows.', list: 'Software tasks' },
+  software: { intro: 'Install software from the packages the platform deploys, as bundles plus individual packages, or update what is installed. Each device uses its own package manager: Homebrew on Macs, apt or dnf on Linux, Chocolatey on Windows (WhatsApp from the Microsoft Store, for the person signed in).', list: 'Software tasks' },
   platform: { intro: 'Keep the operating system and the RemoteHound client current, and restart machines. Each task is code in the RemoteHound client on the device: RemoteHound sends only the task name and its settings.', list: 'Platform update tasks' },
   targeted: { intro: 'Changes to individual machines, such as their power settings or a new user, and health facts. Pick the devices in the Run dialog.', list: 'Targeted tasks' },
 }

@@ -5,6 +5,15 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+Client version 5. Devices keep working on version 4; update the client to get these changes.
+
+### Added
+- **WhatsApp on Windows.** **Install software** now installs it from the Microsoft Store, for the person signed in to the computer. If nobody is signed in, it is skipped and the output says so.
+
+### Fixed
+- **Linux: two task runs could overlap on Ubuntu 26.04.** The task runner's lock relied on `mkdir` succeeding for only one caller. The `mkdir` in Ubuntu 26.04 (uutils coreutils) does not guarantee that. The lock no longer uses it.
+- **Windows: Analyze error logs shows the whole event message.** It kept only the first line, which is often just a heading.
+
 ## [0.5.2] — 2026-12-02
 
 Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install. This release does not change `client/bootstrap.sh`.
