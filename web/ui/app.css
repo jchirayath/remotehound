@@ -538,7 +538,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .device-tile { display: grid; place-items: center; flex: none; width: calc(var(--space-xxxl) + var(--space-xs)); height: calc(var(--space-xxxl) + var(--space-xs)); border-radius: var(--radius-lg); background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--hairline); }
 .device-tile--online { background: var(--color-brand-primary-container); color: var(--color-brand-on-primary-container); border-color: transparent; box-shadow: 0 0 0 var(--space-xs) var(--tint-accent); }
 .device-sub { display: inline-flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; font-size: var(--font-size-sm); }
-.connect { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--space-xxxl) * 5)), 1fr)); gap: var(--space-md); }
+.connect { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--space-xxxl) * 5)), 1fr)); gap: var(--space-md); align-items: start; }
 .connect--empty { display: block; padding: var(--space-lg); border: 1px dashed var(--color-border-default); border-radius: var(--radius-lg); }
 .connect__btn {
   display: flex; align-items: center; gap: var(--space-lg); min-height: calc(var(--space-xxxl) + var(--space-xl)); padding: var(--space-md) var(--space-xl);

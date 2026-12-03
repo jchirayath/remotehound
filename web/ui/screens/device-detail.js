@@ -7,6 +7,8 @@
  * certificate checking and the pinned fingerprint; step-up via lib/api.js); POST connect | probe | reconnect | disable | enable;
  * DELETE /devices/{id}; GET /devices/{id}/logs; GET /sessions?device_id=;
  * Firewall tab: GET /firewall, GET /firewall/entries?device_id= (+ firewall-form.js writes).
+ * Overview's Passkey sign-in card (ADR-0012): PUT /devices/{id}/passkey-login {who} (device-passkey.js);
+ * Connect SSH uses the user's passkey when it applies (GET /me/passkeys, lib/passkey-login-data.js).
  * Overview's "Seen from" table is the device's seen_addrs (no extra request).
  * Overview's Alerts card: PATCH /devices/{id}/alerts {notify_online?, notify_offline?} (device-alerts.js).
  * Tasks tab (ADR-0007): the device's task fields, PUT /devices/{id}/tasks {cap} (lower or lift the
@@ -33,6 +35,8 @@ import { stateTone } from '../lib/firewall-data.js'
 import { seenRows, seenNote, CERT_MODES, normalizeFingerprint, certSummary } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
 import { alertsCard } from './device-alerts.js'
+import { passkeyCard } from './device-passkey.js'
+import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
 import { healthLevel, inventoryState, factRows, inventorySummary, fixRunOptions } from '../lib/health-data.js'
@@ -60,6 +64,7 @@ export default function render(ctx) {
       const [r, gm] = await Promise.all([api.get(path, null, { signal: ctx.signal }), groupMap(), loadMyCreds()])
       device = r.data
       gmap = gm
+      await loadMyPasskeys()
       paint()
     } catch (err) {
       if (err?.name === 'AbortError') return
@@ -122,9 +127,23 @@ export default function render(ctx) {
     }
   }
 
-  function connect(kind, btn) {
-    return openSession(() => api.post(`${path}/connect`, { service: kind }), {
-      what: `${serviceLabel(kind)} to ${device.name}`, button: btn,
+  /** The user's passkeys, only where they can sign in to this device; null when not loaded. */
+  let myPasskeys = null
+  async function loadMyPasskeys() {
+    myPasskeys = null
+    if (!can('device.connect') || !mayUsePasskey(device, can)) return
+    try {
+      myPasskeys = (await api.get('/api/v1/me/passkeys', null, { signal: ctx.signal })).data || []
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err
+      myPasskeys = null // Connect then uses a password, and says so
+    }
+  }
+  const planFor = (kind) => connectPlan({ kind, device, mine: myCreds.get(kind), passkeys: myPasskeys, isAllowed: can })
+
+  function connect(kind, btn, body = planFor(kind).body) {
+    return openSession(() => api.post(`${path}/connect`, body), {
+      what: `${serviceLabel(kind)} to ${device.name}`, button: btn, askFirst: body.login === 'passkey',
       // RDP with NLA and Mac Screen Sharing need a login up front: ask for it here, then offer Connect.
       onError: (err) => {
         if (err?.code !== 'CREDENTIALS_REQUIRED' || !can('device.connect')) return false
@@ -152,17 +171,21 @@ export default function render(ctx) {
       const reason = !allowed ? 'Your role cannot open sessions' : device.status === 'disabled' ? 'The device is disabled'
         : !device.online ? 'The device is offline' : !s.forwarded ? `${serviceLabel(s.kind)} is not being forwarded by the device` : ''
       const mine = myCreds.get(s.kind)
+      const plan = planFor(s.kind)
       const b = h('button', { type: 'button', class: ['connect__btn', !reason && 'is-ready'], disabled: !!reason, title: reason || `Open ${serviceLabel(s.kind)} in a new tab` },
         h('span', { class: 'connect__icon' }, icon(`domain.service.${s.kind}`, { size: 'lg' })),
         h('span', { class: 'connect__text' },
           h('span', { class: 'connect__label' }, `Connect ${serviceLabel(s.kind)}`),
-          h('span', { class: 'connect__sub' }, reason || (mine ? `your login${mine.username ? ` · ${mine.username}` : ''}` : needsLogin(s) ? (device.os === 'macos' && s.kind === 'vnc' ? 'asks for your macOS login first' : 'asks for a login first') : `port ${s.remote_port}${s.username ? ` · ${s.username}` : ''}`))))
+          h('span', { class: 'connect__sub' }, reason || (plan.login === 'passkey' ? `as ${plan.account}, with your passkey` : mine ? `your login${mine.username ? ` · ${mine.username}` : ''}` : needsLogin(s) ? (device.os === 'macos' && s.kind === 'vnc' ? 'asks for your macOS login first' : 'asks for a login first') : `port ${s.remote_port}${s.username ? ` · ${s.username}` : ''}`))))
       b.addEventListener('click', () => connect(s.kind, b))
       const own = allowed ? h('button', { type: 'button', class: 'connect__own', onClick: () => openCredentialForm({
         deviceId: id, service: s.kind, existing: mine ? { ...mine, device_name: device.name } : undefined,
         onSaved: async () => { await loadMyCreds(); paint() },
       }) }, icon('domain.object.credential', { size: 'sm' }), mine ? `Using my own login · change` : 'Use my own login') : null
-      return h('div', { class: 'connect__item' }, b, own)
+      const other = plan.other && !reason ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(s.kind, ev.currentTarget, connectBody(plan.other)) },
+        icon(plan.other === 'passkey' ? 'object.lock' : 'domain.service.ssh', { size: 'sm' }),
+        plan.other === 'passkey' ? `Connect as ${plan.account} with my passkey` : 'Connect with a password instead') : null
+      return h('div', { class: 'connect__item' }, b, other, own)
     }))
   }
 
@@ -241,7 +264,8 @@ export default function render(ctx) {
         device.provisioning_label ? ['Enrolled with', `Enrolled with provisioning code “${device.provisioning_label}”`, fieldHelp('device.provisioning')] : null,
         ['Updated', relTime(device.updated_at)],
       ]))
-    append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device), installCard(), seenCard(), dangerZone())
+    append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device),
+      passkeyCard(device, { passkeys: myPasskeys, onSaved: async (d) => { device = d; await loadMyPasskeys(); paint() } }), installCard(), seenCard(), dangerZone())
   }
 
   /** Where the device enrolled and connected from (newest first); a new one raises an alert. */

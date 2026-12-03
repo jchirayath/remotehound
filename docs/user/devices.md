@@ -30,6 +30,33 @@ Viewers cannot connect; Operators and Admins can.
 
 Below each Connect button, **Use my own login** opens a form for your personal username and password for that service. Once saved, Connect signs you in as yourself and the button shows *your login*. Your login is encrypted for you alone: nobody else — admins included — can read or use it. Manage all your saved logins on your [Profile](/docs/profile).
 
+## Signing in over SSH with your passkey
+
+On a Mac or Linux machine, you can open a terminal with your passkey instead of the machine's password. It is off until someone with root turns it on there, for one account.
+
+**Connecting.** When it applies to you, **Connect SSH** says *as ada, with your passkey*. Select it, confirm with your passkey, and the session opens in a new tab. If your browser holds the tab back, select **Open the session**. One confirmation covers 5 minutes. **Connect with a password instead** is below the button. If you saved your own login, that is used first, and **Connect as ada with my passkey** is below it.
+
+**What you need.** A [passkey](passkeys.md) added **at least 24 hours ago**. The wait gives everyone time to notice a passkey that somebody else added. Only admins can use it at first; an admin can allow operators too.
+
+**Turning it on.** Open **Overview → Passkey sign-in (SSH)**, type the account, and run the command it shows on the machine:
+
+- macOS: `sudo sh "/Library/Application Support/RemoteHound/remotehound-login" enable ada`
+- Linux: `sudo sh /etc/remotehound/remotehound-login enable ada`
+
+It checks that the machine's SSH server would accept this, and says why if not. It never changes the SSH server's settings. `root` cannot be used, and `sudo` in the session still asks for the account's password. It needs a system-wide install and client version 6; the card says so when the client is older.
+
+**Who may use it.** On the card, admins select **Allow operators too** or **Allow admins only**. Changing it asks for your passkey.
+
+**Turning it off.** **Turn off** on the card stops it at once. Running the same command with `disable` on the machine also removes the line it added to the account's `authorized_keys`. After either, only the command on the machine can turn it on again.
+
+**If it does not work**
+
+- **Refused right after connecting.** Wait a minute before you try again: after several failed sign-ins the machine's SSH server pauses everyone who connects through RemoteHound. Then check the machine's clock. Each certificate lasts only a few minutes, so a wrong clock makes it invalid.
+- **Waiting for the device.** The machine has not confirmed it yet. Run the command with `status` on the machine to see why.
+- **The button does not offer your passkey.** The card says when your passkey is too new or you have none.
+
+Everyone who may use it can do anything that account can do, and so could someone who took over the RemoteHound server. Turn it on only where that is acceptable.
+
 ## Editing details
 
 In the **Overview** tab, change the **Name**, **Group**, **Tags** and **Notes**, then select **Save changes**. If someone else saved a change after you opened the page, you are asked to **Reload** first, so nobody's edit is silently overwritten.

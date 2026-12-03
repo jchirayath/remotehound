@@ -20,8 +20,15 @@ When you do a dangerous action, a dialog **Confirm with your passkey** names the
 
 One confirmation covers dangerous actions in the same browser for **5 minutes**. It ends when you sign out.
 
+## Signing in to machines
+
+Your passkey can also open a terminal on a Mac or Linux machine, instead of the machine's password, where someone with root on it has turned that on. This always asks for your passkey, whatever the policy below. It works with a passkey you added at least 24 hours ago. See [Devices](devices.md#signing-in-over-ssh-with-your-passkey).
+
+## Actions that ask for confirmation
+
 These actions ask for confirmation:
 
+- Signing in to a machine over SSH with your passkey; changing who may do that on a device.
 - Provisioning codes: creating or revoking one (reusable enrolment for build scripts).
 - Firewall: adding an allowlist entry, changing its address, ports or expiry, deleting one (or a group that has some), creating or deleting a knock command, closing a knock opening.
 - Deleting a device; disabling a device.

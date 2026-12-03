@@ -1,7 +1,7 @@
 # ADR-0012 — SSH sessions without the machine's password (short-lived certificates)
 
-Status: accepted (2026-12-03). Build steps 1 (the proof), 2 (the server) and 3 (client v6) are done; the UI
-and the user docs are not. Builds on ADR-0007 (consent on the device) and ADR-0009 (passkey
+Status: accepted (2026-12-03). Built: the server, client v6, the UI and the user docs. Still to do before a
+release that offers it: a check against a Mac's own Remote Login in a browser, and the release gate. Builds on ADR-0007 (consent on the device) and ADR-0009 (passkey
 step-up).
 
 ## Context
@@ -115,6 +115,10 @@ once the device turns the feature on), or `operators` (people who may already co
 - **Connect SSH** shows "as *ada*, with your passkey" when it applies. **Use my own login** stays.
 - The device page gets a **Passkey sign-in** card: state, account, who may use it, **Turn off**, and the
   command to run on the device when it is off.
+- The screen always sends `login: passkey` or `login: password`, whichever the button says, never `auto`. Your
+  own saved login comes first; the other way is a smaller button below.
+- The session's tab opens after the passkey prompt, because the prompt needs the page in front. If the browser
+  blocks the tab by then, a dialog offers **Open the session**.
 
 ## Evidence
 Tested on 2026-12-03 with certificates signed by Go, through the real tunnel server, a real `ssh -R`, our
@@ -204,7 +208,7 @@ THREAT_MODEL has the row (S9) and the asset (device CA keys).
    Denied-path tests for each refusal above, including other groups (404), no passkey and recovery mode.
 3. **Client v6** (done) for macOS and Linux: `remotehound-login`, the flag, uninstall; with CLIENT_PROTOCOL and
    `client/test/run.sh`.
-4. **UI, help, user docs, THREAT_MODEL**, then a security review, a check against a Mac's own Remote Login
+4. **UI, help, user docs, THREAT_MODEL** (done), then a check against a Mac's own Remote Login
    in a browser, and the release gate.
 
 Existing devices need client v6 and then `enable` run on the machine. Nothing changes for a device that
