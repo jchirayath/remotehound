@@ -5,22 +5,22 @@
 # authorized_keys file on this computer is read or changed. (Running as the
 # account, and a real sshd accepting the line, need root: not covered here.)
 #
-# login_setup_stubs     once: writes the stubs into $WORK/lstub
+# login_setup_stubs     once: writes the stubs into $WORK/loginstub
 # login_suite SHELL     every check, with the scripts run by SHELL
 
 lpass() { PASSES=$((PASSES + 1)); echo "PASS @feature:passkeys $*"; }
 lfail() { FAILS=$((FAILS + 1)); echo "FAIL @feature:passkeys $*"; }
 lcheck() { ln=$1; shift; if "$@"; then lpass "$ln"; else lfail "$ln"; fi; }
 
-LSTUB="$WORK/lstub"
+LGSTUB="$WORK/loginstub"
 # Public keys only (fixtures: the fixed ed25519 header and made-up bytes).
 LHEAD=AAAAC3NzaC1lZDI1NTE5AAAAI
 LKEY1="ssh-ed25519 ${LHEAD}Abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 LKEY2="ssh-ed25519 ${LHEAD}BBcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 
 login_setup_stubs() {
-  mkdir -p "$LSTUB"
-  cat >"$LSTUB/ssh" <<'EOF'
+  mkdir -p "$LGSTUB"
+  cat >"$LGSTUB/ssh" <<'EOF'
 #!/bin/sh
 # login-ca v1 enable|disable: answers with $LS/answer (or a failure by $LS/mode),
 # and records the command and what login.conf said at that moment.
@@ -40,13 +40,14 @@ case $(cat "$LS/mode" 2>/dev/null) in
   hang)   exec sleep 60 ;;
   lost)   exit 255 ;;
 esac
+if [ -f "$LS/shut" ]; then chmod 000 "$(cat "$LS/shut")"; fi
 case $cmd in
   "login-ca v1 enable "*) cat "$LS/answer" ;;
   "login-ca v1 disable") echo ok ;;
   *) exit 1 ;;
 esac
 EOF
-  cat >"$LSTUB/sshd" <<'EOF'
+  cat >"$LGSTUB/sshd" <<'EOF'
 #!/bin/sh
 # sshd -V and sshd -T -C user=…: the settings in $LS/sshd, else good ones.
 case $1 in -V) echo "OpenSSH_${LS_SSHD_VER:-9.6p1}, OpenSSL" >&2; exit 0 ;; esac
@@ -63,20 +64,20 @@ casignaturealgorithms ssh-ed25519,ecdsa-sha2-nistp256
 pubkeyacceptedalgorithms ssh-ed25519-cert-v01@openssh.com,ssh-ed25519
 CFG
 EOF
-  cat >"$LSTUB/id" <<'EOF'
+  cat >"$LGSTUB/id" <<'EOF'
 #!/bin/sh
 # ada and bob are ordinary accounts, toor has user ID 0, Ada is another name for ada.
 if [ $# = 2 ]; then
   case $1:$2 in
     -u:ada|-u:Ada) [ ! -f "$LS/ada.gone" ] || exit 1; echo 501 ;; -u:bob) echo 502 ;; -u:toor|-u:root) echo 0 ;;
-    -un:ada|-un:Ada) echo ada ;; -un:bob) echo bob ;; -Gn:*) echo "staff lgroup" ;; -un:toor|-un:root) echo root ;;
+    -un:ada|-un:Ada) echo ada ;; -un:bob) echo bob ;; -Gn:*) printf '%s\n' 'staff lgroup CORP\admins ops@corp.example' ;; -un:toor|-un:root) echo root ;;
     *) echo "id: no such user" >&2; exit 1 ;;
   esac
   exit 0
 fi
 exec /usr/bin/id "$@"
 EOF
-  cat >"$LSTUB/dseditgroup" <<'EOF'
+  cat >"$LGSTUB/dseditgroup" <<'EOF'
 #!/bin/sh
 # Remote Login limited to some people: only when $LS/acl exists, then to those in it.
 case "$1 $2" in
@@ -85,7 +86,7 @@ case "$1 $2" in
   *) exit 64 ;;
 esac
 EOF
-  chmod 755 "$LSTUB"/*
+  chmod 755 "$LGSTUB"/*
 }
 
 login_suite() {
@@ -101,7 +102,7 @@ login_suite() {
     printf '%s\n' "$LKEY1" >"$LO/answer"; : >"$LO/calls"
   }
   lrun() {   # lrun ARGS...: remotehound-login as root (unless LR_ROOT=0), sets RC, output in $LO/last
-    env PATH="$LSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${LR_ROOT:-1}" RH_TEST_OS="${LR_OS:-linux}" RH_TEST_HOMES="$HM" \
+    env PATH="$LGSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="${LR_ROOT:-1}" RH_TEST_OS="${LR_OS:-linux}" RH_TEST_HOMES="$HM" \
       LS="$LO" LS_DIR="$L" LS_SSHD_VER="${LR_VER:-9.6p1}" RH_TEST_LIMIT="${LR_LIMIT:-20}" RH_TEST_INNER="${LR_INNER:-}" $(shcmd "$s") "$L/remotehound-login" "$@" >"$LO/last" 2>&1
     RC=$?
   }
@@ -199,6 +200,10 @@ allowusers bob carol|does not let ada sign in (allowusers)
 denyusers a*|does not let ada sign in (denyusers)
 allowgroups nosuchgroup|does not let ada sign in (allowgroups)
 denygroups lgroup|does not let ada sign in (denygroups)
+denygroups ops@corp.example|does not let ada sign in (denygroups)
+denygroups CORP\admins|does not let ada sign in (denygroups)
+denyusers ada@127.0.0.1|does not let ada sign in (denyusers)
+allowusers ada@192.0.2.*|does not let ada sign in (allowusers)
 EOF
   while IFS= read -r cf; do
     lreset; printf '%s\n' "$cf" >"$LO/sshd"; lrun enable ada
@@ -283,11 +288,18 @@ EOF
   rm "$LO/mode"; LR_LIMIT=20; lrun enable ada; LR_LIMIT=1; LR_INNER='sleep 60; echo ok'; lrun _forget; LR_INNER=""; LR_LIMIT=20
   lcheck "[$s] an account that stops the helper: given up after the limit, says what to delete" sh -c "
     test $RC = 1 && grep -q 'took too long' '$LO/last' && grep -q 'the line ending in remotehound:$DID' '$LO/last' && test -e '$L/login.conf'"
+  # the account makes a deep chain of processes: the limit still holds
+  lreset; lrun enable ada; LR_LIMIT=1; LR_INNER='c() { if [ "$1" -gt 0 ]; then ( c $(($1 - 1)); : ); else sleep 30; fi; }; c 150; echo ok'
+  LT0=$(date +%s); lrun _forget; LT1=$(date +%s); LR_INNER=""; LR_LIMIT=20
+  lcheck "[$s] an account that starts a long chain of processes: still given up in time" sh -c "test $RC = 1 && test $((LT1 - LT0)) -lt 15 && grep -q 'took too long' '$LO/last'"
   lcheck "[$s] nothing is left running or behind after that" sh -c "! ls -A '$L' | grep -q '^\.login_'"
   # one at a time; a lock left by a dead one is taken over
   lreset; sleep 60 & LPID=$!; echo "$LPID" >"$L/.login_lock"
   lrun enable ada & EPID=$!; sleep 2; LCALLS=$(ncalls); kill "$LPID"; wait "$LPID" 2>/dev/null; wait "$EPID"
   lcheck "[$s] a second enable waits for the first, then works" sh -c "test '$LCALLS' = 0 && grep -qx 'RH_LOGIN_READY=1' '$L/login.conf' && test ! -e '$L/.login_lock'"
+
+  lreset; lrun enable ada; : >"$L/.login_lock"; lrun _forget
+  lcheck "[$s] an empty lock (a full disk): removal goes ahead and takes it away" sh -c "test $RC = 0 && ! grep -q remotehound '$AKF' && test ! -e '$L/.login_lock'"
 
   # -- it cannot be written: the server's new key is thrown away ---------------------------------
   if [ "$(id -u)" != 0 ]; then
@@ -304,7 +316,17 @@ EOF
   if [ "$(id -u)" != 0 ]; then
     lreset; lrun enable ada; chmod 000 "$AKF"; lrun _forget; chmod 600 "$AKF"
     lcheck "[$s] an unreadable authorized_keys: exit 1, says what to delete" sh -c "test $RC = 1 && grep -q 'cannot read' '$LO/last' && test -e '$L/login.conf'"
+    lreset; lrun enable ada; chmod 000 "$HM/ada/.ssh"; lrun _forget; chmod 700 "$HM/ada/.ssh"
+    lcheck "[$s] a closed .ssh folder: exit 1, says what to delete" sh -c "test $RC = 1 && grep -q 'cannot read' '$LO/last' && test -e '$L/login.conf'"
+    # the file becomes unreadable between the check and the write: nobody's keys are lost
+    lreset; mkdir "$HM/ada/.ssh"; printf 'ssh-rsa AAAAB3Nza ada@laptop\n' >"$AKF"; printf '%s\n' "$AKF" >"$LO/shut"
+    lrun enable ada; rm -f "$LO/shut"; chmod 600 "$AKF"
+    lcheck "[$s] authorized_keys unreadable just before the write: exit 1, the own keys are still there" sh -c "
+      test $RC = 1 && test \"\$(cat '$AKF')\" = 'ssh-rsa AAAAB3Nza ada@laptop' && test \"\$(ls -A '$HM/ada/.ssh')\" = authorized_keys"
   fi
+  lreset; mkdir -p "$HM/ada/dot" "$HM/ada/.ssh"; : >"$HM/ada/dot/keys"; ln -s ../dot/keys "$AKF"; lrun enable ada
+  mv "$HM/ada/dot" "$HM/ada/away"; lrun _forget; mv "$HM/ada/away" "$HM/ada/dot"
+  lcheck "[$s] a linked file that is away (not mounted): exit 1, says what to delete" sh -c "test $RC = 1 && grep -q 'cannot read' '$LO/last' && test -e '$L/login.conf'"
   lreset; lrun enable ada; sed 's/$/ edited/' "$AKF" >"$LO/ed"; cp "$LO/ed" "$AKF"; lrun disable
   lcheck "[$s] disable: our line goes even with text added to its end" sh -c "test $RC = 0 && test ! -s '$AKF'"
   # the account cannot be looked up: deleted, or a directory server that is away
@@ -318,7 +340,7 @@ EOF
   extract "$BS" RH_TUNNEL_EOF >"$WORK/lt-tunnel.sh"
   lwd() {   # lwd MODE ROOT: one connection of tunnel.sh; ssh's arguments in $LO/args
     rm -f "$L/state" "$LO/args"; cp "$WORK/lt-tunnel.sh" "$L/tunnel.sh"
-    mkdir -p "$LT/bin"; cp "$STUB/ssh" "$LT/bin/ssh"; cp "$STUB/caffeinate" "$LT/bin/caffeinate"; cp "$LSTUB/id" "$LT/bin/id"
+    mkdir -p "$LT/bin"; cp "$STUB/ssh" "$LT/bin/ssh"; cp "$STUB/caffeinate" "$LT/bin/caffeinate"; cp "$LGSTUB/id" "$LT/bin/id"
     env PATH="$LT/bin:$PATH" RH_TEST_MODE=1 RH_TEST_FAST=1 RH_TEST_ROOT="$2" RH_TEST_HOMES="$HM" RH_TEST_OS=linux RH_TEST_TASKS_LOG="$LO/tasks.log" \
       RH_TEST_MAX_LOOPS=1 LS="$LO" LS_DIR="$L" STUB_OUT="$LO" STUB_MODE="$1" STUB_DEV="$DID" $(shcmd "$s") "$L/tunnel.sh" 2>/dev/null & WPID=$!
     wait_pid "$WPID" 100
@@ -348,7 +370,7 @@ EOF
     awk '/remotehound-login _forget/ { f = NR } /would run: rm -rf/ { r = NR } END { exit !(f && r && f < r) }' '$LO/last'"
   lbs() {   # lbs CODE ROOT ARGS...: the bootstrap against the fake server, in $LT/enr
     mkbs "$1"; lc=$1; lr=$2; shift 2
-    env PATH="$LSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="$lr" RH_TEST_HOMES="$HM" RH_TEST_OS=linux RH_TEST_DIR="$LT/enr" RH_TEST_SERVICES=ssh:22 \
+    env PATH="$LGSTUB:$PATH" RH_TEST_MODE=1 RH_TEST_ROOT="$lr" RH_TEST_HOMES="$HM" RH_TEST_OS=linux RH_TEST_DIR="$LT/enr" RH_TEST_SERVICES=ssh:22 \
       LS="$LO" LS_DIR="$LT/enr/remotehound" $(shcmd "$s") "$WORK/bs-$lc.sh" "$@" >"$LO/last" 2>&1
     RC=$?
   }

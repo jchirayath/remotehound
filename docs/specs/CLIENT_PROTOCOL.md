@@ -1185,7 +1185,7 @@ is refused (the session ends).
 - When `enable` fails after it asked the server, an earlier line of ours is removed too: "not on" then also
   holds against a server that kept the old key.
 - The client gives up on this login after 20 s and limits the size of what it accepts. `enable`, `disable` and
-  removal run one at a time (`.login_lock`).
+  removal run one at a time (`.login_lock`); `disable` and removal go ahead without the lock after about 130 s.
 
 ### 13.2 What the device writes
 
@@ -1197,15 +1197,17 @@ cert-authority,restrict,pty,from="127.0.0.1,::1",principals="<device_id>" ssh-ed
 
 The client builds everything except the key itself. Everything that touches the home folder runs **as the
 account** (`runuser`, else `su`; `sudo -u` on a Mac), never as root, so a link planted there cannot redirect
-a root write. That process gets none of root's environment and is killed after 20 s, so the account cannot
-read secrets from it or hold root up. The file is replaced by rename (a linked `authorized_keys` is replaced
-where it points) after the copy was compared, so a full disk loses no keys. Only lines that end in
+a root write. That process gets none of root's environment, so the account cannot read secrets from it. After
+20 s root stops waiting and kills it (a process the account hid may live on, as that account), so the account
+cannot hold root up. The file is replaced by rename (a linked `authorized_keys` is replaced where it points),
+and only after it was read without an error and the copy was compared, so neither a full disk nor a file that
+cannot be read loses keys. Only lines that end in
 `remotehound:<device_id>` or name `principals="<device_id>"` are changed.
 
 `disable`, `uninstall.sh`, a `revoked` answer and enrolling again as another device remove that line, and no
 other. `disable` removes it first and then tells the server; it succeeds without the server and with a damaged
-`device.conf`. If the line cannot be removed, each of them says so and names the line. That includes a file
-that cannot be read, and an account that cannot be looked up while its home is still there (a directory server
+`device.conf`. If the line cannot be removed, each of them says so and names the line. That includes a file or
+folder that cannot be read, a linked `authorized_keys` whose target is away, and an account that cannot be looked up while its home is still there (a directory server
 that is away).
 
 `login.conf` (KEY=VALUE, 600): `RH_LOGIN_ACCOUNT`, `RH_LOGIN_HOME`, `RH_LOGIN_DEVICE` (the device ID in the line) and

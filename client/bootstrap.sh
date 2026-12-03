@@ -3084,8 +3084,8 @@ rh_write_login() {
 #   3. Adds one line, built here, to the account's ~/.ssh/authorized_keys. It is
 #      written AS that account, so a link in its home cannot redirect root.
 # "disable" and uninstall.sh remove that line, and so does the tunnel when the
-# server says this device was revoked. Only the line ending in
-# remotehound:<device ID> is ever changed.
+# server says this device was revoked. Only lines that end in
+# remotehound:<device ID> or name it as principal are ever changed.
 #
 # login.conf: the account, its home, the device ID its line was made for, and
 # whether the line for the server's current key is in place (RH_LOGIN_READY).
@@ -3128,35 +3128,44 @@ need_root() {
 }
 
 # One at a time: two "enable" could leave the line for the older key. Taking
-# the line out (force) goes on even when the lock cannot be had.
+# the line out (force) goes on without the lock after longer than "enable" takes.
 lock() {
-  n=0
+  n=0; max=45; [ "$1" != force ] || max=130
   while ! ( set -C; echo "$$" >"$LOCK" ) 2>/dev/null; do
     n=$((n + 1)); o=$(cat "$LOCK" 2>/dev/null)
     case $o in
-      ''|*[!0-9]*) n=$((n + 15)) ;;        # being written, or the disk is full
+      ''|*[!0-9]*) n=$((n + max / 3)) ;;        # being written, or the disk is full
       *) if ! kill -0 "$o" 2>/dev/null && rm -f "$LOCK" 2>/dev/null; then continue; fi ;;
     esac
-    if [ "$n" -ge 45 ]; then
-      [ "$1" != force ] || break
+    if [ "$n" -ge "$max" ]; then
+      [ "$1" != force ] || { rm -f "$LOCK"; break; }
       die "another remotehound-login is still running (if not, delete $LOCK)"
     fi
     sleep 1
   done
-  trap 'rm -f "$LOCK"' EXIT
+  trap '[ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"' EXIT
   trap 'exit 143' INT TERM HUP
 }
 
-# bounded COMMAND... 3<INPUT: kills it and all it started after LIMIT seconds.
+# bounded BYTES COMMAND... 3<INPUT: at most BYTES of its output; after LIMIT
+# seconds it is killed. What root waits for (the shell and head) is killed
+# whatever the account does; of the account's own processes, what is found.
 killtree() {
-  for kc in $(pgrep -P "$1" 2>/dev/null); do killtree "$kc"; done
-  kill -s KILL "$1" 2>/dev/null
+  kt=$1; kq=$1; kn=0
+  while [ -n "$kq" ] && [ "$kn" -lt 40 ]; do     # never a walk the account can make long
+    kp=${kq%% *}; kq=${kq#"$kp"}; kq=${kq# }; kn=$((kn + 1))
+    for kc in $(pgrep -P "$kp" 2>/dev/null | head -n 40); do kt="$kc $kt"; kq="$kq${kq:+ }$kc"; done
+  done
+  kill -s KILL -- "-$1" 2>/dev/null
+  kill -s KILL $kt 2>/dev/null
 }
 bounded() {
+  set -- sh -c 'm=$1; shift; "$@" | head -c "$m"' sh "$@"
+  if have setsid; then set -- setsid "$@"; elif ! have pgrep; then return 1; fi
   "$@" <&3 3<&- 2>/dev/null & bp=$!
   ( exec 3<&-; sleep "$LIMIT"; killtree "$bp" ) </dev/null >/dev/null 2>&1 & bk=$!
   wait "$bp" 2>/dev/null
-  killtree "$bk"; wait "$bk" 2>/dev/null
+  kill -s KILL "$bk" 2>/dev/null; wait "$bk" 2>/dev/null
   return 0
 }
 
@@ -3196,14 +3205,13 @@ write_login() {   # ACCOUNT HOME DEVICE READY
 }
 
 # The setup login (protocol 13.1): its own connection, never the tunnel.
-ssh_login() { bounded ssh_run "$@" 3</dev/null | head -c 1024; }
-ssh_run() (
-  ulimit -f 64
-  exec ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+ssh_login() {
+  bounded 1024 sh -c 'e=$1; shift; ulimit -f 64; exec "$@" 2>"$e"' sh "$ERRF" \
+    ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o "HostKeyAlgorithms=$HOSTKEYALG" -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
     -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-    -p "$SSH_PORT" "$DEVICE_ID+login@$SSH_HOST" "$@" 2>"$ERRF"
-)
+    -p "$SSH_PORT" "$DEVICE_ID+login@$SSH_HOST" "$@" 3</dev/null
+}
 # Why the last ssh_login gave no usable answer.
 server_reason() {
   e=$(clean "$(head -n 1 "$ERRF" 2>/dev/null)" 300)
@@ -3244,12 +3252,20 @@ if [ -e "$f" ] && [ ! -f "$f" ]; then no "$f is not a file"; fi
 d=$(dirname "$f")
 own='($NF == tag || index($0, "principals=\"" substr(tag, 13) "\"")) && $1 !~ /^#/'
 ours() {   # 0 yes, 1 no, else it cannot tell
-  [ -e "$f" ] || return 1
+  if [ ! -e "$f" ]; then      # not there, unless a folder is closed or a link leads to something not mounted
+    [ "$n" = 0 ] && [ ! -L "$d" ] && [ ! -e "$d" ] && return 1
+    [ "$n" = 0 ] && [ -d "$d" ] && [ -x "$d" ] && return 1
+    return 2
+  fi
+  cat "$f" >/dev/null || return 2      # busybox awk says 1 for "cannot read"
   awk -v tag="$tag" "$own"' { n = 1 } END { exit !n }' "$f"
 }
-new() { if [ -f "$f" ]; then awk -v tag="$tag" "!($own)" "$f"; fi; if [ "$op" = put ]; then printf '%s\n' "$line"; fi; }
+new() {
+  if [ -e "$f" ]; then cat "$f" >/dev/null && awk -v tag="$tag" "!($own)" "$f" || return 1; fi
+  if [ "$op" = put ]; then printf '%s\n' "$line"; fi
+}
 case $op in
-  has) if ours; then echo ok; else echo "the line is missing from $f"; fi ;;
+  has) ours; case $? in 0) echo ok ;; 1) echo "the line is missing from $f" ;; *) echo "it cannot read $f" ;; esac ;;
   check)
     for p in "$home" "$home/.ssh" "$f"; do
       [ "$line" = strict ] && [ -e "$p" ] || continue
@@ -3264,7 +3280,7 @@ case $op in
     [ -d "$d" ] || mkdir "$d" || no "it cannot create $d"
     t=$(mktemp "$d/.authorized_keys.XXXXXX") || no "it cannot write to $d"
     trap 'rm -f "$t"' EXIT
-    new >"$t" || no "it cannot write to $d"
+    new >"$t" || no "it cannot read $f or write to $d"
     # A full disk can cut the copy short without an error (busybox awk).
     [ "$(new | cksum)" = "$(cksum <"$t")" ] || no "it cannot write to $d (is the disk full?)"
     mv -f "$t" "$f" || no "it cannot replace $f"
@@ -3276,21 +3292,15 @@ RH_INNER_EOF
 }
 INNER=$(inner)
 
-# Runs INNER as $A: without root's environment, which the account could read,
-# and outside root's terminal where possible.
-as_account() {
-  if [ "$TEST" = 1 ]; then /bin/sh -c "${RH_TEST_INNER:-$INNER}" | head -c 2000; return; fi
-  cd / || return 1
-  if [ "$OS" = macos ]; then set -- sudo -u "$A" /bin/sh -c "$INNER"
-  elif have runuser; then set -- runuser -u "$A" -- /bin/sh -c "$INNER"
-  else set -- su -s /bin/sh "$A" -c "$INNER"; fi
-  if have setsid; then set -- setsid "$@"; fi
-  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@" | head -c 2000
-}
-
-# account_do WHAT MARK LINE: for $A with home $H; 0 and RES=ok, or RES = the reason.
+# account_do WHAT MARK LINE: runs INNER as $A with home $H; 0 and RES=ok, or RES
+# = the reason. It gets none of root's environment, which the account could read.
 account_do() {
-  RES=$(printf '%s\n%s\n%s\n%s\n' "$1" "$H" "$2" "$3" | { exec 3<&0; bounded as_account; } | tail -n 1)
+  if [ "$TEST" = 1 ]; then set -- "$@" /bin/sh -c "${RH_TEST_INNER:-$INNER}"
+  elif [ "$OS" = macos ]; then set -- "$@" sudo -u "$A" /bin/sh -c "$INNER"
+  elif have runuser; then set -- "$@" runuser -u "$A" -- /bin/sh -c "$INNER"
+  else set -- "$@" su -s /bin/sh "$A" -c "$INNER"; fi
+  RES=$(cd / && printf '%s\n%s\n%s\n%s\n' "$1" "$H" "$2" "$3" | {
+    exec 3<&0; shift 3; bounded 2000 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@"; } | tail -n 1)
   RES=$(clean "$RES" 400)
   [ "$RES" = ok ] && return 0
   [ -n "$RES" ] || RES="nothing could be run as $A, or it took too long"
@@ -3319,12 +3329,16 @@ allows() {   # LIST NAME: an empty list or one with patterns says nothing
 }
 unfit() { die "the SSH server $1, so this cannot work. Its settings were not changed"; }
 listed() {   # KEY NAMES: 0 when sshd's list KEY names one of them, 2 when there is no such list
-  l=$(printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { $1 = ""; print }')
+  l=$(printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { $1 = ""; gsub(/\\/, "&&"); print }')   # DOMAIN\group
   [ -n "$l" ] || return 2
   set -f; lr=1
   for p in $l; do
-    case $1:$p in deny*@*) continue ;; esac
-    for x in $2; do case $x in ${p%%@*}) lr=0 ;; esac; done
+    case $1:$p in *users:*@*)      # user@address
+      h=${p##*@}; p=${p%@*}
+      case $h in 127.*/*|::1/*|0.0.0.0/0|::/0) h='*' ;; esac
+      case $a in $h) ;; *) case localhost in $h) ;; *) continue ;; esac ;; esac ;;
+    esac
+    for x in $2; do case $x in $p) lr=0 ;; esac; done
   done
   set +f; return "$lr"
 }
