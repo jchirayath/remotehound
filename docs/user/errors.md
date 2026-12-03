@@ -24,6 +24,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `GUAC_UNAVAILABLE` | Guacamole is not answering. | Open **Integration** and run the checks; each failing check says how to fix it. |
 | `ENROLL_CODE_INVALID` | The enrolment code does not exist. | Check for typos or create a new code. |
 | `ENROLL_CODE_USED` | The code was already used. | Codes are single use — create a new one. |
+| `PASSKEY_LOGIN_UNAVAILABLE` | You asked to sign in over SSH with a passkey, but the machine has not turned that on, or has not confirmed the account yet. | Connect with a password, or use a machine that has it on. Only an administrator of the machine can turn it on, on the machine itself; after that, wait for it to reconnect. |
 | `CREDENTIALS_REQUIRED` | Mac Screen Sharing, or Remote Desktop with Network Level Authentication, needs a username and password before it starts. | Save them with **Use my own login** on the device page, then connect. |
 | `ENROLL_WRONG_OS` | The code was made for another kind of machine (macOS, Linux or Windows). | Run it on the machine it was made for, or create a code for this OS. The code is still usable. |
 | `ENROLL_WRONG_METHOD` | The code is for a one-time session, and was used with the install script. | Use the ssh command shown with the code. The code is still usable. |
@@ -48,6 +49,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `STEPUP_PUBLIC_URL_LOCKED` | Changing the public URL's host would make every passkey stop working. | Set **Step-up confirmation** to Off, change the address, then have everyone add passkeys again. |
 | `PASSKEY_NOT_FOUND` | No passkey with that ID on your account. | Reload your Profile. |
 | `PASSKEY_LIMIT` | You already have 10 passkeys. | Delete one you no longer use. |
+| `PASSKEY_TOO_NEW` | You asked to sign in to a machine with your passkey, but you added it less than 24 hours ago. The wait gives everyone time to notice a passkey that somebody else added. | Connect with a password until then, or use a passkey you added earlier. |
 | `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
 | `TASK_NOT_FOUND` | No such task schedule, run, script or saved set — it was removed, or it belongs to devices you cannot see. | Reload the Tasks screen. |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -79,6 +80,8 @@ type Notifier struct {
 	sentTimes []time.Time
 	// statusTimes: the device_status budget (statusPerHour), separate from sentTimes.
 	statusTimes []time.Time
+	keyTimes    map[string][]time.Time // the same per account ("owner:…") or device ("login:…"), see takeKeyLocked
+	loginTimes  []time.Time            // the same for "passkey sign-in turned on", which devices trigger
 	knockSeen   map[string]time.Time
 	dg          digest
 	prev        Counters
@@ -222,12 +225,11 @@ var securityKinds = map[string]string{
 	"auth.csrf|denied":                "Requests refused by the CSRF check",
 	// Passkey step-up (ADR-0009): a stolen session adding its own passkey,
 	// someone failing to confirm, or break-glass recovery should not go unseen.
-	"stepup.failed|failure":    "Failed passkey confirmations",
-	"stepup.required|denied":   "Dangerous actions refused for lack of a passkey",
-	"passkey.register|success": "Passkeys added",
-	"passkey.delete|success":   "Passkeys removed",
-	"stepup.recovery|success":  "Step-up turned off by RH_STEPUP_RECOVERY",
-	"firewall.ban|success":     "Addresses banned automatically on the protected ports",
+	"stepup.failed|failure":   "Failed passkey confirmations",
+	"stepup.required|denied":  "Dangerous actions refused for lack of a passkey",
+	"passkey.delete|success":  "Passkeys removed",
+	"stepup.recovery|success": "Step-up turned off by RH_STEPUP_RECOVERY",
+	"firewall.ban|success":    "Addresses banned automatically on the protected ports",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
@@ -294,6 +296,22 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			lead:   "A device's tunnel connected from an address it has not used before.",
 			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
 			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
+			action: "Review the device", url: devURL})
+	case "passkey.register":
+		// To its owner too, whatever they opted out of: a stolen session can
+		// often add a passkey, and after 24 hours it opens SSH sessions
+		// (ADR-0012). The owner is the one who knows it is not theirs.
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindPasskey, title: "Passkey added for " + e.UserEmail, owner: e.UserEmail,
+			lead:   "A passkey was added to this account. It can confirm dangerous actions now, and in 24 hours it can sign in to machines that allow it.",
+			facts:  facts(factOf("Account", e.UserEmail), factOf("Passkey", e.Attrs["name"]), factOf("From", e.ClientAddress)),
+			note:   "If the account's owner did not add it, delete it on their Profile (or an admin removes it under Users), then select Sign out, which ends every session of the account.",
+			action: "Open your Profile", url: urlRef("/profile")})
+	case "device.login_enable":
+		// ADR-0012: root on the device turned it on; nobody here did.
+		n.queueLocked(e.Resource, CatDevices, message{kind: kindPasskeyLogin, title: "Passkey sign-in turned on: {{DEVICE}}",
+			lead:   "An administrator of this machine turned on SSH sign-in with a passkey. The people allowed to use it can now open a shell there without the machine's password.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Account", e.Attrs["account"]), factOf("Who may use it", e.Attrs["who"])),
+			note:   "If you did not expect this, turn it off on the device's page and check who has administrator access to the machine.",
 			action: "Review the device", url: devURL})
 	case "device.went_offline":
 		// Raised by internal/presence only for devices with the switch on,
@@ -535,6 +553,26 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	if category == CatDeviceStatus {
 		budget, limit = &n.statusTimes, statusPerHour
 	}
+	if m.owner != "" {
+		// Each account has its own budget and the queue cap does not apply:
+		// neither other events nor someone busy with their own account can
+		// keep this from being sent.
+		if n.takeKeyLocked("owner:"+m.owner, instantPerHour, now) {
+			n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
+		} else {
+			n.foldLocked(category)
+		}
+		return
+	}
+	if m.kind == kindPasskeyLogin {
+		// Devices drive these: a looping one must not use up the budget of
+		// other alerts, nor of other devices.
+		budget = &n.loginTimes
+		if !n.takeKeyLocked("login:"+resource, loginPerDeviceHour, now) {
+			n.foldLocked(category)
+			return
+		}
+	}
 	keep := (*budget)[:0]
 	for _, t := range *budget {
 		if now.Sub(t) < time.Hour {
@@ -543,13 +581,42 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	}
 	*budget = keep
 	if len(*budget) >= limit || len(n.queue) >= maxQueue {
-		n.dg.folded++
-		n.dg.foldedBy[category]++
-		n.stats.Folded++
+		n.foldLocked(category)
 		return
 	}
 	*budget = append(*budget, now)
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
+}
+
+// loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
+const loginPerDeviceHour = 3
+
+// takeKeyLocked spends one of key's perHour slots, or reports that they are
+// used up.
+func (n *Notifier) takeKeyLocked(key string, perHour int, now time.Time) bool {
+	if n.keyTimes == nil {
+		n.keyTimes = map[string][]time.Time{}
+	}
+	for k, ts := range n.keyTimes { // bounded: only keys used in the last hour stay
+		ts = slices.DeleteFunc(ts, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+		if len(ts) == 0 {
+			delete(n.keyTimes, k)
+		} else {
+			n.keyTimes[k] = ts
+		}
+	}
+	if len(n.keyTimes[key]) >= perHour {
+		return false
+	}
+	n.keyTimes[key] = append(n.keyTimes[key], now)
+	return true
+}
+
+// foldLocked counts an event in the next digest, which then always goes out.
+func (n *Notifier) foldLocked(category string) {
+	n.dg.folded++
+	n.dg.foldedBy[category]++
+	n.stats.Folded++
 }
 
 // SendQueued sends waiting instant e-mails (job notify-send, every 10 s).
@@ -773,14 +840,15 @@ func (n *Notifier) deliver(ctx context.Context, category string, m message) erro
 	if n.Recipients != nil && n.Mailer != nil {
 		to = n.Recipients(category)
 	}
-	if len(to) == 0 {
-		return firstErr
+	if m.owner != "" && n.Mailer != nil && !slices.Contains(to, m.owner) {
+		to = append(slices.Clone(to), m.owner)
 	}
-	const footer = "You get this because you are a RemoteHound admin. Choose which notifications you get on your Profile."
-	body += "\n--\n" + footer + " " + n.link("/profile") + "\n"
-	htmlBody := m.html(footer, n.link("/profile"))
 	for _, addr := range to {
-		err := n.Mailer.Send(ctx, addr, subject, body, htmlBody)
+		footer := "You get this because you are a RemoteHound admin. Choose which notifications you get on your Profile."
+		if addr == m.owner {
+			footer = "You get this because it is about your RemoteHound account. It cannot be turned off."
+		}
+		err := n.Mailer.Send(ctx, addr, subject, body+"\n--\n"+footer+" "+n.link("/profile")+"\n", m.html(footer, n.link("/profile")))
 		n.mu.Lock()
 		if err != nil {
 			n.stats.Failed++

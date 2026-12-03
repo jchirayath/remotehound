@@ -184,6 +184,58 @@ func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
 	}
 }
 
+// A thief's passkey must be noticed before it is old enough to open SSH
+// sessions (ADR-0012): its owner is told at once, also when they are no admin
+// or opted out, and other events cannot use up the budget first.
+func TestAnAddedPasskeyIsMailedToItsOwner(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	for i := range instantPerHour + 5 {
+		n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_" + strconv.Itoa(i)})
+	}
+	_ = n.SendQueued(context.Background())
+	m.msgs = nil
+	add := func(owner string) {
+		n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", UserEmail: owner, ClientAddress: "198.51.100.5",
+			Attrs: map[string]any{"name": "Work laptop"}})
+		_ = n.SendQueued(context.Background())
+	}
+	// Someone adding and deleting their own passkeys, while the queue is full.
+	for range instantPerHour + 5 {
+		n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_x", UserEmail: "mallory@example.com"})
+	}
+	if len(n.queue) != instantPerHour {
+		t.Fatalf("one account queued %d, want its budget of %d", len(n.queue), instantPerHour)
+	}
+	for len(n.queue) < maxQueue {
+		n.queue = append(n.queue, n.queue[0])
+	}
+	n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", UserEmail: "victim@example.com"})
+	if len(n.queue) != maxQueue+1 {
+		t.Fatal("another account's passkeys, or a full queue, hid this one")
+	}
+	n.queue = nil
+	add("op@example.com")
+	if len(m.msgs) != 2 || m.msgs[0].to != "ada@example.com" || m.msgs[1].to != "op@example.com" {
+		t.Fatalf("want the admin and the owner: %+v", m.msgs)
+	}
+	for _, x := range m.msgs {
+		if !strings.Contains(x.subject, "Passkey added for op@example.com") || !strings.Contains(x.body, "198.51.100.5") || !strings.Contains(x.body, "Work laptop") {
+			t.Fatalf("e-mail: %+v", x)
+		}
+	}
+	if strings.Contains(m.msgs[1].body, "you are a RemoteHound admin") {
+		t.Fatal("the owner is told they are an admin")
+	}
+	m.msgs = nil
+	add("ada@example.com") // an admin's own: once
+	n.Recipients = func(string) []string { return nil }
+	add("ada@example.com") // and after opting out
+	if len(m.msgs) != 2 || m.msgs[0].to != "ada@example.com" || m.msgs[1].to != "ada@example.com" {
+		t.Fatalf("admin's own passkeys: %+v", m.msgs)
+	}
+}
+
 func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)

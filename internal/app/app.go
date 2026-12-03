@@ -128,6 +128,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}
 	devs.Tunnel = tun
+	tun.SetLoginCA(devs) // SSH sign-in with certificates (ADR-0012)
 	// Online/offline alerts: presence changes become notices (Run starts it).
 	pres := &presence.Watcher{Store: st, Audit: aud, Online: tun.Online}
 	devs.Presence = pres

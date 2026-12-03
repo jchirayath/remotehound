@@ -5,7 +5,9 @@
 package model
 
 import (
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -123,11 +125,23 @@ type Device struct {
 	// with (1 or 2; 0 = typed hello or never connected). TaskLevel is the task
 	// level that line reported (ADR-0007: set on the device by root; "" = off).
 	// TaskCap is the console's own limit: it can only lower the level.
-	AgentProtocol int       `json:"agent_protocol,omitempty"`
-	TaskLevel     string    `json:"task_level,omitempty"`
-	TaskCap       string    `json:"task_cap,omitempty"`
-	LastSeenAt    time.Time `json:"last_seen_at"`
-	LastIP        string    `json:"last_ip"`
+	AgentProtocol int    `json:"agent_protocol,omitempty"`
+	TaskLevel     string `json:"task_level,omitempty"`
+	TaskCap       string `json:"task_cap,omitempty"`
+	// SSH sign-in with certificates (ADR-0012). LoginAccount is the account
+	// root on the device turned it on for ("" = off); LoginCAPublic and
+	// LoginCASealed are this device's own CA, set and cleared together with
+	// it. LoginWho is who may use it. LoginReported is the account the last
+	// tunnel login said accepts the CA: a certificate is used only when it
+	// equals LoginAccount.
+	LoginAccount   string     `json:"login_account,omitempty"`
+	LoginWho       string     `json:"login_who,omitempty"`
+	LoginCAPublic  string     `json:"login_ca_public,omitempty"`
+	LoginCASealed  string     `json:"login_ca_sealed,omitempty"`
+	LoginEnabledAt *time.Time `json:"login_enabled_at,omitempty"`
+	LoginReported  string     `json:"login_reported,omitempty"`
+	LastSeenAt     time.Time  `json:"last_seen_at"`
+	LastIP         string     `json:"last_ip"`
 	// SeenAddrs: the addresses this device enrolled and connected from, at
 	// most MaxSeenAddrs (least recently seen dropped first). A tunnel login
 	// from an address not in it raises device.new_address.
@@ -150,6 +164,40 @@ type Device struct {
 	// after the code is revoked. Empty for every other enrolment.
 	ProvisioningCodeID string `json:"provisioning_code_id,omitempty"`
 	ProvisioningLabel  string `json:"provisioning_label,omitempty"`
+}
+
+// Who may sign in with a certificate on a device (Device.LoginWho, ADR-0012).
+const (
+	LoginWhoOff       = "off"       // nobody: how the API names a device without a CA
+	LoginWhoAdmins    = "admins"    // the default once the device turns it on
+	LoginWhoOperators = "operators" // everyone who may connect to the device
+)
+
+var loginAccountRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+
+// LoginAccountAllowed reports whether name can be a certificate sign-in
+// account: a short account name that is not root (the device itself refuses
+// every UID 0 account).
+func LoginAccountAllowed(name string) bool {
+	return loginAccountRe.MatchString(name) && !strings.EqualFold(name, "root")
+}
+
+// LoginSupported reports whether this device can have certificate sign-in at
+// all: a system-wide script install on macOS or Linux.
+func (d *Device) LoginSupported() bool {
+	return d.Transport == TransportScript && d.InstallScope == "system" && (d.OS == "macos" || d.OS == "linux")
+}
+
+// LoginReady reports whether a certificate would be accepted now: the device
+// turned it on, and its last tunnel login named the same account.
+func (d *Device) LoginReady() bool {
+	return d.LoginSupported() && d.LoginAccount != "" && d.LoginCASealed != "" && d.LoginReported == d.LoginAccount
+}
+
+// ClearLogin turns certificate sign-in off: without the CA key, nothing can
+// sign for the device any more.
+func (d *Device) ClearLogin() {
+	d.LoginAccount, d.LoginWho, d.LoginCAPublic, d.LoginCASealed, d.LoginReported, d.LoginEnabledAt = "", "", "", "", "", nil
 }
 
 // MaxSeenAddrs bounds Device.SeenAddrs.

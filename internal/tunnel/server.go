@@ -13,6 +13,9 @@
 //     line `task <run-id>` to a live agent v2 tunnel whose level is not off,
 //     and the separate `<device ID>+task` login (task-fetch v1 / task-result
 //     v1 for this device's own runs only). Its policy is in tasks.go.
+//   - Certificate sign-in (ADR-0012): the separate `<device ID>+login` login
+//     (login-ca v1 enable|disable for this device's own CA only). Its policy
+//     is in login.go.
 //   - Refused: shell, pty, X11, agent forwarding, env, subsystems, any other
 //     exec, and every "direct-tcpip" (local forward) — a device key can never
 //     be used to reach anything on the server side.
@@ -96,6 +99,9 @@ type Facts struct {
 	// v1, hello, and any value that is not a level.
 	Protocol  int
 	TaskLevel string
+	// LoginAccount is the account an `agent v2` line says accepts this
+	// server's certificates (ADR-0012); "" = none. Never root.
+	LoginAccount string
 }
 
 // Hooks is how the tunnel server reads and updates the device registry.
@@ -224,6 +230,11 @@ type Server struct {
 	taskTimeout time.Duration            // a task login's budget (tests shorten it)
 	taskLogins  map[string]bool          // device ID -> a task login is open
 	taskStarts  map[string][]time.Time   // device ID -> task logins in the last minute
+
+	loginCA      atomic.Pointer[loginCABox] // certificate sign-in (ADR-0012); nil: refused
+	loginTimeout time.Duration              // a +login connection's budget (tests shorten it)
+	loginLogins  map[string]bool            // device ID -> a +login connection is open
+	loginStarts  map[string][]time.Time     // device ID -> +login connections in the last minute
 }
 
 type enrollerBox struct{ e Enroller }
@@ -270,7 +281,8 @@ func New(cfg Config) (*Server, error) {
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
-		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{}}
+		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{},
+		loginTimeout: loginTimeout, loginLogins: map[string]bool{}, loginStarts: map[string][]time.Time{}}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
@@ -540,7 +552,7 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if code := codeUser(id); code != "" {
 		return s.authCodeKey(meta, code, key)
 	}
-	install, task := false, false
+	install, task, login := false, false, false
 	if dev, ok := strings.CutSuffix(id, installSuffix); ok {
 		if !idRe.MatchString(dev) {
 			return authFail(meta, "malformed install login")
@@ -551,6 +563,11 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 			return authFail(meta, "malformed task login")
 		}
 		id, task = dev, true
+	} else if dev, ok := strings.CutSuffix(id, loginSuffix); ok {
+		if !idRe.MatchString(dev) {
+			return authFail(meta, "malformed setup login")
+		}
+		id, login = dev, true
 	}
 	d := s.cfg.Hooks.Device(id)
 	fail := func(reason string) (*ssh.Permissions, error) { return authFail(meta, reason) }
@@ -581,6 +598,9 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if task && d.Transport != model.TransportScript {
 		return fail("task login from a device without a runner") // typed devices never run tasks (ADR-0007)
 	}
+	if login && d.Transport != model.TransportScript {
+		return fail("certificate sign-in setup from a typed device") // ADR-0012
+	}
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "success")
 	ext := map[string]string{"device_id": d.ID, "key_fp": ssh.FingerprintSHA256(key)}
 	if install {
@@ -589,14 +609,19 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	if task {
 		ext["task"] = "1"
 	}
+	if login {
+		ext["login"] = "1"
+	}
 	return &ssh.Permissions{Extensions: ext}, nil
 }
 
 // installSuffix marks the login that fetches a typed device's install script;
-// taskSuffix the device task runner's login (ADR-0007, tasks.go).
+// taskSuffix the device task runner's login (ADR-0007, tasks.go); loginSuffix
+// the one that sets up certificate sign-in (ADR-0012, login.go).
 const (
 	installSuffix = "+install"
 	taskSuffix    = "+task"
+	loginSuffix   = "+login"
 )
 
 var idRe = regexp.MustCompile(`^dev_[a-z0-9]{6,40}$`)
@@ -950,6 +975,16 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 		}
 		defer s.releaseTaskLogin(dc.id)
 		s.serveTask(ctx, sconn, chans, reqs, dc.id, ip) // never registered: the live tunnel stays
+		return
+	} else if ext["login"] == "1" {
+		if !s.acquireLoginLogin(dc.id) {
+			logx.L().Warn("Certificate sign-in setup refused: one is already open, or too many in a minute", logx.Event("tunnel.login_ca"),
+				slog.String("app.outcome", "denied"), slog.String("app.device.id", dc.id), slog.String("client.address", ip))
+			sconn.Close()
+			return
+		}
+		defer s.releaseLoginLogin(dc.id)
+		s.serveLogin(ctx, sconn, chans, reqs, dc.id, ip) // never registered: the live tunnel stays
 		return
 	} else {
 		if d := s.cfg.Hooks.Device(dc.id); d != nil && manualTransport(d.Transport) {
@@ -2009,7 +2044,8 @@ func cleanLogLine(s string) string {
 
 // ParseAgentCommand validates `agent v1|v2 key=value …` and extracts facts.
 // Unknown keys are ignored (forward-compatible); values are length- and
-// charset-limited. Only v2 may report a task level (ADR-0007).
+// charset-limited. Only v2 may report a task level (ADR-0007) or a
+// certificate sign-in account (ADR-0012).
 func ParseAgentCommand(cmd string) (Facts, error) {
 	return parseFacts(cmd, "agent")
 }
@@ -2072,6 +2108,10 @@ func parseFacts(cmd, verb string) (Facts, error) {
 		case "tasks":
 			if f.Protocol == 2 && (v == model.TaskLevelCatalog || v == model.TaskLevelCustom) {
 				f.TaskLevel = v
+			}
+		case "login":
+			if f.Protocol == 2 && model.LoginAccountAllowed(v) {
+				f.LoginAccount = v
 			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {

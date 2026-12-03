@@ -25,16 +25,18 @@ type kind struct {
 }
 
 const (
-	kindDevice   = "device"   // a new device joined or was created
-	kindAddress  = "address"  // a device connected from a new address
-	kindKnock    = "knock"    // a knock command opened an address, or was created
-	kindFirewall = "firewall" // allowlist changes
-	kindSecurity = "security" // the security digest
-	kindTask     = "task"     // a device task failed
-	kindHealth   = "health"   // devices newly critical
-	kindOnline   = "online"   // a watched device came online
-	kindOffline  = "offline"  // a watched device went offline
-	kindNotice   = "notice"   // tests and anything else
+	kindDevice       = "device"        // a new device joined or was created
+	kindAddress      = "address"       // a device connected from a new address
+	kindPasskeyLogin = "passkey_login" // a device turned on SSH sign-in with a passkey
+	kindPasskey      = "passkey"       // a passkey was added to an account
+	kindKnock        = "knock"         // a knock command opened an address, or was created
+	kindFirewall     = "firewall"      // allowlist changes
+	kindSecurity     = "security"      // the security digest
+	kindTask         = "task"          // a device task failed
+	kindHealth       = "health"        // devices newly critical
+	kindOnline       = "online"        // a watched device came online
+	kindOffline      = "offline"       // a watched device went offline
+	kindNotice       = "notice"        // tests and anything else
 )
 
 var (
@@ -47,16 +49,18 @@ var (
 func withLabel(k kind, label, icon string) kind { k.label, k.icon = label, icon; return k }
 
 var kinds = map[string]kind{
-	kindDevice:   withLabel(success, "New device", "🖥️"),
-	kindAddress:  withLabel(info, "New address", "📍"),
-	kindKnock:    withLabel(warning, "Knock", "🔓"),
-	kindFirewall: withLabel(warning, "Firewall", "🛡️"),
-	kindSecurity: withLabel(danger, "Security alert", "🚨"),
-	kindTask:     withLabel(warning, "Task failed", "⚙️"),
-	kindHealth:   withLabel(danger, "Device health", "🩺"),
-	kindOnline:   withLabel(success, "Online", "🟢"),
-	kindOffline:  withLabel(danger, "Offline", "🔴"),
-	kindNotice:   withLabel(info, "Notice", "ℹ️"),
+	kindDevice:       withLabel(success, "New device", "🖥️"),
+	kindAddress:      withLabel(info, "New address", "📍"),
+	kindPasskeyLogin: withLabel(info, "Passkey sign-in", "🔑"),
+	kindPasskey:      withLabel(warning, "Passkey added", "🔑"),
+	kindKnock:        withLabel(warning, "Knock", "🔓"),
+	kindFirewall:     withLabel(warning, "Firewall", "🛡️"),
+	kindSecurity:     withLabel(danger, "Security alert", "🚨"),
+	kindTask:         withLabel(warning, "Task failed", "⚙️"),
+	kindHealth:       withLabel(danger, "Device health", "🩺"),
+	kindOnline:       withLabel(success, "Online", "🟢"),
+	kindOffline:      withLabel(danger, "Offline", "🔴"),
+	kindNotice:       withLabel(info, "Notice", "ℹ️"),
 }
 
 // Neutral tokens (light, dark): surface.raised, surface.base, text.primary,
@@ -87,6 +91,7 @@ type message struct {
 	action string // button label
 	url    string // button target (may start with {{URL}})
 	after  string // closing paragraph (digests)
+	owner  string // also sent to this address, whatever its owner opted out of
 }
 
 func (m message) k() kind {

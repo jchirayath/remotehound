@@ -203,7 +203,8 @@ from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
   `ExitOnForwardFailure=yes` ssh exits — the watchdog logs it and retries with backoff).
 - Exec of anything other than `agent v1|v2 …`, shell, pty, X11, agent forwarding and `direct-tcpip`
   (local forwards) are rejected. (Typed tunnels use `hello v1` instead: §9. The separate
-  `<device_id>+task` login runs only `task-fetch v1` / `task-result v1`: §12.4.)
+  `<device_id>+task` login runs only `task-fetch v1` / `task-result v1`: §12.4; the `<device_id>+login`
+  login runs only `login-ca v1`: §13.)
 
 ## 5. Watchdog behaviour (self-healing)
 
@@ -1125,3 +1126,62 @@ The server stores the output like any task output (redacted with the logger's pa
 kept for `task_output_retention_days`). Log lines can name people, computers and addresses, so the
 catalog marks the task `admin_output`: only admins may run it, and the run's output is shown only to
 those who may read logs (admins); others with access to the run see a notice instead.
+
+## 13. SSH sign-in with certificates (ADR-0012)
+
+**Status: the server side is implemented; no released client uses it yet** (planned for client v6). This
+section is what that client must do.
+
+macOS and Linux, **system-scope script installs only** (`ssh-r`, root). Off by default. Root on the device
+turns it on for one account. The server can never turn it on or choose the account: no control line for it
+exists. The console can only limit who uses it, or turn it off.
+
+### 13.1 The setup login: `login-ca v1`
+
+The client opens its own SSH connection with the device key, the pinned host key and the options of §4 (no
+`-R`), username `<device_id>+login`. It is never registered as the device's tunnel, so it never replaces
+the live one, and it does not need a live one. It is refused unless the device is an active `ssh-r`
+device. One at a time per device, at most 5 a minute, closed after 30 s. Allowed: one session channel
+running ONE command; every global request, other channel, shell, pty, env, subsystem and any other command
+is refused (the session ends).
+
+| Command | Answer |
+|---|---|
+| `login-ca v1 enable <account>` | a new CA key pair for this device, replacing any earlier one; stdout is its public key, one line: `ssh-ed25519 <base64>`, no options, no comment |
+| `login-ca v1 disable` | the CA key pair is deleted; stdout `ok`, also when there was none |
+
+- `<account>` matches `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`. The server refuses `root` in any case; the device
+  must refuse every account with UID 0.
+- A refusal prints `RemoteHound: <reason>` on stderr and exits 1. A server without this feature refuses the
+  login itself: the client says the server does not support it.
+- The setting for who may use it (admins by default) is kept when `enable` runs again for the same account.
+- The client accepts the answer only if it is exactly one line that parses as one `ssh-ed25519` key.
+
+### 13.2 What the device writes
+
+One line in the account's own `~/.ssh/authorized_keys`, written as that account:
+
+```
+cert-authority,restrict,pty,from="127.0.0.1,::1",principals="<device_id>" ssh-ed25519 <base64> remotehound:<device_id>
+```
+
+The client builds everything except the key itself. `disable`, `uninstall.sh` and a `revoked` answer remove
+the line with the same `remotehound:<device_id>` comment, and no other.
+
+### 13.3 The agent line: `login=`
+
+After writing the line the client reconnects the tunnel with one more fact: `agent v2 … login=<account>`.
+It is left out when the feature is off. The fact says "the line for the **current** CA is in place", so the
+client removes it from its configuration **before** it runs `login-ca v1 enable`, and puts it back only after
+the new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
+not know. The server reads the fact from `agent v2` only, ignores a malformed name or `root`, forgets it
+when a CA is made or deleted, and signs certificates only while the device is online and its last agent line
+named the account the CA was made for.
+Servers before this feature ignore the fact.
+
+### 13.4 The certificate
+
+Made for each connection, after the person confirmed with a passkey: an ed25519 user certificate, principal
+= the device ID, key ID `rh:<user ID>:<connection ID>`, extension `permit-pty` only, valid from 5 minutes
+ago until 2 minutes after the connect token expires (3 minutes by default). The device's sshd checks it
+when the person signs in, and logs the key ID and serial. A clock more than that far off refuses it.

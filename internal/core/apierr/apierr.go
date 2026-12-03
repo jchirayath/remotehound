@@ -56,10 +56,13 @@ const (
 	// CodeRDPCertUnverifiable: certificate checking is on, but the RDP
 	// security mode set for the device ("rdp") has no certificate to check.
 	CodeRDPCertUnverifiable = "RDP_CERT_UNVERIFIABLE"
-	CodePublicURLInvalid    = "SETTINGS_PUBLIC_URL_INVALID"
-	CodeFirewallOff         = "FIREWALL_UNAVAILABLE"
-	CodeFirewallEntry       = "FIREWALL_ENTRY_NOT_FOUND"
-	CodeNotifyOff           = "NOTIFICATIONS_UNAVAILABLE"
+	// CodePasskeyLoginUnavailable: SSH sign-in with a passkey is not on, or not
+	// confirmed by the device (ADR-0012).
+	CodePasskeyLoginUnavailable = "PASSKEY_LOGIN_UNAVAILABLE"
+	CodePublicURLInvalid        = "SETTINGS_PUBLIC_URL_INVALID"
+	CodeFirewallOff             = "FIREWALL_UNAVAILABLE"
+	CodeFirewallEntry           = "FIREWALL_ENTRY_NOT_FOUND"
+	CodeNotifyOff               = "NOTIFICATIONS_UNAVAILABLE"
 	// Passkey step-up (ADR-0009).
 	CodeStepUpRequired  = "STEPUP_REQUIRED"          // confirm with a passkey; the body carries the challenge
 	CodeStepUpNoPasskey = "STEPUP_NO_PASSKEY"        // policy "required" and you have no passkey yet
@@ -68,6 +71,7 @@ const (
 	CodeStepUpRPLocked  = "STEPUP_PUBLIC_URL_LOCKED" // the public URL's host is the passkeys' RP ID
 	CodePasskeyNotFound = "PASSKEY_NOT_FOUND"
 	CodePasskeyLimit    = "PASSKEY_LIMIT"
+	CodePasskeyTooNew   = "PASSKEY_TOO_NEW" // added less than 24 hours ago: cannot open SSH sessions yet (ADR-0012)
 	CodePasskeyExists   = "PASSKEY_EXISTS"
 	CodeTaskNotFound    = "TASK_NOT_FOUND" // schedule, run, script or saved set (ADR-0007)
 	CodeTaskRunState    = "TASK_RUN_STATE" // cancel / retry / delete not possible in this state

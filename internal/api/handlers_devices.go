@@ -261,6 +261,42 @@ func (s *Server) putRDPCertificate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// putPasskeyLogin sets who may sign in to a device over SSH with a passkey
+// (ADR-0012): admins, operators, or off, which deletes the device's CA key. It
+// can never turn the feature on. Admins only (device.passkey_login), step-up
+// confirmed, audited by the service.
+func (s *Server) putPasskeyLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Who string `json:"who"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var v validate.Collector
+	v.Required("/who", in.Who)
+	v.OneOf("/who", in.Who, model.LoginWhoOff, model.LoginWhoAdmins, model.LoginWhoOperators)
+	if err := v.Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	if err := s.Devices.CheckPasskeyLogin(r.Context(), a, r.PathValue("id"), in.Who); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActPasskeyLoginPolicy) {
+		return
+	}
+	out, err := s.Devices.SetPasskeyLogin(r.Context(), a, r.PathValue("id"), in.Who)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", out.ETag)
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	out, err := s.Devices.DeleteService(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), r.PathValue("kind"))
 	if err != nil {
@@ -273,6 +309,7 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Service string `json:"service"`
+		Login   string `json:"login"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -281,11 +318,29 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	var v validate.Collector
 	v.Required("/service", in.Service)
 	v.OneOf("/service", in.Service, model.ServiceSSH, model.ServiceRDP, model.ServiceVNC)
+	if in.Login == "" {
+		in.Login = device.LoginAuto
+	}
+	v.OneOf("/login", in.Login, device.LoginAuto, device.LoginPasskey, device.LoginPassword)
+	if in.Login == device.LoginPasskey && in.Service != model.ServiceSSH {
+		v.Add("/login", "NOT_ALLOWED", "Sign-in with a passkey is for SSH only.")
+	}
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	res, err := s.Devices.Connect(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), in.Service)
+	a := authz.ActorFrom(r.Context())
+	passkey, err := s.Devices.PlanConnect(r.Context(), a, r.PathValue("id"), in.Service, in.Login, s.StepUp.CanConfirm(a.UserID, stepup.ActPasskeyLogin))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// Forced: the passkey stands in for the machine's password, so neither the
+	// step-up policy nor RH_STEPUP_RECOVERY can skip it (ADR-0012).
+	if passkey && !s.stepUpGate(w, r, stepup.ActPasskeyLogin, true) {
+		return
+	}
+	res, err := s.Devices.Connect(r.Context(), a, r.PathValue("id"), in.Service, passkey)
 	if err != nil {
 		s.fail(w, r, err)
 		return

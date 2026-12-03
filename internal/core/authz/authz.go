@@ -26,6 +26,9 @@ const (
 	// DeviceCertificates: how a device's RDP certificate is checked and its
 	// pinned fingerprint (admins only; operators edit services, not this).
 	DeviceCertificates = "device.certificates"
+	// DevicePasskeyLogin: who may sign in to a device with a passkey instead
+	// of a password (ADR-0012). Admins only.
+	DevicePasskeyLogin = "device.passkey_login"
 	EnrollmentRead     = "enrollment.read"
 	EnrollmentCreate   = "enrollment.create"
 	EnrollmentDelete   = "enrollment.delete"
@@ -72,7 +75,7 @@ var grants = map[string][]string{
 		TasksRead,
 	},
 	model.RoleAdmin: {
-		DeviceRead, DeviceCreate, DeviceUpdate, DeviceDelete, DeviceConnect, DeviceCertificates,
+		DeviceRead, DeviceCreate, DeviceUpdate, DeviceDelete, DeviceConnect, DeviceCertificates, DevicePasskeyLogin,
 		EnrollmentRead, EnrollmentCreate, EnrollmentDelete, GroupRead, GroupWrite, UserRead, UserWrite,
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
@@ -83,7 +86,7 @@ var grants = map[string][]string{
 
 // groupScoped actions are limited to the actor's groups unless admin.
 var groupScoped = map[string]bool{
-	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true,
+	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true,
 	EnrollmentCreate: true, EnrollmentRead: true, EnrollmentDelete: true,
 	TasksRead: true, TasksRun: true,
 }
@@ -112,6 +115,23 @@ func CanJoinSession(a *Actor, s *model.Session, deviceGroupID string, now time.T
 		return Can(a, DeviceConnect, Resource{GroupID: deviceGroupID})
 	}
 	return s.ActiveShare(a.UserID, now) != nil
+}
+
+// CanPasskeyLogin: whether a may sign in to d with a certificate (ADR-0012):
+// device.connect, and unless the device's setting allows operators, the
+// admin-only device.passkey_login too.
+func CanPasskeyLogin(a *Actor, d *model.Device) bool {
+	r := Resource{GroupID: d.GroupID}
+	if !Can(a, DeviceConnect, r) {
+		return false
+	}
+	switch d.LoginWho {
+	case model.LoginWhoOperators:
+		return true
+	case model.LoginWhoAdmins:
+		return Can(a, DevicePasskeyLogin, r)
+	}
+	return false
 }
 
 // CanSeeSession: owner, grantee, or anyone with session.read_all.

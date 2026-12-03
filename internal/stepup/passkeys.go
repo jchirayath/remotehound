@@ -87,7 +87,7 @@ func (s *Service) FinishRegistration(ctx context.Context, userID, sid string, in
 // ---- step-up assertion -----------------------------------------------------------
 
 // BeginAssertion makes a step-up challenge for action. ok=false when the user
-// has no passkey usable at this address.
+// has no passkey at this address that can confirm it.
 func (s *Service) BeginAssertion(userID, sid, action string) (*RequestOptions, bool, error) {
 	rp, err := s.RP()
 	if err != nil {
@@ -96,7 +96,7 @@ func (s *Service) BeginAssertion(userID, sid, action string) (*RequestOptions, b
 	var allow []credDescriptor
 	s.Store.View(func(st *model.State) {
 		for _, p := range st.Passkeys {
-			if p.UserID == userID && p.RPID == rp.ID {
+			if p.UserID == userID && p.RPID == rp.ID && (!needsSettled(action) || s.settled(p)) {
 				allow = append(allow, credDescriptor{Type: "public-key", ID: p.CredentialID, Transports: p.Transports})
 			}
 		}
@@ -229,7 +229,7 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 		s.mu.Unlock()
 		return "", time.Time{}, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "Too many confirmations are active. Try again in a minute.")
 	}
-	s.grants[hashToken(token)] = &grant{userID: userID, sid: sid, expires: exp}
+	s.grants[hashToken(token)] = &grant{userID: userID, sid: sid, expires: exp, settled: s.settled(&pk)}
 	s.mu.Unlock()
 	s.Audit.Record(ctx, "stepup.ok", audit.Success, "passkey:"+pk.ID, attrs)
 	return token, exp, nil
@@ -240,32 +240,40 @@ func hashToken(t string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Granted reports whether token is a live grant for userID in session sid.
-func (s *Service) Granted(userID, sid, token string) bool {
-	return !s.GrantExpiry(userID, sid, token).IsZero()
+// Granted reports whether token is a live grant for userID in session sid
+// that covers action.
+func (s *Service) Granted(userID, sid, token, action string) bool {
+	g, ok := s.grantFor(userID, sid, token)
+	return ok && (g.settled || !needsSettled(action))
 }
 
 // GrantExpiry returns when the user's grant for sid ends (zero if none).
-// Lookup, expiry and binding are checked under one lock.
 func (s *Service) GrantExpiry(userID, sid, token string) time.Time {
+	g, _ := s.grantFor(userID, sid, token)
+	return g.expires
+}
+
+// grantFor finds a live grant. Lookup, expiry and binding are checked under
+// one lock.
+func (s *Service) grantFor(userID, sid, token string) (grant, bool) {
 	if token == "" || len(token) > 128 {
-		return time.Time{}
+		return grant{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := hashToken(token)
 	g, ok := s.grants[k]
 	if !ok {
-		return time.Time{}
+		return grant{}, false
 	}
 	if !s.now().Before(g.expires) {
 		delete(s.grants, k)
-		return time.Time{}
+		return grant{}, false
 	}
 	if g.userID != userID || subtle.ConstantTimeCompare([]byte(g.sid), []byte(sid)) != 1 {
-		return time.Time{}
+		return grant{}, false
 	}
-	return g.expires
+	return *g, true
 }
 
 // RevokeSession drops grants and challenges of a session (sign-out).
