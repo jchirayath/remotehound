@@ -37,6 +37,10 @@ The first argument is always the tunnel's local URL (https://localhost:<port>).
   rh_e2e.py diag <output_file> <ip> <label>          the Diagnostics block, with the server's view of ip
   rh_e2e.py failline <output_file> <label> [step]    one "Step N of 6 (...) failed: ... Fix: ..." line + block
   rh_e2e.py device-delete <device_id>
+  rh_e2e.py prov-code <label> <os> <out.json>        a provisioning code (the file holds it: private work folder only)
+  rh_e2e.py prov-device <prov.json>                  prints the device the code enrolled last
+  rh_e2e.py prov-revoke <prov.json>
+  rh_e2e.py guide <guide.md> <text>                  prints the one code block of a guide that contains text
   rh_e2e.py jget <json_file> <key>[.<key>...]        prints one value (no PASS line)
 
 A knock command holds its secret: `knock` writes it to the run's private work
@@ -393,6 +397,24 @@ def main(a):
         with open(a[3], "w") as f:
             f.write(r["data"]["id"])
         ok(f"custom script {a[1]} created")
+    elif cmd == "prov-code":
+        s, r = mutate("POST", "/api/v1/provisioning-codes", {"label": a[1], "os": a[2], "max_uses": 2, "ttl_days": 1, "task_cap": "off"})
+        if s != 201 or r["data"]["code"] in r["data"]["command_unattended"]:
+            fail(f"create provisioning code -> {s}, or its build-script command contains the code")
+        with open(a[3], "w") as f:
+            json.dump(r["data"], f)
+        ok(f"provisioning code {a[1]}")
+    elif cmd in ("prov-device", "prov-revoke"):
+        pid = json.load(open(a[1]))["id"]
+        if cmd == "prov-revoke":
+            s, r = mutate("DELETE", f"/api/v1/provisioning-codes/{pid}", None)
+            ok("provisioning code revoked") if s == 204 else fail(f"revoke provisioning code -> {s} {r}")
+            return
+        dev = [p["last_device_id"] for p in data("/api/v1/provisioning-codes") if p["id"] == pid]
+        say(dev[0]) if dev and dev[0] else fail("the provisioning code enrolled no device")
+    elif cmd == "guide":
+        blocks = [b.split("\n", 1)[1] for b in open(a[1], encoding="utf-8").read().split("```")[1::2] if a[2] in b]
+        say(blocks[0]) if len(blocks) == 1 else fail(f"{len(blocks)} code blocks of {a[1]} contain {a[2]!r}")
     elif cmd == "device-delete":
         s, r = mutate("DELETE", f"/api/v1/devices/{a[1]}", None)
         ok(f"deleted device {a[1]}") if s in (200, 204) else fail(f"delete device -> {s} {r}")

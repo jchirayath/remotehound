@@ -66,17 +66,18 @@ func writeBody(w http.ResponseWriter, v any) {
 // script serves the bootstrap for /e/{code}[.sh|.ps1]. Wrong codes are
 // limited per client (and in total) by the enroll service.
 func (s *Server) script(w http.ResponseWriter, r *http.Request) {
-	s.serveScript(w, r, r.PathValue("code"))
+	s.serveScript(w, r, r.PathValue("code"), false)
 }
 
 // scriptByHeader is GET /e with the code in the X-RemoteHound-Code header, so
 // a build script's provisioning code (ADR-0011) stays out of URLs and access
-// logs. Any code works this way; the answer is the same as GET /e/{code}.
+// logs. Any code works this way; the answer is the same as GET /e/{code},
+// except that the PowerShell script does not contain a provisioning code.
 func (s *Server) scriptByHeader(w http.ResponseWriter, r *http.Request) {
-	s.serveScript(w, r, strings.TrimSpace(r.Header.Get(enroll.ProvisionHeader)))
+	s.serveScript(w, r, strings.TrimSpace(r.Header.Get(enroll.ProvisionHeader)), true)
 }
 
-func (s *Server) serveScript(w http.ResponseWriter, r *http.Request, code string) {
+func (s *Server) serveScript(w http.ResponseWriter, r *http.Request, code string, byHeader bool) {
 	ps := strings.Contains(r.UserAgent(), "PowerShell")
 	switch {
 	case strings.HasSuffix(code, ".ps1"):
@@ -87,7 +88,7 @@ func (s *Server) serveScript(w http.ResponseWriter, r *http.Request, code string
 	code = strings.ToLower(code)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	body, state := s.Enroll.Script(code, clientIP(r, s.TrustedProxies), ps)
+	body, state := s.Enroll.Script(code, clientIP(r, s.TrustedProxies), ps, byHeader)
 	logx.L().InfoContext(r.Context(), "Bootstrap script requested", logx.Event("enrollment.script"),
 		attrStr("app.enrollment.state", state), attrBool("app.powershell", ps))
 	_, _ = w.Write([]byte(body))

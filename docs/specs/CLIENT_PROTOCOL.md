@@ -35,9 +35,11 @@ knock credential, cannot run `system.inventory`, and work as before).
   - `__RH_KNOCK_ID__`, `__RH_KNOCK_SECRET__`, `__RH_KNOCK_BASE__`, `__RH_KNOCK_RANGE__`,
     `__RH_KNOCK_HOST__` → always `''` here: a downloaded script gets its knock credential in the redeem
     answer (§2, §11), never in the script. Only the install script of §10 fills them.
-- `GET /e` with the code in the `X-RemoteHound-Code` request header answers exactly as `GET /e/{code}`
-  (§1b): for build scripts that must not put a reusable code in a URL. No header, or a wrong code, is the
-  "not valid" script below and counts as a wrong code.
+- `GET /e` with the code in the `X-RemoteHound-Code` request header answers as `GET /e/{code}` (§1b): for
+  build scripts that must not put a reusable code in a URL. One difference: in the **PowerShell** script
+  `__RH_CODE__` is `''` when the code is a provisioning code, because Windows writes script text to an
+  event log; the script then takes the code from `$env:RH_PROVISION_CODE`. No header, or a wrong code, is
+  the "not valid" script below and counts as a wrong code.
 - PowerShell is chosen when the User-Agent contains `PowerShell` (Windows PowerShell 5.1 and pwsh both
   send it), or the path ends `.ps1`. Otherwise sh.
 - A code that cannot be used → a tiny script that prints one line saying why and what to do, then the
@@ -87,6 +89,12 @@ name is the reported hostname, its console task limit (`task_cap`) is the code's
 the device still reports its own level, §12), and when the code has *replace* on, the server deletes
 older entries of the same machine (same group, OS and hostname) that are offline, active and were
 enrolled with the same provisioning code or one since revoked. None of this changes what the scripts send or receive.
+
+`bootstrap.ps1` with an empty code literal reads `RH_PROVISION_CODE` from its own process (surrounding
+white space and letter case forgiven), requires `^rhp_[a-hjkmnp-z2-9]{32}$`, and stops with `Could not
+start: RH_PROVISION_CODE …` before changing anything when it is missing or wrong. It never prints it. A
+code the server did fill in wins over the variable. `bootstrap.sh` always has the code filled in: `sh`
+reads it from a pipe and nothing logs it.
 
 Recommended unattended forms (the code in `RH_PROVISION_CODE`, never on a command line or in a URL):
 ```sh

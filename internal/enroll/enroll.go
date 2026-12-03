@@ -602,10 +602,11 @@ func fillScript(tpl, base, code string, d scriptDiag) string {
 }
 
 // Script renders the bootstrap for code for the client at ip (one Lookup, so
-// one miss at most); ps selects PowerShell. It also returns the lookup state.
+// one miss at most); ps selects PowerShell, byHeader says the request carried
+// the code in ProvisionHeader. It also returns the lookup state.
 // Wrong codes and a paused client get a script that explains, prints the
 // diagnostics block and exits non-zero.
-func (s *Service) Script(code, ip string, ps bool) (string, string) {
+func (s *Service) Script(code, ip string, ps, byHeader bool) (string, string) {
 	var st model.Settings
 	s.Store.View(func(x *model.State) { st = x.Settings })
 	// Re-checked here, failing closed: these values are substituted into the
@@ -646,6 +647,12 @@ func (s *Service) Script(code, ip string, ps bool) (string, string) {
 	tpl := client.BootstrapSH
 	if ps {
 		tpl = client.BootstrapPS1
+		// Windows writes script text to an event log that signed-in users can
+		// read, so a reusable code must not be in it: the build script has the
+		// code in ProvisionEnvVar and the bootstrap reads it there (ADR-0011).
+		if byHeader && ids.ValidProvisionCode(code) {
+			code = ""
+		}
 	}
 	return fillScript(tpl, d.BaseURL, code, d), state
 }

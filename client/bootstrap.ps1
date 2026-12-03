@@ -9,6 +9,9 @@
 #  To read this script first:
 #      irm https://<server>/e/<code>.ps1
 #  (Downloading it does not use up the code. Only step 3 below does.)
+#  Build scripts with a reusable provisioning code fetch it from /e with the
+#  code in a header; the code is then not in this text (Windows logs script
+#  text) and is read from $env:RH_PROVISION_CODE.
 #  Run PowerShell "as Administrator" for a full install that starts at boot;
 #  without admin rights it installs for your user only and runs while you are
 #  logged in.
@@ -73,7 +76,7 @@ function Invoke-RemoteHoundEnrol {
 
     # ---- filled in by the server when it hands out this script --------------
     $BaseUrl = '__RH_BASE_URL__'
-    $Code = '__RH_CODE__'
+    $Code = '__RH_CODE__'   # empty for a build script: see Get-RhCode
     # For the diagnostics block only (checked below, never used in a command):
     # the address this computer fetched the script from, as the server saw it,
     # and the server's SSH tunnel address. Empty if the server did not know.
@@ -340,6 +343,17 @@ function Invoke-RemoteHoundEnrol {
         return $t
     }
 
+    # The code to enrol with: the one the server filled in, else (it leaves a
+    # provisioning code out when the request carried it in a header; protocol
+    # section 1b) the one in $env:RH_PROVISION_CODE. Never printed.
+    function Get-RhCode([string]$filled, $fromEnv) {
+        if ($filled) { return $filled }
+        $c = ([string]$fromEnv).Trim().ToLowerInvariant()
+        if (-not $c) { Fail 'RH_PROVISION_CODE is not set. Fix: put the provisioning code in the environment variable RH_PROVISION_CODE in this same PowerShell process, then run the command again.' }
+        if (-not (Test-Value '^rhp_[a-hjkmnp-z2-9]{32}\z' $c)) { Fail 'RH_PROVISION_CODE does not hold a whole provisioning code (rhp_ and 32 characters). Fix: check the secret it comes from.' }
+        return $c
+    }
+
     # The device task level chosen at enrolment (protocol section 12.9), from
     # $env:RH_TASKS: '' (not given), 'off' or 'catalog'. Anything else stops
     # the script before anything changes. Windows has no level custom.
@@ -367,6 +381,7 @@ function Invoke-RemoteHoundEnrol {
         $BaseUrl = $BaseUrl.TrimEnd('/')
         if (-not (Test-Value '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\z' $BaseUrl)) { Fail 'The server address in this script looks wrong.' }
         $diag.Url = $BaseUrl
+        $Code = Get-RhCode $Code $env:RH_PROVISION_CODE
         if (-not (Test-Value '^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})\z' $Code)) { Fail 'The enrolment code in this script looks wrong.' }
         # Diagnostics only: anything but an IP literal / host:port is ignored.
         if (Test-IpText $SeenIp) { $diag.Ip = $SeenIp }
@@ -488,9 +503,12 @@ function Invoke-RemoteHoundEnrol {
             install_user = $(if ($isAdmin) { '' } else { Clean (($identity.Name -split '\\')[-1] -replace '[^A-Za-z0-9._ -]', '') 64 })
         }
         $json = ConvertTo-Json -InputObject $body -Depth 4 -Compress
+        # A stream, not text or bytes: with module logging on, PowerShell writes the
+        # values of parameters to an event log (event 4103), and this holds the code.
+        $bodyStream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($json))
         try {
             $resp = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/v1/enroll" -ContentType 'application/json' `
-                -Body ([Text.Encoding]::UTF8.GetBytes($json)) -UseBasicParsing -TimeoutSec 30 `
+                -Body $bodyStream -UseBasicParsing -TimeoutSec 30 `
                 -Headers @{ Accept = 'application/json' }
         } catch {
             $status = Get-StatusCode $_
@@ -715,6 +733,7 @@ function Invoke-RemoteHoundEnrol {
                         Info ("Device tasks: {0}. To change it (as Administrator):" -f $tl)
                         Info ('  powershell -ExecutionPolicy Bypass -File "{0}" enable catalog | disable' -f (Join-Path $dir 'remotehound-tasks.ps1'))
                     }
+                    $global:LASTEXITCODE = 0    # nothing above sets it, and build scripts test it
                     return
                 }
             } catch { }
