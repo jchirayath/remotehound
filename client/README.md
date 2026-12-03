@@ -23,6 +23,16 @@ enrolment by passing `-s -- --tasks=catalog` to the `sudo sh` that runs the scri
 `sudo sh "<folder>/remotehound-tasks" enable catalog|custom`, `disable`, `pause`, `resume`. The server
 can never raise it. `status` and `history` show what ran.
 
+### Passkey sign-in over SSH (Linux and macOS, system installs only)
+
+`bootstrap.sh` (client v6) also writes `remotehound-login` for a root install (ADR-0012, protocol §13).
+It is off by default. Root turns it on for one account, never `root`: at enrolment by passing
+`-s -- --ssh-login=<account>` to the `sudo sh` that runs the script, or later with
+`sudo sh "<folder>/remotehound-login" enable <account>`; `disable` and `status` too. It then adds one
+marked line to that account's `~/.ssh/authorized_keys`, and RemoteHound can open a terminal as that
+account after a passkey confirmation, without its password. The server can never turn it on. Tests:
+`test/login.sh` (run by `run.sh`; stub ssh and sshd, made-up accounts).
+
 ### Device tasks on Windows (Administrator installs only)
 
 `bootstrap.ps1` (client v5) writes `remotehound-tasks.ps1` and `tasks.conf` for an Administrator

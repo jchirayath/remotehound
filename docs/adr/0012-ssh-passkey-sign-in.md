@@ -1,7 +1,7 @@
 # ADR-0012 — SSH sessions without the machine's password (short-lived certificates)
 
-Status: accepted (2026-12-03). Build steps 1 (the proof) and 2 (the server) are done; the client and the UI
-are not, so no device can turn this on yet. Builds on ADR-0007 (consent on the device) and ADR-0009 (passkey
+Status: accepted (2026-12-03). Build steps 1 (the proof), 2 (the server) and 3 (client v6) are done; the UI
+and the user docs are not. Builds on ADR-0007 (consent on the device) and ADR-0009 (passkey
 step-up).
 
 ## Context
@@ -202,7 +202,7 @@ THREAT_MODEL has the row (S9) and the asset (device CA keys).
    to Ubuntu.
 2. **Server** (done): CA keys, the `+login` command, signing in Connect, the always-on passkey gate, audit.
    Denied-path tests for each refusal above, including other groups (404), no passkey and recovery mode.
-3. **Client v6** for macOS and Linux: `remotehound-login`, the flag, uninstall; with CLIENT_PROTOCOL and
+3. **Client v6** (done) for macOS and Linux: `remotehound-login`, the flag, uninstall; with CLIENT_PROTOCOL and
    `client/test/run.sh`.
 4. **UI, help, user docs, THREAT_MODEL**, then a security review, a check against a Mac's own Remote Login
    in a browser, and the release gate.
@@ -228,6 +228,16 @@ does neither.
   got before. `login: passkey` gives a certificate or an error.
 - The connection options' `enable-sftp` is dropped for a certificate session, since there is no SFTP yet.
 - The server refuses every certificate that would be valid for more than 20 minutes, whatever the settings.
+
+## Settled while building the client
+- **More is checked before `enable` asks the server:** that a key alone is enough (`AuthenticationMethods`),
+  that ed25519 certificates are accepted (a FIPS policy refuses them), that a Mac's Remote Login allows the
+  account, and that sshd will not ignore the file because others can change it. Each would otherwise show up
+  only as a failed sign-in, and failed sign-ins pause the others.
+- **Enrolling again as another device turns it off** and removes the old line. Pass `--ssh-login` again to keep it.
+- **With a provisioning code `--ssh-login` warns and stays off**, rather than failing an unattended enrolment.
+- **One script file carries everything**, and an enrolled client accepts an update of at most 196,608 bytes.
+  v6 is close to that, so a test now checks it. A larger client needs a way around the limit first.
 
 ## Decided (2026-12-03)
 | Question | Decision |
