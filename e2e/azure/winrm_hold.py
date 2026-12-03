@@ -22,6 +22,21 @@ p = Protocol(endpoint=f"http://{ip}:5985/wsman", transport="ntlm", username=user
              operation_timeout_sec=60, read_timeout_sec=70)
 
 
+def open_first_shell():
+    """Just after Enable-PSRemoting, a fresh Windows Server 2019 VM sometimes answers
+    "Class not registered" for a moment. Nothing of RemoteHound has run yet, so
+    waiting a minute for Windows hides no product failure."""
+    for attempt in range(7):
+        try:
+            p.close_shell(p.open_shell())
+            return
+        except Exception as e:  # nosemgrep: std.py.swallowed-exception -- reported on stdout, and raised after the last attempt
+            if attempt == 6:
+                raise
+            sys.stdout.write(f"WinRM is not ready yet: {e}\n")
+            time.sleep(10)
+
+
 def run(cmdline):
     sh = p.open_shell()
     cid = p.run_command(sh, "cmd.exe", ["/c", cmdline])
@@ -33,6 +48,7 @@ def run(cmdline):
 
 if os.path.exists(stop_file):
     os.remove(stop_file)
+open_first_shell()
 run("del C:\\rh\\out.txt 2>nul")
 shell = p.open_shell()
 cid = p.run_command(shell, "cmd.exe", ["/c", "C:\\rh\\test.cmd > C:\\rh\\out.txt 2>&1"])
