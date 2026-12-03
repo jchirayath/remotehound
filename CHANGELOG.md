@@ -5,7 +5,11 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-03
+
 Client version 5. Devices keep working on version 4; update the client to get these changes.
+
+Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install. In `client/bootstrap.sh` this release changes the task runner's lock and the version number, not the install steps; the client test suite ran the script on macOS and on Ubuntu 26.04.
 
 ### Added
 - **WhatsApp on Windows.** **Install software** now installs it from the Microsoft Store, for the person signed in to the computer. If nobody is signed in, it is skipped and the output says so.
