@@ -5,6 +5,10 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-02
+
+Release gate exception (docs/RELEASE.md): the `macOS / script install` stage was NOT RUN, because the Mac running the gate has a RemoteHound user install. This release does not change `client/bootstrap.sh`.
+
 ### Security
 - **Windows: a provisioning code no longer ends up in the machine's event logs.** Windows logs PowerShell script text and command lines, and signed-in users can usually read those logs. The script RemoteHound served for the build-script command contained the code, and the guide recommended passing it as a *protected* Azure run-command parameter, which Windows logs too. The PowerShell script from `GET /e` with `X-RemoteHound-Code` now leaves a provisioning code out and reads it from `$env:RH_PROVISION_CODE`, as the documented command already sets it. The [guide](docs/user/provisioning.md#getting-the-code-onto-the-machine) now hands the code over as custom data (new VMs) or encrypted to a one-time key (running machines). **What to do:** if you enrolled Windows machines with a provisioning code, create a new code, store it in place of the old one and revoke the old one; enrolled machines stay connected. If your build script sends the header from a variable with another name, rename it to `RH_PROVISION_CODE`: the script now stops with a message otherwise. Linux and macOS are not affected, and one-time codes are unchanged. No client version change. ([ADR-0011](docs/adr/0011-provisioning-codes.md) addendum)
 - **Windows: the enrolment request is not recorded by PowerShell module logging.** Where an organisation turns that on (it is off by default), the code was written to the log as a list of byte values.
