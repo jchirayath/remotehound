@@ -1,7 +1,8 @@
 # ADR-0012 — SSH sessions without the machine's password (short-lived certificates)
 
-Status: accepted (2026-12-03), not implemented; build step 1 (the proof) is done. Builds on ADR-0007
-(consent on the device) and ADR-0009 (passkey step-up).
+Status: accepted (2026-12-03). Build steps 1 (the proof) and 2 (the server) are done; the client and the UI
+are not, so no device can turn this on yet. Builds on ADR-0007 (consent on the device) and ADR-0009 (passkey
+step-up).
 
 ## Context
 To open an SSH session today, a person types the machine's password, or RemoteHound stores one: a
@@ -73,7 +74,8 @@ passkey sign-in:
    the feature is on and this person may use it. Refusals come before any passkey prompt.
 2. **Require a passkey confirmation.** This is a new step-up action, `session.passkey_login`, and it is
    always enforced: the `off` and `admins` policies and `RH_STEPUP_RECOVERY` do not skip it. Someone
-   without a passkey cannot use this path. As for other actions, one confirmation covers 5 minutes.
+   without a passkey cannot use this path. As for other actions, one confirmation covers 5 minutes. Only a
+   passkey added at least 24 hours ago counts (see "Settled while building the server").
 3. Make a new ed25519 key pair in memory and sign its certificate:
 
    | Field | Value |
@@ -136,6 +138,11 @@ another CA, and a source address the line does not permit.
 - RemoteHound's `/guacamole` proxy and a browser (the test spoke to Guacamole directly)
 - older Macs, and Linux distributions other than Ubuntu
 
+### Repeated with the finished server (2026-12-03)
+The certificate now came from RemoteHound's own Connect, after `login-ca v1 enable` over the tunnel and a
+passkey confirmation (a software authenticator). It opened a shell on macOS 26.6.2 and Ubuntu 20.04, 24.04 and
+26.04 with the same setup as above, and each sshd logged our key ID and serial.
+
 ### Found by the test: failed sign-ins block everyone for a while
 OpenSSH 9.8 and later pauses an address after failed sign-ins (`PerSourcePenalties`, on by default). Every
 RemoteHound session reaches the device from loopback, so they all share one address. On macOS 26, a few
@@ -174,8 +181,10 @@ little. For `off` and `catalog` devices it is a real increase.
 - A device clock more than about 5 minutes behind, or a few minutes ahead, refuses valid certificates.
   The error text has to say so.
 - On a Mac, a key sign-in does not unlock the login keychain.
+- The 24-hour rule gives time to notice a stranger's passkey; it does not refuse one for good. Someone who
+  keeps a stolen session for a day, unnoticed, gets in.
 
-THREAT_MODEL gets a new row (S9) and a new asset (device CA keys) with the implementation.
+THREAT_MODEL has the row (S9) and the asset (device CA keys).
 
 ## Alternatives considered
 | Option | Why not |
@@ -189,7 +198,7 @@ THREAT_MODEL gets a new row (S9) and a new asset (device CA keys) with the imple
 ## Build order
 1. **Prove it** (done, see Evidence): a Go-signed certificate through our tunnel and Guacamole to a Mac and
    to Ubuntu.
-2. **Server:** CA keys, the `+login` command, signing in Connect, the always-on passkey gate, audit.
+2. **Server** (done): CA keys, the `+login` command, signing in Connect, the always-on passkey gate, audit.
    Denied-path tests for each refusal above, including other groups (404), no passkey and recovery mode.
 3. **Client v6** for macOS and Linux: `remotehound-login`, the flag, uninstall; with CLIENT_PROTOCOL and
    `client/test/run.sh`.
@@ -198,6 +207,24 @@ THREAT_MODEL gets a new row (S9) and a new asset (device CA keys) with the imple
 
 Existing devices need client v6 and then `enable` run on the machine. Nothing changes for a device that
 does neither.
+
+## Settled while building the server
+- **A passkey opens SSH sessions only 24 hours after it was added.** The security review found that a
+  stolen session can often add its own passkey without any confirmation: when the person has none yet, when
+  the policy is `off`, for operators under `admins`, and during `RH_STEPUP_RECOVERY` (ADR-0009). It could then
+  confirm with that one and get a shell, so the forced confirmation alone did not keep the promise above.
+  Now only a confirmation made with a passkey at least 24 hours old counts here (`PASSKEY_TOO_NEW` before
+  that), and every added passkey sends the next security digest, where notifications are set up. The cost: a new person, or
+  someone who lost their authenticator, uses a password for a day. Forcing a confirmation to add a passkey
+  was not enough: it leaves the first passkey open, and locks out whoever lost theirs.
+- A certificate is made only while the device's live tunnel names the **same account** the CA was made for.
+  Until then the device shows as *waiting*. The agent line is therefore more than display: a mismatch is
+  refused.
+- Running `enable` again for the same account keeps who may use it; another account starts at `admins`.
+- `auto` never fails because of this feature: someone who may not use it, or has no passkey, gets what they
+  got before. `login: passkey` gives a certificate or an error.
+- The connection options' `enable-sftp` is dropped for a certificate session, since there is no SFTP yet.
+- The server refuses every certificate that would be valid for more than 20 minutes, whatever the settings.
 
 ## Decided (2026-12-03)
 | Question | Decision |

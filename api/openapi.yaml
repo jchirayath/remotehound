@@ -262,15 +262,47 @@ paths:
         "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
         "409": { description: "SERVICE_NOT_CONFIGURED: the device has no RDP service" }
+  /api/v1/devices/{id}/passkey-login:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    put:
+      tags: [devices]
+      summary: "Who may sign in to this device over SSH with a passkey (ADR-0012; admins only: device.passkey_login; audited device.login_policy). off deletes the device's CA key, so no certificate can be made for it any more. This can never turn the feature on: only an administrator of the machine can, on the machine. Dangerous action (ADR-0009, action device.login_policy): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [who]
+              properties:
+                who: { type: string, enum: ["off", admins, operators], description: "operators = everyone who may connect to the device" }
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
+        "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
+        "409": { description: "PASSKEY_LOGIN_UNAVAILABLE: the device has not turned it on" }
   /api/v1/devices/{id}/connect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post:
       tags: [devices]
-      summary: Mint a 60-second Guacamole connection for this device and service
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [service], properties: { service: { type: string, enum: [ssh, rdp, vnc] } } } } } }
+      summary: "Mint a 60-second Guacamole connection for this device and service. SSH can sign in with a short-lived certificate after a passkey confirmation instead of the machine's password (ADR-0012, action session.passkey_login): then, after every other check, it answers 403 STEPUP_REQUIRED, or STEPUP_NO_PASSKEY, whatever the step-up policy or RH_STEPUP_RECOVERY. Only a passkey added at least 24 hours ago counts (403 PASSKEY_TOO_NEW)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service]
+              properties:
+                service: { type: string, enum: [ssh, rdp, vnc] }
+                login: { type: string, enum: [auto, passkey, password], default: auto, description: "auto: your own saved login, else a certificate (SSH, when the device's passkey_login is on, you may use it and you have a passkey added at least 24 hours ago), else the shared login, else a prompt. passkey (ssh only): a certificate or an error, never a password. password: never a certificate." }
       responses:
         "200": { description: connect url, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectResult" } } } } } }
-        "409": { description: "DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "400": { description: "VALIDATION_FAILED (e.g. login passkey for rdp or vnc)" }
+        "403": { description: "AUTH_FORBIDDEN (your role, or login passkey on a device that allows admins only), STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW" }
+        "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
+        "409": { description: "DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, PASSKEY_LOGIN_UNAVAILABLE (login passkey, but the device has not turned it on or not confirmed the account), RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
   /api/v1/devices/{id}/reconnect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post: { tags: [devices], summary: Ask the device to drop and re-establish its tunnel, responses: { "202": { description: accepted } } }
@@ -679,6 +711,16 @@ components:
         task_level: { type: string, enum: ["off", catalog, custom], description: "the task level the device itself reported (set on the device by root)" }
         task_cap: { type: string, enum: ["", catalog, "off"], description: "the console's own limit (it can only lower the level)" }
         task_effective: { type: string, enum: ["off", catalog, custom], description: "what the server will send: the lower of task_level and task_cap; off for typed, attended, user-scope and agent v1 devices; at most catalog for Windows devices" }
+        passkey_login:
+          type: object
+          description: "SSH sign-in with short-lived certificates (ADR-0012). The CA's private key is never returned."
+          properties:
+            supported: { type: boolean, description: "a system-wide script install on macOS or Linux" }
+            state: { type: string, enum: ["off", waiting, "on"], description: "waiting: the device turned it on, but its last tunnel login did not name the same account" }
+            account: { type: string, description: "the one account on the device it is for; \"\" when off" }
+            who: { type: string, enum: ["off", admins, operators] }
+            enabled_at: { type: string, format: date-time, nullable: true }
+            ca_fingerprint: { type: string, description: "SHA256 fingerprint of this device's CA public key; \"\" when off" }
         health: { $ref: "#/components/schemas/HealthBrief" }
         provisioning_code_id: { type: string, description: "the provisioning code this device enrolled with (ADR-0011); omitted otherwise" }
         provisioning_label: { type: string, description: "that code's label, copied at enrolment (kept after the code is revoked); omitted otherwise" }

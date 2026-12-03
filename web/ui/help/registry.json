@@ -1471,6 +1471,16 @@
       "fix": "E-mail is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
       "doc": "/docs/errors"
     },
+    "PASSKEY_TOO_NEW": {
+      "title": "This passkey is too new to sign in to machines",
+      "fix": "A passkey can sign you in to machines 24 hours after you added it, so that one added by somebody else is noticed first. Until then, connect with a password or use a passkey you added earlier.",
+      "doc": "/docs/errors"
+    },
+    "PASSKEY_LOGIN_UNAVAILABLE": {
+      "title": "Passkey sign-in is not available on this machine",
+      "fix": "The machine has not turned on SSH sign-in with a passkey, or has not confirmed the account yet. Connect with a password instead. Only an administrator of the machine can turn it on, on the machine itself.",
+      "doc": "/docs/errors"
+    },
     "RDP_CERT_UNVERIFIABLE": {
       "title": "This RDP connection cannot be verified",
       "fix": "Certificate checking is on for this machine, but its RDP security mode is 'rdp', which has no certificate. Edit the RDP service and choose another security mode (or leave it empty), or ask an admin to set the machine's RDP certificate to Ignore.",

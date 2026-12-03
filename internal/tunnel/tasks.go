@@ -150,27 +150,38 @@ const maxTaskWrites = 4
 func (s *Server) acquireTaskLogin(deviceID string) bool {
 	s.codeMu.Lock()
 	defer s.codeMu.Unlock()
-	if s.taskLogins[deviceID] {
-		return false
+	ok, limited := admitLogin(s.taskLogins, s.taskStarts, deviceID, maxTaskLoginsPerMinute)
+	if limited {
+		metrics.Default.Inc("remotehound_tunnel_task_requests_total", "Task logins' commands by outcome (ADR-0007).", "outcome", "rate_limited")
+	}
+	return ok
+}
+
+// admitLogin lets deviceID open one more single-command login (+task,
+// +login) unless one is open or perMinute were started in the last minute
+// (limited). The caller holds the lock for both maps and deletes the device
+// from open when the login ends.
+func admitLogin(open map[string]bool, starts map[string][]time.Time, deviceID string, perMinute int) (ok, limited bool) {
+	if open[deviceID] {
+		return false, false
 	}
 	now := time.Now()
-	recent := s.taskStarts[deviceID][:0]
-	for _, t := range s.taskStarts[deviceID] {
+	recent := starts[deviceID][:0]
+	for _, t := range starts[deviceID] {
 		if now.Sub(t) < time.Minute {
 			recent = append(recent, t)
 		}
 	}
-	if len(recent) >= maxTaskLoginsPerMinute {
-		s.taskStarts[deviceID] = recent
-		metrics.Default.Inc("remotehound_tunnel_task_requests_total", "Task logins' commands by outcome (ADR-0007).", "outcome", "rate_limited")
-		return false
+	if len(recent) >= perMinute {
+		starts[deviceID] = recent
+		return false, true
 	}
-	if len(s.taskStarts) > 16384 {
-		s.taskStarts = map[string][]time.Time{} // bounded: forget everyone rather than grow
+	if len(starts) > 16384 {
+		clear(starts) // bounded: forget everyone rather than grow
 	}
-	s.taskStarts[deviceID] = append(recent, now)
-	s.taskLogins[deviceID] = true
-	return true
+	starts[deviceID] = append(recent, now)
+	open[deviceID] = true
+	return true, false
 }
 
 func (s *Server) releaseTaskLogin(deviceID string) {

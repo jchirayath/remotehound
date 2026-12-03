@@ -44,7 +44,8 @@ import (
 const (
 	Window             = 5 * time.Minute // how long one confirmation covers dangerous actions
 	ChallengeTTL       = 2 * time.Minute
-	RecoveryLength     = time.Hour // RH_STEPUP_RECOVERY lasts at most this long after start
+	SettledAfter       = 24 * time.Hour // how old a passkey must be to open SSH sessions (ActPasskeyLogin)
+	RecoveryLength     = time.Hour      // RH_STEPUP_RECOVERY lasts at most this long after start
 	MaxPasskeysPerUser = 10
 	maxChallenges      = 10000 // outstanding, all users
 	maxPerUser         = 8     // outstanding per user; the oldest is dropped
@@ -78,6 +79,14 @@ const (
 	ActEnrollmentCreate    = "enrollment.create"        // a one-time code that lets a new machine join
 	ActDeviceService       = "device.service"           // add or change a device's service: port, shared login or options
 	ActRDPCertificate      = "device.rdp_certificate"   // change a device's RDP certificate checking or pinned fingerprint
+)
+
+// SSH sign-in with certificates (ADR-0012). Connecting is confirmed whatever
+// the policy says, and RH_STEPUP_RECOVERY does not skip it: the passkey is
+// what replaces the machine's password.
+const (
+	ActPasskeyLogin       = "session.passkey_login"
+	ActPasskeyLoginPolicy = "device.login_policy"
 )
 
 // Provisioning codes (ADR-0011): a reusable secret that enrols machines
@@ -118,6 +127,8 @@ var Actions = []Action{
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
 	{ActProvisioningCreate, "Create a provisioning code (reusable enrolment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},
+	{ActPasskeyLogin, "Sign in to a machine over SSH with your passkey instead of its password (always confirmed)"},
+	{ActPasskeyLoginPolicy, "Change who may sign in to a device with a passkey"},
 }
 
 // Known reports whether id is a step-up action.
@@ -151,6 +162,7 @@ type grant struct {
 	userID  string
 	sid     string
 	expires time.Time
+	settled bool // made with a settled passkey (see settled)
 }
 
 // Service implements the contract above.
@@ -264,6 +276,32 @@ func (s *Service) HasPasskey(userID string) bool {
 	n := 0
 	s.Store.View(func(st *model.State) { n = usable(st, userID, rp.ID) })
 	return n > 0
+}
+
+// settled: a passkey that has existed for SettledAfter. Adding a passkey is
+// not always confirmed (the first one, policy "off", operators under
+// "admins", recovery), so a stolen session can often add its own. Such a key
+// must not open SSH sessions (ADR-0012) before someone can notice it: every
+// added passkey is in the security digest.
+func (s *Service) settled(p *model.Passkey) bool {
+	return !p.CreatedAt.IsZero() && !s.now().Before(p.CreatedAt.Add(SettledAfter))
+}
+
+// needsSettled reports whether only a settled passkey can confirm action.
+func needsSettled(action string) bool { return action == ActPasskeyLogin }
+
+// CanConfirm reports whether the user has a passkey that can confirm action.
+func (s *Service) CanConfirm(userID, action string) bool {
+	rp, err := s.RP()
+	ok := false
+	s.Store.View(func(st *model.State) {
+		for _, p := range st.Passkeys {
+			if p.UserID == userID && p.RPID == rp.ID && (!needsSettled(action) || s.settled(p)) {
+				ok = true
+			}
+		}
+	})
+	return ok && err == nil
 }
 
 // Count returns how many passkeys the user has (any RP ID).

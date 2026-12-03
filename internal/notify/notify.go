@@ -295,6 +295,13 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
 			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
 			action: "Review the device", url: devURL})
+	case "device.login_enable":
+		// ADR-0012: root on the device turned it on; nobody here did.
+		n.queueLocked(e.Resource, CatDevices, message{kind: kindPasskeyLogin, title: "Passkey sign-in turned on: {{DEVICE}}",
+			lead:   "An administrator of this machine turned on SSH sign-in with a passkey. The people allowed to use it can now open a shell there without the machine's password.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Account", e.Attrs["account"]), factOf("Who may use it", e.Attrs["who"])),
+			note:   "If you did not expect this, turn it off on the device's page and check who has administrator access to the machine.",
+			action: "Review the device", url: devURL})
 	case "device.went_offline":
 		// Raised by internal/presence only for devices with the switch on,
 		// after the offline threshold, at most once per device per cooldown.
@@ -653,7 +660,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 	for _, k := range kinds {
 		lines = append(lines, fmt.Sprintf("- %s: %d%s", k, dg.counts[k], topSources(dg.sources[k])))
 		switch {
-		case strings.HasPrefix(k, "Refused knocks"), strings.HasPrefix(k, "Addresses banned"):
+		case strings.HasPrefix(k, "Refused knocks"), strings.HasPrefix(k, "Addresses banned"), k == securityKinds["passkey.register|success"]:
 			alarm = true
 		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
 			alarm = true

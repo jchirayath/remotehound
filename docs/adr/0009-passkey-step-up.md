@@ -102,7 +102,12 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
 - adding or changing a device's service (`device.service`: the port, the shared login and the options
   — the shared password is sent to whatever answers there);
 - changing a device's RDP certificate checking or pinned fingerprint (`device.rdp_certificate`,
-  admins only).
+  admins only);
+- changing who may sign in to a device over SSH with a passkey, or turning that off
+  (`device.login_policy`, admins only, ADR-0012);
+- opening an SSH session with a certificate instead of the machine's password
+  (`session.passkey_login`, ADR-0012). This one is **always** confirmed: the policies `off` and
+  `admins` and `RH_STEPUP_RECOVERY` do not skip it, and it needs a passkey added at least 24 hours ago.
 
 For tasks, enrolment codes and services the service layer's checks run first (`tasks.CheckSchedule`,
 `CheckRetry`, `CheckResume`, `CheckScript`, `CheckScriptVersion`, `enroll.CheckCreate`,

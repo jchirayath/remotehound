@@ -116,6 +116,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /api/v1/devices/{id}/services/{kind}", priv(s.putService))
 	mux.Handle("DELETE /api/v1/devices/{id}/services/{kind}", priv(s.deleteService))
 	mux.Handle("PUT /api/v1/devices/{id}/services/rdp/certificate", priv(s.putRDPCertificate))
+	mux.Handle("PUT /api/v1/devices/{id}/passkey-login", priv(s.putPasskeyLogin))
 	mux.Handle("POST /api/v1/devices/{id}/connect", s.requireAuth(s.limit(connect, http.HandlerFunc(s.connectDevice))))
 	mux.Handle("POST /api/v1/devices/{id}/reconnect", priv(s.reconnectDevice))
 	mux.Handle("POST /api/v1/devices/{id}/disable", priv(s.disableDevice))

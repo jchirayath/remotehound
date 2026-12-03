@@ -57,7 +57,7 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 	need := s.StepUp.NeedFor(a.UserID, a.Role)
 	if force {
 		need = stepup.NeedAssertion
-		if !s.StepUp.HasPasskey(a.UserID) {
+		if !s.StepUp.CanConfirm(a.UserID, action) {
 			need = stepup.NeedBlocked
 		}
 	}
@@ -68,12 +68,18 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 		}
 		return true
 	case stepup.NeedBlocked:
+		if s.StepUp.HasPasskey(a.UserID) && !s.StepUp.CanConfirm(a.UserID, action) {
+			s.Audit.Record(r.Context(), "stepup.required", audit.Denied, "user:"+a.UserID, map[string]any{"action": action, "reason": "passkey_too_new"})
+			s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodePasskeyTooNew,
+				"A passkey can sign you in to machines 24 hours after you added it, so that one added by someone else is noticed first. Until then, connect with a password."))
+			return false
+		}
 		s.Audit.Record(r.Context(), "stepup.required", audit.Denied, "user:"+a.UserID, map[string]any{"action": action, "reason": "no_passkey"})
 		s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodeStepUpNoPasskey,
 			"This action needs confirmation with a passkey, and you have none for this address yet. Add one on your Profile, then try again."))
 		return false
 	}
-	if s.StepUp.Granted(a.UserID, sess.SID, s.stepUpToken(r)) {
+	if s.StepUp.Granted(a.UserID, sess.SID, s.stepUpToken(r), action) {
 		return true
 	}
 	// A cross-site navigation (a link to a recording on another site carries the

@@ -184,6 +184,20 @@ func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
 	}
 }
 
+// One added passkey is enough for a digest: a thief's must be noticed before
+// it is old enough to open SSH sessions (ADR-0012).
+func TestAnAddedPasskeyIsAlwaysMailed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", ClientAddress: "198.51.100.5"})
+	if err := n.Digest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Passkeys added") || !strings.Contains(m.msgs[0].body, "198.51.100.5") {
+		t.Fatalf("e-mails: %+v", m.msgs)
+	}
+}
+
 func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)

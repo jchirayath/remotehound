@@ -5,6 +5,12 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Added
+- **SSH sign-in with a passkey instead of the machine's password: the server part.** Not usable yet: it needs a client version that is not out, and the screens for it. Nothing changes for any enrolled device. Once an administrator of a Mac or Linux machine turns it on there, for one account, **Connect SSH** will ask for your passkey and sign you in with a certificate that lasts a few minutes. The server can't turn it on, admins choose who may use it, and the passkey is always asked for, whatever the step-up setting. A passkey works for this 24 hours after you add it. API: `login` on `POST /devices/{id}/connect`, `PUT /devices/{id}/passkey-login`, `passkey_login` on a device. ([ADR-0012](docs/adr/0012-ssh-passkey-sign-in.md))
+
+### Security
+- **Admins are told when anyone adds a passkey**, if notifications are set up. Added passkeys were counted in the security digest, but the digest went out only when something more serious happened too. Now one added passkey is enough to send it.
+
 ## [0.6.0] — 2026-12-03
 
 Client version 5. Devices keep working on version 4; update the client to get these changes.

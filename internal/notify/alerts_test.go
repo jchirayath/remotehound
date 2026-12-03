@@ -12,6 +12,20 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 )
 
+func TestPasskeyLoginTurnedOnIsMailed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	ev := audit.Event{Event: "device.login_enable", Outcome: audit.Denied, Resource: "device:dev_ada", Attrs: map[string]any{"account": "ada", "who": "admins"}}
+	n.OnAudit(ev) // refused: nothing changed, nothing to say
+	ev.Outcome = audit.Success
+	n.OnAudit(ev)
+	_ = n.SendQueued(context.Background())
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Passkey sign-in turned on: Ada laptop (device:dev_ada)") ||
+		!strings.Contains(m.msgs[0].body, "Account: ada") || !strings.Contains(m.msgs[0].body, "https://rh.example.com/devices/dev_ada") {
+		t.Fatalf("e-mails: %+v", m.msgs)
+	}
+}
+
 func TestNewAddressIsMailedUnderTheHourlyCap(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)

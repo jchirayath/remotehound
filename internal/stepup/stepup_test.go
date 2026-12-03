@@ -174,28 +174,28 @@ func TestGrantsAreBoundToUserSessionAndWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Granted("usr_ada", "sid1", tok) {
+	if !s.Granted("usr_ada", "sid1", tok, ActUserRole) {
 		t.Fatal("grant not honoured")
 	}
 	for name, ok := range map[string]bool{
-		"other session": s.Granted("usr_ada", "sid2", tok),
-		"other user":    s.Granted("usr_op", "sid1", tok),
-		"other token":   s.Granted("usr_ada", "sid1", tok+"0"),
-		"empty token":   s.Granted("usr_ada", "sid1", ""),
+		"other session": s.Granted("usr_ada", "sid2", tok, ActUserRole),
+		"other user":    s.Granted("usr_op", "sid1", tok, ActUserRole),
+		"other token":   s.Granted("usr_ada", "sid1", tok+"0", ActUserRole),
+		"empty token":   s.Granted("usr_ada", "sid1", "", ActUserRole),
 	} {
 		if ok {
 			t.Errorf("%s: granted", name)
 		}
 	}
 	c.add(Window)
-	if s.Granted("usr_ada", "sid1", tok) {
+	if s.Granted("usr_ada", "sid1", tok, ActUserRole) {
 		t.Fatal("grant outlived the window")
 	}
 	// Sign-out drops the session's grants.
 	o, _, _ = s.BeginAssertion("usr_ada", "sid1", ActUserRole)
 	tok, _, _ = s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o))
 	s.RevokeSession("sid1")
-	if s.Granted("usr_ada", "sid1", tok) {
+	if s.Granted("usr_ada", "sid1", tok, ActUserRole) {
 		t.Fatal("grant survived sign-out")
 	}
 }
@@ -299,7 +299,7 @@ func TestOneGrantPerSessionAndAPerUserCap(t *testing.T) {
 	}
 	t1 := grant("sid1")
 	t2 := grant("sid1")
-	if s.Granted("usr_ada", "sid1", t1) || !s.Granted("usr_ada", "sid1", t2) || len(s.grants) != 1 {
+	if s.Granted("usr_ada", "sid1", t1, ActUserRole) || !s.Granted("usr_ada", "sid1", t2, ActUserRole) || len(s.grants) != 1 {
 		t.Fatalf("a new confirmation must replace the session's old grant (%d grants)", len(s.grants))
 	}
 	for i := 0; i < maxGrantsPerUser+5; i++ {
@@ -314,7 +314,7 @@ func TestOneGrantPerSessionAndAPerUserCap(t *testing.T) {
 	if err := s.Delete(context.Background(), "usr_ada", p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if s.Granted("usr_ada", "sid-last", last) {
+	if s.Granted("usr_ada", "sid-last", last, ActUserRole) {
 		t.Fatal("grant outlived its passkey")
 	}
 }

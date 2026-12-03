@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -174,6 +175,11 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		d.TaskLevel = f.TaskLevel
 		if f.Protocol < 2 || d.Transport != model.TransportScript {
 			d.TaskLevel = model.TaskLevelOff
+		}
+		// The account that accepts our certificates, as its line said (ADR-0012).
+		d.LoginReported = f.LoginAccount
+		if f.Protocol < 2 || d.Transport != model.TransportScript {
+			d.LoginReported = ""
 		}
 		if d.OS == "macos" { // Mac facts: anything else claiming them is ignored
 			if f.Model != "" {
@@ -433,16 +439,18 @@ type View struct {
 	// person at the device, while it is live (ADR-0005); "" otherwise.
 	ConnectionCode string `json:"connection_code"`
 	// Device tasks (ADR-0007).
-	AgentProtocol int       `json:"agent_protocol"`
-	TaskLevel     string    `json:"task_level"`
-	TaskCap       string    `json:"task_cap"`
-	TaskEffective string    `json:"task_effective"`
-	Notes         string    `json:"notes"`
-	Tags          []string  `json:"tags"`
-	Debug         bool      `json:"debug"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	ETag          string    `json:"etag"`
+	AgentProtocol int    `json:"agent_protocol"`
+	TaskLevel     string `json:"task_level"`
+	TaskCap       string `json:"task_cap"`
+	TaskEffective string `json:"task_effective"`
+	// PasskeyLogin: SSH sign-in with certificates (ADR-0012).
+	PasskeyLogin PasskeyLoginView `json:"passkey_login"`
+	Notes        string           `json:"notes"`
+	Tags         []string         `json:"tags"`
+	Debug        bool             `json:"debug"`
+	CreatedAt    time.Time        `json:"created_at"`
+	UpdatedAt    time.Time        `json:"updated_at"`
+	ETag         string           `json:"etag"`
 	// IdentityWarnings: signs this device is not the machine its name says
 	// (wrong machine enrolled, or one machine enrolled twice). Advisory.
 	IdentityWarnings []IdentityWarning `json:"identity_warnings"`
@@ -556,6 +564,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, SeenAddrs: seenView(d), ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag(),
 		AgentProtocol: d.AgentProtocol, TaskLevel: d.TaskLevel, TaskCap: d.TaskCap, TaskEffective: d.TaskEffective()}
+	v.PasskeyLogin = passkeyLoginView(d)
 	v.NotifyOnline, v.NotifyOffline = d.NotifyOnline, d.NotifyOffline
 	v.ProvisioningCodeID, v.ProvisioningLabel = d.ProvisioningCodeID, d.ProvisioningLabel
 	if v.TaskLevel == "" {
@@ -1162,41 +1171,91 @@ func splitRDPDomain(p map[string]string) {
 	p["domain"], p["username"] = dom, user
 }
 
-// Connect mints a short-lived Guacamole connection for one service.
-func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) (ConnectResult, error) {
+// connectTo is a device service that can be connected to now.
+type connectTo struct {
+	device   *model.Device
+	service  *model.Service
+	settings model.Settings
+	port     int // the tunnel's internal port
+}
+
+// connectTarget makes every check a connection needs before its login is
+// chosen: the person's access, then the device, its service and its tunnel.
+func (s *Service) connectTarget(a *authz.Actor, id, kind string) (connectTo, error) {
 	d, err := s.Load(a, authz.DeviceConnect, id)
 	if err != nil {
-		s.Audit.Record(ctx, "session.open", outcomeOf(err), "device:"+id, map[string]any{"service": kind})
-		return ConnectResult{}, err
+		return connectTo{}, err
 	}
 	var st model.Settings
 	s.Store.View(func(x *model.State) { st = x.Settings })
 	if kind == model.ServiceVNC && !st.VNCEnabled {
-		return ConnectResult{}, apierr.Forbidden("VNC is turned off in Settings.")
+		return connectTo{}, apierr.Forbidden("VNC is turned off in Settings.")
 	}
 	if d.Status != model.DeviceActive {
-		return ConnectResult{}, apierr.Conflict(apierr.CodeDeviceDisabled, "This device is disabled. Enable it first.")
+		return connectTo{}, apierr.Conflict(apierr.CodeDeviceDisabled, "This device is disabled. Enable it first.")
 	}
 	svc := d.Service(kind)
 	if svc == nil {
-		return ConnectResult{}, apierr.Conflict(apierr.CodeServiceMissing, "This device has no "+strings.ToUpper(kind)+" service. Add it under Services.")
+		return connectTo{}, apierr.Conflict(apierr.CodeServiceMissing, "This device has no "+strings.ToUpper(kind)+" service. Add it under Services.")
 	}
 	if s.Tunnel == nil || !s.Tunnel.Online(id) {
-		return ConnectResult{}, apierr.Conflict(apierr.CodeDeviceOffline, "The device is offline. It reconnects on its own; check its client log if it stays offline.")
+		return connectTo{}, apierr.Conflict(apierr.CodeDeviceOffline, "The device is offline. It reconnects on its own; check its client log if it stays offline.")
 	}
 	internal, ok := s.Tunnel.Forwarded(id)[svc.RemotePort]
 	if !ok {
-		return ConnectResult{}, apierr.Conflict(apierr.CodeServiceNotFwd, "The device is online but is not forwarding "+strings.ToUpper(kind)+". Re-run the enrolment command or check the service on the device.")
+		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotFwd, "The device is online but is not forwarding "+strings.ToUpper(kind)+". Re-run the enrolment command or check the service on the device.")
 	}
+	return connectTo{device: d, service: svc, settings: st, port: internal}, nil
+}
 
-	params := map[string]string{"hostname": s.TunnelHost, "port": fmt.Sprint(internal)}
+// auditRefusedOpen records a refused connection: no access to the device, or
+// to signing in with a passkey.
+func (s *Service) auditRefusedOpen(ctx context.Context, id, kind string, err error) {
+	attrs := map[string]any{"service": kind}
+	if e := apierr.As(err); e.Status != 404 {
+		attrs["reason"] = e.Code
+	}
+	s.Audit.Record(ctx, "session.open", outcomeOf(err), "device:"+id, attrs)
+}
+
+// Connect mints a short-lived Guacamole connection for one service.
+//
+// passkeyConfirmed: PlanConnect chose a certificate and the person has just
+// confirmed with a passkey. Then, and only then, the connection signs in with
+// a certificate (ADR-0012). Everything is checked again here, and nothing
+// falls back to a password; without it no certificate is ever made.
+func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, passkeyConfirmed bool) (ConnectResult, error) {
+	t, err := s.connectTarget(a, id, kind)
+	if err == nil && passkeyConfirmed {
+		err = passkeyAllowed(a, t.device, kind)
+	}
+	if err != nil {
+		if e := apierr.As(err); passkeyConfirmed || e.Code == apierr.CodeDeviceNotFound || e.Status == 403 {
+			s.auditRefusedOpen(ctx, id, kind, err)
+		}
+		return ConnectResult{}, err
+	}
+	d, svc, st := t.device, t.service, t.settings
+	ttl := time.Duration(st.ConnectTokenTTLSeconds) * time.Second
+	connID := ids.New("gcn")
+
+	params := map[string]string{"hostname": s.TunnelHost, "port": fmt.Sprint(t.port)}
+	opened := map[string]any{"service": kind, "recording": st.RecordingEnabled}
 	// Credentials: the user's OWN saved login first (their own OS session);
 	// else the device's shared login if an admin set one. Without either,
 	// SSH asks in the terminal; RDP with NLA and macOS Screen Sharing are
 	// refused below, because Guacamole's page never shows the login form
 	// guacd asks for ("required"), so the session would hang for good.
 	credSource := "prompt"
-	if c := s.userCredential(a.UserID, id, kind); c != nil {
+	if passkeyConfirmed {
+		p, attrs, err := s.certificateParams(a, d, connID, ttl)
+		if err != nil {
+			return ConnectResult{}, err
+		}
+		maps.Copy(params, p)
+		maps.Copy(opened, attrs)
+		credSource = "certificate"
+	} else if c := s.userCredential(a.UserID, id, kind); c != nil {
 		aad := credentialAAD(a.UserID, id, kind)
 		pw := ""
 		if c.Sealed != "" {
@@ -1235,6 +1294,9 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 			params[k] = v
 		}
 	}
+	if passkeyConfirmed {
+		delete(params, "enable-sftp") // guacd opens SFTP with its own login, which has no certificate (ADR-0012)
+	}
 	if v, ok := params["security"]; ok {
 		params["security"] = strings.ToLower(strings.TrimSpace(v)) // guacd's values are lowercase; older stored spellings too
 	}
@@ -1262,9 +1324,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 			params["typescript-name"] = sanitizeFile(d.Name) + "-ssh-${GUAC_DATE}-${GUAC_TIME}"
 		}
 	}
-	ttl := time.Duration(st.ConnectTokenTTLSeconds) * time.Second
 	name := ConnectionName(d.Name, kind)
-	connID := ids.New("gcn")
 	sealed, err := guac.Seal(s.Secrets.GuacJSONKey.Bytes(), guac.AuthData{
 		Username:    a.Email,
 		Expires:     guac.Expiry(time.Now(), ttl),
@@ -1274,7 +1334,8 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string) 
 		return ConnectResult{}, apierr.Internal(err)
 	}
 	s.addPending(id, kind, a.UserID, connID, ttl)
-	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, map[string]any{"service": kind, "recording": st.RecordingEnabled, "credentials": credSource})
+	opened["credentials"] = credSource
+	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, opened)
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: time.Now().Add(ttl).UTC(), ConnectionName: name}, nil
 }
 
