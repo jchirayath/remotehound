@@ -200,6 +200,21 @@ func TestAnAddedPasskeyIsMailedToItsOwner(t *testing.T) {
 			Attrs: map[string]any{"name": "Work laptop"}})
 		_ = n.SendQueued(context.Background())
 	}
+	// Someone adding and deleting their own passkeys, while the queue is full.
+	for range instantPerHour + 5 {
+		n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_x", UserEmail: "mallory@example.com"})
+	}
+	if len(n.queue) != instantPerHour {
+		t.Fatalf("one account queued %d, want its budget of %d", len(n.queue), instantPerHour)
+	}
+	for len(n.queue) < maxQueue {
+		n.queue = append(n.queue, n.queue[0])
+	}
+	n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", UserEmail: "victim@example.com"})
+	if len(n.queue) != maxQueue+1 {
+		t.Fatal("another account's passkeys, or a full queue, hid this one")
+	}
+	n.queue = nil
 	add("op@example.com")
 	if len(m.msgs) != 2 || m.msgs[0].to != "ada@example.com" || m.msgs[1].to != "op@example.com" {
 		t.Fatalf("want the admin and the owner: %+v", m.msgs)

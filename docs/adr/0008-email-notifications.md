@@ -28,8 +28,11 @@ notifications must not slow down or break the request that caused them.
   button opens the device's Firewall tab. Names are looked up at send time (never under the
   audit lock); one deleted since shows as its ID marked "no longer exists".
 - **Added passkey** (added 2026-12-03, ADR-0012): `passkey.register` (category `security`) is an instant
-  e-mail to admins **and to the passkey's owner**, who cannot opt out and need not be an admin. It has its
-  own budget of 20 an hour, so other events cannot use it up first.
+  e-mail to admins **and to the passkey's owner**, who cannot opt out and need not be an admin. Each
+  account has its own budget of 20 an hour and the queue cap does not apply, so neither other events nor
+  another account's passkeys can keep it from being sent.
+- **Passkey sign-in turned on** (added 2026-12-03, ADR-0012): `device.login_enable` (category `devices`).
+  Devices trigger it, so it has its own budget: 3 an hour per device and 20 in total, the rest in the digest.
 - **New device address** (added 2026-11-29): each device keeps its last 20 addresses
   (`Device.seen_addrs`: address, first/last seen, tunnel logins, enrolled-from flag) inside its own
   record, so the history is written in the same single-writer store transaction as the presence

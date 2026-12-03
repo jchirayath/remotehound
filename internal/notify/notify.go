@@ -80,7 +80,8 @@ type Notifier struct {
 	sentTimes []time.Time
 	// statusTimes: the device_status budget (statusPerHour), separate from sentTimes.
 	statusTimes []time.Time
-	ownerTimes  []time.Time // the same, for messages that also go to an account\'s owner
+	keyTimes    map[string][]time.Time // the same per account ("owner:…") or device ("login:…"), see takeKeyLocked
+	loginTimes  []time.Time            // the same for "passkey sign-in turned on", which devices trigger
 	knockSeen   map[string]time.Time
 	dg          digest
 	prev        Counters
@@ -552,8 +553,25 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	if category == CatDeviceStatus {
 		budget, limit = &n.statusTimes, statusPerHour
 	}
-	if m.owner != "" { // its own budget: other events cannot use it up first
-		budget = &n.ownerTimes
+	if m.owner != "" {
+		// Each account has its own budget and the queue cap does not apply:
+		// neither other events nor someone busy with their own account can
+		// keep this from being sent.
+		if n.takeKeyLocked("owner:"+m.owner, instantPerHour, now) {
+			n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
+		} else {
+			n.foldLocked(category)
+		}
+		return
+	}
+	if m.kind == kindPasskeyLogin {
+		// Devices drive these: a looping one must not use up the budget of
+		// other alerts, nor of other devices.
+		budget = &n.loginTimes
+		if !n.takeKeyLocked("login:"+resource, loginPerDeviceHour, now) {
+			n.foldLocked(category)
+			return
+		}
 	}
 	keep := (*budget)[:0]
 	for _, t := range *budget {
@@ -563,13 +581,42 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	}
 	*budget = keep
 	if len(*budget) >= limit || len(n.queue) >= maxQueue {
-		n.dg.folded++
-		n.dg.foldedBy[category]++
-		n.stats.Folded++
+		n.foldLocked(category)
 		return
 	}
 	*budget = append(*budget, now)
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
+}
+
+// loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
+const loginPerDeviceHour = 3
+
+// takeKeyLocked spends one of key's perHour slots, or reports that they are
+// used up.
+func (n *Notifier) takeKeyLocked(key string, perHour int, now time.Time) bool {
+	if n.keyTimes == nil {
+		n.keyTimes = map[string][]time.Time{}
+	}
+	for k, ts := range n.keyTimes { // bounded: only keys used in the last hour stay
+		ts = slices.DeleteFunc(ts, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+		if len(ts) == 0 {
+			delete(n.keyTimes, k)
+		} else {
+			n.keyTimes[k] = ts
+		}
+	}
+	if len(n.keyTimes[key]) >= perHour {
+		return false
+	}
+	n.keyTimes[key] = append(n.keyTimes[key], now)
+	return true
+}
+
+// foldLocked counts an event in the next digest, which then always goes out.
+func (n *Notifier) foldLocked(category string) {
+	n.dg.folded++
+	n.dg.foldedBy[category]++
+	n.stats.Folded++
 }
 
 // SendQueued sends waiting instant e-mails (job notify-send, every 10 s).
