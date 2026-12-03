@@ -184,17 +184,40 @@ func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
 	}
 }
 
-// One added passkey is enough for a digest: a thief's must be noticed before
-// it is old enough to open SSH sessions (ADR-0012).
-func TestAnAddedPasskeyIsAlwaysMailed(t *testing.T) {
+// A thief's passkey must be noticed before it is old enough to open SSH
+// sessions (ADR-0012): its owner is told at once, also when they are no admin
+// or opted out, and other events cannot use up the budget first.
+func TestAnAddedPasskeyIsMailedToItsOwner(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
-	n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", ClientAddress: "198.51.100.5"})
-	if err := n.Digest(context.Background()); err != nil {
-		t.Fatal(err)
+	for i := range instantPerHour + 5 {
+		n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_" + strconv.Itoa(i)})
 	}
-	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Passkeys added") || !strings.Contains(m.msgs[0].body, "198.51.100.5") {
-		t.Fatalf("e-mails: %+v", m.msgs)
+	_ = n.SendQueued(context.Background())
+	m.msgs = nil
+	add := func(owner string) {
+		n.OnAudit(audit.Event{Event: "passkey.register", Outcome: audit.Success, Resource: "passkey:pk_1", UserEmail: owner, ClientAddress: "198.51.100.5",
+			Attrs: map[string]any{"name": "Work laptop"}})
+		_ = n.SendQueued(context.Background())
+	}
+	add("op@example.com")
+	if len(m.msgs) != 2 || m.msgs[0].to != "ada@example.com" || m.msgs[1].to != "op@example.com" {
+		t.Fatalf("want the admin and the owner: %+v", m.msgs)
+	}
+	for _, x := range m.msgs {
+		if !strings.Contains(x.subject, "Passkey added for op@example.com") || !strings.Contains(x.body, "198.51.100.5") || !strings.Contains(x.body, "Work laptop") {
+			t.Fatalf("e-mail: %+v", x)
+		}
+	}
+	if strings.Contains(m.msgs[1].body, "you are a RemoteHound admin") {
+		t.Fatal("the owner is told they are an admin")
+	}
+	m.msgs = nil
+	add("ada@example.com") // an admin's own: once
+	n.Recipients = func(string) []string { return nil }
+	add("ada@example.com") // and after opting out
+	if len(m.msgs) != 2 || m.msgs[0].to != "ada@example.com" || m.msgs[1].to != "ada@example.com" {
+		t.Fatalf("admin's own passkeys: %+v", m.msgs)
 	}
 }
 

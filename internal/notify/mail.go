@@ -28,6 +28,7 @@ const (
 	kindDevice       = "device"        // a new device joined or was created
 	kindAddress      = "address"       // a device connected from a new address
 	kindPasskeyLogin = "passkey_login" // a device turned on SSH sign-in with a passkey
+	kindPasskey      = "passkey"       // a passkey was added to an account
 	kindKnock        = "knock"         // a knock command opened an address, or was created
 	kindFirewall     = "firewall"      // allowlist changes
 	kindSecurity     = "security"      // the security digest
@@ -51,6 +52,7 @@ var kinds = map[string]kind{
 	kindDevice:       withLabel(success, "New device", "🖥️"),
 	kindAddress:      withLabel(info, "New address", "📍"),
 	kindPasskeyLogin: withLabel(info, "Passkey sign-in", "🔑"),
+	kindPasskey:      withLabel(warning, "Passkey added", "🔑"),
 	kindKnock:        withLabel(warning, "Knock", "🔓"),
 	kindFirewall:     withLabel(warning, "Firewall", "🛡️"),
 	kindSecurity:     withLabel(danger, "Security alert", "🚨"),
@@ -89,6 +91,7 @@ type message struct {
 	action string // button label
 	url    string // button target (may start with {{URL}})
 	after  string // closing paragraph (digests)
+	owner  string // also sent to this address, whatever its owner opted out of
 }
 
 func (m message) k() kind {

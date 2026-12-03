@@ -1171,8 +1171,12 @@ the line with the same `remotehound:<device_id>` comment, and no other.
 ### 13.3 The agent line: `login=`
 
 After writing the line the client reconnects the tunnel with one more fact: `agent v2 … login=<account>`.
-It is left out when the feature is off. The server reads it from `agent v2` only, ignores a malformed name
-or `root`, and signs certificates only while the live tunnel names the same account it made the CA for.
+It is left out when the feature is off. The fact says "the line for the **current** CA is in place", so the
+client removes it from its configuration **before** it runs `login-ca v1 enable`, and puts it back only after
+the new line is written. Otherwise a lost answer would leave the server signing with a CA the device does
+not know. The server reads the fact from `agent v2` only, ignores a malformed name or `root`, forgets it
+when a CA is made or deleted, and signs certificates only while the device is online and its last agent line
+named the account the CA was made for.
 Servers before this feature ignore the fact.
 
 ### 13.4 The certificate

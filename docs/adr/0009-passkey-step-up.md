@@ -169,15 +169,15 @@ step-up), editing labels and notes, enrolment codes, device edits other than dis
 `passkey.register` (success / failure with reason), `passkey.rename`, `passkey.delete`, `stepup.ok`,
 `stepup.failed` (reason: challenge, wrong_origin, wrong_rp_id, user_not_verified, bad_signature,
 unknown_credential, …), `stepup.required` (success = challenged; denied = no passkey),
-`stepup.recovery`. Failed confirmations, policy blocks, passkeys added/removed and recovery starts
-feed the ADR-0008 security digest.
+`stepup.recovery`. Failed confirmations, policy blocks, passkeys removed and recovery starts feed the
+ADR-0008 security digest. An added passkey is mailed at once to its owner and to admins (ADR-0012).
 
 ## Consequences
 - A stolen session cookie, a forged cross-site request, or a walk-up at an unlocked browser can no
   longer do the listed actions for a covered user without their authenticator and its user
   verification. See THREAT_MODEL S7 for what this does not cover.
 - **Trust on first use:** whoever holds a session for a user with no passkey can register the first
-  one. Mitigations: `passkey.register` is audited and in the security digest; under `admins` the
+  one. Mitigations: `passkey.register` is audited and mailed to the owner and admins; under `admins` the
   reminder pushes admins to register early. Organisations that need more should register passkeys
   at onboarding and then switch to `required`.
 - Behind a sign-in proxy the session ID is per user, so the grant's binding to one browser rests on

@@ -159,7 +159,7 @@ not normally fail. The design does not edit `sshd_config` to avoid it. Instead:
 **What gets better.** No reusable password for this path is stored, typed or sent. A leaked connect token
 is useful for minutes, for one account on one device, and only through that device's loopback. A fake
 device that answers in place of the real one learns nothing it can reuse. A stolen browser session is not
-enough without the passkey.
+enough without a passkey that is at least a day old, or one confirmed in that browser in the last 5 minutes.
 
 **What gets worse.** Whoever controls the RemoteHound server can sign in to the chosen account on every
 device that turned this on. The passkey does not prevent that, because the server is what checks it.
@@ -181,8 +181,10 @@ little. For `off` and `catalog` devices it is a real increase.
 - A device clock more than about 5 minutes behind, or a few minutes ahead, refuses valid certificates.
   The error text has to say so.
 - On a Mac, a key sign-in does not unlock the login keychain.
-- The 24-hour rule gives time to notice a stranger's passkey; it does not refuse one for good. Someone who
-  keeps a stolen session for a day, unnoticed, gets in.
+- The 24-hour rule gives time to notice a stranger's passkey; it does not refuse one for good. If nobody
+  removes it, a thief who can still get a session after a day gets in.
+- A certificate already issued keeps working until it expires (3 minutes by default, 12 at most), also after
+  the feature is turned off.
 
 THREAT_MODEL has the row (S9) and the asset (device CA keys).
 
@@ -214,7 +216,8 @@ does neither.
   the policy is `off`, for operators under `admins`, and during `RH_STEPUP_RECOVERY` (ADR-0009). It could then
   confirm with that one and get a shell, so the forced confirmation alone did not keep the promise above.
   Now only a confirmation made with a passkey at least 24 hours old counts here (`PASSKEY_TOO_NEW` before
-  that), and every added passkey sends the next security digest, where notifications are set up. The cost: a new person, or
+  that), and the passkey's owner and the admins are mailed as soon as it is added, where e-mail is set up; the
+  owner cannot opt out. The cost: a new person, or
   someone who lost their authenticator, uses a password for a day. Forcing a confirmation to add a passkey
   was not enough: it leaves the first passkey open, and locks out whoever lost theirs.
 - A certificate is made only while the device's live tunnel names the **same account** the CA was made for.

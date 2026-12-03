@@ -281,8 +281,8 @@ func (s *Service) HasPasskey(userID string) bool {
 // settled: a passkey that has existed for SettledAfter. Adding a passkey is
 // not always confirmed (the first one, policy "off", operators under
 // "admins", recovery), so a stolen session can often add its own. Such a key
-// must not open SSH sessions (ADR-0012) before someone can notice it: every
-// added passkey is in the security digest.
+// must not open SSH sessions (ADR-0012) before someone can notice it: its
+// owner and the admins are mailed when it is added.
 func (s *Service) settled(p *model.Passkey) bool {
 	return !p.CreatedAt.IsZero() && !s.now().Before(p.CreatedAt.Add(SettledAfter))
 }
