@@ -3328,7 +3328,8 @@ allows() {   # LIST NAME: an empty list or one with patterns says nothing
   return 1
 }
 unfit() { die "the SSH server $1, so this cannot work. Its settings were not changed"; }
-listed() {   # KEY NAMES: 0 when sshd's list KEY names one of them, 2 when there is no such list
+# shellcheck disable=SC2194,SC2254
+listed() {   # KEY NAMES: 0 when a pattern in sshd's list KEY fits one, 2 when there is no such list
   l=$(printf '%s\n' "$SC" | awk -v k="$1" 'tolower($1) == k { $1 = ""; gsub(/\\/, "&&"); print }')   # DOMAIN\group
   [ -n "$l" ] || return 2
   set -f; lr=1
