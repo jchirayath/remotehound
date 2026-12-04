@@ -19,6 +19,8 @@ import (
 	"time"
 	_ "time/tzdata" // IANA zones for schedules, also in a distroless image
 
+	"github.com/jchirayath/remotehound/internal/clientsign"
+	"github.com/jchirayath/remotehound/internal/clientupdate"
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
@@ -100,8 +102,10 @@ func (s *Service) Wake() { s.kick() }
 
 // Eligible reports whether d can run task now (level, transport, OS), with
 // the reason when it cannot. It does not look at presence: an offline but
-// eligible device gets the run when it reconnects within the window.
-func Eligible(d *model.Device, def *Def) (bool, string) {
+// eligible device gets the run when it reconnects within the window. set
+// decides whether a device at level catalog can take a signed client update
+// (ADR-0013).
+func Eligible(d *model.Device, def *Def, set *model.Settings) (bool, string) {
 	switch {
 	case d == nil:
 		return false, "the device was deleted"
@@ -128,6 +132,10 @@ func Eligible(d *model.Device, def *Def) (bool, string) {
 		return false, "tasks are paused for this device in the console"
 	case eff == model.TaskLevelOff:
 		return false, "the device's task level is off (raise it on the device)"
+	case def.Name == clientUpdateTask && eff == model.TaskLevelCatalog:
+		if v, _, why := clientupdate.Offer(set, d); v == nil {
+			return false, "at task level catalog the device takes only signed updates: " + why
+		}
 	case model.TaskLevelRank(eff) < model.TaskLevelRank(def.Level):
 		if d.TaskCap != "" && model.TaskLevelRank(d.TaskLevel) >= model.TaskLevelRank(def.Level) {
 			return false, "the console limits this device to " + eff + " tasks"
@@ -285,7 +293,7 @@ func (s *Service) Preview(a *authz.Actor, task, scriptID string, t model.TaskTar
 		}
 		devs, _ = resolve(st, t, scopeFor(a), a)
 		for _, d := range devs {
-			if ok, why := Eligible(d, def); ok {
+			if ok, why := Eligible(d, def, &st.Settings); ok {
 				out.Eligible = append(out.Eligible, PreviewItem{DeviceID: d.ID, Name: d.Name})
 			} else {
 				out.NotEligible = append(out.NotEligible, PreviewItem{DeviceID: d.ID, Name: d.Name, Reason: why})
@@ -857,7 +865,7 @@ func (s *Service) Retry(ctx context.Context, a *authz.Actor, id string, operator
 		nr := &model.TaskRun{Meta: model.Meta{ID: ids.New("run"), CreatedAt: now, UpdatedAt: now, Version: 1}, ScheduleID: r.ScheduleID,
 			DeviceID: d.ID, GroupID: d.GroupID, Task: r.Task, Params: r.Params, ScriptID: r.ScriptID, ScriptVersion: r.ScriptVersion,
 			Status: model.RunPending, Occurrence: now, Deadline: now.Add(time.Duration(win) * time.Minute), RetryOf: r.ID}
-		if ok, why := Eligible(d, def); !ok {
+		if ok, why := Eligible(d, def, &st.Settings); !ok {
 			nr.Status, nr.Reason, nr.FinishedAt = model.RunNotEligible, why, &now
 		}
 		st.TaskRuns[nr.ID] = nr
@@ -936,12 +944,12 @@ func (s *Service) Tick(ctx context.Context) error {
 			}
 			for _, d := range devs {
 				if sch.Target.All {
-					if ok, _ := Eligible(d, def); !ok {
+					if ok, _ := Eligible(d, def, &st.Settings); !ok {
 						continue // fleet-wide: no run for devices that cannot take it (the Health view says why)
 					}
 				}
 				r := mk(d.ID, d.GroupID)
-				if ok, why := Eligible(d, def); !ok {
+				if ok, why := Eligible(d, def, &st.Settings); !ok {
 					r.Status, r.Reason, r.FinishedAt = model.RunNotEligible, why, &now
 					continue
 				}
@@ -1214,7 +1222,7 @@ func (s *Service) dispatch(ctx context.Context, now time.Time) {
 				continue
 			}
 			d := st.Devices[r.DeviceID]
-			if ok, _ := Eligible(d, Lookup(r.Task)); !ok || !s.Tunnel.Online(r.DeviceID) {
+			if ok, _ := Eligible(d, Lookup(r.Task), &st.Settings); !ok || !s.Tunnel.Online(r.DeviceID) {
 				continue
 			}
 			if ok, _ := runAllowed(st, r); !ok {
@@ -1302,7 +1310,19 @@ type payload struct {
 	SecretB64      string            `json:"secret_b64"`
 	ScriptB64      string            `json:"script_b64"`
 	ScriptSHA256   string            `json:"script_sha256"`
+	// Only for client.signed (protocol §12.12).
+	ManifestB64     string `json:"manifest_b64,omitempty"`
+	SignatureRSAB64 string `json:"signature_rsa_b64,omitempty"`
+	SignatureSSHB64 string `json:"signature_ssh_b64,omitempty"`
 }
+
+// clientUpdateTask is the one task the console has for updating the client. At
+// level custom the device gets this server's own client; at catalog it gets a
+// signed version, as signedUpdateTask (ADR-0013).
+const (
+	clientUpdateTask = "client.update"
+	signedUpdateTask = "client.signed"
+)
 
 // Fetch implements tunnel.Tasks: only this device's run that is waiting
 // (pending or sent, deadline not passed, device still eligible).
@@ -1313,21 +1333,35 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 	var internal error
 	// A cheap read first: a device (or a stolen key) asking for runs it may
 	// not have costs no transaction, and its refusals are audited at most
-	// once a minute. The update script reads settings: render it before the
-	// transaction (the store's lock is not re-entrant).
+	// once a minute. What an update sends is prepared before the transaction
+	// (the store's lock is not re-entrant, and a signed file is read from disk).
 	var update []byte
+	var signed *clientsign.File
+	var offered *model.SignedClient
+	var set model.Settings
 	isUpdate, candidate := false, false
 	s.Store.View(func(st *model.State) {
 		r, ok := st.TaskRuns[runID]
 		candidate = ok && r.DeviceID == deviceID && (r.Status == model.RunPending || r.Status == model.RunSent) && !now.After(r.Deadline)
-		isUpdate = candidate && r.Task == "client.update"
+		isUpdate = candidate && r.Task == clientUpdateTask
+		if d := st.Devices[deviceID]; isUpdate && d != nil && d.TaskEffective() == model.TaskLevelCatalog {
+			set = st.Settings
+			offered, _, _ = clientupdate.Offer(&set, d)
+		}
 	})
 	if !candidate {
 		s.deniedFetch(deviceID, runID)
 		return nil, tunnel.ErrTaskNotFound
 	}
 	scopeDenied := false
-	if isUpdate && s.UpdateScript != nil {
+	if offered != nil {
+		var err error
+		if signed, err = clientupdate.Load(&set, s.Blobs, offered); err != nil {
+			s.endUnsendable(deviceID, runID, offered, err)
+			s.deniedFetch(deviceID, runID)
+			return nil, tunnel.ErrTaskNotFound
+		}
+	} else if isUpdate && s.UpdateScript != nil {
 		var err error
 		if update, err = s.UpdateScript(); err != nil {
 			internal = err
@@ -1342,7 +1376,7 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 		if def == nil {
 			return tunnel.ErrTaskNotFound
 		}
-		if ok, _ := Eligible(st.Devices[deviceID], def); !ok {
+		if ok, _ := Eligible(st.Devices[deviceID], def, &st.Settings); !ok {
 			return tunnel.ErrTaskNotFound
 		}
 		if sch, ok := st.TaskSchedules[r.ScheduleID]; ok && sch.Paused {
@@ -1377,7 +1411,17 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 			}
 			v := sc.Versions[r.ScriptVersion-1]
 			p.ScriptB64, p.ScriptSHA256 = base64.StdEncoding.EncodeToString([]byte(v.Body)), v.SHA256
-		case r.Task == "client.update":
+		case r.Task == clientUpdateTask && st.Devices[deviceID].TaskEffective() == model.TaskLevelCatalog:
+			v, _, _ := clientupdate.Offer(&st.Settings, st.Devices[deviceID])
+			if signed == nil || v == nil || v.ManifestSHA256 != offered.ManifestSHA256 { // changed since it was read
+				return tunnel.ErrTaskNotFound
+			}
+			p.Task = signedUpdateTask
+			p.ManifestB64 = base64.StdEncoding.EncodeToString([]byte(signed.Manifest))
+			p.SignatureRSAB64 = base64.StdEncoding.EncodeToString(signed.SignatureRSA)
+			p.SignatureSSHB64 = base64.StdEncoding.EncodeToString([]byte(signed.SignatureSSH))
+			p.ScriptB64 = base64.StdEncoding.EncodeToString(signed.Script)
+		case r.Task == clientUpdateTask:
 			if len(update) == 0 {
 				return tunnel.ErrTaskNotFound
 			}
@@ -1402,8 +1446,39 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 		s.deniedFetch(deviceID, runID)
 		return nil, tunnel.ErrTaskNotFound
 	}
-	s.Audit.Record(ctx, "task.run_fetch", audit.Success, "task_run:"+runID, map[string]any{"device_id": deviceID, "task": task})
+	meta := map[string]any{"device_id": deviceID, "task": task}
+	if p.Task == signedUpdateTask {
+		meta["client_version"], meta["manifest"], meta["key_id"] = offered.Version, clientupdate.AuditHash(offered), offered.KeyID
+	}
+	s.Audit.Record(ctx, "task.run_fetch", audit.Success, "task_run:"+runID, meta)
 	return json.Marshal(p)
+}
+
+// endUnsendable ends the run of a signed update whose file is missing or
+// damaged: asking again would not help, and the reason belongs on the screen.
+func (s *Service) endUnsendable(deviceID, runID string, v *model.SignedClient, cause error) {
+	ctx, now, ended := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID}), s.now(), false
+	reason := fmt.Sprintf("the file of signed client v%d is missing or damaged on the server: remove that version in Settings, Client updates, and upload it again", v.Version)
+	err := s.Store.Update(func(st *model.State) error {
+		r, ok := st.TaskRuns[runID]
+		if !ok || r.DeviceID != deviceID || (r.Status != model.RunPending && r.Status != model.RunSent) {
+			return nil
+		}
+		if o, _, _ := clientupdate.Offer(&st.Settings, st.Devices[deviceID]); o == nil || o.ManifestSHA256 != v.ManifestSHA256 {
+			return nil // the version was removed meanwhile: the next fetch decides
+		}
+		r.Status, r.Reason, r.FinishedAt = model.RunFailed, reason, &now
+		r.Touch(now)
+		ended = true
+		return nil
+	})
+	if err != nil {
+		cause = errors.Join(cause, err)
+	}
+	logx.L().ErrorContext(ctx, "Signed client version could not be read", logx.Event("task.fetch"), logx.Err(cause))
+	if ended {
+		s.Audit.Record(ctx, "task.run_ended", audit.Failure, "task_run:"+runID, map[string]any{"device_id": deviceID, "status": model.RunFailed, "reason": reason})
+	}
 }
 
 // deniedFetch audits a refused fetch at most once per device per minute.
@@ -1547,6 +1622,7 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 			return apierr.Forbidden("Your role cannot do that on this device.")
 		}
 		from = d.TaskCap
+		before := d.TaskEffective()
 		// Lifting or loosening the console's limit is an admin's call: an
 		// operator may only make it stricter ("" > catalog > off).
 		if !authz.Can(a, authz.TasksRun, authz.Any) && capRank(cap) >= capRank(from) && cap != from {
@@ -1560,7 +1636,11 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 			if r.DeviceID != deviceID || (r.Status != model.RunPending && r.Status != model.RunSent) {
 				continue
 			}
-			if ok, why := Eligible(d, Lookup(r.Task)); !ok {
+			ok, why := Eligible(d, Lookup(r.Task), &st.Settings)
+			if ok && r.Task == clientUpdateTask && d.TaskEffective() != before { // it would now send another client
+				ok, why = false, "the console limits this device to "+d.TaskEffective()+" tasks since this update was started"
+			}
+			if !ok {
 				r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunNotEligible, why, &now, ""
 				r.Touch(now)
 			}

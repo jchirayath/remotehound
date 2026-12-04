@@ -20,8 +20,8 @@ A task runs as root on the device, so the device, not RemoteHound, decides what 
 | Level | What the device runs |
 |---|---|
 | **off** (the default) | Nothing. Every device enrolled before tasks existed, and every per-user install, is off. |
-| **catalog** | The built-in tasks below. They are code inside the RemoteHound client: RemoteHound sends only the task's name and its settings, and the device checks every setting itself before running anything. |
-| **custom** | The catalog, plus custom scripts written by an admin, and client updates. |
+| **catalog** | The built-in tasks below. They are code inside the RemoteHound client: RemoteHound sends only the task's name and its settings, and the device checks every setting itself before running anything. From client v7 also new versions of the client, only if they are signed with a key the device got when it enrolled. On the device, root can turn that off with `remotehound-tasks updates off`. |
+| **custom** | The catalog, plus custom scripts written by an admin, and client updates without a signature. |
 
 **Only someone at the device can set or raise the level.** The console never can. On the device, in a terminal (it asks for an administrator password):
 
@@ -45,7 +45,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 | **Update software** (`software.update`) | Software | macOS: Homebrew (as the signed-in user) and the App Store tool where present; Linux: apt, dnf, snap and flatpak where present; Windows: every Chocolatey package. Safe to repeat. | — |
 | **OS patches** (`os.patch`) | Platform updates | macOS: `softwareupdate`; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
 | **Restart** (`system.restart`) | Platform updates | Restarts after a delay (macOS, Linux and Windows). | Delay in minutes; restart even if someone is logged in. |
-| **Update the client** (`client.update`) | Platform updates | Installs this server's current RemoteHound client on the device, keeping its registration. Needs level custom. | — |
+| **Update the client** (`client.update`) | Platform updates | Installs a newer RemoteHound client on the device, keeping its registration. At level custom: this server's current client. At level catalog: the newest signed version, if [Settings, Client updates](/docs/settings) offers them and the device has client v7 or newer. If a signed version does not connect within 10 minutes, the device puts the old one back. | — |
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
 | **Add a user** (`user.add`) | Targeted | Linux: `useradd`, the password on stdin. Not on Macs (macOS cannot set a password unattended without exposing it). Skipped if the user exists. | User name, full name, administrator, password. |
 | **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |

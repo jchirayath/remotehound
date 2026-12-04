@@ -219,13 +219,21 @@ func Sign(script, kind string, keys []*rsa.PublicKey, key crypto.Signer) (*File,
 		return nil, err
 	}
 	f.Script = z.Bytes()
-	if n := base64.StdEncoding.EncodedLen(len(f.Script)); n+n/64+1 > maxPacked {
-		return nil, fmt.Errorf("the packed script is %d bytes; devices take at most %d", n+n/64+1, maxPacked)
+	if err := f.checkPacked(); err != nil {
+		return nil, err
 	}
 	if _, _, err := f.Verify([]*rsa.PublicKey{pub}); err != nil {
 		return nil, fmt.Errorf("the new signature does not verify: %w", err)
 	}
 	return f, nil
+}
+
+// checkPacked: the packed script is not signed itself, and devices refuse a large one.
+func (f *File) checkPacked() error {
+	if n := base64.StdEncoding.EncodedLen(len(f.Script)); n+n/64+1 > maxPacked {
+		return fmt.Errorf("the packed script is %d bytes; devices take at most %d", n+n/64+1, maxPacked)
+	}
+	return nil
 }
 
 func signSHA256(key crypto.Signer, msg []byte) ([]byte, error) {
@@ -316,11 +324,19 @@ func (f *File) Verify(trusted []*rsa.PublicKey) (Manifest, string, error) {
 	if err != nil {
 		return none, "", err
 	}
-	z, err := gzip.NewReader(bytes.NewReader(f.Script))
+	if err := f.checkPacked(); err != nil {
+		return none, "", err
+	}
+	packed := bytes.NewReader(f.Script)
+	z, err := gzip.NewReader(packed)
 	if err != nil {
 		return none, "", errors.New("the script cannot be unpacked")
 	}
+	z.Multistream(false)
 	script, err := io.ReadAll(io.LimitReader(z, maxScript+1))
+	if err == nil && packed.Len() > 0 {
+		err = errors.New("something follows the packed script")
+	}
 	if err != nil {
 		return none, "", errors.New("the script cannot be unpacked")
 	}

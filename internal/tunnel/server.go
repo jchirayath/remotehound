@@ -102,6 +102,9 @@ type Facts struct {
 	// LoginAccount is the account an `agent v2` line says accepts this
 	// server's certificates (ADR-0012); "" = none. Never root.
 	LoginAccount string
+	// UpdateKeys is an `agent v2` line's updates=: "off", "none" or the IDs of
+	// the keys the device checks client updates with (ADR-0013).
+	UpdateKeys string
 }
 
 // Hooks is how the tunnel server reads and updates the device registry.
@@ -2113,6 +2116,10 @@ func parseFacts(cmd, verb string) (Facts, error) {
 			if f.Protocol == 2 && model.LoginAccountAllowed(v) {
 				f.LoginAccount = v
 			}
+		case "updates":
+			if f.Protocol == 2 && updatesRe.MatchString(v) {
+				f.UpdateKeys = v
+			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {
 				kind, portS, ok := strings.Cut(sp, ":")
@@ -2128,6 +2135,8 @@ func parseFacts(cmd, verb string) (Facts, error) {
 	}
 	return f, nil
 }
+
+var updatesRe = regexp.MustCompile(`^(off|none|[0-9a-f]{12}(,[0-9a-f]{12}){0,3})$`)
 
 var factRe = regexp.MustCompile(`^[A-Za-z0-9._:,-]{1,128}$`)
 

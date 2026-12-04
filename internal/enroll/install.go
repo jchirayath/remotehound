@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/jchirayath/remotehound/client"
+	"github.com/jchirayath/remotehound/internal/clientupdate"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/validate"
@@ -71,6 +72,8 @@ type adoptValues struct {
 	Forwards                                     []int
 	// Knock: the device's own knock credential (auto-knock), or nil.
 	Knock *firewall.DeviceKnock
+	// UpdateKeys: the keys that sign client updates (clientupdate.EnrolKeys).
+	UpdateKeys string
 }
 
 // renderInstallScript fills the template; every value is allow-listed first
@@ -105,7 +108,7 @@ func renderInstallScript(v adoptValues) (string, bool) {
 		"__RH_KNOCK_BASE__", kbase,
 		"__RH_KNOCK_RANGE__", krange,
 		"__RH_KNOCK_HOST__", khost,
-		"__RH_UPDATE_KEYS__", "",
+		"__RH_UPDATE_KEYS__", v.UpdateKeys,
 		"__RH_BASE_URL__", v.BaseURL,
 		"__RH_ADOPT_ID__", v.DeviceID,
 		"__RH_ADOPT_HOST__", v.Host,
@@ -153,7 +156,7 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	if !knock.For(st.SSHPublicHost, st.SSHPublicPort) {
 		knock = nil
 	}
-	av := adoptValues{BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
+	av := adoptValues{UpdateKeys: clientupdate.EnrolKeys(&st), BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
 		Port: st.SSHPublicPort, KnownHosts: kh, KeyFile: keyFile(kt), Forwards: ports}
 	if knock != nil {
 		k := knock.Knock
@@ -253,18 +256,19 @@ func (s *Service) RekeyInstall(deviceID string, key ssh.PublicKey) error {
 }
 
 // UpdateScript renders bootstrap.sh in update mode for the client.update
-// device task (ADR-0007, CLIENT_PROTOCOL §12): only __RH_BASE_URL__ and
-// __RH_UPDATE__ are filled; the script rewrites the watchdog and the task
+// device task (ADR-0007, CLIENT_PROTOCOL §12): only __RH_BASE_URL__,
+// __RH_UPDATE__ and the update keys (which a device that has some ignores) are filled; the script rewrites the watchdog and the task
 // runner in the existing system install and keeps its key and registration.
 // It is sent compressed behind client.UpdateUnpackSH, because enrolled runners
 // refuse a script over maxUpdateScript.
 func (s *Service) UpdateScript() ([]byte, error) {
-	var base string
-	s.Store.View(func(x *model.State) { base = strings.TrimRight(x.Settings.PublicURL, "/") })
+	var st model.Settings
+	s.Store.View(func(x *model.State) { st = x.Settings })
+	base := strings.TrimRight(st.PublicURL, "/")
 	if !scriptURLRe.MatchString(base) {
 		return nil, errors.New("the Public URL in Settings is not valid")
 	}
-	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1", "__RH_UPDATE_KEYS__", "").Replace(client.BootstrapSH))
+	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1", "__RH_UPDATE_KEYS__", clientupdate.EnrolKeys(&st)).Replace(client.BootstrapSH))
 }
 
 // maxUpdateScript is MAX_UPDATE of every runner since client v1 (protocol §12.4).

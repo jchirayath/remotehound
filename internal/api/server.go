@@ -53,6 +53,7 @@ type Server struct {
 	StepUp            *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
 	Tasks             *tasks.Service    // device tasks (ADR-0007); nil answers 503
 	Health            *health.Service   // device health (ADR-0010); nil answers 503
+	ClientFiles       *store.Blobs      // uploaded signed client versions (ADR-0013)
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -215,6 +216,10 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/notifications/channels", priv(s.createChannel))
 	mux.Handle("DELETE /api/v1/notifications/channels/{id}", priv(s.deleteChannel))
 	mux.Handle("POST /api/v1/notifications/channels/{id}/test", s.requireAuth(s.limit(newLimiter(10, 3), http.HandlerFunc(s.testChannel))))
+	mux.Handle("GET /api/v1/client-updates", priv(s.getClientUpdates))
+	mux.Handle("PUT /api/v1/client-updates/keys", priv(s.putClientUpdateKeys))
+	mux.Handle("POST /api/v1/client-updates/versions", s.requireAuth(s.limit(newLimiter(10, 10), http.HandlerFunc(s.uploadSignedClient))))
+	mux.Handle("DELETE /api/v1/client-updates/versions/{id}", priv(s.deleteSignedClient))
 	mux.Handle("GET /api/v1/firewall", priv(s.firewallStatus))
 	mux.Handle("POST /api/v1/firewall/sync", s.requireAuth(s.limit(newLimiter(30, 10), http.HandlerFunc(s.firewallSync))))
 	mux.Handle("GET /api/v1/firewall/entries", priv(s.listFirewallEntries))

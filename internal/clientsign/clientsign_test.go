@@ -2,6 +2,7 @@ package clientsign
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -218,5 +220,33 @@ func TestDeviceTools(t *testing.T) {
 		if _, err := keygen(a[0], a[1], a[2]); err == nil {
 			t.Errorf("ssh-keygen accepted another %s", name)
 		}
+	}
+}
+
+// The packing is not signed: what devices would refuse is refused here as well.
+func TestVerifyPackedScript(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []*rsa.PublicKey{&k.PublicKey}
+	f, err := Sign("#!/bin/sh\nRH_CLIENT_VERSION=8\n", "release", keys, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var empty bytes.Buffer
+	if err := gzip.NewWriter(&empty).Close(); err != nil {
+		t.Fatal(err)
+	}
+	good := f.Script
+	for name, tail := range map[string][]byte{"one more member": empty.Bytes(), "other bytes": []byte("x"), "too large for a device": bytes.Repeat(empty.Bytes(), maxPacked/empty.Len())} {
+		f.Script = append(slices.Clone(good), tail...)
+		if _, _, err := f.Verify(keys); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	f.Script = good
+	if _, _, err := f.Verify(keys); err != nil {
+		t.Fatal(err)
 	}
 }

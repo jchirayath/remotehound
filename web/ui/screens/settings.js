@@ -9,7 +9,8 @@
  * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
  * member lists admins without a passkey (shown before switching to required) and any recovery.
  * Saving auth-related fields may ask for a passkey; lib/api.js runs that prompt and retries.
- * Notification channels (ntfy, webhooks): channel-form.js.
+ * Notification channels (ntfy, webhooks): channel-form.js. Keys and versions of signed client updates
+ * (ADR-0013): client-updates-form.js.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -20,6 +21,7 @@ import { page, field, button, iconButton, skeleton, errorState, toast, toastErro
 import { relativeTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
+import { clientUpdatesCard } from './client-updates-form.js'
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
 export const SECTIONS = [
@@ -68,6 +70,11 @@ export const SECTIONS = [
   ['Device tasks', 'Who may run tasks and how long their results are kept (the level itself is set on each device).', [
     { k: 'tasks_operators_run', label: 'Operators may run catalog tasks on their groups', type: 'checkbox' },
     { k: 'task_output_retention_days', label: 'Keep task runs and output for', type: 'number', min: 7, max: 3650, suffix: 'days' },
+  ]],
+  ['Client updates', 'Send signed versions of the RemoteHound client to Mac and Linux devices at task level catalog (ADR-0013). Devices at level custom get this server\'s own version without these settings.', [
+    { k: 'client_updates_offer', label: 'Offer signed client updates', type: 'checkbox' },
+    { k: 'client_updates_kinds', label: 'Which versions', type: 'select', options: [{ value: 'releases', label: 'Releases only' }, { value: 'urgent', label: 'Releases and urgent fixes' }, { value: 'all', label: 'Every signed version' }] },
+    { k: 'client_updates_signer', label: 'Who signs them', type: 'select', options: [{ value: 'project', label: 'The RemoteHound project' }, { value: 'own', label: 'Me, with my own key' }] },
   ]],
   ['Device health', 'The daily read-only inventory and when a device needs attention (ADR-0010).', [
     { k: 'health_collect', label: 'Collect device health daily', type: 'checkbox' },
@@ -183,6 +190,8 @@ export default function render(ctx) {
     sections.push(h('section', { class: 'card settings__section', 'aria-labelledby': 's-roles' },
       h('div', { class: 'settings__intro' }, h('h2', { id: 's-roles', class: 'card__title' }, 'Sign-in roles'), h('p', { class: 'muted' }, 'Give people a role automatically from a claim your identity provider sends.')),
       h('div', { class: 'settings__fields' }, rf.el, roles.el)))
+    // Saving keys changes the settings' etag; carry it over, unless someone else changed them too.
+    sections.push(clientUpdatesCard({ writable, signal: ctx.signal, onEtag: (before, after) => { if (current.etag === before) current.etag = after } }))
     sections.push(stepUpSection())
     sections.push(notifySection())
     sections.push(channelsCard({ writable, signal: ctx.signal }))

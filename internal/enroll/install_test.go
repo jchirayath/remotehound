@@ -115,7 +115,7 @@ func TestRenderInstallScriptKnock(t *testing.T) {
 
 // The downloaded script never carries a credential (it comes in the redeem answer).
 func TestFillScriptEmptiesKnockPlaceholders(t *testing.T) {
-	s := fillScript("A='__RH_KNOCK_ID__' B='__RH_KNOCK_SECRET__' C='__RH_KNOCK_BASE__' D='__RH_KNOCK_RANGE__' E='__RH_KNOCK_HOST__'", "https://x", "k7q2mx", scriptDiag{})
+	s := fillScript("A='__RH_KNOCK_ID__' B='__RH_KNOCK_SECRET__' C='__RH_KNOCK_BASE__' D='__RH_KNOCK_RANGE__' E='__RH_KNOCK_HOST__'", "https://x", "k7q2mx", "", scriptDiag{})
 	if s != "A='' B='' C='' D='' E=''" {
 		t.Fatalf("filled: %q", s)
 	}

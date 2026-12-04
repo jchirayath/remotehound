@@ -29,7 +29,8 @@ From client v7, `catalog` also accepts new versions of this client, only if they
 `<folder>/update-keys` (ADR-0013, protocol §12.12). The keys come with the enrolment script; the server cannot
 change them afterwards. `updates off` refuses signed versions and keeps the other tasks; `status` shows the IDs of
 the trusted keys. The check needs `openssl`, or `ssh-keygen` from OpenSSH 8.1 or newer. If a new version does not
-connect within 10 minutes, the runner puts the old one back. Servers do not send signed versions yet.
+connect within 10 minutes, the runner puts the old one back. An admin turns the
+offer on in Settings → Client updates.
 
 When you change `bootstrap.sh`, keep what the installed runners and scripts rely on: the argument `--signed-update`,
 which only writes the new files into `<folder>/next/`; `remotehound-tasks status`, which must exit 0;

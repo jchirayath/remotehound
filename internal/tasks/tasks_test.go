@@ -111,7 +111,7 @@ func TestEligibility(t *testing.T) {
 		{nil, ps, "deleted"},
 	}
 	for i, c := range cases {
-		ok, why := Eligible(c.d, c.def)
+		ok, why := Eligible(c.d, c.def, &model.Settings{})
 		if (c.want == "") != ok || !strings.Contains(why, c.want) {
 			t.Errorf("case %d: %v %q, want %q", i, ok, why, c.want)
 		}
@@ -152,7 +152,7 @@ func TestWindowsEligibility(t *testing.T) {
 		{"custom reported: capped at catalog", wdev(func(d *model.Device) { d.TaskLevel = "custom" }), winCustom, "needs task level custom (the device is at catalog)"},
 	}
 	for _, c := range cases {
-		ok, why := Eligible(c.d, c.def)
+		ok, why := Eligible(c.d, c.def, &model.Settings{})
 		if (c.want == "") != ok || !strings.Contains(why, c.want) {
 			t.Errorf("%s: %v %q, want %q", c.name, ok, why, c.want)
 		}

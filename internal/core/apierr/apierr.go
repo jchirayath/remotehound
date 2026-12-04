@@ -64,17 +64,18 @@ const (
 	CodeFirewallEntry           = "FIREWALL_ENTRY_NOT_FOUND"
 	CodeNotifyOff               = "NOTIFICATIONS_UNAVAILABLE"
 	// Passkey step-up (ADR-0009).
-	CodeStepUpRequired  = "STEPUP_REQUIRED"          // confirm with a passkey; the body carries the challenge
-	CodeStepUpNoPasskey = "STEPUP_NO_PASSKEY"        // policy "required" and you have no passkey yet
-	CodeStepUpFailed    = "STEPUP_FAILED"            // the passkey response did not verify
-	CodeStepUpChallenge = "STEPUP_CHALLENGE_INVALID" // unknown, expired, used, or someone else's challenge
-	CodeStepUpRPLocked  = "STEPUP_PUBLIC_URL_LOCKED" // the public URL's host is the passkeys' RP ID
-	CodePasskeyNotFound = "PASSKEY_NOT_FOUND"
-	CodePasskeyLimit    = "PASSKEY_LIMIT"
-	CodePasskeyTooNew   = "PASSKEY_TOO_NEW" // added less than 24 hours ago: cannot open SSH sessions yet (ADR-0012)
-	CodePasskeyExists   = "PASSKEY_EXISTS"
-	CodeTaskNotFound    = "TASK_NOT_FOUND" // schedule, run, script or saved set (ADR-0007)
-	CodeTaskRunState    = "TASK_RUN_STATE" // cancel / retry / delete not possible in this state
+	CodeStepUpRequired    = "STEPUP_REQUIRED"          // confirm with a passkey; the body carries the challenge
+	CodeStepUpNoPasskey   = "STEPUP_NO_PASSKEY"        // policy "required" and you have no passkey yet
+	CodeStepUpFailed      = "STEPUP_FAILED"            // the passkey response did not verify
+	CodeStepUpChallenge   = "STEPUP_CHALLENGE_INVALID" // unknown, expired, used, or someone else's challenge
+	CodeStepUpRPLocked    = "STEPUP_PUBLIC_URL_LOCKED" // the public URL's host is the passkeys' RP ID
+	CodePasskeyNotFound   = "PASSKEY_NOT_FOUND"
+	CodePasskeyLimit      = "PASSKEY_LIMIT"
+	CodePasskeyTooNew     = "PASSKEY_TOO_NEW" // added less than 24 hours ago: cannot open SSH sessions yet (ADR-0012)
+	CodePasskeyExists     = "PASSKEY_EXISTS"
+	CodeTaskNotFound      = "TASK_NOT_FOUND"      // schedule, run, script or saved set (ADR-0007)
+	CodeTaskRunState      = "TASK_RUN_STATE"      // cancel / retry / delete not possible in this state
+	CodeClientUpdateState = "CLIENT_UPDATE_STATE" // signed client updates: no key, a version that is already there, too many
 )
 
 // FieldError points at one invalid input field (JSON Pointer).

@@ -394,7 +394,8 @@
         "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
         "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
         "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
-        "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it."
+        "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it.",
+        "Under **Client updates**, choose whether devices at task level catalog get signed client versions. With your own key, add its public key (and a spare) under **Client updates: keys and versions** first, then choose **Me, with my own key** and upload each signed version."
       ],
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -408,7 +409,11 @@
         },
         {
           "problem": "Saving asks me to confirm with a passkey",
-          "fix": "Changes to the public URL, sign-in roles, session lifetimes, recording, retention and the step-up policy are dangerous actions. Confirm in the dialog; it covers 5 minutes."
+          "fix": "Changes to the public URL, sign-in roles, session lifetimes, recording, retention, client updates and the step-up policy are dangerous actions. Confirm in the dialog; it covers 5 minutes."
+        },
+        {
+          "problem": "A device does not get signed client updates",
+          "fix": "Open **Show the devices** under **Client updates: keys and versions**: each device says why. **Needs a visit** means its client is older than v7, or tasks are off. **No key** and **Other keys** mean it enrolled with other keys than the ones in use now: enrol it again, or send a version signed with a key it trusts."
         },
         {
           "problem": "I cannot change the public URL",
@@ -884,6 +889,12 @@
     "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
     "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
     "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count.",
+    "settings.client_updates_offer": "Devices at task level catalog can then get a new client version with the task Update the RemoteHound client. The device checks the signature itself, so this server cannot send it anything else. Nothing is sent until an admin runs the task.",
+    "settings.client_updates_kinds": "Whoever signs a version marks it as a release, an urgent fix or another build.",
+    "settings.client_updates_signer": "Whose versions are sent, and whose keys new devices get when they enrol. Devices that are already enrolled keep their keys: no setting here can change them.",
+    "settings.client_update_keys": "A device accepts a version signed with any key it has. Keep at least two: one in use, and a spare in another place.",
+    "settings.client_update_spare": "With only one key, losing it means a visit to every device. Devices get the keys when they enrol, so add the spare before you enrol more of them.",
+    "settings.client_update_key": "The line in the .pub file of your signing key (RSA, 3072 to 4096 bits). Never the private key.",
     "settings.channel_kind": "ntfy push (a topic on ntfy.sh or your own public ntfy server), or an incoming webhook for Slack, Microsoft Teams or Discord.",
     "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
     "settings.channel_url": "The https URL the service gives you: the ntfy topic URL (https://ntfy.sh/your-topic) or the incoming webhook URL. It is a secret: stored encrypted and never shown again. Only public addresses can be reached.",
@@ -1215,6 +1226,11 @@
       "title": "No push or chat channels",
       "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
     },
+    "settings.client_versions": {
+      "title": "No signed versions",
+      "body": "Versions from the project come with this server. Versions you sign yourself are uploaded here.",
+      "icon": "action.import"
+    },
     "tasks.software": {
       "title": "No software tasks",
       "body": "This server sent no software install or update tasks. Update RemoteHound.",
@@ -1541,6 +1557,10 @@
       "title": "That task, run, script or set does not exist",
       "fix": "It was removed, or it belongs to devices you cannot see. Reload the Tasks screen.",
       "doc": "/docs/errors"
+    },
+    "CLIENT_UPDATE_STATE": {
+      "title": "Not possible with the current keys and versions",
+      "fix": "Open Settings, Client updates: keys and versions."
     },
     "TASK_RUN_STATE": {
       "title": "Not possible in this state",

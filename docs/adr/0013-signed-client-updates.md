@@ -153,7 +153,9 @@ without them it changes nothing and says so. Signed updates send the same packed
    model, denied-path tests (bad signature, unknown key, changed manifest, older version, wrong size, no verifier, a
    server that tries to change the keys) and a security review.
 4. **Server and UI:** the settings, the upload, and the task at `catalog` for clients from v7; older clients still
-   need `custom`.
+   need `custom`. Off until an admin turns it on. The choices are `client_updates_offer`, `client_updates_kinds`
+   (releases, also urgent fixes, or all) and `client_updates_signer` (the project's keys or the admin's own). Changing
+   them, the keys or the uploaded versions needs a step-up.
 5. **Every device needs one last visit** to get v7, through `custom` or by enrolling again. The first update that
    works from the console alone is v7 to v8, and the release gate must cover an update of that kind. On a Mac with
    client v5 or older the task does not start by itself (fixed in v6), so there it is enrolling again, or root

@@ -84,7 +84,10 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
 - Settings changes to authentication and evidence (`settings.security`): `public_url` (it is the
   WebAuthn origin and RP ID), `roles_claim`, `roles_map`, `session_idle_minutes`,
   `session_absolute_hours`, `recording_enabled`, `recording_retention_days`, `audit_retention_days`,
-  `rdp_certs` (RDP certificate checking, either way), `step_up_policy`;
+  `rdp_certs` (RDP certificate checking, either way), `step_up_policy`, and `client_updates_offer`,
+  `client_updates_kinds`, `client_updates_signer` (ADR-0013);
+- the admin's own keys for signed client updates, and adding or removing a signed version
+  (`settings.client_updates`, ADR-0013);
 - adding a passkey when you already have one (checked when the registration starts **and** when it
   finishes, so a registration begun with no passkey cannot land as an unconfirmed second one);
   deleting a passkey that is usable here (one made for an old address confirms nothing, so it can be

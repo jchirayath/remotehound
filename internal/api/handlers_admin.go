@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -733,9 +734,17 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	var st model.Settings
 	s.Store.View(func(x *model.State) { st = x.Settings })
 	w.Header().Set("ETag", st.ETag())
-	st.StepUpPolicy = st.StepUp()
-	st.RDPCertMode = st.RDPCerts()
-	writeJSON(w, http.StatusOK, settingsView{Settings: st, ETag: st.ETag(), StepUp: s.stepUpSettings()}, nil)
+	writeJSON(w, http.StatusOK, s.toSettingsView(st), nil)
+}
+
+// toSettingsView fills in the defaults of settings an older state lacks. The
+// keys and versions of client updates have their own endpoint.
+func (s *Server) toSettingsView(st model.Settings) settingsView {
+	etag := st.ETag()
+	st.StepUpPolicy, st.RDPCertMode = st.StepUp(), st.RDPCerts()
+	st.ClientUpdatesKinds, st.ClientUpdatesSigner = st.ClientKinds(), st.ClientSigner()
+	st.ClientUpdateKeys, st.SignedClients = nil, nil
+	return settingsView{Settings: st, ETag: etag, StepUp: s.stepUpSettings()}
 }
 
 type settingsPatch struct {
@@ -783,6 +792,10 @@ type settingsPatch struct {
 	// Device online/offline alerts (internal/presence).
 	AlertOnlineAfterMinutes  *int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes *int `json:"alert_offline_after_minutes"`
+	// Signed client updates (ADR-0013). The keys and versions: handlers_clientupdates.go.
+	ClientUpdatesOffer  *bool   `json:"client_updates_offer"`
+	ClientUpdatesKinds  *string `json:"client_updates_kinds"`
+	ClientUpdatesSigner *string `json:"client_updates_signer"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	StepUp    *json.RawMessage `json:"step_up"`
 	ID        *string          `json:"id"`
@@ -863,6 +876,14 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 		v.Required("/rdp_certs", *p.RDPCertMode)
 		v.OneOf("/rdp_certs", *p.RDPCertMode, model.RDPCertIgnore, model.RDPCertVerify)
 	}
+	if p.ClientUpdatesKinds != nil {
+		v.Required("/client_updates_kinds", *p.ClientUpdatesKinds)
+		v.OneOf("/client_updates_kinds", *p.ClientUpdatesKinds, model.ClientKindsReleases, model.ClientKindsUrgent, model.ClientKindsAll)
+	}
+	if p.ClientUpdatesSigner != nil {
+		v.Required("/client_updates_signer", *p.ClientUpdatesSigner)
+		v.OneOf("/client_updates_signer", *p.ClientUpdatesSigner, model.ClientSignerProject, model.ClientSignerOwn)
+	}
 	return v.Err()
 }
 
@@ -889,9 +910,10 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var out model.Settings
 	var changed []string
-	collectWas := false
+	collectWas, updatesWere := false, ""
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
+		updatesWere = clientUpdateChoices(x)
 		if x.ETag() != etag {
 			return apierr.Precondition()
 		}
@@ -968,6 +990,18 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.RDPCertMode != nil {
 			set("rdp_certs", func() { x.RDPCertMode = *p.RDPCertMode })
+		}
+		if p.ClientUpdatesOffer != nil {
+			set("client_updates_offer", func() { x.ClientUpdatesOffer = *p.ClientUpdatesOffer })
+		}
+		if p.ClientUpdatesKinds != nil {
+			set("client_updates_kinds", func() { x.ClientUpdatesKinds = *p.ClientUpdatesKinds })
+		}
+		if p.ClientUpdatesSigner != nil {
+			if *p.ClientUpdatesSigner == model.ClientSignerOwn && len(x.ClientUpdateKeys) == 0 { // new devices would get no key at all
+				return apierr.Validation([]apierr.FieldError{{Pointer: "/client_updates_signer", Code: "NO_KEYS", Detail: "Add the public keys of your signing keys first."}})
+			}
+			set("client_updates_signer", func() { x.ClientUpdatesSigner = *p.ClientUpdatesSigner })
 		}
 		if p.FirewallAutoAllowEnrolment != nil {
 			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrolment = *p.FirewallAutoAllowEnrolment })
@@ -1050,7 +1084,11 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if p.LogLevel != nil {
 		logx.SetLevel(*p.LogLevel)
 	}
-	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", map[string]any{"fields": strings.Join(changed, ",")})
+	attrs := map[string]any{"fields": strings.Join(changed, ",")}
+	if is := clientUpdateChoices(&out); is != updatesWere { // these decide what devices trust and get
+		attrs["client_updates_before"], attrs["client_updates_after"] = updatesWere, is
+	}
+	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
 	if out.HealthCollect != collectWas && s.Health != nil {
 		// Device health collection (ADR-0010): create or stop the daily
 		// schedule now (audited as task.create / task.delete); the job keeps it.
@@ -1059,15 +1097,17 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("ETag", out.ETag())
-	out.StepUpPolicy = out.StepUp()
-	out.RDPCertMode = out.RDPCerts()
-	writeJSON(w, http.StatusOK, settingsView{Settings: out, ETag: out.ETag(), StepUp: s.stepUpSettings()}, nil)
+	writeJSON(w, http.StatusOK, s.toSettingsView(out), nil)
+}
+
+func clientUpdateChoices(x *model.Settings) string {
+	return "offer=" + strconv.FormatBool(x.ClientUpdatesOffer) + " kinds=" + x.ClientKinds() + " signer=" + x.ClientSigner()
 }
 
 // settingsStepUp applies ADR-0009 to a settings change:
 //   - changes to the public URL, sign-in roles, session lifetimes, recording,
-//     recording/audit retention, RDP certificate checking or the step-up
-//     policy are a dangerous action (settings.security);
+//     recording/audit retention, RDP certificate checking, signed client
+//     updates or the step-up policy are a dangerous action (settings.security);
 //   - switching the policy to "required" always needs your own passkey and a
 //     fresh confirmation, whatever the current policy;
 //   - the public URL's host cannot change while step-up is on and passkeys
@@ -1115,6 +1155,12 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	// Either way: ignore stops checking every device's certificate; verify can
 	// stop every RDP connection that has no pin.
 	if p.RDPCertMode != nil && *p.RDPCertMode != cur.RDPCerts() {
+		auth = true
+	}
+	// What devices are offered, and whose keys new devices get (ADR-0013).
+	if (p.ClientUpdatesOffer != nil && *p.ClientUpdatesOffer != cur.ClientUpdatesOffer) ||
+		(p.ClientUpdatesKinds != nil && *p.ClientUpdatesKinds != cur.ClientKinds()) ||
+		(p.ClientUpdatesSigner != nil && *p.ClientUpdatesSigner != cur.ClientSigner()) {
 		auth = true
 	}
 	toRequired := false
