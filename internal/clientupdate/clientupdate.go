@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/jchirayath/remotehound/client"
 	"github.com/jchirayath/remotehound/internal/clientsign"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -134,17 +136,23 @@ func Check(b []byte, keys []*rsa.PublicKey) (model.SignedClient, *clientsign.Fil
 	return v, f, nil
 }
 
-// ParseKey reads one of the admin's public keys, as in a .pub file.
+// ParseKey reads one of the admin's public keys, as in a .pub file. What is
+// stored comes from the parsed key and not from the text: the parser skips lines
+// it cannot read, so the two could differ.
 func ParseKey(line string) (model.ClientUpdateKey, error) {
-	f := strings.Fields(line)
-	if len(f) < 2 || f[0] != "ssh-rsa" {
-		return model.ClientUpdateKey{}, errors.New("not a line from a .pub file that starts with ssh-rsa")
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "ssh-rsa ") || strings.ContainsAny(line, "\r\n") {
+		return model.ClientUpdateKey{}, errors.New("not one line from a .pub file that starts with ssh-rsa")
 	}
 	k, err := clientsign.ParsePublicKey([]byte(line))
 	if err != nil {
 		return model.ClientUpdateKey{}, err
 	}
-	return model.ClientUpdateKey{ID: KeyID(k), PublicKey: f[0] + " " + f[1], Fingerprint: clientsign.Fingerprint(k)}, nil
+	pk, err := ssh.NewPublicKey(k)
+	if err != nil {
+		return model.ClientUpdateKey{}, err
+	}
+	return model.ClientUpdateKey{ID: KeyID(k), PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk))), Fingerprint: clientsign.Fingerprint(k)}, nil
 }
 
 // OwnKeys are the admin's own keys.

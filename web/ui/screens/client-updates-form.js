@@ -13,6 +13,7 @@ import { fieldHelp } from '../lib/help.js'
 import { drawer, field, button, iconButton, toast, toastError, formError, confirmDialog, skeleton, errorState, emptyState, relTime, badge, banner } from '../lib/ui.js'
 import { KIND_LABELS, updateState, stateSummary, sortDevices, readSigned, publicKeyProblem } from '../lib/client-updates-data.js'
 
+const sentence = (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
 /** @param {{writable:boolean, signal:AbortSignal, onEtag:(before:string, after:string) => void}} o */
@@ -41,7 +42,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
     const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Signed client version', onChange: () => upload(picker, msg) })
 
     const versions = v.versions.length
-      ? h('ul', { class: 'fw-sources' }, v.versions.map(c => h('li', { class: 'fw-sources__row' },
+      ? h('ul', { class: 'fw-sources fw-sources--tall' }, v.versions.map(c => h('li', { class: 'fw-sources__row' },
         h('span', { class: 'cell-stack' },
           h('strong', null, `Client v${c.version}`),
           h('span', { class: 'muted' }, `${KIND_LABELS[c.kind] || c.kind} · ${c.source === 'project' ? 'from the project, built into this server' : `uploaded by ${c.uploaded_by}`} · signed with key `, h('span', { class: 'mono' }, c.key_id)),
@@ -55,11 +56,11 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
       msg,
       h('h3', { class: 'card__title' }, own ? 'Your public keys (in use)' : 'Your public keys (not in use)'),
       h('p', { class: 'field__help' }, fieldHelp('settings.client_update_keys')),
-      v.own_keys.length ? h('ul', { class: 'fw-sources' }, v.own_keys.map(keyRow)) : h('p', { class: 'muted' }, 'None.'),
+      v.own_keys.length ? h('ul', { class: 'fw-sources fw-sources--tall' }, v.own_keys.map(keyRow)) : h('p', { class: 'muted' }, 'None.'),
       own && v.own_keys.length === 1 ? banner('warning', 'Add a spare key', fieldHelp('settings.client_update_spare')) : null,
       writable ? h('div', { class: 'btn-row' }, button({ label: 'Add public key', icon: 'action.add', disabled: v.own_keys.length >= v.max_keys, onClick: () => openKeyForm(v) })) : null,
       h('h3', { class: 'card__title' }, own ? "The project's public keys (not in use)" : "The project's public keys (in use)"),
-      v.project_keys.length ? h('ul', { class: 'fw-sources' }, v.project_keys.map(k => keyRow(k, -1)))
+      v.project_keys.length ? h('ul', { class: 'fw-sources fw-sources--tall' }, v.project_keys.map(k => keyRow(k, -1)))
         : h('p', { class: 'muted' }, 'This server was built without them, so there are no signed versions from the project.'),
       h('details', { class: 'disclosure' }, h('summary', null, 'Where can I keep the private key?'),
         h('ul', null,
@@ -83,13 +84,13 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
       h('p', null, `${plural(total, 'device', 'devices')}: ${stateSummary(v.counts)}.`),
       h('details', { class: 'disclosure' }, h('summary', null, 'Show the devices'),
         v.devices.length < total ? h('p', { class: 'muted' }, `The first ${v.devices.length} are shown.`) : null,
-        h('ul', { class: 'fw-sources' }, sortDevices(v.devices).map(d => {
+        h('ul', { class: 'fw-sources fw-sources--tall' }, sortDevices(v.devices).map(d => {
           const st = updateState(d.state)
           return h('li', { class: 'fw-sources__row' },
             h('span', { class: 'cell-stack' },
               h('a', { href: `/devices/${encodeURIComponent(d.id)}` }, d.name),
               h('span', { class: 'muted' }, `Client v${d.client_version || '?'} · tasks ${d.task_level}${d.offer_version ? ` · v${d.offer_version} can be sent` : ''}`),
-              d.reason && d.state !== 'current' && d.state !== 'not_offered' ? h('span', { class: 'muted' }, `${d.reason}.`) : null),
+              d.reason && d.state !== 'current' && d.state !== 'not_offered' ? h('span', { class: 'muted' }, sentence(d.reason)) : null),
             badge(st.label, st.tone))
         }))))
   }

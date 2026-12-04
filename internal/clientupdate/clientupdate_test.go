@@ -157,6 +157,7 @@ func TestParseKey(t *testing.T) {
 	for name, l := range map[string]string{
 		"empty": "", "half": "ssh-rsa", "not base64": "ssh-rsa !!!!", "another type": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx",
 		"options": `command="x" ` + line(k), "two keys": line(k) + line(k), "2048 bits": line(small),
+		"a bad line first": "ssh-rsa !!!!\n" + line(k), "type alone first": "ssh-rsa\nAAAA\n" + line(k), "carriage return": "ssh-rsa !!!!\r" + line(k),
 		"a PEM block": "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
 	} {
 		if _, err := ParseKey(l); err == nil {

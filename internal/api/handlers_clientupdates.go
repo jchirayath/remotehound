@@ -174,7 +174,7 @@ func (s *Server) putClientUpdateKeys(w http.ResponseWriter, r *http.Request) {
 			return apierr.Precondition()
 		}
 		if len(keys) == 0 && x.ClientSigner() == model.ClientSignerOwn {
-			return apierr.Conflict(apierr.CodeValidation, "Updates signed with your own key are chosen, so at least one key is needed. Choose the project's releases first.")
+			return apierr.Conflict(apierr.CodeClientUpdateState, "Updates signed with your own key are chosen, so at least one key is needed. Choose the project's releases first.")
 		}
 		return nil
 	}
@@ -229,17 +229,17 @@ func (s *Server) uploadSignedClient(w http.ResponseWriter, r *http.Request) {
 	var v model.SignedClient
 	check := func(x *model.Settings) error {
 		if len(x.ClientUpdateKeys) == 0 {
-			return apierr.Conflict(apierr.CodeValidation, "Add the public keys of your signing keys first.")
+			return apierr.Conflict(apierr.CodeClientUpdateState, "Add the public keys of your signing keys first.")
 		}
 		got, _, err := clientupdate.Check(raw, clientupdate.OwnKeys(x))
 		if err != nil {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/", Code: "INVALID", Detail: "The file was not accepted: " + err.Error() + "."}})
 		}
 		if slices.ContainsFunc(x.SignedClients, func(o model.SignedClient) bool { return o.Version == got.Version }) {
-			return apierr.Conflict(apierr.CodeValidation, fmt.Sprintf("Client v%d is already here. A version number is signed once: raise it and sign again.", got.Version))
+			return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("Client v%d is already here. A version number is signed once: raise it and sign again.", got.Version))
 		}
 		if len(x.SignedClients) >= clientupdate.MaxVersions {
-			return apierr.Conflict(apierr.CodeValidation, fmt.Sprintf("At most %d versions are kept. Remove one first.", clientupdate.MaxVersions))
+			return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("At most %d versions are kept. Remove one first.", clientupdate.MaxVersions))
 		}
 		v = got
 		return nil

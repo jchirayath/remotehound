@@ -1558,6 +1558,10 @@
       "fix": "It was removed, or it belongs to devices you cannot see. Reload the Tasks screen.",
       "doc": "/docs/errors"
     },
+    "CLIENT_UPDATE_STATE": {
+      "title": "Not possible with the current keys and versions",
+      "fix": "Open Settings, Client updates: keys and versions."
+    },
     "TASK_RUN_STATE": {
       "title": "Not possible in this state",
       "fix": "A run can be cancelled only before the device fetched it, and retried only after it finished without success. A script used by an active schedule cannot be deleted. Reload to see the current state.",
