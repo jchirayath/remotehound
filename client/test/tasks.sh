@@ -713,11 +713,11 @@ tasks_suite() {
   tcheck "[$s] runner client.update: the packed update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
     test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
     grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
-  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 6)" sh -c "
+  tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 7)" sh -c "
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=6' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=7' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
   mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"

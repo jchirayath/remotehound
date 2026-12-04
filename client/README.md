@@ -12,6 +12,7 @@ opened on the device.
 | `update-unpack.sh` | First part of the **Update the RemoteHound client** task's script: unpacks and runs the compressed `bootstrap.sh` behind it. |
 | `bootstrap.ps1` | Windows. Windows PowerShell 5.1 and PowerShell 7. Pure ASCII, safe for `irm \| iex`. |
 | `test/run.sh` | Test harness (syntax, PowerShell parse, functional run against `test/fake_server.py`, watchdog tests). |
+| `test/updates.sh` | Signed client versions (sourced by `run.sh`): every refusal, the update itself and the way back, with throwaway keys. |
 | `test/tasks.sh` | Device task runner tests (sourced by `run.sh`): the `remotehound-tasks` state machine against a stub `ssh` and stub OS commands. |
 
 ### Device tasks (Linux and macOS, system installs only)
@@ -23,6 +24,17 @@ admin-written scripts). Only root on the device sets it — at
 enrolment by passing `-s -- --tasks=catalog` to the `sudo sh` that runs the script, or later with
 `sudo sh "<folder>/remotehound-tasks" enable catalog|custom`, `disable`, `pause`, `resume`. The server
 can never raise it. `status` and `history` show what ran.
+
+From client v7, `catalog` also accepts new versions of this client, only if they are signed with a key in
+`<folder>/update-keys` (ADR-0013, protocol §12.12). The keys come with the enrolment script; the server cannot
+change them afterwards. `updates off` refuses signed versions and keeps the other tasks; `status` shows the IDs of
+the trusted keys. The check needs `openssl`, or `ssh-keygen` from OpenSSH 8.1 or newer. If a new version does not
+connect within 10 minutes, the runner puts the old one back. Servers do not send signed versions yet.
+
+When you change `bootstrap.sh`, keep what the installed runners and scripts rely on: the argument `--signed-update`,
+which only writes the new files into `<folder>/next/`; `remotehound-tasks status`, which must exit 0;
+`remotehound-tasks _stop-update`; the files in `<folder>/previous/` (protocol §12.12); and `.connected`, which the
+watchdog writes at `ok`.
 
 ### Passkey sign-in over SSH (Linux and macOS, system installs only)
 

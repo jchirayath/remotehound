@@ -96,7 +96,7 @@ login_suite() {
   lreset() {   # a fresh device and empty homes
     rm -rf "$LT"; mkdir -p "$L" "$LO" "$HM/ada" "$HM/bob"; chmod 755 "$HM/ada" "$HM/bob"
     cp "$WORK/remotehound-login" "$L/remotehound-login"; chmod 700 "$L/remotehound-login"
-    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=6\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$L/device.conf"
+    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=7\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$L/device.conf"
     printf '[rh.test.invalid]:2222 ssh-ed25519 %sAbcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\n' "$LHEAD" >"$L/known_hosts"
     printf 'not a real key\n' >"$L/id_ed25519"; chmod 600 "$L/id_ed25519"
     printf '%s\n' "$LKEY1" >"$LO/answer"; : >"$LO/calls"

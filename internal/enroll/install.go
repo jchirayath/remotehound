@@ -105,6 +105,7 @@ func renderInstallScript(v adoptValues) (string, bool) {
 		"__RH_KNOCK_BASE__", kbase,
 		"__RH_KNOCK_RANGE__", krange,
 		"__RH_KNOCK_HOST__", khost,
+		"__RH_UPDATE_KEYS__", "",
 		"__RH_BASE_URL__", v.BaseURL,
 		"__RH_ADOPT_ID__", v.DeviceID,
 		"__RH_ADOPT_HOST__", v.Host,
@@ -263,7 +264,7 @@ func (s *Service) UpdateScript() ([]byte, error) {
 	if !scriptURLRe.MatchString(base) {
 		return nil, errors.New("the Public URL in Settings is not valid")
 	}
-	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1").Replace(client.BootstrapSH))
+	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1", "__RH_UPDATE_KEYS__", "").Replace(client.BootstrapSH))
 }
 
 // maxUpdateScript is MAX_UPDATE of every runner since client v1 (protocol §12.4).

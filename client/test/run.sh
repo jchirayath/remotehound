@@ -26,6 +26,7 @@
 #     bash/openssl
 # (e) adopt mode (install over SSH); update mode (client.update)
 # (f) device tasks (tasks.sh): the remotehound-tasks runner's state machine
+# (f1) signed client versions (updates.sh): what is refused, what is installed, the way back
 # (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
@@ -39,14 +40,16 @@ PS="$CLIENT/bootstrap.ps1"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/rh test.XXXXXX")     # the space is deliberate
 WORK=$(cd "$WORK" && pwd)                              # canonical, as the scripts see it
 SERVER_PID=""; KNOCK_PID=""
-PASSES=0; FAILS=0
+PASSES=0; FAILS=0; ENDED=0
 
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
   [ -n "$KNOCK_PID" ] && kill "$KNOCK_PID" 2>/dev/null
   [ -n "${KEEP:-}" ] || rm -rf "$WORK"; [ -n "${KEEP:-}" ] && echo "kept $WORK"
 }
-trap cleanup EXIT
+# A shell that stops halfway (an error in a test) can still exit 0: only a run that
+# reached its last line passes.
+trap 'rc=$?; cleanup; if [ "$ENDED" = 0 ]; then echo "FAIL the tests stopped before the end"; [ "$rc" != 0 ] || rc=1; fi; exit "$rc"' EXIT
 trap 'exit 130' INT TERM
 
 pass() { PASSES=$((PASSES + 1)); echo "PASS @feature:enroll $*"; }
@@ -59,6 +62,7 @@ shcmd()  { case $1 in zsh-sh) echo "zsh --emulate sh" ;; *) echo "$1" ;; esac; }
 shabs()  { case $1 in zsh-sh) echo "$(command -v zsh) --emulate sh" ;; *) command -v "$1" ;; esac; }   # for a reduced PATH
 extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
 . "$HERE/tasks.sh"                                     # tpass/tfail/tcheck, tasks_setup, tasks_suite
+. "$HERE/updates.sh"                                   # updates_setup, updates_suite (signed client versions)
 . "$HERE/login.sh"                                     # login_setup_stubs, login_suite (@feature:passkeys)
 . "$HERE/inventory.sh"                                 # inventory_setup, inventory_suite (@feature:health)
 . "$HERE/logs.sh"                                      # logs_setup, logs_suite (logs.errors)
@@ -115,7 +119,7 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
     -a "$(grep -c '__RH_KNOCK_ID__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_SECRET__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_BASE__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_RANGE__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_HOST__' "$BS")" = 1 \
-    -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1
+    -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1 -a "$(grep -c '__RH_UPDATE_KEYS__' "$BS")" = 1
 # Enrolled devices refuse a client.update over 196608 bytes (MAX_UPDATE). The server sends it packed (update-unpack.sh,
 # enroll.UpdateScript); packupd does the same here.
 packupd() { cat "$HERE/../update-unpack.sh"; gzip -9c "$1" | base64 | tr -d '\n' | fold -w 64; echo; }   # packupd FILE
@@ -253,7 +257,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "6" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "7" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -299,6 +303,7 @@ STUB_EOF
 chmod 755 "$STUB/caffeinate"
 REAL_SSH=$(command -v ssh); export REAL_SSH
 tasks_setup
+updates_setup
 login_setup_stubs
 inventory_setup
 logs_setup
@@ -320,7 +325,7 @@ for s in $RUNSHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=6' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=7' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -348,7 +353,7 @@ for s in $RUNSHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v6, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v7, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -381,6 +386,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -q \"Device tasks: catalog. To change it (as root):  sh '$TF/remotehound/remotehound-tasks' enable\" '$O.tf2'"
   RH_TEST_MODE=1 RH_TEST_ROOT=1 RH_TEST_DIR="$TF" RH_TEST_SERVICES="ssh:22" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" >"$O.tf3" 2>&1; RC=$?
   tcheck "[$s] re-enrol without --tasks keeps the level chosen at the computer" sh -c "test $RC = 0 && grep -qx 'RH_TASKS=catalog' '$TF/remotehound/tasks.conf'"
+  updates_enrol "$s"                                   # the public keys in the script (updates.sh)
   for bad in --tasks=root '--evil;id' --tasks; do
     RH_TEST_MODE=1 RH_TEST_DIR="$WORK/$s tflag2" $(shcmd "$s") "$WORK/bs-k7q2mx.sh" "$bad" >"$O.tf4" 2>&1; RC=$?
     tcheck "[$s] unknown option $bad: exit 1 before anything changes" sh -c "
@@ -539,7 +545,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=6' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=7' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -557,6 +563,8 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   rm -f "$W/state" /tmp/rh-pwned; printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"; : >"$SO/tasks.log"
   wd tasks RH_TEST_ROOT=1 RH_TEST_TASKS_LOG="$SO/tasks.log"; wait_pid "$WPID" 100
   tcheck "[$s] watchdog (root, catalog): agent v2 … tasks=catalog" sh -c "grep -qx 'v2' '$SO/args' && grep -qx 'tasks=catalog' '$SO/args'"
+  tcheck "[$s] watchdog (root, catalog): updates=none without keys; after ok, .connected holds its version" sh -c "
+    grep -qx 'updates=none' '$SO/args' && test \"\$(cat '$W/.connected')\" = \"\$(sed -n 's/^RH_CLIENT_VERSION=//p' '$W/device.conf')\""
   tcheck "[$s] watchdog: 'ok' starts flush, a valid 'task' line starts the runner, bad ones nothing" sh -c "
     test \"\$(cat '$SO/tasks.log')\" = \"\$(printf 'flush\nrun run_abcdefgh2345')\" && test ! -e /tmp/rh-pwned &&
     grep -q 'INFO server: task run_abcdefgh2345\$' '$W/tunnel.log'"
@@ -737,7 +745,9 @@ EOF
     grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ssh-rsa' '$SA/args' &&
     grep -qx 'dev_adopt01@rh.test.invalid' '$SA/args' && grep -qx 'agent' '$SA/args'"
   # denied: the server refuses the rekey -> nothing installed
+  mkdir -p "$WORK/$s adopt1/remotehound"; printf 'echo "$*" >"%s"\n' "$AO.hold" >"$WORK/$s adopt1/remotehound/remotehound-tasks"
   runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt1" "$AO.1" rekeyfail
+  check "[$s] adopt: rekey refused -> a signed update that is being tried is left alone" test ! -e "$AO.hold"
   check "[$s] adopt: rekey refused -> exit 1, server's reason shown, nothing installed" sh -c "
     test $RC = 1 && grep -q 'did not take this device.s new key: RemoteHound: fetch the install script first' '$AO.1' &&
     test ! -e '$WORK/$s adopt1/remotehound/device.conf' && ! ls '$WORK/$s adopt1/remotehound/' 2>/dev/null | grep -q '^id_'"
@@ -770,7 +780,7 @@ EOF
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v6); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v7); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
@@ -797,6 +807,11 @@ EOF
   tasks_suite "$s"
 
   # ---------------------------------------------------------------------------
+  # (f1) signed client versions (updates.sh): what is refused, what is installed, the way back
+  # ---------------------------------------------------------------------------
+  updates_suite "$s"
+
+  # ---------------------------------------------------------------------------
   # (f2) passkey sign-in over SSH (login.sh)
   # ---------------------------------------------------------------------------
   login_suite "$s"
@@ -813,5 +828,5 @@ EOF
 done
 
 echo
-echo "passed: $PASSES  failed: $FAILS"
+echo "passed: $PASSES  failed: $FAILS"; ENDED=1
 [ "$FAILS" -eq 0 ]
