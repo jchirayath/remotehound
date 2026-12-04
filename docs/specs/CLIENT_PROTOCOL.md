@@ -4,7 +4,8 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **7** for macOS and Linux, **5** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **8** for macOS and Linux, **5** for Windows.
+Version 8 is the first signed version and otherwise the same as 7.
 Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
 `updates=` fact (§12.12). Version 6 adds passkey sign-in over SSH (§13). Both are for macOS and Linux only.
 Version 5 adds Microsoft Store apps on Windows (§12.9), joins the lines of a Windows event message

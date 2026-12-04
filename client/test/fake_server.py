@@ -75,7 +75,7 @@ def validate(b):
                     or not isinstance(s["remote_port"], int) or isinstance(s["remote_port"], bool)
                     or not 1 <= s["remote_port"] <= 65535):
                 errs.append("service %r" % (s,))
-    if b.get("client_version") not in ("2", "3", "4", "5", "6", "7"):   # sh is v7; older clients still enrol
+    if b.get("client_version") not in ("2", "3", "4", "5", "6", "7", "8"):   # sh is v8; older clients still enrol
         errs.append("client_version")
     if b.get("install_scope") not in ("system", "user"):
         errs.append("install_scope")

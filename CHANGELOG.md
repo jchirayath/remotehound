@@ -5,7 +5,7 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
-Client version 7 for macOS and Linux. Devices keep working on version 5; update the client to get these changes.
+Client version 8 for macOS and Linux. It is the first signed version and otherwise the same as version 7, which was never in a release. Devices keep working on version 5; update the client to get these changes.
 
 ### Added
 - **SSH sign-in with a passkey instead of the machine's password.** Nothing changes for an enrolled device until someone with root on it runs `sudo sh "<folder>/remotehound-login" enable <account>`, or enrols it with `--ssh-login=<account>`. Once an administrator of a Mac or Linux machine turns it on there, for one account, **Connect SSH** asks for your passkey and signs you in with a certificate that lasts a few minutes. The server can't turn it on, admins choose who may use it, and the passkey is always asked for, whatever the step-up setting. A passkey works for this 24 hours after you add it. The device's page shows the state, the command to run and who may use it. API: `login` on `POST /devices/{id}/connect`, `PUT /devices/{id}/passkey-login`, `passkey_login` on a device. ([ADR-0012](docs/adr/0012-ssh-passkey-sign-in.md))
