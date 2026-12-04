@@ -229,8 +229,7 @@ func Sign(script, kind string, keys []*rsa.PublicKey, key crypto.Signer) (*File,
 }
 
 func signSHA256(key crypto.Signer, msg []byte) ([]byte, error) {
-	h := sha256.Sum256(msg)
-	return key.Sign(rand.Reader, h[:], crypto.SHA256)
+	return crypto.SignMessage(key, rand.Reader, msg, crypto.SHA256) // an SSH agent takes the message, others its hash
 }
 
 // The SSH signature format (OpenSSH PROTOCOL.sshsig).

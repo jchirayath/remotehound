@@ -64,8 +64,8 @@ never tag on a partial or re-run-until-green result.
 Nothing uses signed files yet: devices check them from client v7 on. This is how they are made.
 
 **The keys, once.** The maintainer makes two on their own computer, one in use and one spare, each with its own strong
-passphrase. They are only for this: never use them to sign in anywhere, and never add them to an SSH agent, which signs
-whatever it is asked to. Never put a private key in the repository or on a server.
+passphrase. They are only for this: never use them to sign in anywhere, and never add these files to an SSH agent, which
+signs whatever it is asked to. Never put a private key in the repository or on a server.
 
 ```bash
 mkdir -m 700 ~/remotehound-signing && cd ~/remotehound-signing
@@ -95,3 +95,56 @@ go run ./cmd/remotehound client-verify --trust $K/client-1.pub client/signed/cli
   If they differ from the last signed version, the command marks them `NEW` and `REMOVED` and wants `--change-keys`.
 - A version is signed once, in one place. Two different scripts signed with the same number are both valid, and a device
   that has one never takes the other. After any change to the client or its kind, raise the version and sign again.
+
+### A key on a hardware token or in Azure Key Vault
+
+Not tried yet with a physical token or a real vault: do a trial signing with `--out` outside the repository first.
+
+`--key` is then the **public** key, and these may sign without asking you anything. So:
+- `--sha256` is required: the command signs only if this build's `client/bootstrap.sh` is the reviewed one.
+- The first time, and whenever the trusted keys change, it stops and shows their fingerprints. Compare them with your own
+  record (`ssh-keygen -l -f client-1.pub`, noted when you made the key), then run it again with `--change-keys`.
+
+**Hardware token.** The private key cannot be copied off it. It must be RSA with 3072 or 4096 bits (a YubiKey's PIV part
+has these from firmware 5.7) and made on the token. Set it to ask for a touch for every signature and for the PIN once
+(YubiKey: slot 9a, PIN policy `once`, touch policy `always`; slot 9c wants the PIN each time, which an SSH agent cannot
+ask for). Use a new SSH agent only for this, never your everyday or a forwarded one. In the checkout:
+
+```bash
+ssh-agent -P "$(realpath <the token's PKCS#11 library>)" bash   # a new shell; the agent ends with it
+K=~/remotehound-signing
+SUM=$(git show <reviewed commit>:client/bootstrap.sh | shasum -a 256 | cut -c1-64)
+ssh-add -s "$(realpath <the token's PKCS#11 library>)"          # asks for the PIN
+ssh-add -L                                                      # only the token's keys; save this key's line as $K/client-1.pub
+go run ./cmd/remotehound client-sign --agent "$SSH_AUTH_SOCK" --sha256 "$SUM" --kind release \
+  --key $K/client-1.pub --trust $K/client-1.pub --trust $K/client-2.pub
+exit
+```
+
+It signs twice, so expect exactly two touches. If it asks for a third, or fails after two, something else used the key:
+stop, and treat the key as misused.
+
+**Azure Key Vault.** It uses the Azure CLI and whoever is signed in there (`az login`); only a hash is sent. The vault must
+use Azure RBAC. Someone with *Key Vault Crypto Officer* makes the key:
+
+```bash
+K=~/remotehound-signing
+az keyvault key create --vault-name <vault> --name remotehound-client-1 --kty RSA --size 3072 --ops sign verify
+az keyvault key download --vault-name <vault> --name remotehound-client-1 --version <version> --encoding PEM --file $K/client-1.pem
+ssh-keygen -i -m PKCS8 -f $K/client-1.pem >$K/client-1.pub
+```
+
+The signer needs only to read this key and sign with it: a custom role with the data actions
+`Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/sign/action`, assigned on the key. The built-in
+*Key Vault Crypto User* also allows updating and backing up the key. Then, in the checkout:
+
+```bash
+K=~/remotehound-signing
+SUM=$(git show <reviewed commit>:client/bootstrap.sh | shasum -a 256 | cut -c1-64)
+go run ./cmd/remotehound client-sign --sha256 "$SUM" --kind release \
+  --vault-key https://<vault>.vault.azure.net/keys/remotehound-client-1/<version> \
+  --key $K/client-1.pub --trust $K/client-1.pub --trust $K/client-2.pub
+```
+
+Whoever gets into that account can sign. **Do not use it if the RemoteHound server runs in the same subscription** or can
+reach the vault: then one break-in gives both the server and the key, which is what signing is meant to prevent.

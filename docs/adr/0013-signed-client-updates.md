@@ -1,7 +1,7 @@
 # ADR-0013 — Signed client updates: update a `catalog` device without trusting the server
 
 Status: **accepted** (2026-12-03). The maintainer chose to build it, with the choices below made by each server's
-admin. Built so far: packed updates (step 1) and the signing command with a key in a file (the first part of step 2).
+admin. Built so far: packed updates (step 1) and the signing command (step 2: key in a file, token, Key Vault).
 Nothing uses a signed file yet. Builds on ADR-0007 (task levels), ADR-0009 (step-up) and ADR-0012 (client v6).
 Will change: docs/specs/CLIENT_PROTOCOL.md §12.3–12.6, THREAT_MODEL S6, docs/RELEASE.md, api/openapi.yaml.
 
