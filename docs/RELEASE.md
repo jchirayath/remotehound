@@ -58,3 +58,40 @@ never tag on a partial or re-run-until-green result.
 - The `## [Unreleased]` section of `CHANGELOG.md` becomes `## [X.Y.Z] — <date>`; security
   fixes are disclosed there once users can update (VULN-7).
 - An upgrade from the previous release keeps devices online (RUNBOOK "Upgrade / roll back").
+
+## Signing a client version (ADR-0013)
+
+Nothing uses signed files yet: devices check them from client v7 on. This is how they are made.
+
+**The keys, once.** The maintainer makes two on their own computer, one in use and one spare, each with its own strong
+passphrase. They are only for this: never use them to sign in anywhere, and never add them to an SSH agent, which signs
+whatever it is asked to. Never put a private key in the repository or on a server.
+
+```bash
+mkdir -m 700 ~/remotehound-signing && cd ~/remotehound-signing
+ssh-keygen -t rsa -b 3072 -C remotehound-client-1 -f client-1
+ssh-keygen -t rsa -b 3072 -C remotehound-client-2 -f /Volumes/<USB stick>/client-2
+ssh-keygen -y -f /Volumes/<USB stick>/client-2 >client-2.pub   # must ask for the passphrase; also checks the spare opens
+```
+
+The spare is made directly on the USB stick, so it was never on this computer's disk or in its backups. Keep a backup
+of `client-1` too, but not together with the spare. If the key in use is lost or stolen, the spare signs a version that
+drops it and names a new spare. If both are lost, every device needs a visit.
+
+**Each version.** On a clean checkout of the reviewed commit, with `RH_CLIENT_VERSION` raised in `client/bootstrap.sh`:
+
+```bash
+git status --short                                                   # must print nothing
+git show <reviewed commit>:client/bootstrap.sh | shasum -a 256       # client-sign must show the same sha256
+K=~/remotehound-signing
+go run ./cmd/remotehound client-sign --kind release --key $K/client-1 --trust $K/client-1.pub --trust $K/client-2.pub
+go run ./cmd/remotehound client-verify --trust $K/client-1.pub client/signed/client.json
+```
+
+- It signs the `client/bootstrap.sh` of that checkout, asks for the passphrase and writes `client/signed/client.json`.
+  Compare the sha256 and the keys it shows **before** you type the passphrase.
+- `--kind` is `release`, `urgent` (a fix that should not wait for a release) or `build` (anything else).
+- `--trust` names **every** key devices trust after this update. A key you leave out stops working on them.
+  If they differ from the last signed version, the command marks them `NEW` and `REMOVED` and wants `--change-keys`.
+- A version is signed once, in one place. Two different scripts signed with the same number are both valid, and a device
+  that has one never takes the other. After any change to the client or its kind, raise the version and sign again.

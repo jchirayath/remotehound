@@ -1,8 +1,8 @@
 # ADR-0013 — Signed client updates: update a `catalog` device without trusting the server
 
 Status: **accepted** (2026-12-03). The maintainer chose to build it, with the choices below made by each server's
-admin. Step 1 (packed updates) is in its own pull request; the rest is not built. Builds on ADR-0007 (task levels),
-ADR-0009 (step-up) and ADR-0012 (client v6).
+admin. Built so far: packed updates (step 1) and the signing command with a key in a file (the first part of step 2).
+Nothing uses a signed file yet. Builds on ADR-0007 (task levels), ADR-0009 (step-up) and ADR-0012 (client v6).
 Will change: docs/specs/CLIENT_PROTOCOL.md §12.3–12.6, THREAT_MODEL S6, docs/RELEASE.md, api/openapi.yaml.
 
 ## Context
@@ -33,6 +33,9 @@ sha256=<of bootstrap.sh>
 key=<public key 1>
 key=<public key 2>
 ```
+
+This v1 form never changes: no added lines, no other order. A later form is a second manifest next to it in the same
+file, with its own signatures, so devices that know only v1 still find theirs.
 
 The signed script is `bootstrap.sh` exactly as it is in the repo, with no server values filled in. Update mode needs
 none: the server's address, the device's ID and its settings are already in `device.conf`. The runner starts it with
@@ -156,7 +159,7 @@ without them it changes nothing and says so. Signed updates send the same packed
    client v5 or older the task does not start by itself (fixed in v6), so there it is enrolling again, or root
    starting the run by hand.
 
-Windows is not included: it has no remote update today. The manifest can name a second script later, and .NET can
+Windows is not included: it has no remote update today. A second manifest can name its script later, and .NET can
 check the same RSA signature.
 
 ## Alternatives
