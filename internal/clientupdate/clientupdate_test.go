@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -220,6 +221,49 @@ func TestProjectFiles(t *testing.T) {
 	}
 }
 
+// releaseProblem: devices that update trust exactly the keys new devices get. Only
+// the key that signed may be missing, when it is being replaced.
+func releaseProblem(p project) string {
+	ids := []string{}
+	for _, k := range p.keys {
+		ids = append(ids, KeyID(k))
+		if id := KeyID(k); id != p.version.KeyID && !slices.Contains(p.version.TrustIDs, id) {
+			return "devices that update would no longer trust key " + id + ", which is in client/signed"
+		}
+	}
+	for _, id := range p.version.TrustIDs {
+		if !slices.Contains(ids, id) {
+			return "it names key " + id + ", which is not in client/signed"
+		}
+	}
+	if p.version.Kind == "build" {
+		return "it is signed as kind build, which servers do not offer by default"
+	}
+	return ""
+}
+
+func TestReleaseProblem(t *testing.T) {
+	k := testKeys()
+	a, b, c := KeyID(&k[0].PublicKey), KeyID(&k[1].PublicKey), KeyID(&k[2].PublicKey)
+	both := []*rsa.PublicKey{&k[0].PublicKey, &k[1].PublicKey}
+	for _, tc := range []struct {
+		name, kind string
+		trust      []string
+		ok         bool
+	}{
+		{"both keys", "release", []string{a, b}, true},
+		{"the signing key is dropped", "urgent", []string{b}, true},
+		{"the spare is forgotten", "release", []string{a}, false},
+		{"a key that is not in the repository", "release", []string{a, b, c}, false},
+		{"kind build", "build", []string{a, b}, false},
+	} {
+		p := project{keys: both, version: &model.SignedClient{Version: 8, Kind: tc.kind, KeyID: a, TrustIDs: tc.trust}}
+		if why := releaseProblem(p); (why == "") != tc.ok {
+			t.Errorf("%s: %q", tc.name, why)
+		}
+	}
+}
+
 // What is really built in is usable, and a signed version is the script of this
 // checkout or an older one: a version number is signed once.
 func TestBuiltIn(t *testing.T) {
@@ -229,6 +273,9 @@ func TestBuiltIn(t *testing.T) {
 	}
 	if p.version == nil {
 		return
+	}
+	if why := releaseProblem(p); why != "" {
+		t.Fatal("client/signed/client.json: " + why)
 	}
 	cur := clientsign.ScriptVersion(client.BootstrapSH)
 	_, script, err := p.file.Verify(p.keys)

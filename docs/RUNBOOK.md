@@ -29,7 +29,7 @@ Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now.
 
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
-Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `snapshots/`). Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enrol.
+Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enrol.
 **The host key matters:** devices pin it; losing it means every device must re-enrol.
 ```bash
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .

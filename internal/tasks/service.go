@@ -1357,7 +1357,9 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 	if offered != nil {
 		var err error
 		if signed, err = clientupdate.Load(&set, s.Blobs, offered); err != nil {
-			internal = err
+			s.endUnsendable(deviceID, runID, offered, err)
+			s.deniedFetch(deviceID, runID)
+			return nil, tunnel.ErrTaskNotFound
 		}
 	} else if isUpdate && s.UpdateScript != nil {
 		var err error
@@ -1450,6 +1452,33 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 	}
 	s.Audit.Record(ctx, "task.run_fetch", audit.Success, "task_run:"+runID, meta)
 	return json.Marshal(p)
+}
+
+// endUnsendable ends the run of a signed update whose file is missing or
+// damaged: asking again would not help, and the reason belongs on the screen.
+func (s *Service) endUnsendable(deviceID, runID string, v *model.SignedClient, cause error) {
+	ctx, now, ended := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID}), s.now(), false
+	reason := fmt.Sprintf("the file of signed client v%d is missing or damaged on the server: remove that version in Settings, Client updates, and upload it again", v.Version)
+	err := s.Store.Update(func(st *model.State) error {
+		r, ok := st.TaskRuns[runID]
+		if !ok || r.DeviceID != deviceID || (r.Status != model.RunPending && r.Status != model.RunSent) {
+			return nil
+		}
+		if o, _, _ := clientupdate.Offer(&st.Settings, st.Devices[deviceID]); o == nil || o.ManifestSHA256 != v.ManifestSHA256 {
+			return nil // the version was removed meanwhile: the next fetch decides
+		}
+		r.Status, r.Reason, r.FinishedAt = model.RunFailed, reason, &now
+		r.Touch(now)
+		ended = true
+		return nil
+	})
+	if err != nil {
+		cause = errors.Join(cause, err)
+	}
+	logx.L().ErrorContext(ctx, "Signed client version could not be read", logx.Event("task.fetch"), logx.Err(cause))
+	if ended {
+		s.Audit.Record(ctx, "task.run_ended", audit.Failure, "task_run:"+runID, map[string]any{"device_id": deviceID, "status": model.RunFailed, "reason": reason})
+	}
 }
 
 // deniedFetch audits a refused fetch at most once per device per minute.
@@ -1593,6 +1622,7 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 			return apierr.Forbidden("Your role cannot do that on this device.")
 		}
 		from = d.TaskCap
+		before := d.TaskEffective()
 		// Lifting or loosening the console's limit is an admin's call: an
 		// operator may only make it stricter ("" > catalog > off).
 		if !authz.Can(a, authz.TasksRun, authz.Any) && capRank(cap) >= capRank(from) && cap != from {
@@ -1606,7 +1636,11 @@ func (s *Service) SetCap(ctx context.Context, a *authz.Actor, deviceID, cap stri
 			if r.DeviceID != deviceID || (r.Status != model.RunPending && r.Status != model.RunSent) {
 				continue
 			}
-			if ok, why := Eligible(d, Lookup(r.Task), &st.Settings); !ok {
+			ok, why := Eligible(d, Lookup(r.Task), &st.Settings)
+			if ok && r.Task == clientUpdateTask && d.TaskEffective() != before { // it would now send another client
+				ok, why = false, "the console limits this device to "+d.TaskEffective()+" tasks since this update was started"
+			}
+			if !ok {
 				r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunNotEligible, why, &now, ""
 				r.Touch(now)
 			}

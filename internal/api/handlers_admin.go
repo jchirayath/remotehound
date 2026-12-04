@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -909,9 +910,10 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var out model.Settings
 	var changed []string
-	collectWas := false
+	collectWas, updatesWere := false, ""
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
+		updatesWere = clientUpdateChoices(x)
 		if x.ETag() != etag {
 			return apierr.Precondition()
 		}
@@ -1082,7 +1084,11 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if p.LogLevel != nil {
 		logx.SetLevel(*p.LogLevel)
 	}
-	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", map[string]any{"fields": strings.Join(changed, ",")})
+	attrs := map[string]any{"fields": strings.Join(changed, ",")}
+	if is := clientUpdateChoices(&out); is != updatesWere { // these decide what devices trust and get
+		attrs["client_updates_before"], attrs["client_updates_after"] = updatesWere, is
+	}
+	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
 	if out.HealthCollect != collectWas && s.Health != nil {
 		// Device health collection (ADR-0010): create or stop the daily
 		// schedule now (audited as task.create / task.delete); the job keeps it.
@@ -1092,6 +1098,10 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", out.ETag())
 	writeJSON(w, http.StatusOK, s.toSettingsView(out), nil)
+}
+
+func clientUpdateChoices(x *model.Settings) string {
+	return "offer=" + strconv.FormatBool(x.ClientUpdatesOffer) + " kinds=" + x.ClientKinds() + " signer=" + x.ClientSigner()
 }
 
 // settingsStepUp applies ADR-0009 to a settings change:

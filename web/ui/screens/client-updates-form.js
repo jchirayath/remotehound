@@ -90,7 +90,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
             h('span', { class: 'cell-stack' },
               h('a', { href: `/devices/${encodeURIComponent(d.id)}` }, d.name),
               h('span', { class: 'muted' }, `Client v${d.client_version || '?'} · tasks ${d.task_level}${d.offer_version ? ` · v${d.offer_version} can be sent` : ''}`),
-              d.reason && d.state !== 'current' && d.state !== 'not_offered' ? h('span', { class: 'muted' }, sentence(d.reason)) : null),
+              d.reason && d.state !== 'current' && (v.offer || d.state !== 'not_offered') ? h('span', { class: 'muted' }, sentence(d.reason)) : null),
             badge(st.label, st.tone))
         }))))
   }

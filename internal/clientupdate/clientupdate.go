@@ -240,7 +240,7 @@ type State string
 const (
 	Ready      State = "ready"
 	Current    State = "current"     // nothing newer for it
-	NotOffered State = "not_offered" // the setting is off
+	NotOffered State = "not_offered" // the setting is off, or the task does not send it one
 	OldClient  State = "old_client"  // before v7, or tasks off: needs a visit or level custom
 	Off        State = "off"         // root turned them off on the device
 	NoKey      State = "no_key"      // enrolled without a key
@@ -296,6 +296,9 @@ func Load(s *model.Settings, b Blobs, v *model.SignedClient) (*clientsign.File, 
 	raw, err := b.Get(BlobNS, v.ID)
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("the uploaded file is missing")
 	}
 	got, f, err := Check(raw, OwnKeys(s))
 	if err != nil {

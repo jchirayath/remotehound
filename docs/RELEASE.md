@@ -58,7 +58,8 @@ never tag on a partial or re-run-until-green result.
 - The `## [Unreleased]` section of `CHANGELOG.md` becomes `## [X.Y.Z] — <date>`; security
   fixes are disclosed there once users can update (VULN-7).
 - An upgrade from the previous release keeps devices online (RUNBOOK "Upgrade / roll back").
-- If `client/signed/` has public keys, `client/signed/client.json` is the signed `client/bootstrap.sh` of this commit
+- If `client/signed/` has public keys, `client/signed/client.json` is the signed `client/bootstrap.sh` of this commit, as
+  kind `release` or `urgent`, and names every key in `client/signed/` (only the signing key may be left out, to replace it)
   (`sh ci/signed-client.sh`; the release workflow stops without it).
 - If the client version went up, a device with the previous version updated itself with the signed one (task **Update the
   RemoteHound client**, level `catalog`) on macOS and on Linux. `e2e/azure/run.sh` does not do this yet: do it by hand

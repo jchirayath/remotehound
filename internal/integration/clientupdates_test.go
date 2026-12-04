@@ -169,8 +169,53 @@ func TestSignedClientUpdateReachesACatalogDevice(t *testing.T) {
 		}
 	}
 	h.do("POST", "/api/v1/tasks/schedules", update, 201, nil)
-	if _, stderr, err := ada.taskCmd(h, "task-fetch v1 "+ada.nextTask(t), ""); err == nil || strings.TrimSpace(stderr) != "not-found" {
+	run := ada.nextTask(t)
+	if _, stderr, err := ada.taskCmd(h, "task-fetch v1 "+run, ""); err == nil || strings.TrimSpace(stderr) != "not-found" {
 		t.Fatalf("a changed file was sent: %q %v", stderr, err)
+	}
+	// ... and both screens say why, instead of asking for it again and again.
+	for _, r := range runsOf(t, h, "device_id="+ada.id) {
+		if r.ID == run && (r.Status != "failed" || !strings.Contains(r.Reason, "v9 is missing or damaged")) {
+			t.Fatalf("the run of a damaged version: %+v", r)
+		}
+	}
+	for _, x := range getCU(t, h).Data.Versions {
+		if x.Offered != (x.Version == 8) || (x.Version == 9) != strings.Contains(x.Reason, "missing or damaged") {
+			t.Fatalf("a damaged version on the card: %+v", x)
+		}
+	}
+	// Turning the offer on or off is in the audit log with its values.
+	h.do("GET", "/api/v1/audit?page_size=200&event=settings.update", nil, 200, &aud)
+	seen := false
+	for _, e := range aud.Data {
+		seen = seen || e.Attrs["client_updates_before"] == "offer=false kinds=urgent signer=project" && e.Attrs["client_updates_after"] == "offer=true kinds=urgent signer=own"
+	}
+	if !seen {
+		t.Fatalf("settings.update does not say what changed: %+v", aud.Data)
+	}
+}
+
+// A lower console limit ends a waiting update: it would now send another client
+// than the one that was confirmed.
+func TestConsoleLimitEndsAWaitingClientUpdate(t *testing.T) {
+	h := start(t)
+	grp := newGroup(t, h, "Ops")
+	key, line := signKey(t)
+	id := clientupdate.KeyID(&key.PublicKey)
+	putKeys(t, h, 200, line)
+	patchSettings(t, h, map[string]any{"client_updates_offer": true, "client_updates_signer": "own"}, 200)
+	v8, _ := signedClient(t, 8, "release", key)
+	h.do("POST", "/api/v1/client-updates/versions", v8, 201, nil)
+	d := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=7 tasks=custom updates="+id)
+	var sch schedRec
+	h.do("POST", "/api/v1/tasks/schedules", map[string]any{"task": "client.update", "params": map[string]string{}, "target": map[string]any{"device_ids": []string{d.id}}}, 201, &sch)
+	run := d.nextTask(t)
+	h.do("PUT", "/api/v1/devices/"+d.id+"/tasks", map[string]any{"cap": "catalog"}, 200, nil)
+	if r := runsOf(t, h, "schedule_id="+sch.Data.ID); len(r) != 1 || r[0].Status != "not_eligible" || !strings.Contains(r[0].Reason, "console limits") {
+		t.Fatalf("after the limit: %+v", r)
+	}
+	if _, _, err := d.taskCmd(h, "task-fetch v1 "+run, ""); err == nil {
+		t.Fatal("the run was still sent")
 	}
 }
 
@@ -215,9 +260,27 @@ func TestSignedClientUpdateRespectsTheDevice(t *testing.T) {
 		}
 	}
 
+	// Before the offer is on, the card already says which devices need something.
+	patchSettings(t, h, map[string]any{"client_updates_offer": false}, 200)
+	for _, d := range getCU(t, h).Data.Devices {
+		w := want[d.ID]
+		if w == "ready" {
+			w = "not_offered"
+		}
+		if d.State != w || d.OfferVersion != 0 {
+			t.Errorf("offer off, %s: state %s, want %s", d.ID, d.State, w)
+		}
+	}
+	patchSettings(t, h, map[string]any{"client_updates_offer": true}, 200)
+
 	// A device at custom still gets this server's own client.
 	cust := enrolTaskDevice(t, h, grp, "dev-custom", "agent v2 os=linux ver=7 tasks=custom updates="+id)
 	h.do("POST", "/api/v1/tasks/schedules", map[string]any{"task": "client.update", "params": map[string]string{}, "target": map[string]any{"device_ids": []string{cust.id}}}, 201, nil)
+	for _, d := range getCU(t, h).Data.Devices {
+		if d.ID == cust.id && (d.State != "not_offered" || !strings.Contains(d.Reason, "own client")) {
+			t.Errorf("custom on the card: %+v", d)
+		}
+	}
 	out, _, err := cust.taskCmd(h, "task-fetch v1 "+cust.nextTask(t), "")
 	if err != nil || !strings.Contains(out, `"task":"client.update"`) || strings.Contains(out, "manifest_b64") {
 		t.Fatalf("custom: %v %.200s", err, out)

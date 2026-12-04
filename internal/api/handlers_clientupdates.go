@@ -18,6 +18,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
+	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
 // Signed client updates (ADR-0013): the admin's own public keys and the signed
@@ -74,7 +75,18 @@ func (s *Server) clientUpdates(a *authz.Actor) clientUpdatesView {
 				!authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
 				continue
 			}
-			o, state, why := clientupdate.Offer(&set, d)
+			// Where the device stands is worth knowing before the offer is turned on.
+			on := set
+			on.ClientUpdatesOffer = true
+			o, state, why := clientupdate.Offer(&on, d)
+			if state == clientupdate.Ready {
+				switch ok, reason := tasks.Eligible(d, tasks.Lookup("client.update"), &set); {
+				case !ok:
+					o, state, why = nil, clientupdate.NotOffered, reason
+				case d.TaskEffective() != model.TaskLevelCatalog:
+					o, state, why = nil, clientupdate.NotOffered, "at task level custom the device gets this server's own client"
+				}
+			}
 			dv := updateDeviceView{ID: d.ID, Name: d.Name, ClientVersion: d.ClientVersion, TaskLevel: d.TaskEffective(), State: state, Reason: why}
 			if o != nil {
 				dv.OfferVersion = o.Version
@@ -114,6 +126,9 @@ func (s *Server) clientUpdates(a *authz.Actor) clientUpdatesView {
 				cv.Reason = "signed with a key that is no longer in the list"
 			default:
 				cv.Offered = true
+				if _, err := clientupdate.Load(&x, s.ClientFiles, &c); err != nil {
+					cv.Offered, cv.Reason = false, "its file is missing or damaged: remove this version and upload it again"
+				}
 			}
 			v.Versions = append(v.Versions, cv)
 		}
