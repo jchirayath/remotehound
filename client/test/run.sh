@@ -99,7 +99,7 @@ check "syntax: uninstall.sh heredoc extracted" test -s "$WORK/uninstall.sh"
 tcheck "syntax: remotehound-tasks heredoc extracted" test -s "$WORK/remotehound-tasks"
 lcheck "syntax: remotehound-login heredoc extracted" test -s "$WORK/remotehound-login"
 for s in $SHELLS; do
-  for f in "$BS" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login"; do
+  for f in "$BS" "$HERE/../update-unpack.sh" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login"; do
     check "syntax: $s -n $(basename "$f")" $(shcmd "$s") -n "$f"
   done
 done
@@ -110,12 +110,16 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
     -a "$(grep -c '__RH_KNOCK_BASE__' "$BS")" = 1 -a "$(grep -c '__RH_KNOCK_RANGE__' "$BS")" = 1 \
     -a "$(grep -c '__RH_KNOCK_HOST__' "$BS")" = 1 \
     -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1
-# Enrolled devices refuse a client.update over 196608 bytes (MAX_UPDATE); 2 KB are left for the filled-in values.
-check "size: bootstrap.sh fits in the client.update of enrolled devices ($(wc -c <"$BS" | tr -d ' ') of 194560 bytes)" \
-  test "$(wc -c <"$BS")" -le 194560
+# Enrolled devices refuse a client.update over 196608 bytes (MAX_UPDATE). The server sends it packed (update-unpack.sh,
+# enroll.UpdateScript); packupd does the same here.
+packupd() { cat "$HERE/../update-unpack.sh"; gzip -9c "$1" | base64 | tr -d '\n' | fold -w 64; echo; }   # packupd FILE
+packupd "$BS" >"$WORK/packed.sh"
+check "size: the packed client.update fits enrolled devices ($(wc -c <"$WORK/packed.sh" | tr -d ' ') of 196608 bytes)" \
+  test "$(wc -c <"$WORK/packed.sh")" -le 196608
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"
+  check "shellcheck: update-unpack.sh" shellcheck -s sh -S warning "$HERE/../update-unpack.sh"
   check "shellcheck: tunnel.sh" shellcheck -s sh -S warning "$WORK/tunnel.sh"
   check "shellcheck: knock.sh" shellcheck -s bash -S warning "$WORK/knock.sh"
   tcheck "shellcheck: remotehound-tasks" shellcheck -s sh -S warning "$WORK/remotehound-tasks"
@@ -755,9 +759,10 @@ EOF
   printf 'tampered\n' >"$U/tunnel.sh"; printf 'old\n' >"$U/remotehound-tasks"; rm -f "$U/knock.sh"
   printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=1\n' >"$U/tasks.conf"
   mkdir -p "$UD.before"; for f in id_ed25519 known_hosts device.conf tasks.conf; do cp "$U/$f" "$UD.before/$f"; done
-  sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-$s.sh"
+  sed -e "s#__RH_BASE_URL__#$BASE#" -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-$s.full"
+  packupd "$WORK/update-$s.full" >"$WORK/update-$s.sh"
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
-  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd" 2>&1; RC=$?
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
     test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v6); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
@@ -767,8 +772,13 @@ EOF
     test \"\$(ls -l '$U/remotehound-tasks' | cut -c1-10)\" = -rwx------"
   tcheck "[$s] update mode: key, known_hosts, device.conf and tasks.conf untouched" sh -c "
     for f in id_ed25519 known_hosts device.conf tasks.conf; do cmp -s '$U/'\$f '$UD.before/'\$f || exit 1; done"
+  # As the server sends it: packed. That runs the script under /bin/sh, so the other runs here start it directly.
+  printf 'tampered\n' >"$U/tunnel.sh"
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.updp" 2>&1; RC=$?
+  tcheck "[$s] update mode: the packed script does the same and leaves nothing behind" sh -c "
+    test $RC = 0 && cmp -s '$O.updp' '$O.upd' && cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && test ! -e '$WORK/update-$s.sh.full'"
   sed 's/^RH_DEVICE_ID=.*/RH_DEVICE_ID=dev_X;rm/' "$UD.before/device.conf" >"$U/device.conf"; printf 'tampered\n' >"$U/tunnel.sh"
-  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.sh" >"$O.upd2" 2>&1; RC=$?
+  RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd2" 2>&1; RC=$?
   tcheck "[$s] update mode: an invalid device.conf -> exit 1, nothing changed" sh -c "
     test $RC = 1 && grep -q 'is invalid; nothing changed' '$O.upd2' && test \"\$(cat '$U/tunnel.sh')\" = tampered"
   sed -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-raw-$s.sh"

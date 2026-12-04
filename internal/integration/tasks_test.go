@@ -10,11 +10,13 @@ package integration
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -596,6 +598,13 @@ func TestTaskCustomScriptsNeedLevelCustom(t *testing.T) {
 	out, _, _ = cus.taskCmd(h, "task-fetch v1 "+urun, "")
 	_ = json.Unmarshal([]byte(out), &p)
 	ub, _ := base64.StdEncoding.DecodeString(p.B64)
+	_, packed, _ := strings.Cut(string(ub), "\n#DATA\n")
+	gz, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(packed, "\n", ""))
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		t.Fatalf("update script not packed (%d bytes): %v", len(ub), err)
+	}
+	ub, _ = io.ReadAll(zr)
 	if !bytes.Contains(ub, []byte("RH_UPDATE='1'")) || bytes.Contains(ub, []byte("__RH_BASE_URL__")) {
 		t.Fatalf("update script not rendered (%d bytes)", len(ub))
 	}

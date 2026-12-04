@@ -9,6 +9,7 @@ opened on the device.
 | File | What it is |
 |---|---|
 | `bootstrap.sh` | Linux and macOS. POSIX `sh`: runs under dash, bash, zsh-as-sh and macOS `/bin/sh`. |
+| `update-unpack.sh` | First part of the **Update the RemoteHound client** task's script: unpacks and runs the compressed `bootstrap.sh` behind it. |
 | `bootstrap.ps1` | Windows. Windows PowerShell 5.1 and PowerShell 7. Pure ASCII, safe for `irm \| iex`. |
 | `test/run.sh` | Test harness (syntax, PowerShell parse, functional run against `test/fake_server.py`, watchdog tests). |
 | `test/tasks.sh` | Device task runner tests (sourced by `run.sh`): the `remotehound-tasks` state machine against a stub `ssh` and stub OS commands. |
