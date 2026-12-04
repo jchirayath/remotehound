@@ -360,11 +360,21 @@ rh_knock_check() {
   rh_knock_off
 }
 
+# rh_proc_is PID NAME: is PID a process with NAME in its command line? /proc where
+# there is one: BusyBox's ps has no -p, and minimal systems have no ps.
+rh_proc_is() {
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+  if [ -r "/proc/$1/cmdline" ]; then tr '\000' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$2"
+  else ps -p "$1" -o args= 2>/dev/null | grep -q "$2"; fi
+}
 # Stops a watchdog started without a service manager (nohup fallback).
 rh_kill_pidfile() {
   rh_pid=$(cat "$1" 2>/dev/null || :)
-  case $rh_pid in ''|*[!0-9]*) return 0 ;; esac
-  if ps -p "$rh_pid" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then kill "$rh_pid" 2>/dev/null || :; fi
+  rh_proc_is "$rh_pid" 'tunnel\.sh' || return 0
+  kill "$rh_pid" 2>/dev/null || :
+  rh_kw=0                                  # it deletes its files as it ends: not those of the next one
+  while [ "$rh_kw" -lt 10 ] && rh_proc_is "$rh_pid" 'tunnel\.sh'; do sleep 1; rh_kw=$((rh_kw + 1)); done
+  if rh_proc_is "$rh_pid" 'tunnel\.sh'; then kill -9 "$rh_pid" 2>/dev/null || :; fi
 }
 
 rh_cleanup() {
@@ -783,6 +793,9 @@ stage5() {
   step 5 "Installing the tunnel"
   RH_LOGSTART=$({ wc -l <"$RH_DIR/tunnel.log"; } 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
   if [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
+  # A signed update would put its files over the new ones: none runs until .installing is deleted below.
+  # Not before the step above, which can fail: the update's runner may be what brings this computer back.
+  if [ -f "$RH_DIR/remotehound-tasks" ]; then /bin/sh "$RH_DIR/remotehound-tasks" _stop-update </dev/null >/dev/null 2>&1 || :; fi
   rh_stop_existing
   rh_login_reset
   rh_retire_user_install
@@ -843,7 +856,7 @@ stage5() {
     printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=0\nRH_UPDATES=%s\n' "$RH_TASKS_LEVEL" "$rh_upd" >"$RH_DIR/tasks.conf.tmp"
     chmod 600 "$RH_DIR/tasks.conf.tmp"; mv -f "$RH_DIR/tasks.conf.tmp" "$RH_DIR/tasks.conf"
   fi
-  rm -f "$RH_DIR/state"                               # clears an old "revoked"
+  rm -f "$RH_DIR/state" "$RH_DIR/.installing"          # clears an old "revoked"; the task runner may work again
   printf '%s INFO enrolled as %s (%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RH_DEVICE_ID" "$RH_FPR" >>"$RH_DIR/tunnel.log"
   ok "Wrote $rh_files, tunnel.sh, remotehound-tasks, tasks.conf, uninstall.sh to $RH_DIR"
 
@@ -1176,9 +1189,11 @@ start_runner() {
   [ "$TASKS_ON" = 1 ] || return 0
   if [ "$TEST" = 1 ] && [ -n "${RH_TEST_TASKS_LOG:-}" ]; then printf '%s\n' "$*" >>"$RH_TEST_TASKS_LOG"; return 0; fi
   r="$DIR/remotehound-tasks"
-  if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 \
-     && systemd-run --quiet --collect --unit="remotehound-task-$1-$(date +%s)-$$" /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1; then
-    return 0
+  if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1; then
+    RUNNERS=$((${RUNNERS:-0} + 1))         # two runs in one second need two names
+    for c in --collect --quiet; do         # systemd before 236 has no --collect
+      systemd-run --quiet "$c" --unit="remotehound-task-$1-$(date +%s)-$$-$RUNNERS" /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 && return 0
+    done
   fi
   (
     trap '' HUP
@@ -1412,6 +1427,13 @@ run() {   # runs a command quietly; RH_TEST_MODE=1 (tests only) prints it instea
 }
 need_root() {
   [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo:  sudo sh '$DIR/uninstall.sh'"; exit 1; }
+  # A signed update would start the tunnel again: none runs from here on.
+  if [ -f "$DIR/remotehound-tasks" ]; then run /bin/sh "$DIR/remotehound-tasks" _stop-update; fi
+}
+proc_is() {   # PID NAME: is PID a process with NAME in its command line? (not every ps knows -p)
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+  if [ -r "/proc/$1/cmdline" ]; then tr '\000' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$2"
+  else ps -p "$1" -o args= 2>/dev/null | grep -q "$2"; fi
 }
 
 main() {
@@ -1442,12 +1464,10 @@ main() {
   esac
   # A watchdog started without a service manager (or still shutting down).
   pid=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
-  case $pid in ''|*[!0-9]*) ;; *)
-    if ps -p "$pid" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then
-      run pkill -P "$pid"   # its ssh, knock and sleep children first: they write in $DIR
-      run kill "$pid"
-    fi ;;
-  esac
+  if proc_is "$pid" 'tunnel\.sh'; then
+    run pkill -P "$pid"     # its ssh, knock and sleep children first: they write in $DIR
+    run kill "$pid"
+  fi
   # The passkey sign-in line, while what removes it is still here.
   if [ -f "$DIR/login.conf" ]; then
     if [ "${RH_TEST_MODE:-0}" = 1 ]; then echo "  (test mode) would run: remotehound-login _forget"
@@ -1576,6 +1596,13 @@ sha256f() {
 }
 set_state() { printf '%s\n' "$2" >"$1/state.tmp" && mv -f "$1/state.tmp" "$1/state"; }
 alive() { case $1 in ''|*[!0-9]*) return 1 ;; esac; kill -0 "$1" 2>/dev/null; }
+# proc_is PID NAME: is PID a process with NAME in its command line? /proc where
+# there is one: BusyBox's ps has no -p, and minimal systems have no ps.
+proc_is() {
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+  if [ -r "/proc/$1/cmdline" ]; then tr '\000' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$2"
+  else ps -p "$1" -o args= 2>/dev/null | grep -q "$2"; fi
+}
 
 # device.conf: parsed, never sourced; the same rules as tunnel.sh.
 load_conf() {
@@ -1616,10 +1643,29 @@ write_level() {
 
 # The task login (protocol 11.4): its own connection, never the tunnel.
 ssh_task() {
-  ssh -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  set -- -T -F /dev/null -i "$DIR/$KEYFILE" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o "HostKeyAlgorithms=$HOSTKEYALG" -o "UserKnownHostsFile=\"$DIR/known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
     -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
     -p "$SSH_PORT" "$DEVICE_ID+task@$SSH_HOST" "$@"
+  if [ "${SSH_EXEC:-0}" = 1 ]; then exec ssh "$@"; fi
+  ssh "$@"
+}
+# The answer has FETCH_MAX seconds in all. Without that limit a server could keep a
+# runner waiting for days and have it act after things changed on this computer.
+FETCH_MAX=300
+if [ "$TEST" = 1 ]; then FETCH_MAX=${RH_TEST_FETCH_MAX:-$FETCH_MAX}; fi
+fetch_run() {            # RUN-ID
+  ( SSH_EXEC=1; ssh_task task-fetch v1 "$1" ) </dev/null &
+  fp=$!
+  (
+    exec >/dev/null 2>&1; fi=0
+    while kill -0 "$fp" && [ "$fi" -lt "$FETCH_MAX" ]; do sleep 1; fi=$((fi + 1)); done
+    kill "$fp"; sleep 2; kill -9 "$fp"
+  ) &
+  fk=$!
+  wait "$fp"; fr=$?
+  kill "$fk" 2>/dev/null
+  return "$fr"
 }
 
 # JSON -> "path=value" lines (the bootstrap's parser): no eval, control
@@ -1680,9 +1726,7 @@ kvget() { awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2)
 
 # ---- the lock: one run at a time, stale locks taken over -----------------------
 lock_alive() {
-  case $1 in ''|*[!0-9]*) return 1 ;; esac
-  [ "$1" != "$$" ] || return 1
-  ps -p "$1" -o args= 2>/dev/null | grep -q 'remotehound-tasks'
+  [ "$1" != "$$" ] && proc_is "$1" 'remotehound-tasks'
 }
 # Creates FILE holding this runner's PID, only if FILE does not exist. The shell
 # does it itself (noclobber: O_CREAT|O_EXCL). mkdir must not decide who holds a
@@ -1693,6 +1737,12 @@ lock_mine() { [ "$(cat "$1" 2>/dev/null)" = "$$" ]; }
 lock_old() { [ -n "$(find "$1" -prune -mmin +1 2>/dev/null)" ]; }
 # Whoever creates lock/pid holds the lock.
 lock_take() {
+  if ! lock_get; then return 1; fi
+  if held; then log INFO "RemoteHound is being installed or removed; not now"; lock_drop; return 1; fi      # after taking it: _stop-update looks for holders
+}
+HOLD="$DIR/.installing"
+held() { [ -n "$(find "$HOLD" -prune -mmin -10 2>/dev/null)" ] && [ "$(cat "$HOLD" 2>/dev/null)" = "$(boot_id)" ]; }
+lock_get() {
   mkdir -p "$T" "$RUNS" "$INBOX" "$OUTBOX" && chmod 700 "$T" 2>/dev/null
   lt=0
   while :; do
@@ -2048,7 +2098,7 @@ process_run() {
   # The payload is kept in memory only (it may carry the password), at most
   # MAX_PAYLOAD bytes; only the exit status goes to a file.
   rm -f "$D/fetch.rc"
-  raw=$( { ssh_task task-fetch v1 "$id" </dev/null 2>"$D/fetch.err"; echo "$?" >"$D/fetch.rc"; } | head -c "$((MAX_PAYLOAD + 1))" )
+  raw=$( { fetch_run "$id" 2>"$D/fetch.err"; echo "$?" >"$D/fetch.rc"; } | head -c "$((MAX_PAYLOAD + 1))" )
   rc=$(cat "$D/fetch.rc" 2>/dev/null || echo 1); rm -f "$D/fetch.rc"
   if [ "${#raw}" -gt "$MAX_PAYLOAD" ]; then
     raw=""; rm -f "$D/fetch.err"; finish "$D" "$id" refused -1 "refused: the task payload is too large"; return 0
@@ -2150,7 +2200,7 @@ process_run() {
 
 drain() {
   FETCH_FAILED=0
-  while [ "$FETCH_FAILED" = 0 ]; do
+  while [ "$FETCH_FAILED" = 0 ] && ! held && ! su_stopped; do
     next=""
     for f in "$INBOX"/run_*; do [ -f "$f" ] && { next=${f##*/}; break; }; done
     [ -n "$next" ] || break
@@ -2164,6 +2214,7 @@ recover() {
   for D in "$RUNS"/run_*; do
     [ -d "$D" ] || continue
     id=${D##*/}; valid "$RUN_RE" "$id" || continue
+    ! held || return 0
     rm -f "$D/payload.raw"            # older runners wrote the fetch answer here (it can hold the password)
     st=$(cat "$D/state" 2>/dev/null || :)
     old=$(cat "$D/boot" 2>/dev/null || :)
@@ -2185,6 +2236,7 @@ recover() {
           consent "$D" "$id" "$TASK" || continue   # the level may have been lowered meanwhile
           printf '%s\n' "--- interrupted; $TASK is idempotent, so it runs again ---" >>"$D/output.log"
           log INFO "run $id: interrupted; running the idempotent task $TASK again"
+          echo "$id" >"$LOCK/run" 2>/dev/null      # what _stop-update leaves alone
           SECRET_B64=""; run_task "$D" "$id" "$(start_state "$D" "$TASK")"
         else
           finish "$D" "$id" interrupted "$ex" "interrupted: the runner stopped while the task ran (crash, power loss or restart); not run again"
@@ -2230,7 +2282,7 @@ cmd_run() {
   while :; do
     if ! lock_take; then log INFO "run $1: another run is in progress; queued"; return 0; fi
     su_settle; drain; prune; lock_drop
-    [ "$FETCH_FAILED" = 0 ] && has_inbox || break
+    [ "$FETCH_FAILED" = 0 ] && has_inbox && ! held && ! su_stopped || break
   done
 }
 cmd_flush() {
@@ -2739,11 +2791,6 @@ su_installed() {         # the installed version, or nothing
   iv=$(sed -n 's/^RH_CLIENT_VERSION=//p' "$CONF" 2>/dev/null | head -n 1)
   if valid '^[1-9][0-9]{0,5}$' "$iv"; then printf '%s' "$iv"; fi
 }
-su_set_version() {
-  sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$1/" "$CONF" >"$CONF.tmp" && chmod 600 "$CONF.tmp" \
-    && [ "$(sed -n 's/^RH_CLIENT_VERSION=//p' "$CONF.tmp")" = "$1" ] && mv -f "$CONF.tmp" "$CONF"
-}
-
 # su_receive: the payload's fields as files in the run folder. Nothing is trusted yet.
 su_field() {             # NAME FILE: at most 8 KiB
   sf=$(kvget "$KV" "$1")
@@ -2830,42 +2877,124 @@ su_stage() {
   done
   RH_DIR="$DIR" /bin/sh "$NEXT/remotehound-tasks" status </dev/null >/dev/null 2>&1 || su_refuse "the new remotehound-tasks does not start here"
 }
-# su_save: everything needed to go back, before anything is replaced. "pending"
-# is written last; from then on this update is either finished or undone.
+# Not sync alone: it can hang on an unreachable network disk.
+su_sync() {
+  sync & sy=$!; sn=0
+  while kill -0 "$sy" 2>/dev/null && [ "$sn" -lt 30 ]; do
+    if [ "$sn" -ge 5 ] || ! sleep 0.1 2>/dev/null; then sleep 1; fi
+    sn=$((sn + 1))
+  done
+  return 0
+}
+su_copy() {              # FROM TO: copied, not empty, and the same
+  cp -p "$1" "$2" 2>/dev/null && [ -s "$2" ] || return 1
+  ch=$(sha256f "$1"); [ -n "$ch" ] && [ "$(sha256f "$2")" = "$ch" ]
+}
+# su_save: everything needed to go back, and everything the switch puts in place,
+# before anything is replaced. "pending" comes last, when the rest is on the disk;
+# from then on files are only moved, and this update is either finished or undone.
 su_save() {
-  mkdir "$PREV" && chmod 700 "$PREV" && mkdir "$PREV/files" && : >"$PREV/added" && cp -p "$UKEYS" "$PREV/update-keys" || return 1
+  mkdir "$PREV" && chmod 700 "$PREV" && mkdir "$PREV/files" && : >"$PREV/added" || return 1
   for f in "$NEXT"/*; do
     n=${f##*/}
-    if [ -f "$DIR/$n" ]; then cp -p "$DIR/$n" "$PREV/files/$n" || return 1
+    if [ -f "$DIR/$n" ]; then su_copy "$DIR/$n" "$PREV/files/$n" || return 1
     else printf '%s\n' "$n" >>"$PREV/added" || return 1; fi
   done
-  cp "$D/work/keys" "$UKEYS.tmp" && chmod 600 "$UKEYS.tmp" \
-    && printf '%s %s %s\n' "$1" "$OLDV" "$NEWV" >"$PREV/pending.tmp" && mv -f "$PREV/pending.tmp" "$PREV/pending"
+  su_copy "$UKEYS" "$PREV/update-keys" && su_copy "$CONF" "$PREV/device.conf" \
+    && su_copy "$D/work/keys" "$PREV/new-keys" && su_copy "$D/work/keys" "$PREV/switch-keys" \
+    && sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$NEWV/" "$CONF" >"$PREV/switch-conf" \
+    && [ "$(sed -n 's/^RH_CLIENT_VERSION=//p' "$PREV/switch-conf")" = "$NEWV" ] \
+    && [ "$(wc -l <"$PREV/switch-conf")" -eq "$(wc -l <"$CONF")" ] \
+    && chmod 600 "$PREV/switch-keys" "$PREV/switch-conf" \
+    && printf '%s %s %s\n' "$1" "$OLDV" "$NEWV" >"$PREV/pending.tmp" || return 1
+  su_sync; mv -f "$PREV/pending.tmp" "$PREV/pending" || return 1
+  su_sync
 }
+# The watchdog goes after the other files: until then the old one still connects.
 su_switch() {
-  for f in "$NEXT"/*; do mv -f "$f" "$DIR/${f##*/}" || return 1; done
-  mv -f "$UKEYS.tmp" "$UKEYS" && su_set_version "$NEWV"
+  for f in "$NEXT"/*; do n=${f##*/}; [ "$n" = tunnel.sh ] || mv -f "$f" "$DIR/$n" || return 1; done
+  mv -f "$NEXT/tunnel.sh" "$DIR/tunnel.sh" && mv -f "$PREV/switch-keys" "$UKEYS" && mv -f "$PREV/switch-conf" "$CONF" || return 1
+  su_sync
 }
-# su_restore OLDV: the old files, keys and version, moved back (needs no disk
-# space; run again after an interruption it does the rest). "pending" goes last.
-su_restore() {
-  rr=0
-  for f in "$PREV/files"/*; do [ -f "$f" ] || continue; mv -f "$f" "$DIR/${f##*/}" || rr=1; done
+# su_undo: the old files, keys and version are moved back. Once begun it is final:
+# "pending" becomes "undo", and whoever finds "undo" does the rest, so a stop
+# halfway never leaves a mix that counts as installed. Returns 1 if something is
+# still to do, 2 if there is no update to undo (installed again or removed).
+su_undo() {
+  if [ ! -e "$PREV/undo" ]; then
+    [ -e "$PREV/pending" ] || return 2
+    mv -f "$PREV/pending" "$PREV/undo" || { log ERROR "client update: going back could not begin; tried again at the next connect"; return 1; }
+    su_sync
+  fi
+  ur=0
+  for f in "$PREV/files/tunnel.sh" "$PREV/files/remotehound-tasks" "$PREV/files"/*; do      # the watchdog first: it has to connect
+    if [ -s "$f" ]; then mv -f "$f" "$DIR/${f##*/}" || ur=1; fi
+  done
   while IFS= read -r n; do
-    if valid '^[a-z][a-z-]{0,40}(\.sh)?$' "$n"; then rm -f "$DIR/$n"; fi
+    if valid '^[a-z][a-z-]{0,40}(\.sh)?$' "$n"; then rm -f "$DIR/$n" || ur=1; fi
   done <"$PREV/added"
-  if [ -f "$PREV/update-keys" ]; then mv -f "$PREV/update-keys" "$UKEYS" || rr=1; fi
-  su_set_version "$1" || rr=1
-  rm -rf "$NEXT"; rm -f "$UKEYS.tmp"
-  [ "$rr" = 0 ] || { log ERROR "client update: the old version could not be put back completely; tried again at the next connect"; return 1; }
-  rm -f "$PREV/pending"; rm -rf "$PREV"
+  # Only the list this update wrote: root may have changed it since.
+  if [ -s "$PREV/update-keys" ] && [ -s "$UKEYS" ] && [ "$(cat "$UKEYS")" = "$(cat "$PREV/new-keys")" ]; then
+    mv -f "$PREV/update-keys" "$UKEYS" || ur=1
+  fi
+  if [ -s "$PREV/device.conf" ]; then mv -f "$PREV/device.conf" "$CONF" || ur=1; fi
+  [ "$ur" = 0 ] || { log ERROR "client update: the old version could not be put back completely; tried again at the next connect"; return 1; }
+  su_sync; rm -rf "$NEXT"; rm -f "$PREV/undo"; rm -rf "$PREV"
 }
-su_restart() {           # the tunnel; this runner is outside its service
+# su_rebooting: is a restart of this computer coming? It would cut the update off
+# before the new version connected, and the server can ask for one.
+su_rebooting() {
+  [ ! -e /run/systemd/shutdown/scheduled ] || return 0
+  if pgrep -x shutdown >/dev/null 2>&1; then return 0; fi
+  cb=$(boot_id)
+  for r in "$RUNS"/run_*; do             # after two hours it was called off at this computer
+    if [ "$(cat "$r/state" 2>/dev/null)" = reboot_pending ] && [ "$(cat "$r/boot" 2>/dev/null)" = "$cb" ] \
+       && [ -n "$(find "$r/state" -mmin -120 2>/dev/null)" ]; then return 0; fi
+    # A Mac's softwareupdate can end before the restart it asked for begins.
+    if [ "$OS" = macos ] && [ "$(cat "$r/boot" 2>/dev/null)" = "$cb" ] && [ -n "$(find "$r/finished" -mmin -15 2>/dev/null)" ] \
+       && [ "$(kvget "$r/payload.kv" task 2>/dev/null)" = os.patch ] && [ "$(kvget "$r/params.ok" restart 2>/dev/null)" = if-required ]; then return 0; fi
+  done
+  return 1
+}
+# su_separate: will this runner outlive a restart of the tunnel, and can it find its
+# own processes? Without both it could not go back.
+su_separate() {
+  cg=/proc/self/cgroup; if [ "$TEST" = 1 ]; then cg=${RH_TEST_CGROUP:-$cg}; fi
+  ! grep -q 'remotehound-tunnel\.service' "$cg" 2>/dev/null \
+    || su_refuse "the task runner is part of the tunnel's service here, so it could not put the old version back"
+  proc_is "$$" 'remotehound-tasks' || su_refuse "this computer has no way to tell which processes run (install ps)"
+}
+# su_stopped [back]: is the tunnel not running, because someone at this computer
+# stopped it? An update must not start it again. With "back" the new version may
+# also have ended by itself: then it was not.
+su_stopped() {
+  if [ "$TEST" = 1 ]; then [ -e "${RH_TEST_SU_STOPPED:-/nonexistent}" ]; return; fi
+  u=remotehound-tunnel.service; l=net.remotehound.tunnel
+  if [ -f "/etc/systemd/system/$u" ] && have systemctl; then
+    # A stopped watchdog ended by the signal it got; a broken one exited by itself.
+    # systemd forgets how a unit that root also disabled ended (code 0).
+    us=$(systemctl show -p ActiveState -p ExecMainCode -p ExecMainStatus "$u" 2>/dev/null | sort | tr '\n' ' ')
+    case ${1:-}:$us in
+      back:'ActiveState=inactive ExecMainCode=2 ExecMainStatus=15 ') return 0 ;;
+      back:'ActiveState=inactive ExecMainCode=0 '*) ! systemctl is-enabled "$u" >/dev/null 2>&1; return ;;
+      back:*) return 1 ;;
+      *:'ActiveState=inactive '*|*:'ActiveState=failed '*|*:'ActiveState=deactivating '*) return 0 ;;
+    esac
+    return 1
+  fi
+  if [ -f "/Library/LaunchDaemons/$l.plist" ]; then ! launchctl list "$l" >/dev/null 2>&1; return; fi
+  # Without a service manager a stopped watchdog and a broken one look the same.
+  [ "${1:-}" != back ] && ! proc_is "$(cat "$DIR/tunnel.pid" 2>/dev/null)" 'tunnel\.sh'
+}
+# su_restart [back]: the tunnel; this runner is outside its service. With "back", a
+# service that root stopped meanwhile stays stopped.
+su_restart() {
   if [ "$TEST" = 1 ]; then
     echo "(test mode) would restart the tunnel"
     if [ -n "${RH_TEST_SU_HOOK:-}" ]; then /bin/sh "$RH_TEST_SU_HOOK" "$DIR"; fi
     return 0
   fi
+  if [ "${1:-}" = back ] && su_stopped back; then log INFO "the tunnel was stopped at this computer; not started"; return 0; fi
   u=remotehound-tunnel.service; l=net.remotehound.tunnel; p="/Library/LaunchDaemons/$l.plist"
   if [ -f "/etc/systemd/system/$u" ] && have systemctl; then
     systemctl reset-failed "$u" >/dev/null 2>&1     # a version that kept crashing may have used up its restarts
@@ -2875,15 +3004,22 @@ su_restart() {           # the tunnel; this runner is outside its service
       || { launchctl unload "$p" >/dev/null 2>&1; launchctl load -w "$p" >/dev/null 2>&1; }      # OS X < 10.10
   else
     tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
-    case $tp in ''|*[!0-9]*) ;; *) if ps -p "$tp" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then kill "$tp" 2>/dev/null; fi ;; esac
+    if proc_is "$tp" 'tunnel\.sh'; then  # it removes its files as it ends: the new one starts after that
+      kill "$tp" 2>/dev/null; sw=0
+      while kill -0 "$tp" 2>/dev/null && [ "$sw" -lt 10 ]; do sleep 1; sw=$((sw + 1)); done
+      if proc_is "$tp" 'tunnel\.sh'; then kill -9 "$tp" 2>/dev/null; sleep 1; fi
+    fi
     ( trap '' HUP; have setsid && exec setsid /bin/sh "$DIR/tunnel.sh"; exec /bin/sh "$DIR/tunnel.sh" ) </dev/null >/dev/null 2>&1 &
   fi
 }
 su_connected() { [ "$(cat "$CONNF" 2>/dev/null)" = "$1" ]; }   # written by the watchdog at "ok <device>"
 t_client_signed() {      # RUN-ID
   D=$(cd "$D" && pwd) || return 1
-  [ ! -f "$PREV/pending" ] || su_refuse "another client update has not finished yet"
+  [ ! -e "$PREV/pending" ] && [ ! -e "$PREV/undo" ] || su_refuse "another client update has not finished yet"
   rm -rf "$PREV"
+  su_separate
+  ! su_stopped || su_refuse "the tunnel is stopped on this computer, and an update would start it again"
+  ! su_rebooting || su_refuse "this computer is about to restart. Start the update again after that"
   su_verify
   su_manifest
   OLDV=$(su_installed)
@@ -2891,16 +3027,22 @@ t_client_signed() {      # RUN-ID
   [ "$NEWV" -gt "$OLDV" ] || su_refuse "version $NEWV is not newer than the installed version $OLDV"
   su_script
   su_stage
-  if ! su_save "$1"; then rm -rf "$PREV"; rm -f "$UKEYS.tmp"; su_refuse "could not save the installed version (is the disk full?)"; fi
+  if ! su_save "$1"; then rm -rf "$PREV"; su_refuse "could not save the installed version (is the disk full?)"; fi
+  if held; then rm -rf "$PREV"; su_refuse "RemoteHound is being installed or removed on this computer"; fi
+  if su_stopped; then rm -rf "$PREV"; su_refuse "the tunnel was stopped on this computer meanwhile"; fi
   echo "Client version $NEWV ($SKIND), signature checked with $SU_HOW. Replacing version $OLDV."
   log INFO "client update: version $OLDV -> $NEWV ($SKIND), signature good"
   rm -f "$CONNF" "$D/script.sh"
   if ! su_switch; then
-    su_restore "$OLDV"
-    echo "failed: the new files could not be put in place; version $OLDV stays."; return 1
+    if su_undo; then echo "failed: the new files could not be put in place; version $OLDV stays."
+    else echo "failed: the new files could not be put in place, and version $OLDV could not be put back completely. Tried again at the next connect."; fi
+    return 1
   fi
   rm -rf "$NEXT"
-  su_restart
+  if su_stopped; then                    # while the files were moved and flushed
+    su_undo; echo "failed: the tunnel was stopped on this computer meanwhile, so version $OLDV stays and the tunnel is not started."; return 1
+  fi
+  how=back; su_restart || how=again      # not started at all: start it again in any case
   i=0
   while [ "$i" -lt "$SU_WAIT" ]; do
     if su_connected "$NEWV"; then
@@ -2908,38 +3050,68 @@ t_client_signed() {      # RUN-ID
       log INFO "client update: version $NEWV connected"
       echo "Version $NEWV is installed and connected."; return 0
     fi
-    [ -f "$PREV/pending" ] || { echo "failed: RemoteHound was installed again or removed meanwhile."; return 1; }
+    [ -f "$PREV/pending" ] || break
     sleep 2; i=$((i + 2))
   done
+  su_undo; src=$?
+  if [ "$src" = 2 ]; then echo "failed: RemoteHound was installed again or removed meanwhile."; return 1; fi
   log WARN "client update: version $NEWV did not connect; going back to version $OLDV"
-  su_restore "$OLDV"; src=$?
-  su_restart
+  su_restart "$how"
   if [ "$src" = 0 ]; then echo "failed: version $NEWV did not connect within $((SU_WAIT / 60)) minutes, so version $OLDV is back."
-  else echo "failed: version $NEWV did not connect, and version $OLDV could not be put back completely."; fi
+  else echo "failed: version $NEWV did not connect, and version $OLDV could not be put back completely. Tried again at the next connect."; fi
   return 1
 }
 # su_settle: an update whose runner is gone (crash, power loss). Called with the
-# lock, after a connect: the new version is kept if it is the one that
-# connected, else the old one is put back.
+# lock, after a connect: the new version is kept if it is the one that connected
+# and going back had not begun, else the old one is put back.
 su_settle() {
-  [ -f "$PREV/pending" ] || return 0
+  sm="$PREV/undo"; [ -e "$sm" ] || sm="$PREV/pending"
+  [ -e "$sm" ] || return 0
   sid=""; so=""; sv=""
-  read -r sid so sv <"$PREV/pending" || :
-  if ! valid "$RUN_RE" "$sid" || ! valid '^[1-9][0-9]{0,5}$' "$so" || ! valid '^[1-9][0-9]{0,5}$' "$sv"; then
-    log ERROR "client update: $PREV/pending cannot be read; left as it is"; return 0
-  fi
-  SD="$RUNS/$sid"
-  if [ "$(cat "$SD/boot" 2>/dev/null)" = "$(boot_id)" ] && alive "$(cat "$SD/pid" 2>/dev/null)"; then return 0; fi
-  if [ "$(su_installed)" = "$sv" ] && su_connected "$sv"; then
+  read -r sid so sv <"$sm" || :
+  if valid "$RUN_RE" "$sid" && valid '^[1-9][0-9]{0,5}$' "$sv"; then
+    SD="$RUNS/$sid"
+    if [ "$(cat "$SD/boot" 2>/dev/null)" = "$(boot_id)" ] && proc_is "$(cat "$SD/pid" 2>/dev/null)" 'remotehound-tasks'; then return 0; fi
+  else log WARN "client update: $sm cannot be read; going back"; sid=""; sv=""; SD=""; fi
+  sback=0
+  if [ "$sm" = "$PREV/pending" ] && [ -n "$sv" ] && [ "$(su_installed)" = "$sv" ] && su_connected "$sv"; then
     rm -f "$PREV/pending"; rm -rf "$PREV" "$NEXT"
     sst="done"; sx=0; smsg="The runner was stopped during the update. Version $sv is installed and connected."
   else
-    su_restore "$so" || return 0
-    su_restart
-    sst=failed; sx=1; smsg="failed: the runner was stopped during the update, so version $so is back."
+    su_undo || return 0
+    sback=1; sst=failed; sx=1; smsg="failed: the runner was stopped during the update, so version $(su_installed) is back."
   fi
   log WARN "client update: $smsg"
-  if [ "$(cat "$SD/state" 2>/dev/null)" = running ]; then assemble_output "$SD"; finish "$SD" "$sid" "$sst" "$sx" "$smsg"; fi
+  if [ -n "$sid" ] && [ "$(cat "$SD/state" 2>/dev/null)" = running ]; then assemble_output "$SD"; finish "$SD" "$sid" "$sst" "$sx" "$smsg"; fi
+  if [ "$sback" = 1 ]; then su_restart back; fi
+}
+# _stop-update, for the enrolment script and uninstall.sh: while they write or
+# delete files, no runner may put an update's files over them or start the tunnel.
+# New runners stay out while .installing exists ("held"), then the one that has the
+# lock ends, unless it is in the middle of another task: that one goes on, and
+# finds the hold before its next run. Enrolment deletes .installing when its files
+# are written; if it died, the hold ends by itself after 10 minutes or a restart.
+cmd_stop_update() {
+  boot_id >"$HOLD.tmp" && mv -f "$HOLD.tmp" "$HOLD" || exit 1
+  slp=$(cat "$LOCK/pid" 2>/dev/null)
+  [ -n "$slp" ] || { sleep 1; slp=$(cat "$LOCK/pid" 2>/dev/null); }       # being written
+  si=$(cat "$LOCK/run" 2>/dev/null); ss=""; st=""
+  if valid "$RUN_RE" "$si"; then ss=$(cat "$RUNS/$si/state" 2>/dev/null); st=$(kvget "$RUNS/$si/payload.kv" task 2>/dev/null); fi
+  case $ss in running|reboot_pending) [ "$st" = client.signed ] || slp="" ;; esac
+  end_proc "$slp"                          # the runner first: it would settle the update
+  # The update's own process, also if its runner is gone.
+  sx=""; [ ! -e "$PREV/pending" ] || read -r sx st <"$PREV/pending" || :
+  for si in "$si" "$sx"; do
+    if valid "$RUN_RE" "$si" && [ "$(kvget "$RUNS/$si/payload.kv" task 2>/dev/null)" = client.signed ]; then end_proc "$(cat "$RUNS/$si/pid" 2>/dev/null)"; fi
+  done
+}
+end_proc() {             # PID: one of this runner's processes; waits until it is gone
+  if [ "$1" = "$$" ] || ! proc_is "$1" 'remotehound-tasks'; then return 0; fi
+  kill "$1" 2>/dev/null; ew=0
+  while proc_is "$1" 'remotehound-tasks'; do
+    [ "$ew" -lt 5 ] || { kill -9 "$1" 2>/dev/null; sleep 1; break; }
+    sleep 1; ew=$((ew + 1))
+  done
 }
 
 # ---- system.inventory: read-only facts for the Health view (protocol 11.7) ----------
@@ -3354,6 +3526,7 @@ main() {
     history) cmd_history ;;
     enable|disable|pause|resume|updates) cmd_set "$@" ;;
     _updates) read_level; su_report ;;        # tunnel.sh: what the agent line says
+    _stop-update) cmd_stop_update ;;          # the enrolment script and uninstall.sh
     _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
     _lock-probe)   # tests only: take the lock, hold it while $T/lock-probe.hold exists (at most 60 s)
       [ "$TEST" = 1 ] || exit 2

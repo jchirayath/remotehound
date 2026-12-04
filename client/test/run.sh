@@ -40,14 +40,16 @@ PS="$CLIENT/bootstrap.ps1"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/rh test.XXXXXX")     # the space is deliberate
 WORK=$(cd "$WORK" && pwd)                              # canonical, as the scripts see it
 SERVER_PID=""; KNOCK_PID=""
-PASSES=0; FAILS=0
+PASSES=0; FAILS=0; ENDED=0
 
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
   [ -n "$KNOCK_PID" ] && kill "$KNOCK_PID" 2>/dev/null
   [ -n "${KEEP:-}" ] || rm -rf "$WORK"; [ -n "${KEEP:-}" ] && echo "kept $WORK"
 }
-trap cleanup EXIT
+# A shell that stops halfway (an error in a test) can still exit 0: only a run that
+# reached its last line passes.
+trap 'rc=$?; cleanup; if [ "$ENDED" = 0 ]; then echo "FAIL the tests stopped before the end"; [ "$rc" != 0 ] || rc=1; fi; exit "$rc"' EXIT
 trap 'exit 130' INT TERM
 
 pass() { PASSES=$((PASSES + 1)); echo "PASS @feature:enroll $*"; }
@@ -743,7 +745,9 @@ EOF
     grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ssh-rsa' '$SA/args' &&
     grep -qx 'dev_adopt01@rh.test.invalid' '$SA/args' && grep -qx 'agent' '$SA/args'"
   # denied: the server refuses the rekey -> nothing installed
+  mkdir -p "$WORK/$s adopt1/remotehound"; printf 'echo "$*" >"%s"\n' "$AO.hold" >"$WORK/$s adopt1/remotehound/remotehound-tasks"
   runadopt "$WORK/adopt-$s.sh" "$WORK/$s adopt1" "$AO.1" rekeyfail
+  check "[$s] adopt: rekey refused -> a signed update that is being tried is left alone" test ! -e "$AO.hold"
   check "[$s] adopt: rekey refused -> exit 1, server's reason shown, nothing installed" sh -c "
     test $RC = 1 && grep -q 'did not take this device.s new key: RemoteHound: fetch the install script first' '$AO.1' &&
     test ! -e '$WORK/$s adopt1/remotehound/device.conf' && ! ls '$WORK/$s adopt1/remotehound/' 2>/dev/null | grep -q '^id_'"
@@ -801,11 +805,14 @@ EOF
   # (f) device tasks: the runner's state machine (tasks.sh)
   # ---------------------------------------------------------------------------
   tasks_suite "$s"
-  updates_suite "$s"
 
   # ---------------------------------------------------------------------------
   # (f1) signed client versions (updates.sh): what is refused, what is installed, the way back
-# (f2) passkey sign-in over SSH (login.sh)
+  # ---------------------------------------------------------------------------
+  updates_suite "$s"
+
+  # ---------------------------------------------------------------------------
+  # (f2) passkey sign-in over SSH (login.sh)
   # ---------------------------------------------------------------------------
   login_suite "$s"
 
@@ -821,5 +828,5 @@ EOF
 done
 
 echo
-echo "passed: $PASSES  failed: $FAILS"
+echo "passed: $PASSES  failed: $FAILS"; ENDED=1
 [ "$FAILS" -eq 0 ]

@@ -1202,22 +1202,50 @@ Both signatures are over the manifest's bytes, by the same RSA key: PKCS #1 v1.5
    configuration or key file. `sh -n` (`bash -n` for a bash script, if there is a bash) accepts each, and the new
    `remotehound-tasks status` exits 0.
 
-**Replacing.** The runner copies the files it will replace and `update-keys` to `<dir>/previous/`, and writes
-`previous/pending` (`<run-id> <old version> <new version>`) last. It then moves the new files into place, writes the
-manifest's keys to `update-keys`, sets `RH_CLIENT_VERSION`, and restarts the tunnel. The key, `known_hosts`, the rest of
-`device.conf`, `tasks.conf`, `knock.conf` and `login.conf` stay as they are.
+**Not started at all** (`refused`, checked before the signature), because the runner could not go back:
+- It runs inside the tunnel's own systemd service, so restarting the tunnel would end it.
+- It cannot find its own process (`/proc/<pid>/cmdline`, else `ps -p`).
+- The tunnel is not running: root stopped it, and an update would start it again. Checked again right before the
+  files are replaced, and once more before the tunnel is restarted (then the old files are put back: `failed`).
+- A restart of the computer is coming: a scheduled `shutdown`, or a restart task of this boot that is still waiting
+  (for at most 2 hours). On a Mac also for 15 minutes after `os.patch` with `restart=if-required`. Runs are one at a time, so the server cannot start a restart task during the update either.
+
+**Replacing.** Everything is prepared in `<dir>/previous/` first: copies of the files that will be replaced, of
+`update-keys` and of `device.conf`, and the new `update-keys` and `device.conf` (only `RH_CLIENT_VERSION` differs).
+Copies are compared with the originals and flushed to the disk. Then `previous/pending` appears
+(`<run-id> <old version> <new version>`). From here on files are only moved: the new ones into place, `tunnel.sh`
+after the other scripts, then the keys and `device.conf`. The tunnel is restarted. The key, `known_hosts`,
+`tasks.conf`, `knock.conf` and `login.conf` are not touched.
 
 **Going back.** At `ok <device_id>` every watchdog from v7 on writes its version to `<dir>/.connected`. The runner
 deletes that file before the restart and waits up to 10 minutes for the new version in it. Then `previous/` is
-deleted and the run is `done`. Otherwise the runner moves the old files, keys and version back, restarts the tunnel,
-and the run is `failed`. The payload's `timeout_seconds` does not apply to this task (the runner uses its own 30
-minutes), so a server cannot have it stopped halfway. If the runner itself is stopped, `run` and `flush` finish
-the work at the next connect: the new version is kept if it is the one that connected, else the old one is put back.
+deleted and the run is `done`. Otherwise the runner goes back and the run is `failed`:
+1. It renames `pending` to `undo`. This is final: whoever finds `undo` does the rest, and the new version is no
+   longer accepted even if it connects.
+2. It moves the old files back, `tunnel.sh` first, deletes the files that were new, and moves `device.conf` back. The
+   old `update-keys` come back only if the file is still the one the update wrote, so a change by root stays.
+3. It restarts the tunnel, except if root stopped the service meanwhile (systemd, launchd). With systemd this cannot be
+   told if the new version was crashing at that moment: then the old one is started. Without a service manager it
+   cannot be told at all, so the old watchdog is always started.
+
+The payload's `timeout_seconds` does not apply to this task; the runner uses its own 30 minutes. If the runner itself
+is stopped, `run` and `flush` finish the work at the next connect: with `pending`, the new version is kept if it is
+the one that connected, else the old one is put back; with `undo`, or a `pending` that cannot be read, the old one is
+put back.
+
 **Known limit:** if the runner is stopped (power loss) in these minutes **and** the new version cannot connect,
 nothing puts the old one back. Enrol the device again, or move the files back from `previous/` as root.
 
-A later enrolment deletes `previous/` and `next/`; `uninstall.sh` deletes the folder with everything in it. A future
-client version has to keep the argument `--signed-update`, the folder `next/` and the file `.connected`.
+Enrolment and `uninstall.sh` first run `remotehound-tasks _stop-update`. It creates `<dir>/.installing`, and while that
+file exists (at most 10 minutes, and not after a restart of the computer) no runner starts a run or settles an update. It then ends the runner that has the
+lock, also one that is still waiting for the server's answer. Only a runner in the middle of another task goes on
+with that task. Enrolment deletes `previous/`, `next/` and, when its files are written, `.installing`; `uninstall.sh`
+deletes the folder. A `task-fetch` has 5 minutes in all, and a runner fetches nothing more once the tunnel is stopped, so the
+server cannot keep one waiting and use it later. Enrolment does this only after the server took the new key: if that
+fails, the runner that may bring the device back is still there.
+
+A future client version has to keep the argument `--signed-update`, the command `_stop-update`, the folder `next/`,
+the files `.connected` and `.installing`, and the meaning of `previous/`.
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 

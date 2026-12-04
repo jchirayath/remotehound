@@ -60,6 +60,9 @@ updates_enrol() {
   tcheck "[$s] enrol again: the new keys replace the old ones, updates off is kept, an unfinished update is dropped" sh -c "
     printf '%s\n' '$k2' | cmp -s - '$UK' && grep -qx RH_TASKS=custom '$TF/remotehound/tasks.conf' && grep -qx RH_UPDATES=off '$TF/remotehound/tasks.conf' &&
     test ! -e '$TF/remotehound/previous'"
+  printf 'echo "$*" >>"%s"\n' "$O.stop" >"$TF/remotehound/remotehound-tasks"; rm -f "$O.stop"
+  ukf "$k2" 1
+  tcheck "[$s] enrol again: task runners are held off first, and not any more afterwards" sh -c "grep -qx _stop-update '$O.stop' && test ! -e '$TF/remotehound/.installing'"
   ukf "$k2 AAAA" 1
   tcheck "[$s] enrol: an unusable key list is left out, and said" sh -c "test $RC = 0 && test ! -e '$UK' && grep -q 'keys for client updates are unusable' '$O.uk'"
   ukf "$k2" 0
@@ -69,9 +72,10 @@ updates_enrol() {
 updates_suite() {
   s=$1
   mkdir -p "$TR/now"
+  for f in "$R"/tasks/runs/*/state; do if grep -q reboot_pending "$f" 2>/dev/null; then rm -rf "${f%/state}"; fi; done   # of the suite before
   # fresh: version 6 installed, trusts "one" and "two"; snap/same compare the whole install
   fresh() {
-    rm -rf "$R/previous" "$R/next" "$R/.connected" "$R/restarts" "$R/tasks/lock"
+    rm -rf "$R/previous" "$R/next" "$R/.installing" "$R/.connected" "$R/restarts" "$R/tasks/lock"
     cp "$WORK/tunnel.sh" "$R/tunnel.sh"; cp "$WORK/remotehound-tasks" "$R/remotehound-tasks"; cp "$WORK/uninstall.sh" "$R/uninstall.sh"
     printf '# the old watchdog\n' >>"$R/tunnel.sh"; rm -f "$R/remotehound-login"; printf 'exit 0 # old\n' >"$R/knock.sh"
     sed 's/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=6/' "$R/device.conf" >"$R/dc" && mv "$R/dc" "$R/device.conf"
@@ -121,10 +125,10 @@ updates_suite() {
   TR_PRE="$TR/oldssh"; denied run_sgnotool 'Install openssl' "no openssl and an ssh-keygen that cannot check"; unset TR_PRE
   unset RH_TEST_NO_OPENSSL
   # A tool that crashes, or says something else with exit 0, is no proof.
-  mkdir -p "$TR/crash"
+  mkdir -p "$TR/crash"; n=0
   for how in 'kill -SEGV $$' 'echo Verified OK; exit 1' 'exit 0'; do
     printf '#!/bin/sh\n%s\n' "$how" >"$TR/crash/openssl"; chmod 755 "$TR/crash/openssl"
-    n=$((${n:-0} + 1)); send "run_sgcrash$n" "$SG/v9.sh"
+    n=$((n + 1)); send "run_sgcrash$n" "$SG/v9.sh"
     TR_PRE="$TR/crash"; denied "run_sgcrash$n" 'not signed with a key' "openssl that does '$how'"; unset TR_PRE
   done
 
@@ -249,5 +253,130 @@ EOF
       rm -f "$R/restarts"; tcheck "[$s] signed update: ... and nothing else differs after that" same
     fi
   done
-  RH_TEST_SU_WAIT=4; unset RH_TEST_SU_WAIT RH_TEST_SU_HOOK
+
+  # -- power loss before every single move, on the way there and on the way back ---------------
+  # A stub mv counts the moves outside tasks/ and kills the runner and its task before move N.
+  # The tunnel then connects with the version in device.conf. Nothing in between may remain.
+  mkdir -p "$TR/kill"
+  cat >"$TR/kill/mv" <<EOF
+#!/bin/sh
+case "\$*" in *"/tasks/"*) exec /bin/mv "\$@" ;; esac
+n=\$((\$(cat "$SG/moves") + 1)); echo "\$n" >"$SG/moves"
+if [ "\$n" = "\$(cat "$SG/stopat")" ]; then
+  [ ! -e "$R/previous/undo" ] || : >"$SG/inundo"
+  kill -9 "\$(cat "$R/tasks/lock/pid")" "\$(cat "$R"/tasks/runs/\$(cat "$R/tasks/lock/run")/pid)"; exit 1
+fi
+exec /bin/mv "\$@"
+EOF
+  chmod 755 "$TR/kill/mv"
+  RH_TEST_SU_WAIT=1; RH_TEST_SU_HOOK="$SG/silent"
+  manifest "$SG/v8.sh" 8 release other >"$SG/m"; sign one
+  n=1; bad=""; undone=0; kept=0
+  while [ "$n" -le 40 ]; do
+    fresh; BEFORE=$(snap); echo 0 >"$SG/moves"; echo "$n" >"$SG/stopat"; rm -f "$SG/inundo"
+    i="run_sgstep$(printf %02d "$n")"; send "$i" "$SG/v8.sh"
+    TR_PRE="$TR/kill"; ( trun run "$i" ) 2>/dev/null; unset TR_PRE
+    [ "$(cat "$SG/moves")" -ge "$n" ] || break                # it ran to its end: every step was tried
+    # Before "pending" nothing was replaced: what was saved is only a leftover, deleted by the next update.
+    if [ ! -e "$R/previous/pending" ] && [ ! -e "$R/previous/undo" ]; then rm -rf "$R/previous" "$R/next"; fi
+    rm -f "$R/restarts"; sed -n 's/^RH_CLIENT_VERSION=//p' "$R/device.conf" >"$R/.connected"
+    TR_BOOT=boot2; trun flush; unset TR_BOOT; rm -f "$R/restarts"
+    if same; then undone=$((undone + 1))
+    elif [ ! -e "$SG/inundo" ] && grep -qx RH_CLIENT_VERSION=8 "$R/device.conf" && [ ! -e "$R/previous" ] && cmp -s "$R/tunnel.sh" "$WORK/tunnel.sh" \
+      && cmp -s "$R/remotehound-tasks" "$WORK/remotehound-tasks" && { cat "$SG/other.b64"; echo; } | cmp -s - "$R/update-keys"; then kept=$((kept + 1))
+    else bad="$bad $n"; fi
+    n=$((n + 1))
+  done
+  tcheck "[$s] signed update: power loss before each of $((n - 1)) moves -> always all old ($undone) or all new ($kept), never new once going back began" \
+    test -z "$bad" -a "$undone" -ge 12 -a "$kept" -ge 1 -a "$n" -le 40
+  [ -z "$bad" ] || echo "    wrong after a stop before move:$bad"
+
+  # -- going back that could not finish, and a marker nobody can read ----------------------------
+  for c in unreadable cantmove; do
+    fresh; BEFORE=$(snap); i="run_sgun$c"; send "$i" "$SG/v8.sh"
+    if [ "$c" = cantmove ]; then
+      printf '#!/bin/sh\ncase "$*" in *previous/files/uninstall.sh*) exit 1 ;; esac\nexec /bin/mv "$@"\n' >"$TR/kill/mv"
+      TR_PRE="$TR/kill"; trun run "$i"; unset TR_PRE
+      tcheck "[$s] signed update: going back fails halfway -> said, and not given up" sh -c "
+        out=\$(cat '$TO/result-$i.out'); case \$out in *'could not be put back completely'*) ;; *) exit 1 ;; esac; test -e '$R/previous/undo'"
+    else
+      RH_TEST_SU_WAIT=60; ( trun run "$i" ) 2>/dev/null & tp=$!
+      w=0; while [ ! -e "$R/restarts" ] && [ "$w" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; w=$((w + 1)); done
+      kill -9 "$(cat "$R/tasks/lock/pid")" "$(cat "$R/tasks/runs/$i/pid")" 2>/dev/null; wait "$tp" 2>/dev/null
+      RH_TEST_SU_WAIT=1; : >"$R/previous/pending"
+    fi
+    echo 8 >"$R/.connected"; rm -f "$R/restarts"; TR_BOOT=boot2; trun flush; unset TR_BOOT; rm -f "$R/restarts"
+    tcheck "[$s] signed update: ... the next connect puts the old version back ($c), even if the new one connected" same
+  done
+
+  # -- what root does during the wait stays ------------------------------------------------------
+  fresh; printf '#!/bin/sh\necho x >>"$1/restarts"; cat "%s" >"$1/update-keys"\n' "$SG/two.b64" >"$SG/rootkeys"; RH_TEST_SU_HOOK="$SG/rootkeys"
+  send run_sgrootk1 "$SG/v8.sh"; trun run run_sgrootk1
+  tcheck "[$s] signed update: update-keys changed by root during the wait are not replaced by the old list" sh -c "
+    grep -qx 'result run_sgrootk1 failed 1' '$TO/calls' && cmp -s '$SG/two.b64' '$R/update-keys' && grep -qx RH_CLIENT_VERSION=6 '$R/device.conf'"
+  fresh; RH_TEST_SU_HOOK="$SG/silent"; RH_TEST_SU_WAIT=60; send run_sgstop01 "$SG/v8.sh"; ( trun run run_sgstop01 ) 2>/dev/null & tp=$!
+  w=0; while [ ! -e "$R/restarts" ] && [ "$w" -lt 600 ]; do sleep 0.1 2>/dev/null || sleep 1; w=$((w + 1)); done
+  lp=$(cat "$R/tasks/lock/pid"); kp=$(cat "$R/tasks/runs/run_sgstop01/pid"); cp "$TO/last.out" "$TO/stopped"
+  trun _stop-update; sleep 1
+  tcheck "[$s] enrol or uninstall during the wait: the runner is stopped, and puts nothing back" sh -c "
+    ! kill -0 $lp 2>/dev/null && ! kill -0 $kp 2>/dev/null && grep -qx RH_CLIENT_VERSION=8 '$R/device.conf' && cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' &&
+    test \"\$(cat '$R/restarts')\" = 8"
+  wait "$tp" 2>/dev/null
+
+  # The server keeps the runner waiting for its answer, and root enrols again or uninstalls.
+  fresh; BEFORE=$(snap); mkdir -p "$TR/held"; rm -f "$SG/answer" "$SG/held"
+  printf '#!/bin/sh\ncase "$*" in *task-fetch*) : >"%s/held"; while [ ! -e "%s/answer" ]; do sleep 1; done ;; esac\nexec "%s/ssh" "$@"\n' "$SG" "$SG" "$TSTUB" >"$TR/held/ssh"
+  chmod 755 "$TR/held/ssh"
+  send run_sgheld01 "$SG/v8.sh"; ( TR_PRE="$TR/held"; trun run run_sgheld01 ) 2>/dev/null & tp=$!
+  w=0; while [ ! -e "$SG/held" ] && [ "$w" -lt 60 ]; do sleep 1; w=$((w + 1)); done
+  lp=$(cat "$R/tasks/lock/pid"); trun _stop-update; : >"$SG/answer"; wait "$tp" 2>/dev/null; sleep 2
+  tcheck "[$s] enrol or uninstall while the server holds its answer back: that runner ends too" sh -c "! kill -0 $lp 2>/dev/null && test ! -e '$R/restarts'"
+  send run_sgheld02 "$SG/v8.sh"; trun run run_sgheld02; trun flush
+  tcheck "[$s] ... no runner does anything until enrolment is done" sh -c "! grep -q 'fetch run_sgheld02' '$TO/calls' && test ! -e '$R/restarts'"
+  rm -f "$R/.installing"; tcheck "[$s] ... and nothing was changed" same
+  rm -rf "$R/tasks/inbox"
+  rm -f "$SG/answer"; RH_TEST_FETCH_MAX=2; export RH_TEST_FETCH_MAX; send run_sgheld03 "$SG/v8.sh"
+  TR_PRE="$TR/held"; trun run run_sgheld03; unset TR_PRE RH_TEST_FETCH_MAX; : >"$SG/answer"
+  tcheck "[$s] a server that does not answer in time: the runner gives up, nothing was changed" same
+  tcheck "[$s] ... and asks again at the next connect" test -e "$R/tasks/inbox/run_sgheld03"
+  rm -rf "$R/tasks/inbox"
+
+  # -- not started at all if it could not go back ----------------------------------------------
+  RH_TEST_SU_WAIT=4; fresh; BEFORE=$(snap)
+  printf '0::/system.slice/remotehound-tunnel.service\n' >"$SG/cgroup"; RH_TEST_CGROUP="$SG/cgroup"; export RH_TEST_CGROUP
+  send run_sgcgrp01 "$SG/v8.sh"; denied run_sgcgrp01 "part of the tunnel's service" "a runner that a restart of the tunnel would kill"
+  unset RH_TEST_CGROUP
+  RH_TEST_SU_STOPPED="$SG/stopped"; export RH_TEST_SU_STOPPED; rm -f "$SG/stopped"; mkdir -p "$TR/stops"
+  printf '#!/bin/sh\ncase "$*" in *task-fetch*) : >"%s/stopped" ;; esac\nexec "%s/ssh" "$@"\n' "$SG" "$TSTUB" >"$TR/stops/ssh"; chmod 755 "$TR/stops/ssh"
+  send run_sgstpd01 "$SG/v8.sh"; TR_PRE="$TR/stops"; denied run_sgstpd01 'the tunnel is stopped on this computer' "root stopped the tunnel before the server answered"; unset TR_PRE
+  unset RH_TEST_SU_STOPPED
+  # ... or while the files were moved: the stub mv stops it when tunnel.sh goes into place.
+  rm -f "$SG/stopped"; RH_TEST_SU_STOPPED="$SG/stopped"; export RH_TEST_SU_STOPPED; rm -f "$R/restarts"
+  printf '#!/bin/sh\ncase "$*" in *next/tunnel.sh*) : >"%s/stopped" ;; esac\nexec /bin/mv "$@"\n' "$SG" >"$TR/kill/mv"
+  send run_sgstpd02 "$SG/v8.sh"; TR_PRE="$TR/kill"; trun run run_sgstpd02; unset TR_PRE
+  tcheck "[$s] signed update: root stops the tunnel while the files are moved -> all old, not started" sh -c "
+    grep -q 'the tunnel is not started' '$R/tasks/runs/run_sgstpd02/output.log' && test ! -e '$R/restarts'"
+  tcheck "[$s] ... and nothing else differs" same
+  send run_sgstpd03 "$SG/v8.sh"; trun run run_sgstpd03
+  tcheck "[$s] a stopped tunnel: the runner asks the server for nothing more" sh -c "! grep -q 'fetch run_sgstpd03' '$TO/calls' && test -e '$R/tasks/inbox/run_sgstpd03'"
+  unset RH_TEST_SU_STOPPED; rm -rf "$R/tasks/inbox"
+
+  # Enrolment leaves another task alone, also one that runs again after a crash.
+  lvl custom; i=run_sgother9; mkdir -p "$R/tasks/runs/$i/work"; rm -f "$SG/ran" "$SG/go"
+  printf '# remotehound: idempotent\n: >"%s/ran"; while [ ! -e "%s/go" ]; do sleep 1; done; echo finished\n' "$SG" "$SG" >"$R/tasks/runs/$i/script.sh"
+  printf 'task=script\ndeadline_unix=2000\n' >"$R/tasks/runs/$i/payload.kv"; echo running >"$R/tasks/runs/$i/state"; echo boot0 >"$R/tasks/runs/$i/boot"
+  echo 60 >"$R/tasks/runs/$i/timeout"; ( trun flush ) 2>/dev/null & tp=$!
+  w=0; while [ ! -e "$SG/ran" ] && [ "$w" -lt 30 ]; do sleep 1; w=$((w + 1)); done
+  trun _stop-update; : >"$SG/go"; wait "$tp" 2>/dev/null
+  tcheck "[$s] enrol or uninstall: a task that runs again after a crash goes on to its end" sh -c "grep -qx 'done' '$R/tasks/runs/$i/state' && grep -qx finished '$R/tasks/runs/$i/output.log'"
+  echo boot0 >"$R/.installing"; send run_sghold01 "$SG/v8.sh"; lvl off; trun run run_sghold01
+  tcheck "[$s] a hold left from before a restart of the computer does not count" test ! -e "$R/tasks/inbox/run_sghold01"
+  rm -f "$R/.installing"; rm -rf "$R/tasks/inbox"; lvl catalog
+
+  mkdir -p "$TR/down"; printf '#!/bin/sh\n[ "$*" = "-x shutdown" ]\n' >"$TR/down/pgrep"; chmod 755 "$TR/down/pgrep"
+  fresh; BEFORE=$(snap); send run_sgdown01 "$SG/v8.sh"; TR_PRE="$TR/down"; denied run_sgdown01 'about to restart' "a shutdown that is already counting down"; unset TR_PRE
+  mkdir -p "$R/tasks/runs/run_sgreboot"; echo reboot_pending >"$R/tasks/runs/run_sgreboot/state"; echo boot1 >"$R/tasks/runs/run_sgreboot/boot"
+  send run_sgdown02 "$SG/v8.sh"; denied run_sgdown02 'about to restart' "a restart task that the server sent just before"
+  rm -rf "$R/tasks/runs/run_sgreboot"
+  unset RH_TEST_SU_WAIT RH_TEST_SU_HOOK
 }

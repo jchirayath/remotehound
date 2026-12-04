@@ -31,9 +31,10 @@ change them afterwards. `updates off` refuses signed versions and keeps the othe
 the trusted keys. The check needs `openssl`, or `ssh-keygen` from OpenSSH 8.1 or newer. If a new version does not
 connect within 10 minutes, the runner puts the old one back. Servers do not send signed versions yet.
 
-When you change `bootstrap.sh`, keep what the installed runners rely on: the argument `--signed-update`, which only
-writes the new files into `<folder>/next/`; `remotehound-tasks status`, which must exit 0; and `.connected`, which
-the watchdog writes at `ok`.
+When you change `bootstrap.sh`, keep what the installed runners and scripts rely on: the argument `--signed-update`,
+which only writes the new files into `<folder>/next/`; `remotehound-tasks status`, which must exit 0;
+`remotehound-tasks _stop-update`; the files in `<folder>/previous/` (protocol §12.12); and `.connected`, which the
+watchdog writes at `ok`.
 
 ### Passkey sign-in over SSH (Linux and macOS, system installs only)
 
