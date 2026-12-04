@@ -74,13 +74,19 @@ wait_pid() {
   wait "$1"
 }
 
-if [ -n "${RH_SHELLS:-}" ]; then SHELLS=$RH_SHELLS
+# SHELLS check the syntax, RUNSHELLS run the scripts. On a Mac dash only checks the syntax (owner's decision, 2026-12-04):
+# macOS 26's /bin/dash itself crashes now and then when it starts a program, so a random check failed. Macs run the
+# client with bash, and CI runs everything with dash on Linux, where it does not crash.
+if [ -n "${RH_SHELLS:-}" ]; then SHELLS=$RH_SHELLS; RUNSHELLS=$SHELLS
 else
-  SHELLS=sh
-  for s in dash bash; do command -v "$s" >/dev/null 2>&1 && SHELLS="$SHELLS $s"; done
-  command -v zsh >/dev/null 2>&1 && SHELLS="$SHELLS zsh-sh"
+  SHELLS=sh; RUNSHELLS=sh
+  for s in dash bash zsh-sh; do
+    command -v "${s%-sh}" >/dev/null 2>&1 || continue
+    SHELLS="$SHELLS $s"
+    if [ "$s" != dash ] || [ "$(uname -s)" != Darwin ]; then RUNSHELLS="$RUNSHELLS $s"; fi
+  done
 fi
-echo "shells: $SHELLS"
+echo "shells: $RUNSHELLS (syntax: $SHELLS)"
 
 # ---------------------------------------------------------------------------
 # (a) syntax
@@ -297,7 +303,7 @@ login_setup_stubs
 inventory_setup
 logs_setup
 
-for s in $SHELLS; do
+for s in $RUNSHELLS; do
   T="$WORK/$s home"; D="$T/remotehound"; O="$WORK/$s.out"
   # -- happy path, with a hostile hostname --------------------------------
   EVIL=$(printf 'evil"host\\name$(id)`x`;\nline2\033[31m')
