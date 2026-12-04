@@ -4,7 +4,9 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **5**.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **7** for macOS and Linux, **5** for Windows.
+Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
+`updates=` fact (§12.12). Version 6 adds passkey sign-in over SSH (§13). Both are for macOS and Linux only.
 Version 5 adds Microsoft Store apps on Windows (§12.9), joins the lines of a Windows event message
 (§12.9, §12.11) and no longer lets `mkdir` decide who holds the sh runner's lock (§12.5); no command,
 control line or payload changes. Version 4 adds `logs.errors` (§12.11).
@@ -38,6 +40,8 @@ knock credential, cannot run `system.inventory`, and work as before).
   - `__RH_KNOCK_ID__`, `__RH_KNOCK_SECRET__`, `__RH_KNOCK_BASE__`, `__RH_KNOCK_RANGE__`,
     `__RH_KNOCK_HOST__` → always `''` here: a downloaded script gets its knock credential in the redeem
     answer (§2, §11), never in the script. Only the install script of §10 fills them.
+  - `__RH_UPDATE_KEYS__` (sh only) → the public keys that may sign client versions, 0 to 4, separated by
+    spaces (§12.12). Always `''` in this version.
 - `GET /e` with the code in the `X-RemoteHound-Code` request header answers as `GET /e/{code}` (§1b): for
   build scripts that must not put a reusable code in a URL. One difference: in the **PowerShell** script
   `__RH_CODE__` is `''` when the code is a provisioning code, because Windows writes script text to an
@@ -491,21 +495,24 @@ have levels `off` and `catalog` only, and the server caps a Windows device's eff
 | `catalog` | the catalog tasks below: code shipped in the client; the server sends only a name and parameters |
 | `custom` | the catalog, plus admin-written scripts (hash-checked, ≤ 64 KiB) and `client.update` |
 
+From client v7 `catalog` and `custom` also include `client.signed`: new versions of the client, only if they are
+signed with a key this device trusts (§12.12). `remotehound-tasks updates off` refuses them and keeps the rest.
+
 Set by root on the device only:
 - at enrolment: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the script, as
   root (`… | sudo sh -s -- --tasks=catalog`). `--tasks=off` is the default. Without root the flag is
   ignored with a warning (level `off`); any other value stops the script before anything changes.
 - later: `sudo sh "<dir>/remotehound-tasks" enable catalog|custom`, `… disable` (back to `off`),
   `… pause` / `… resume` (keep the level, refuse runs meanwhile). The level is stored in
-  `<dir>/tasks.conf` (`RH_TASKS=off|catalog|custom`, `RH_TASKS_PAUSED=0|1`, mode 600, in the root-only
-  folder); `enable`, `disable`, `pause` and `resume` restart the tunnel so the server sees the new level.
+  `<dir>/tasks.conf` (`RH_TASKS=off|catalog|custom`, `RH_TASKS_PAUSED=0|1`, from v7 `RH_UPDATES=on|off`, mode
+  600, in the root-only folder); `enable`, `disable`, `pause`, `resume` and `updates` restart the tunnel so the server sees the new level.
 - The console can only **lower** it (Device → Tasks → pause = a server-side cap `off` or `catalog`); it
   never raises a device above what the device reported.
 
 ### 12.2 The agent line (v2)
 
 The watchdog of this version logs in with `agent v2 …`: the facts of §4 plus `tasks=<level>`
-(`off|catalog|custom`; `off` when paused, not root, or no runner). A v1 line still works and means
+(`off|catalog|custom`; `off` when paused, not root, or no runner), and from client v7 `updates=` (§12.12). A v1 line still works and means
 `tasks=off`. Any other `tasks=` value is read as `off`. Typed tunnels keep `hello v1` (no tasks).
 
 ### 12.3 Control line `task <run-id>`
@@ -616,9 +623,9 @@ other command is refused (the session ends). The connection is closed after 60 s
   result whose sending gets no connection (ssh exit 255) stops sending until the next `flush`.
 - `enable`, `disable`, `pause`, `resume` write `tasks.conf` (temp file + rename, mode 600) and make the
   watchdog reconnect (`pkill -P <tunnel.pid> -x ssh`; the watchdog itself keeps running).
-- `remotehound-tasks status` (level, paused, current run, queued results), `history` (the last 20 runs:
-  ID, task, state, exit, time), `enable catalog|custom`, `disable`, `pause`, `resume` (the last four as
-  root).
+- `remotehound-tasks status` (level, paused, signed client updates, current run, queued results), `history` (the
+  last 20 runs: ID, task, state, exit, time), `enable catalog|custom`, `disable`, `pause`, `resume`,
+  `updates on|off` (the last five as root).
 
 ### 12.6 The catalog (client code; the runner's schema is the authority)
 
@@ -633,6 +640,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
+| `client.signed` (client v7) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
@@ -657,7 +665,8 @@ run's folder is pruned; it holds no secret). It needs `gzip`, and `base64` or `o
 the data is damaged it exits 1 and changes nothing. Run as root, the script finds the system install
 (`/etc/remotehound` or `/Library/Application Support/RemoteHound`), validates `device.conf` as the watchdog does, rewrites
 `tunnel.sh`, `knock.sh` (§11), `remotehound-tasks` and `uninstall.sh` (temp file + rename), raises `RH_CLIENT_VERSION` only
-if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `tasks.conf`, restarts the
+if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `tasks.conf`, writes `update-keys`
+(§12.12) only if the device has none, restarts the
 tunnel (systemd, launchd, or the nohup watchdog), prints one line
 (`RemoteHound client updated in <dir> (script v<n>); the tunnel restarted.`) and exits 0. No HTTP, no
 prompts, no enrolment steps; an invalid install exits 1 with nothing changed.
@@ -1139,6 +1148,76 @@ The server stores the output like any task output (redacted with the logger's pa
 kept for `task_output_retention_days`). Log lines can name people, computers and addresses, so the
 catalog marks the task `admin_output`: only admins may run it, and the run's output is shown only to
 those who may read logs (admins); others with access to the run see a notice instead.
+
+### 12.12 `client.signed`: a signed client version at level `catalog` (ADR-0013; client v7, macOS and Linux)
+
+The server only delivers the new version. The device installs it if it is signed with a key the device already
+trusts. This version of the server does not send the task yet.
+
+**Trusted keys.** `<dir>/update-keys` (600, in the root-only folder): 1 to 4 lines, each the base64 of an RSA
+SubjectPublicKeyInfo (500 to 800 characters). A missing file, or any line of another form, means the device trusts
+no key. The file is written:
+- at a system-wide enrolment, from `RH_UPDATE_KEYS` in the script (replacing the keys of an earlier enrolment; no
+  keys in the script removes the file). An unusable list is left out, with a line that says so;
+- by `client.update` (level `custom`), only if the file does not exist;
+- by `client.signed`, with the `key=` lines of the manifest that passed the checks;
+- by root on the device.
+
+Nothing else the server sends changes it.
+
+**The agent line** has `updates=` when the level is `catalog` or `custom`: `off` (`updates off` on the device), `none`
+(no usable key), or one ID per trusted key, separated by commas. An ID is the first 12 hex digits of the SHA-256 of
+the key's SubjectPublicKeyInfo (DER). Servers that do not know the fact ignore it.
+
+**The payload** of `task-fetch v1` has, next to the fields of §12.4, `manifest_b64`, `signature_rsa_b64`,
+`signature_ssh_b64` (each at most 8 KiB decoded) and `script_b64`: the script as gzip, at most 196608 bytes.
+`script_sha256` is not used. The script is `client/bootstrap.sh` exactly as signed, with no placeholder filled in.
+The manifest is this text, each line ending in one line feed:
+
+```
+remotehound-client-update v1
+version=<1 to 999999, no leading zero>
+kind=release|urgent|build
+size=<bytes of the script, at most 1048576>
+sha256=<64 hex digits: the script>
+key=<base64 SubjectPublicKeyInfo>          (1 to 4 lines)
+```
+
+Both signatures are over the manifest's bytes, by the same RSA key: PKCS #1 v1.5 with SHA-256
+(`openssl dgst -sha256 -verify`), and an SSH signature with the namespace `remotehound-client`
+(`ssh-keygen -Y verify`).
+
+**Checks, in order.** Each failure ends the run as `refused` with the reason, and nothing was changed:
+1. Level `catalog` or `custom`, not paused, `updates` not off. Read again right before the task starts (§12.5).
+2. The signature, over the manifest as received, with a key in `update-keys`. `openssl` is used if the device has
+   it (exit 0 **and** `Verified OK`), else `ssh-keygen` (exit 0 **and** its `Good … signature` line). A failed
+   check is final: the other tool is not asked. If neither can check, the output says to install `openssl`.
+3. Only now is the manifest read. The text is built again from its values, and must have the same SHA-256 as the
+   file, so there is one way to write each manifest.
+4. `version` is higher than `RH_CLIENT_VERSION` in `device.conf`.
+5. The script is unpacked, at most 1 MiB of it. Its size and SHA-256 are the manifest's. `sh -n` accepts it.
+6. The runner starts it as `/bin/sh <script> --signed-update`; nothing from the server is in its arguments or
+   environment. It writes the new files into `<dir>/next/` and changes nothing else. They have to include
+   `tunnel.sh`, `remotehound-tasks` and `uninstall.sh`, and must be plain files with names like theirs, never a
+   configuration or key file. `sh -n` (`bash -n` for a bash script, if there is a bash) accepts each, and the new
+   `remotehound-tasks status` exits 0.
+
+**Replacing.** The runner copies the files it will replace and `update-keys` to `<dir>/previous/`, and writes
+`previous/pending` (`<run-id> <old version> <new version>`) last. It then moves the new files into place, writes the
+manifest's keys to `update-keys`, sets `RH_CLIENT_VERSION`, and restarts the tunnel. The key, `known_hosts`, the rest of
+`device.conf`, `tasks.conf`, `knock.conf` and `login.conf` stay as they are.
+
+**Going back.** At `ok <device_id>` every watchdog from v7 on writes its version to `<dir>/.connected`. The runner
+deletes that file before the restart and waits up to 10 minutes for the new version in it. Then `previous/` is
+deleted and the run is `done`. Otherwise the runner moves the old files, keys and version back, restarts the tunnel,
+and the run is `failed`. The payload's `timeout_seconds` does not apply to this task (the runner uses its own 30
+minutes), so a server cannot have it stopped halfway. If the runner itself is stopped, `run` and `flush` finish
+the work at the next connect: the new version is kept if it is the one that connected, else the old one is put back.
+**Known limit:** if the runner is stopped (power loss) in these minutes **and** the new version cannot connect,
+nothing puts the old one back. Enrol the device again, or move the files back from `previous/` as root.
+
+A later enrolment deletes `previous/` and `next/`; `uninstall.sh` deletes the folder with everything in it. A future
+client version has to keep the argument `--signed-update`, the folder `next/` and the file `.connected`.
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 

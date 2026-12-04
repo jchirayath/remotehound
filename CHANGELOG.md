@@ -5,11 +5,12 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
-Client version 6 for macOS and Linux. Devices keep working on version 5; update the client to get these changes.
+Client version 7 for macOS and Linux. Devices keep working on version 5; update the client to get these changes.
 
 ### Added
 - **SSH sign-in with a passkey instead of the machine's password.** Nothing changes for an enrolled device until someone with root on it runs `sudo sh "<folder>/remotehound-login" enable <account>`, or enrols it with `--ssh-login=<account>`. Once an administrator of a Mac or Linux machine turns it on there, for one account, **Connect SSH** asks for your passkey and signs you in with a certificate that lasts a few minutes. The server can't turn it on, admins choose who may use it, and the passkey is always asked for, whatever the step-up setting. A passkey works for this 24 hours after you add it. The device's page shows the state, the command to run and who may use it. API: `login` on `POST /devices/{id}/connect`, `PUT /devices/{id}/passkey-login`, `passkey_login` on a device. ([ADR-0012](docs/adr/0012-ssh-passkey-sign-in.md))
-- **A command that signs a client version,** `remotehound client-sign`, and `client-verify` to check one. The key can be a file with a passphrase, on a hardware token (through an SSH agent) or in Azure Key Vault. It is the first part of signed client updates; servers and devices do not use signed files yet. ([ADR-0013](docs/adr/0013-signed-client-updates.md))
+- **A command that signs a client version,** `remotehound client-sign`, and `client-verify` to check one. The key can be a file with a passphrase, on a hardware token (through an SSH agent) or in Azure Key Vault. It is the first part of signed client updates; servers do not use signed files yet. ([ADR-0013](docs/adr/0013-signed-client-updates.md))
+- **The client can check a signed version and go back to the old one** (macOS and Linux, client version 7). A device at task level `catalog` will accept a new client version if it is signed with a key the device got when it enrolled; the server cannot change those keys or send an older version. If the new version does not connect within 10 minutes, the device returns to the old one by itself. Root turns this off with `remotehound-tasks updates off`. Nothing changes on devices yet: this server neither gives out keys nor sends signed versions. ([ADR-0013](docs/adr/0013-signed-client-updates.md))
 
 ### Changed
 - **Client updates are sent compressed**, at less than half the size. Enrolled devices refuse an update over 192 KiB and the client had almost reached that. Nothing has to change on the devices; they need `gzip`, and without it the update fails and changes nothing.

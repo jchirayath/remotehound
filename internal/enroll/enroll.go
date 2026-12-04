@@ -598,7 +598,7 @@ func fillScript(tpl, base, code string, d scriptDiag) string {
 		"__RH_SEEN_IP__", d.IP, "__RH_SSH_ADDR__", d.SSHAddr,
 		// The script path gets its knock credential in the redeem answer, never in the script.
 		"__RH_KNOCK_ID__", "", "__RH_KNOCK_SECRET__", "", "__RH_KNOCK_BASE__", "",
-		"__RH_KNOCK_RANGE__", "", "__RH_KNOCK_HOST__", "").Replace(tpl)
+		"__RH_KNOCK_RANGE__", "", "__RH_KNOCK_HOST__", "", "__RH_UPDATE_KEYS__", "").Replace(tpl)
 }
 
 // Script renders the bootstrap for code for the client at ip (one Lookup, so

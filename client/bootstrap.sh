@@ -48,6 +48,10 @@
 #   at enrolment, run the script as root with:  | sudo sh -s -- --tasks=catalog
 #   (--tasks=custom also allows scripts written by your RemoteHound admins).
 #   Later, as root:  sh "<folder>/remotehound-tasks" enable catalog | disable
+#   The built-in tasks include new versions of this client, but only ones signed
+#   with a key in "<folder>/update-keys". The server does not have the private
+#   key and cannot change that file. To refuse them and keep the other tasks, as
+#   root:  sh "<folder>/remotehound-tasks" updates off
 #
 #  PASSKEY SIGN-IN OVER SSH (off unless you turn it on)
 #   RemoteHound can open a terminal here as ONE account without its password,
@@ -119,15 +123,21 @@ RH_KNOCK_HOST='__RH_KNOCK_HOST__'
 # (`client.update`, protocol section 12): rewrites the scripts in the existing
 # system install and restarts the tunnel; no code, no HTTPS, nothing else.
 RH_UPDATE='__RH_UPDATE__'
+# ---- the public keys that may sign new client versions (section 12.12) -------
+# 0 to 4, separated by spaces. Written once, at enrolment: an enrolled device
+# never takes keys from the server again.
+RH_UPDATE_KEYS='__RH_UPDATE_KEYS__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
+RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=6                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=7                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
                                          # 6: passkey sign-in over SSH, remotehound-login (section 13)
+                                         # 7: signed client versions at level catalog (section 12.12)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -435,7 +445,9 @@ stage1() {
   fi
   case $RH_TASKS_LEVEL in
     off) if [ "$RH_TASKS_SET" = 1 ]; then ok "Device tasks: off"; fi ;;
-    catalog) ok "Device tasks: catalog (RemoteHound may run the built-in maintenance tasks as root)" ;;
+    catalog)
+      ok "Device tasks: catalog (RemoteHound may run the built-in maintenance tasks as root)"
+      case $RH_UPDATE_KEYS in ''|*__RH_*) ;; *) info "and new versions of this client that are signed (as root: remotehound-tasks updates off)" ;; esac ;;
     custom) ok "Device tasks: custom (built-in tasks and admin-written scripts, as root)" ;;
   esac
   # Passkey sign-in: wrong accounts are refused now, before anything changes;
@@ -811,6 +823,7 @@ stage5() {
     mv -f "$RH_DIR/knock.conf.tmp" "$RH_DIR/knock.conf"
     rh_files="$rh_files, knock.conf"
   fi
+  rm -rf "$RH_DIR/previous" "$RH_DIR/next" "$RH_DIR/.connected"     # an update that was being tried ends here
   rh_write_knock >"$RH_DIR/knock.sh.tmp"; chmod 700 "$RH_DIR/knock.sh.tmp"; mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp"; chmod 700 "$RH_DIR/tunnel.sh.tmp"; mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp"; chmod 700 "$RH_DIR/uninstall.sh.tmp"; mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
@@ -819,9 +832,15 @@ stage5() {
     rh_write_login >"$RH_DIR/remotehound-login.tmp"; chmod 700 "$RH_DIR/remotehound-login.tmp"; mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
     rh_files="$rh_files, remotehound-login"
   fi
-  # The task level: set with --tasks, else an earlier choice made at this computer stays.
+  # Enrolling trusts this server once: its keys replace the ones of an earlier enrolment.
+  rm -f "$RH_DIR/update-keys"
+  if [ "$rh_troot" = 1 ]; then rh_write_keys; fi
+  # The task level: set with --tasks, else an earlier choice made at this computer
+  # stays. So does "updates off".
   if [ "$RH_TASKS_SET" = 1 ] || [ ! -f "$RH_DIR/tasks.conf" ]; then
-    printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=0\n' "$RH_TASKS_LEVEL" >"$RH_DIR/tasks.conf.tmp"
+    rh_upd=$(sed -n 's/^RH_UPDATES=//p' "$RH_DIR/tasks.conf" 2>/dev/null | head -n 1 || :)
+    case $rh_upd in ''|on) rh_upd=on ;; *) rh_upd=off ;; esac
+    printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=0\nRH_UPDATES=%s\n' "$RH_TASKS_LEVEL" "$rh_upd" >"$RH_DIR/tasks.conf.tmp"
     chmod 600 "$RH_DIR/tasks.conf.tmp"; mv -f "$RH_DIR/tasks.conf.tmp" "$RH_DIR/tasks.conf"
   fi
   rm -f "$RH_DIR/state"                               # clears an old "revoked"
@@ -891,6 +910,20 @@ stage5() {
       warn "No service manager found, so it will not start again after a reboot. To fix,"
       info "add this line with 'crontab -e':  @reboot /bin/sh '$rh_tunnel'" ;;
   esac
+}
+
+# rh_write_keys: the public keys that may sign client versions, one per line. An
+# unusable list is left out: this device then refuses signed updates.
+rh_write_keys() {
+  case $RH_UPDATE_KEYS in ''|*__RH_*) return 0 ;; esac
+  rh_kn=0; : >"$RH_DIR/update-keys.tmp"; chmod 600 "$RH_DIR/update-keys.tmp"
+  for rh_k in $(printf '%s' "$RH_UPDATE_KEYS" | tr -cd 'A-Za-z0-9+/= '); do
+    if [ "${#rh_k}" -ge 500 ] && [ "${#rh_k}" -le 800 ] && rh_match '^[A-Za-z0-9+/]+=?=?$' "$rh_k"; then
+      printf '%s\n' "$rh_k" >>"$RH_DIR/update-keys.tmp"; rh_kn=$((rh_kn + 1))
+    else rh_kn=99; fi
+  done
+  if [ "$rh_kn" -ge 1 ] && [ "$rh_kn" -le 4 ]; then mv -f "$RH_DIR/update-keys.tmp" "$RH_DIR/update-keys"
+  else rm -f "$RH_DIR/update-keys.tmp"; echo "  ! The server's keys for client updates are unusable; this computer will not take signed updates"; fi
 }
 
 # Passkey sign-in belongs to one enrolment: enrolled again as another device, the
@@ -993,6 +1026,9 @@ rh_write_tunnel() {
 #    (tasks.conf, set by root with remotehound-tasks) as tasks=<level>; on
 #    "task <run-id>" it starts remotehound-tasks, which fetches and checks the
 #    task itself, and after every "ok" it lets the runner re-send results.
+#  - Signed client versions (protocol section 12.12): it reports the IDs of the
+#    keys in update-keys as updates=<ids> (or off, none), and at "ok" it writes its
+#    version to .connected, which tells the runner that a new version works.
 #  - Passkey sign-in (system install only): while root has it on
 #    (remotehound-login, login.conf), it reports the account as login=<account>.
 #    "revoked" removes it from this computer.
@@ -1092,7 +1128,7 @@ mac_facts() {
 # runner next to this file takes part. TASKS_ON says the runner may be
 # started; TASK_LEVEL is what the agent line reports (off when paused).
 tasks_setup() {
-  TASKS_ON=0; TASK_LEVEL=off
+  TASKS_ON=0; TASK_LEVEL=off; UPDATES=""
   if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then root=1
   elif [ "$(id -u)" -eq 0 ]; then root=1; else root=0; fi
   [ "$root" = 1 ] && [ -f "$DIR/remotehound-tasks" ] || return 0
@@ -1104,6 +1140,10 @@ tasks_setup() {
     done <"$DIR/tasks.conf"
   fi
   case $lv in catalog|custom) [ "$pz" = 1 ] || TASK_LEVEL=$lv ;; esac
+  if [ "$TASK_LEVEL" != off ]; then
+    UPDATES=$(/bin/sh "$DIR/remotehound-tasks" _updates </dev/null 2>/dev/null)
+    valid '^(off|none|[0-9a-f]{12}(,[0-9a-f]{12}){0,3})$' "$UPDATES" || UPDATES=""
+  fi
   return 0
 }
 
@@ -1156,7 +1196,9 @@ reader() {
     printf '%s\n' "$line" >"$LAST"
     log INFO "server: $line"
     case $line in
-      "ok $DEVICE_ID") start_runner flush ;;
+      "ok $DEVICE_ID")
+        printf '%s\n' "$CLIENT_VERSION" >"$DIR/.connected.tmp" && mv -f "$DIR/.connected.tmp" "$DIR/.connected"
+        start_runner flush ;;
       "task "*) if valid '^task run_[a-z0-9]{6,40}$' "$line"; then start_runner run "${line#task }"; fi ;;
     esac
   done
@@ -1182,6 +1224,7 @@ run_session() {
   set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v2 "os=$OS" "ver=$CLIENT_VERSION" \
     "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')" "tasks=$TASK_LEVEL"
   [ -z "$LOGIN" ] || set -- "$@" "login=$LOGIN"
+  [ -z "$UPDATES" ] || set -- "$@" "updates=$UPDATES"
   if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
   set +f
   ssh "$@" <"$TAILF" >"$FIFO" 2>"$ERRF" &
@@ -1443,13 +1486,16 @@ rh_write_tasks() {
 #   catalog  the maintenance tasks built into this file (and system.inventory
 #            and logs.errors, which only read). The server only names a task and sends
 #            parameters; every parameter is checked against this file's own
-#            rules before anything runs.
-#   custom   the catalog, plus scripts written by RemoteHound admins (and client
-#            updates), each run only if its SHA-256 matches.
+#            rules before anything runs. Also new versions of this client, but
+#            only newer ones signed with a key in update-keys ("updates off"
+#            refuses them too).
+#   custom   the catalog, plus scripts written by RemoteHound admins (and unsigned
+#            client updates), each run only if its SHA-256 matches.
 #
 # Usage (as root):
 #   sh remotehound-tasks status | history
 #   sh remotehound-tasks enable catalog|custom | disable | pause | resume
+#   sh remotehound-tasks updates on|off
 # Used by tunnel.sh:
 #   remotehound-tasks run <run-id>   the server said "task <run-id>"
 #   remotehound-tasks flush          after every connect: re-send results,
@@ -1479,7 +1525,7 @@ RUNS="$T/runs"; INBOX="$T/inbox"; OUTBOX="$T/outbox"; LOCK="$T/lock"; TLOG="$T/t
 MAX_PART=520000         # output kept on disk: two parts of about 512 KiB (at most 1 MiB)
 MAX_SEND=262144          # output sent with a result: the last 256 KiB
 MAX_SCRIPT=65536         # custom scripts
-MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode)
+MAX_UPDATE=196608        # the client.update script (the whole bootstrap in update mode); client.signed, packed
 MAX_PAYLOAD=307200       # a task-fetch answer (base64 of the update script + JSON)
 MAX_RUNS=500             # run folders kept (oldest final ones are pruned first)
 HAVE_LOCK=0; FETCH_FAILED=0; P_ERR=""; SECRET_B64=""; SCRIPT_B64=""
@@ -1495,7 +1541,7 @@ RUN_RE='^run_[a-z0-9]{6,40}$'
 have() { command -v "$1" >/dev/null 2>&1; }
 log() {
   [ -d "$T" ] || return 0
-  size=$(wc -c <"$TLOG" 2>/dev/null | tr -d ' ')
+  size=$(wc -c 2>/dev/null <"$TLOG" | tr -d ' ')
   if [ "${size:-0}" -gt 1048576 ] 2>/dev/null; then mv -f "$TLOG" "$TLOG.1"; fi
   lvl=$1; shift
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$lvl" "$*" >>"$TLOG"
@@ -1552,18 +1598,20 @@ load_conf() {
   [ -r "$DIR/$KEYFILE" ]
 }
 
-# tasks.conf: LEVEL (off|catalog|custom) and PAUSED (0|1). Anything odd is off.
+# tasks.conf: LEVEL (off|catalog|custom), PAUSED (0|1) and UPDATES (on|off, signed
+# client versions; on when not set). Anything odd is off.
 read_level() {
-  LEVEL=off; PAUSED=0
+  LEVEL=off; PAUSED=0; UPDATES=on
   [ -r "$TCONF" ] || return 0
   while IFS='=' read -r k v || [ -n "$k" ]; do
-    case $k in RH_TASKS) LEVEL=$v ;; RH_TASKS_PAUSED) PAUSED=$v ;; esac
+    case $k in RH_TASKS) LEVEL=$v ;; RH_TASKS_PAUSED) PAUSED=$v ;; RH_UPDATES) UPDATES=$v ;; esac
   done <"$TCONF"
+  case $UPDATES in on) ;; *) UPDATES=off ;; esac
   case $LEVEL in off|catalog|custom) ;; *) LEVEL=off ;; esac
   case $PAUSED in 1) ;; *) PAUSED=0 ;; esac
 }
 write_level() {
-  printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=%s\n' "$LEVEL" "$PAUSED" >"$TCONF.tmp" && chmod 600 "$TCONF.tmp" && mv -f "$TCONF.tmp" "$TCONF"
+  printf 'RH_TASKS=%s\nRH_TASKS_PAUSED=%s\nRH_UPDATES=%s\n' "$LEVEL" "$PAUSED" "$UPDATES" >"$TCONF.tmp" && chmod 600 "$TCONF.tmp" && mv -f "$TCONF.tmp" "$TCONF"
 }
 
 # The task login (protocol 11.4): its own connection, never the tunnel.
@@ -1831,6 +1879,11 @@ consent() {
         finish "$1" "$2" refused -1 "refused: $3 needs task level custom; this computer is at level $LEVEL"
         return 1
       fi ;;
+    client.signed)
+      if [ "$UPDATES" != on ]; then
+        finish "$1" "$2" refused -1 "refused: signed client updates are off on this computer (as root: remotehound-tasks updates on)"
+        return 1
+      fi ;;
   esac
   return 0
 }
@@ -1928,7 +1981,7 @@ group_exec() {  # runs in the background subshell: becomes the task, in a new pr
 run_task() {   # DIR ID STATE
   D=$1; date +%s >"$D/started"
   set_state "$D" "$3"
-  rm -f "$D/timedout" "$D/restarting" "$D/out.fifo" "$D/out.lines"
+  rm -f "$D/timedout" "$D/restarting" "$D/refused" "$D/out.fifo" "$D/out.lines"
   to=$(cat "$D/timeout" 2>/dev/null); valid '^[0-9]{1,6}$' "${to:-x}" || to=1800
   if ! mkfifo "$D/out.fifo" || ! mkfifo "$D/out.lines"; then
     rm -f "$D/out.fifo" "$D/out.lines"; finish "$D" "$2" failed -1 "failed: could not create a pipe for the output"; return
@@ -1977,6 +2030,7 @@ run_task() {   # DIR ID STATE
     printf '0\n' >"$D/exit"; set_state "$D" reboot_pending
     log INFO "run $2: the computer restarts; the result is sent after the restart"
   elif [ "$rc" -eq 0 ]; then finish "$D" "$2" "done" 0
+  elif [ -f "$D/refused" ]; then finish "$D" "$2" refused -1      # client.signed: a check failed, nothing changed
   else finish "$D" "$2" failed "$rc"; fi
 }
 
@@ -2030,6 +2084,7 @@ process_run() {
   case $TASK in
     os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory|logs.errors) need=catalog ;;
     client.update|script) need=custom ;;
+    client.signed) need=signed ;;
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
   esac
   log INFO "run $id: task $TASK"
@@ -2047,6 +2102,8 @@ process_run() {
   { valid '^[0-9]{1,6}$' "$to" && [ "$to" -gt 0 ]; } || to=1800
   case $TASK in os.patch) ceil=10800 ;; software.install) ceil=3600 ;; *) ceil=1800 ;; esac
   [ "$to" -gt "$ceil" ] && to=$ceil
+  # Not the server's to cut short: stopped halfway, it could not go back by itself.
+  [ "$TASK" = client.signed ] && to=$((SU_WAIT * 2 + 600))
   printf '%s\n' "$to" >"$D/timeout"
   if [ "$need" = custom ]; then
     want=$(kvget "$KV" script_sha256)
@@ -2063,6 +2120,13 @@ process_run() {
     got=$(sha256f "$D/script.sh")
     if [ "$got" != "$want" ]; then rm -f "$D/script.sh"; finish "$D" "$id" refused -1 "refused: the script's SHA-256 does not match ($got)"; return 0; fi
     chmod 600 "$D/script.sh"
+  fi
+  if [ "$need" = signed ]; then
+    if ! su_receive; then
+      SCRIPT_B64=""; rm -f "$D/script.gz"
+      finish "$D" "$id" refused -1 "refused: the payload has no complete signed client version"; return 0
+    fi
+    SCRIPT_B64=""
   fi
   if [ "$TASK" = user.add ]; then
     pwlen=0; pwok=-1
@@ -2081,6 +2145,7 @@ process_run() {
   consent "$D" "$id" "$TASK" || { SECRET_B64=""; return 0; }   # again, right before it runs
   run_task "$D" "$id" "$(start_state "$D" "$TASK")"
   SECRET_B64=""
+  if [ "$TASK" = client.signed ]; then su_settle; fi      # stopped halfway: finish or undo it now
 }
 
 drain() {
@@ -2164,25 +2229,30 @@ cmd_run() {
   : >"$INBOX/$1"
   while :; do
     if ! lock_take; then log INFO "run $1: another run is in progress; queued"; return 0; fi
-    drain; prune; lock_drop
+    su_settle; drain; prune; lock_drop
     [ "$FETCH_FAILED" = 0 ] && has_inbox || break
   done
 }
 cmd_flush() {
   need_root flush; need_conf
   if ! lock_take; then log INFO "flush: another run is in progress"; return 0; fi
-  recover; prune; send_outbox; drain
+  su_settle; recover; prune; send_outbox; drain
 }
 cmd_status() {
   read_level
   if [ "$PAUSED" = 1 ]; then pz=" (paused)"; else pz=""; fi
   printf 'Device tasks: level %s%s\n' "$LEVEL" "$pz"
+  case $(su_report) in
+    off) echo "Signed client updates: off" ;;
+    none) echo "Signed client updates: not possible (no key in $UKEYS)" ;;
+    *) echo "Signed client updates: on (trusted keys: $(su_report | sed 's/,/, /g'))" ;;
+  esac
   lp=$(cat "$LOCK/pid" 2>/dev/null || :)
   if lock_alive "$lp"; then printf 'Running: %s (pid %s)\n' "$(cat "$LOCK/run" 2>/dev/null)" "$lp"; else echo "Running: nothing"; fi
   q=0; for f in "$OUTBOX"/run_*; do [ -f "$f" ] && q=$((q + 1)); done
   w=0; for f in "$INBOX"/run_*; do [ -f "$f" ] && w=$((w + 1)); done
   printf 'Results waiting to be sent: %s\nRuns waiting: %s\n' "$q" "$w"
-  printf 'Change it (as root): sh %s enable catalog|custom | disable | pause | resume\n' "'$SELF'"
+  printf 'Change it (as root): sh %s enable catalog|custom | disable | pause | resume | updates on|off\n' "'$SELF'"
 }
 cmd_history() {
   [ -d "$RUNS" ] || { echo "No runs yet."; return 0; }
@@ -2211,12 +2281,13 @@ cmd_set() {
     disable) LEVEL=off; PAUSED=0 ;;
     pause) PAUSED=1 ;;
     resume) PAUSED=0 ;;
+    updates) case ${2:-} in on|off) UPDATES=$2 ;; *) die "usage: updates on|off" ;; esac ;;
   esac
   mkdir -p "$T"; chmod 700 "$T"
   write_level || die "could not write $TCONF"
-  log INFO "level set to $LEVEL (paused=$PAUSED) by root on this computer"
+  log INFO "level set to $LEVEL (paused=$PAUSED, updates=$UPDATES) by root on this computer"
   if [ "$PAUSED" = 1 ]; then pz=", paused"; else pz=""; fi
-  echo "Device tasks: level $LEVEL$pz."
+  echo "Device tasks: level $LEVEL$pz. Signed client updates: $UPDATES."
   [ "$LEVEL" = custom ] && echo "Level custom also runs scripts written by RemoteHound admins, as root, on this computer."
   reconnect
 }
@@ -2632,6 +2703,245 @@ t_script() {
   printf '+ sh script (sha256 %s)\n' "$(kvget "$KV" script_sha256)"
   /bin/sh "$D/script.sh"
 }
+# ---- client.signed: a signed client version (ADR-0013, protocol 12.12) --------------
+# The server only delivers it. What decides is the signature over the manifest,
+# checked with the keys in update-keys; only a manifest that passed, or root on
+# this computer, changes that file. Every check passes on an exact result only: a
+# tool that crashes, or answers anything else, is a refusal.
+UKEYS="$DIR/update-keys"; NEXT="$DIR/next"; PREV="$DIR/previous"; CONNF="$DIR/.connected"
+SU_HEAD="remotehound-client-update v1"; SU_NS=remotehound-client
+SU_MAX=1048576           # the unpacked script
+SU_WAIT=600              # seconds the new version has to connect
+if [ "$TEST" = 1 ]; then SU_WAIT=${RH_TEST_SU_WAIT:-$SU_WAIT}; fi
+
+su_key_ok() { [ "${#1}" -ge 500 ] && [ "${#1}" -le 800 ] && valid '^[A-Za-z0-9+/]+=?=?$' "$1"; }
+# The trusted keys, one per line (base64 of the public key). Nothing if any line is odd.
+su_keys() {
+  [ -r "$UKEYS" ] || return 1
+  sn=0; sk=""
+  while IFS= read -r k || [ -n "$k" ]; do
+    su_key_ok "$k" || return 1
+    sn=$((sn + 1)); sk="$sk$k
+"
+  done <"$UKEYS"
+  [ "$sn" -ge 1 ] && [ "$sn" -le 4 ] || return 1
+  printf '%s' "$sk"
+}
+# What the agent line reports: off, none (no usable key), or a short ID per key.
+su_report() {
+  [ "$UPDATES" = on ] || { echo off; return 0; }
+  ks=$(su_keys) || { echo none; return 0; }
+  ids=""
+  for k in $ks; do ids="$ids,$(printf '%s' "$k" | b64dec | sha256f /dev/stdin | cut -c1-12)"; done
+  printf '%s\n' "${ids#,}"
+}
+su_installed() {         # the installed version, or nothing
+  iv=$(sed -n 's/^RH_CLIENT_VERSION=//p' "$CONF" 2>/dev/null | head -n 1)
+  if valid '^[1-9][0-9]{0,5}$' "$iv"; then printf '%s' "$iv"; fi
+}
+su_set_version() {
+  sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$1/" "$CONF" >"$CONF.tmp" && chmod 600 "$CONF.tmp" \
+    && [ "$(sed -n 's/^RH_CLIENT_VERSION=//p' "$CONF.tmp")" = "$1" ] && mv -f "$CONF.tmp" "$CONF"
+}
+
+# su_receive: the payload's fields as files in the run folder. Nothing is trusted yet.
+su_field() {             # NAME FILE: at most 8 KiB
+  sf=$(kvget "$KV" "$1")
+  valid '^[A-Za-z0-9+/]+=?=?$' "$sf" && [ "${#sf}" -le 10924 ] && printf '%s' "$sf" | b64dec >"$2" 2>/dev/null && [ -s "$2" ]
+}
+su_receive() {
+  su_field manifest_b64 "$D/manifest" && su_field signature_rsa_b64 "$D/manifest.rsa" \
+    && su_field signature_ssh_b64 "$D/manifest.ssh" || return 1
+  valid '^[A-Za-z0-9+/]+=?=?$' "$SCRIPT_B64" && printf '%s' "$SCRIPT_B64" | b64dec >"$D/script.gz" 2>/dev/null \
+    && [ -s "$D/script.gz" ] && [ "$(wc -c <"$D/script.gz" | tr -d ' ')" -le "$MAX_UPDATE" ]
+}
+
+su_refuse() {            # nothing was changed yet: the run ends as "refused"
+  rm -rf "$NEXT"; rm -f "$D/script.gz" "$D/script.sh"
+  printf 'refused: %s. Nothing was changed.\n' "$1"; : >"$D/refused"; exit 1
+}
+su_pem() { echo '-----BEGIN PUBLIC KEY-----'; printf '%s\n' "$1" | fold -w 64; echo '-----END PUBLIC KEY-----'; }
+# su_verify: is the manifest, byte for byte, signed with a trusted key? With
+# openssl if it is here, else ssh-keygen: a failed check is final, the other tool
+# is not asked.
+su_verify() {
+  ks=$(su_keys) || su_refuse "this computer has no usable key to check a client update with (update-keys)"
+  if have openssl && ! { [ "$TEST" = 1 ] && [ "${RH_TEST_NO_OPENSSL:-0}" = 1 ]; }; then
+    for k in $ks; do
+      su_pem "$k" >"$D/work/key.pem"
+      if so=$(openssl dgst -sha256 -verify "$D/work/key.pem" -signature "$D/manifest.rsa" "$D/manifest" 2>/dev/null) \
+         && [ "$so" = "Verified OK" ]; then SU_HOW=openssl; return 0; fi
+    done
+  else
+    : >"$D/work/signers"
+    for k in $ks; do
+      su_pem "$k" >"$D/work/key.pem"
+      sl=$(ssh-keygen -i -m PKCS8 -f "$D/work/key.pem" 2>/dev/null) && valid '^ssh-rsa [A-Za-z0-9+/]+=?=?$' "$sl" \
+        && printf 'signer namespaces="%s" %s\n' "$SU_NS" "$sl" >>"$D/work/signers"
+    done
+    so=$(ssh-keygen -Y verify -f "$D/work/signers" -I signer -n "$SU_NS" -s "$D/manifest.ssh" <"$D/manifest" 2>&1); src=$?
+    case $src:$so in
+      "0:Good \"$SU_NS\" signature for signer with RSA key "*) SU_HOW=ssh-keygen; return 0 ;;
+      *'unknown option'*|*'illegal option'*|*'invalid option'*)
+        su_refuse "nothing on this computer can check the signature. Install openssl and start the update again" ;;
+    esac
+  fi
+  su_refuse "the update is not signed with a key this computer trusts"
+}
+# su_manifest: its values, only after su_verify. The text is built again from them
+# and must be the same file: one way to write each manifest, nothing unread in it.
+su_manifest() {
+  m="$D/manifest"
+  [ "$(sed -n 1p "$m" | tr -d '\000')" = "$SU_HEAD" ] || su_refuse "the update has a format this client does not know"
+  NEWV=$(sed -n '2s/^version=//p' "$m"); SKIND=$(sed -n '3s/^kind=//p' "$m")
+  SSIZE=$(sed -n '4s/^size=//p' "$m"); SSHA=$(sed -n '5s/^sha256=//p' "$m"); NKEYS=$(sed -n '6,$s/^key=//p' "$m")
+  valid '^[1-9][0-9]{0,5}$' "$NEWV" && valid '^(release|urgent|build)$' "$SKIND" && valid '^[1-9][0-9]{0,6}$' "$SSIZE" \
+    && [ "$SSIZE" -le "$SU_MAX" ] && valid '^[0-9a-f]{64}$' "$SSHA" || su_refuse "the update's manifest is malformed"
+  nk=0; : >"$D/work/keys"
+  for k in $NKEYS; do su_key_ok "$k" || su_refuse "the update's manifest is malformed"; nk=$((nk + 1)); printf '%s\n' "$k" >>"$D/work/keys"; done
+  [ "$nk" -ge 1 ] && [ "$nk" -le 4 ] || su_refuse "the update's manifest is malformed"
+  { printf '%s\nversion=%s\nkind=%s\nsize=%s\nsha256=%s\n' "$SU_HEAD" "$NEWV" "$SKIND" "$SSIZE" "$SSHA"; sed 's/^/key=/' "$D/work/keys"; } >"$D/work/manifest"
+  mh=$(sha256f "$m")                     # not cmp: minimal systems do not have it
+  valid '^[0-9a-f]{64}$' "$mh" && [ "$(sha256f "$D/work/manifest")" = "$mh" ] || su_refuse "the update's manifest is malformed"
+}
+su_script() {            # unpack (never more than SU_MAX bytes), compare, check the syntax
+  have gzip || su_refuse "this computer has no gzip to unpack the update with"
+  gzip -dc <"$D/script.gz" 2>/dev/null | head -c "$((SU_MAX + 1))" >"$D/script.sh"
+  rm -f "$D/script.gz"
+  [ "$(wc -c <"$D/script.sh" | tr -d ' ')" = "$SSIZE" ] && [ "$(sha256f "$D/script.sh")" = "$SSHA" ] \
+    || su_refuse "the script is not the one that was signed"
+  /bin/sh -n "$D/script.sh" 2>/dev/null || su_refuse "this computer's shell cannot read the script"
+}
+# su_stage: the signed script writes the new files into next/, and nowhere else.
+su_stage() {
+  rm -rf "$NEXT" && mkdir "$NEXT" && chmod 700 "$NEXT" || su_refuse "could not create $NEXT"
+  /bin/sh "$D/script.sh" --signed-update </dev/null || su_refuse "the new files could not be written"
+  for f in tunnel.sh remotehound-tasks uninstall.sh; do [ -s "$NEXT/$f" ] || su_refuse "the update has no $f"; done
+  for f in "$NEXT"/* "$NEXT"/.[!.]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    n=${f##*/}
+    valid '^[a-z][a-z-]{0,40}(\.sh)?$' "$n" && [ -f "$f" ] && ! [ -L "$f" ] || su_refuse "the update has an unexpected file"
+    case $n in update-keys|tasks|next|previous|state|id_*) su_refuse "the update has an unexpected file" ;; esac
+    case $(head -n 1 "$f") in
+      *bash) if have bash; then bash -n "$f" 2>/dev/null || su_refuse "this computer's bash cannot read the new $n"; fi ;;
+      *) /bin/sh -n "$f" 2>/dev/null || su_refuse "this computer's shell cannot read the new $n" ;;
+    esac
+    chmod 700 "$f" || su_refuse "could not write to $NEXT"
+  done
+  RH_DIR="$DIR" /bin/sh "$NEXT/remotehound-tasks" status </dev/null >/dev/null 2>&1 || su_refuse "the new remotehound-tasks does not start here"
+}
+# su_save: everything needed to go back, before anything is replaced. "pending"
+# is written last; from then on this update is either finished or undone.
+su_save() {
+  mkdir "$PREV" && chmod 700 "$PREV" && mkdir "$PREV/files" && : >"$PREV/added" && cp -p "$UKEYS" "$PREV/update-keys" || return 1
+  for f in "$NEXT"/*; do
+    n=${f##*/}
+    if [ -f "$DIR/$n" ]; then cp -p "$DIR/$n" "$PREV/files/$n" || return 1
+    else printf '%s\n' "$n" >>"$PREV/added" || return 1; fi
+  done
+  cp "$D/work/keys" "$UKEYS.tmp" && chmod 600 "$UKEYS.tmp" \
+    && printf '%s %s %s\n' "$1" "$OLDV" "$NEWV" >"$PREV/pending.tmp" && mv -f "$PREV/pending.tmp" "$PREV/pending"
+}
+su_switch() {
+  for f in "$NEXT"/*; do mv -f "$f" "$DIR/${f##*/}" || return 1; done
+  mv -f "$UKEYS.tmp" "$UKEYS" && su_set_version "$NEWV"
+}
+# su_restore OLDV: the old files, keys and version, moved back (needs no disk
+# space; run again after an interruption it does the rest). "pending" goes last.
+su_restore() {
+  rr=0
+  for f in "$PREV/files"/*; do [ -f "$f" ] || continue; mv -f "$f" "$DIR/${f##*/}" || rr=1; done
+  while IFS= read -r n; do
+    if valid '^[a-z][a-z-]{0,40}(\.sh)?$' "$n"; then rm -f "$DIR/$n"; fi
+  done <"$PREV/added"
+  if [ -f "$PREV/update-keys" ]; then mv -f "$PREV/update-keys" "$UKEYS" || rr=1; fi
+  su_set_version "$1" || rr=1
+  rm -rf "$NEXT"; rm -f "$UKEYS.tmp"
+  [ "$rr" = 0 ] || { log ERROR "client update: the old version could not be put back completely; tried again at the next connect"; return 1; }
+  rm -f "$PREV/pending"; rm -rf "$PREV"
+}
+su_restart() {           # the tunnel; this runner is outside its service
+  if [ "$TEST" = 1 ]; then
+    echo "(test mode) would restart the tunnel"
+    if [ -n "${RH_TEST_SU_HOOK:-}" ]; then /bin/sh "$RH_TEST_SU_HOOK" "$DIR"; fi
+    return 0
+  fi
+  u=remotehound-tunnel.service; l=net.remotehound.tunnel; p="/Library/LaunchDaemons/$l.plist"
+  if [ -f "/etc/systemd/system/$u" ] && have systemctl; then
+    systemctl reset-failed "$u" >/dev/null 2>&1     # a version that kept crashing may have used up its restarts
+    systemctl restart "$u" >/dev/null 2>&1
+  elif [ -f "$p" ]; then
+    launchctl kickstart -k "system/$l" >/dev/null 2>&1 \
+      || { launchctl unload "$p" >/dev/null 2>&1; launchctl load -w "$p" >/dev/null 2>&1; }      # OS X < 10.10
+  else
+    tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
+    case $tp in ''|*[!0-9]*) ;; *) if ps -p "$tp" -o args= 2>/dev/null | grep -q 'tunnel\.sh'; then kill "$tp" 2>/dev/null; fi ;; esac
+    ( trap '' HUP; have setsid && exec setsid /bin/sh "$DIR/tunnel.sh"; exec /bin/sh "$DIR/tunnel.sh" ) </dev/null >/dev/null 2>&1 &
+  fi
+}
+su_connected() { [ "$(cat "$CONNF" 2>/dev/null)" = "$1" ]; }   # written by the watchdog at "ok <device>"
+t_client_signed() {      # RUN-ID
+  D=$(cd "$D" && pwd) || return 1
+  [ ! -f "$PREV/pending" ] || su_refuse "another client update has not finished yet"
+  rm -rf "$PREV"
+  su_verify
+  su_manifest
+  OLDV=$(su_installed)
+  [ -n "$OLDV" ] || su_refuse "the installed version in device.conf is not a number"
+  [ "$NEWV" -gt "$OLDV" ] || su_refuse "version $NEWV is not newer than the installed version $OLDV"
+  su_script
+  su_stage
+  if ! su_save "$1"; then rm -rf "$PREV"; rm -f "$UKEYS.tmp"; su_refuse "could not save the installed version (is the disk full?)"; fi
+  echo "Client version $NEWV ($SKIND), signature checked with $SU_HOW. Replacing version $OLDV."
+  log INFO "client update: version $OLDV -> $NEWV ($SKIND), signature good"
+  rm -f "$CONNF" "$D/script.sh"
+  if ! su_switch; then
+    su_restore "$OLDV"
+    echo "failed: the new files could not be put in place; version $OLDV stays."; return 1
+  fi
+  rm -rf "$NEXT"
+  su_restart
+  i=0
+  while [ "$i" -lt "$SU_WAIT" ]; do
+    if su_connected "$NEWV"; then
+      rm -f "$PREV/pending"; rm -rf "$PREV"
+      log INFO "client update: version $NEWV connected"
+      echo "Version $NEWV is installed and connected."; return 0
+    fi
+    [ -f "$PREV/pending" ] || { echo "failed: RemoteHound was installed again or removed meanwhile."; return 1; }
+    sleep 2; i=$((i + 2))
+  done
+  log WARN "client update: version $NEWV did not connect; going back to version $OLDV"
+  su_restore "$OLDV"; src=$?
+  su_restart
+  if [ "$src" = 0 ]; then echo "failed: version $NEWV did not connect within $((SU_WAIT / 60)) minutes, so version $OLDV is back."
+  else echo "failed: version $NEWV did not connect, and version $OLDV could not be put back completely."; fi
+  return 1
+}
+# su_settle: an update whose runner is gone (crash, power loss). Called with the
+# lock, after a connect: the new version is kept if it is the one that
+# connected, else the old one is put back.
+su_settle() {
+  [ -f "$PREV/pending" ] || return 0
+  sid=""; so=""; sv=""
+  read -r sid so sv <"$PREV/pending" || :
+  if ! valid "$RUN_RE" "$sid" || ! valid '^[1-9][0-9]{0,5}$' "$so" || ! valid '^[1-9][0-9]{0,5}$' "$sv"; then
+    log ERROR "client update: $PREV/pending cannot be read; left as it is"; return 0
+  fi
+  SD="$RUNS/$sid"
+  if [ "$(cat "$SD/boot" 2>/dev/null)" = "$(boot_id)" ] && alive "$(cat "$SD/pid" 2>/dev/null)"; then return 0; fi
+  if [ "$(su_installed)" = "$sv" ] && su_connected "$sv"; then
+    rm -f "$PREV/pending"; rm -rf "$PREV" "$NEXT"
+    sst="done"; sx=0; smsg="The runner was stopped during the update. Version $sv is installed and connected."
+  else
+    su_restore "$so" || return 0
+    su_restart
+    sst=failed; sx=1; smsg="failed: the runner was stopped during the update, so version $so is back."
+  fi
+  log WARN "client update: $smsg"
+  if [ "$(cat "$SD/state" 2>/dev/null)" = running ]; then assemble_output "$SD"; finish "$SD" "$sid" "$sst" "$sx" "$smsg"; fi
+}
+
 # ---- system.inventory: read-only facts for the Health view (protocol 11.7) ----------
 # Every probe runs with stdin from /dev/null under its own timeout; a probe that
 # fails, times out or prints something unexpected leaves its facts out and is
@@ -3029,6 +3339,7 @@ exec_task() {
     system.inventory) t_inventory ;;
     logs.errors) t_logs_errors ;;
     client.update|script) t_script ;;
+    client.signed) t_client_signed "$1" ;;
     *) exit 1 ;;
   esac
 }
@@ -3041,7 +3352,8 @@ main() {
     flush) cmd_flush ;;
     status) cmd_status ;;
     history) cmd_history ;;
-    enable|disable|pause|resume) cmd_set "$@" ;;
+    enable|disable|pause|resume|updates) cmd_set "$@" ;;
+    _updates) read_level; su_report ;;        # tunnel.sh: what the agent line says
     _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
     _lock-probe)   # tests only: take the lock, hold it while $T/lock-probe.hold exists (at most 60 s)
       [ "$TEST" = 1 ] || exit 2
@@ -3049,7 +3361,7 @@ main() {
         echo HOLD; i=0
         while [ -e "$T/lock-probe.hold" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
       else echo BUSY; fi ;;
-    *) echo "usage: sh remotehound-tasks status | history | enable catalog|custom | disable | pause | resume" >&2; exit 2 ;;
+    *) echo "usage: sh remotehound-tasks status | history | enable catalog|custom | disable | pause | resume | updates on|off" >&2; exit 2 ;;
   esac
 }
 
@@ -3698,6 +4010,17 @@ stage6_adopt() {
 # Rewrites tunnel.sh, knock.sh, remotehound-tasks, remotehound-login and
 # uninstall.sh in the existing system install, keeps the key, known_hosts,
 # device.conf, tasks.conf and login.conf, and restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
+# update-keys is written only if there is none.
+# With --signed-update (client.signed, section 12.12) it only writes the new files
+# into next/, which the runner made: the runner checks them, puts them in place
+# and goes back if the new version does not connect.
+rh_write_scripts() {     # PREFIX SUFFIX
+  rh_write_tunnel >"$1/tunnel.sh$2" && chmod 700 "$1/tunnel.sh$2" \
+    && rh_write_knock >"$1/knock.sh$2" && chmod 700 "$1/knock.sh$2" \
+    && rh_write_tasks >"$1/remotehound-tasks$2" && chmod 700 "$1/remotehound-tasks$2" \
+    && rh_write_login >"$1/remotehound-login$2" && chmod 700 "$1/remotehound-login$2" \
+    && rh_write_uninstall >"$1/uninstall.sh$2" && chmod 700 "$1/uninstall.sh$2"
+}
 update_main() {
   case $(uname -s) in Linux) RH_OS=linux ;; Darwin) RH_OS=macos ;; *) echo "RemoteHound update: unsupported OS" >&2; exit 1 ;; esac
   if [ "$RH_TEST" = 1 ]; then
@@ -3719,17 +4042,19 @@ update_main() {
     && rh_match '^[0-9]{1,5}$' "$rh_uport" && { [ "$rh_ukey" = id_ed25519 ] || [ "$rh_ukey" = id_rsa ]; } \
     && [ -r "$RH_DIR/$rh_ukey" ] && [ -r "$RH_DIR/known_hosts" ] \
     || { echo "RemoteHound update: device.conf, the key or known_hosts in $RH_DIR is invalid; nothing changed" >&2; exit 1; }
-  rh_write_tunnel >"$RH_DIR/tunnel.sh.tmp" && chmod 700 "$RH_DIR/tunnel.sh.tmp" \
-    && rh_write_knock >"$RH_DIR/knock.sh.tmp" && chmod 700 "$RH_DIR/knock.sh.tmp" \
-    && rh_write_tasks >"$RH_DIR/remotehound-tasks.tmp" && chmod 700 "$RH_DIR/remotehound-tasks.tmp" \
-    && rh_write_login >"$RH_DIR/remotehound-login.tmp" && chmod 700 "$RH_DIR/remotehound-login.tmp" \
-    && rh_write_uninstall >"$RH_DIR/uninstall.sh.tmp" && chmod 700 "$RH_DIR/uninstall.sh.tmp" \
+  if [ "$RH_SIGNED" = 1 ]; then
+    [ -d "$RH_DIR/next" ] && rh_write_scripts "$RH_DIR/next" "" \
+      || { echo "RemoteHound update: could not write to $RH_DIR/next" >&2; exit 1; }
+    exit 0
+  fi
+  rh_write_scripts "$RH_DIR" .tmp \
     || { rm -f "$RH_DIR"/*.tmp; echo "RemoteHound update: could not write to $RH_DIR; nothing changed" >&2; exit 1; }
   mv -f "$RH_DIR/knock.sh.tmp" "$RH_DIR/knock.sh"
   mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
   mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
   mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
+  [ -f "$RH_DIR/update-keys" ] || rh_write_keys
   if rh_match '^[0-9]{1,6}$' "$rh_uver" && [ "$RH_CLIENT_VERSION" -gt "$rh_uver" ]; then
     sed "s/^RH_CLIENT_VERSION=.*/RH_CLIENT_VERSION=$RH_CLIENT_VERSION/" "$RH_DIR/device.conf" >"$RH_DIR/device.conf.tmp" \
       && chmod 600 "$RH_DIR/device.conf.tmp" && mv -f "$RH_DIR/device.conf.tmp" "$RH_DIR/device.conf"
@@ -3762,9 +4087,11 @@ main() {
         RH_LOGIN_ACCT=${rh_a#--ssh-login=}
         rh_match '^[A-Za-z_][A-Za-z0-9._-]{0,31}$' "$RH_LOGIN_ACCT" && [ "$RH_LOGIN_ACCT" != root ] \
           || die "--ssh-login needs the name of an ordinary account on this computer (not root), for example --ssh-login=ada." ;;
+      --signed-update) RH_SIGNED=1 ;;
       *) die "Unknown option '$(rh_clean "$rh_a" 'A-Za-z0-9=._-' 40)'. The options are --tasks=off|catalog|custom and --ssh-login=<account>." ;;
     esac
   done
+  if [ "$RH_SIGNED" = 1 ]; then update_main; fi
   if [ "$RH_UPDATE" = 1 ]; then
     case $RH_BASE_URL in *__RH_*) echo "RemoteHound update: this script has to come from your RemoteHound server" >&2; exit 1 ;; esac
     update_main
