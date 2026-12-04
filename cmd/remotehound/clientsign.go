@@ -52,17 +52,29 @@ func (k keyFiles) load() ([]*rsa.PublicKey, error) {
 func clientSign(args []string, out io.Writer, ask func(prompt string) ([]byte, error)) error {
 	fl := flag.NewFlagSet("client-sign", flag.ContinueOnError)
 	fl.SetOutput(out)
-	keyPath := fl.String("key", "", "the private signing key: RSA, 3072 bits or more, protected with a passphrase")
+	keyPath := fl.String("key", "", "the signing key, RSA with 3072 bits or more: a private key file with a passphrase, or the public key with --agent or --vault-key")
+	socket := fl.String("agent", "", "sign through the SSH agent at this socket, for a hardware token")
+	vaultKey := fl.String("vault-key", "", "sign with this Azure Key Vault key (its identifier with the version), through the Azure CLI")
 	kind := fl.String("kind", "", "what this version is: "+strings.Join(clientsign.Kinds, ", "))
 	dst := fl.String("out", "client/signed/client.json", "the signed file to write")
+	want := fl.String("sha256", "", "the SHA-256 of the reviewed client/bootstrap.sh; needed with --agent and --vault-key, which may sign without asking you anything")
 	change := fl.Bool("change-keys", false, "the keys devices trust are meant to differ from those in the existing signed file")
 	var trust keyFiles
 	fl.Var(&trust, "trust", "a public key that devices trust after this update; give it once for each key (the one in use and the spare)")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
+	empty := ""
+	fl.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" { // an unset shell variable must not turn a check off
+		return fmt.Errorf("--%s is empty", empty)
+	}
 	if fl.NArg() > 0 || *keyPath == "" || *kind == "" {
-		return errors.New("usage: remotehound client-sign --key KEY --trust KEY.pub --trust SPARE.pub --kind release|urgent|build [--out FILE]")
+		return errors.New("usage: remotehound client-sign --key KEY --trust KEY.pub --trust SPARE.pub --kind release|urgent|build [--agent SOCKET | --vault-key ID] [--sha256 HASH] [--change-keys] [--out FILE]")
 	}
 	if len(trust) < 2 {
 		return errors.New("name at least two keys with --trust: with only one, a lost key means visiting every device")
@@ -76,9 +88,17 @@ func clientSign(args []string, out io.Writer, ask func(prompt string) ([]byte, e
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Client version %d, kind %s\n  size   %d\n  sha256 %x\nAfter this update, devices trust only:\n",
-		v, *kind, len(client.BootstrapSH), sha256.Sum256([]byte(client.BootstrapSH)))
-	changed := false
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(client.BootstrapSH)))
+	if *want == "" && (*socket != "" || *vaultKey != "") {
+		return errors.New("with --agent or --vault-key, give the SHA-256 of the reviewed client/bootstrap.sh with --sha256")
+	}
+	if *want != "" && *want != sum {
+		return fmt.Errorf("this build's client/bootstrap.sh is not the reviewed one: its sha256 is %s", sum)
+	}
+	fmt.Fprintf(out, "Client version %d, kind %s\n  size   %d\n  sha256 %s\nAfter this update, devices trust only:\n",
+		v, *kind, len(client.BootstrapSH), sum)
+	// These may sign at once, so the first keys need the same second look as changed ones.
+	changed := old == nil && (*socket != "" || *vaultKey != "")
 	for i, k := range keys {
 		note := ""
 		if old != nil && !hasKey(old, k) {
@@ -93,9 +113,9 @@ func clientSign(args []string, out io.Writer, ask func(prompt string) ([]byte, e
 		}
 	}
 	if changed && !*change {
-		return errors.New("these are not the keys of the last signed version. If that is intended, add --change-keys")
+		return errors.New("no earlier signed version has exactly these keys. Compare the fingerprints above with your own record; if they are right, add --change-keys")
 	}
-	signer, err := loadSigner(*keyPath, ask)
+	signer, err := pickSigner(*keyPath, *socket, *vaultKey, ask)
 	if err != nil {
 		return err
 	}
