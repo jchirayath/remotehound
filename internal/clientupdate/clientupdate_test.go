@@ -107,6 +107,9 @@ func TestOffer(t *testing.T) {
 		if got != nil {
 			n = got.Version
 		}
+		if tc.name == "nothing reported" && strings.Contains(why, "need client") {
+			t.Errorf("a v7 client is told it needs v7: %q", why)
+		}
 		if n != tc.want || state != tc.state || (why == "") != (tc.state == Ready) {
 			t.Errorf("%s: v%d %s %q", tc.name, n, state, why)
 		}

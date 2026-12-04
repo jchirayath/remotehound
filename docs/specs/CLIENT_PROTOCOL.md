@@ -1152,7 +1152,9 @@ those who may read logs (admins); others with access to the run see a notice ins
 ### 12.12 `client.signed`: a signed client version at level `catalog` (ADR-0013; client v7, macOS and Linux)
 
 The server only delivers the new version. The device installs it if it is signed with a key the device already
-trusts. This version of the server does not send the task yet.
+trusts. The server sends the task for the catalog task `client.update` to a device at level `catalog` that reports a
+version from 7 on and the ID of the key the version is signed with (`updates=`), while an admin has turned the offer
+on. A device at `custom` gets the server's own client as before (§12.6).
 
 **Trusted keys.** `<dir>/update-keys` (600, in the root-only folder): 1 to 4 lines, each the base64 of an RSA
 SubjectPublicKeyInfo (500 to 800 characters). A missing file, or any line of another form, means the device trusts

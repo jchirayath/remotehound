@@ -254,8 +254,10 @@ func Offer(s *model.Settings, d *model.Device) (*model.SignedClient, State, stri
 	switch {
 	case !s.ClientUpdatesOffer:
 		return nil, NotOffered, "signed client updates are not offered (Settings, Client updates)"
-	case err != nil || have < MinClient || d.UpdateKeys == "":
+	case err != nil || have < MinClient:
 		return nil, OldClient, fmt.Sprintf("signed updates need client v%d or newer on the device", MinClient)
+	case d.UpdateKeys == "":
+		return nil, OldClient, "the device has not reported which keys it trusts (it does when it connects with device tasks on)"
 	case d.UpdateKeys == "off":
 		return nil, Off, "signed updates are turned off on the device (as root: remotehound-tasks updates on)"
 	case d.UpdateKeys == "none":

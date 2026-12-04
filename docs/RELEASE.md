@@ -58,10 +58,21 @@ never tag on a partial or re-run-until-green result.
 - The `## [Unreleased]` section of `CHANGELOG.md` becomes `## [X.Y.Z] — <date>`; security
   fixes are disclosed there once users can update (VULN-7).
 - An upgrade from the previous release keeps devices online (RUNBOOK "Upgrade / roll back").
+- If `client/signed/` has public keys, `client/signed/client.json` is the signed `client/bootstrap.sh` of this commit
+  (`sh ci/signed-client.sh`; the release workflow stops without it).
+- If the client version went up, a device with the previous version updated itself with the signed one (task **Update the
+  RemoteHound client**, level `catalog`) on macOS and on Linux. `e2e/azure/run.sh` does not do this yet: do it by hand
+  and name it in the release notes.
 
 ## Signing a client version (ADR-0013)
 
-Nothing uses signed files yet: devices check them from client v7 on. This is how they are made.
+Devices from client v7 on take a new client version at task level `catalog` if it is signed with a key they trust. A
+server offers the version that is built into it (`client/signed/client.json`), or one its admin signed and uploaded, once
+an admin turns that on in **Settings → Client updates**.
+
+The public keys go into the repository as `client/signed/<name>.pub` and are built into the server: that is what new
+devices get at enrolment. Add them **before** the first signed version, in their own reviewed commit. While there are no
+`.pub` files, servers built from this repository have no project version to offer, and a release needs no signed file.
 
 **The keys, once.** The maintainer makes two on their own computer, one in use and one spare, each with its own strong
 passphrase. They are only for this: never use them to sign in anywhere, and never add these files to an SSH agent, which
