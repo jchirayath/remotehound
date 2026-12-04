@@ -201,7 +201,8 @@ from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
   - `task <run-id>` — (`agent v2`, level not `off`) a device task waits: a root watchdog starts
     `remotehound-tasks run <run-id>`, which fetches and checks it itself (§12.3). After `ok` a root
     watchdog also starts `remotehound-tasks flush`. The runner is started outside the tunnel's service
-    (a transient `systemd-run` unit, else a new process group; Windows: WMI `Win32_Process.Create`,
+    (a transient `systemd-run` unit, else a new process group that ignores `HUP`, never through `nohup`:
+    macOS's refuses to run in a system service; Windows: WMI `Win32_Process.Create`,
     §12.9), so stopping the tunnel never kills a task.
 - The requested remote bind port is the **service identity**, not the server port. The server binds its
   own internal port. Allowed: the ports in the device's `services`. Anything else is refused (and with

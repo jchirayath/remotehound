@@ -1131,6 +1131,7 @@ login_forget() {
 # Starts the runner outside this watchdog's lifetime, so stopping or
 # restarting the tunnel never kills a running task: a transient systemd unit
 # where systemd runs, else a new process group (launchd ends the job's group).
+# Not with nohup: macOS's refuses to run in a system service.
 start_runner() {
   [ "$TASKS_ON" = 1 ] || return 0
   if [ "$TEST" = 1 ] && [ -n "${RH_TEST_TASKS_LOG:-}" ]; then printf '%s\n' "$*" >>"$RH_TEST_TASKS_LOG"; return 0; fi
@@ -1139,13 +1140,12 @@ start_runner() {
      && systemd-run --quiet --collect --unit="remotehound-task-$1-$(date +%s)-$$" /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1; then
     return 0
   fi
-  if command -v setsid >/dev/null 2>&1; then
-    setsid nohup /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
-  elif command -v perl >/dev/null 2>&1; then
-    nohup perl -e 'setpgrp(0, 0); exec @ARGV' -- /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
-  else
-    nohup /bin/sh "$r" "$@" </dev/null >/dev/null 2>&1 &
-  fi
+  (
+    trap '' HUP
+    command -v setsid && exec setsid /bin/sh "$r" "$@"
+    command -v perl && exec perl -e 'setpgrp(0, 0); exec @ARGV' -- /bin/sh "$r" "$@"
+    exec /bin/sh "$r" "$@"
+  ) </dev/null >/dev/null 2>&1 &
 }
 
 # Reads ssh's stdout (the server's control lines) as they arrive.

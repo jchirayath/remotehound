@@ -550,6 +550,21 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   rm -f "$W/state"; : >"$SO/tasks.log"; printf 'RH_TASKS=catalog\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"
   wd tasks RH_TEST_TASKS_LOG="$SO/tasks.log"; wait_pid "$WPID" 100
   tcheck "[$s] watchdog (not root): tasks=off and the runner is never started" sh -c "grep -qx 'tasks=off' '$SO/args' && test ! -s '$SO/tasks.log'"
+  # The runner is really started here, not just noted. macOS's nohup gives up in a system service ("can't detach
+  # from console"), so the stub does too; systemd-run is refused so that the fallback is what is tested.
+  mkdir -p "$SO/nobin"; mv "$W/remotehound-tasks" "$SO/runner.real"; rm -f "$W/state"; : >"$SO/started"
+  printf '#!/bin/sh\nexit 127\n' >"$SO/nobin/nohup"; cp "$SO/nobin/nohup" "$SO/nobin/systemd-run"; chmod 755 "$SO/nobin/"*
+  cat >"$W/remotehound-tasks" <<EOF
+g=\$(ps -o pgid= -p \$\$ | tr -d ' ')
+[ "\$g" = \$\$ ] && g=own || g=shared
+kill -HUP \$\$
+echo "\$* group=\$g hup=ignored" >>'$SO/started'
+EOF
+  wd tasks PATH="$SO/nobin:$STUB:$PATH" RH_TEST_ROOT=1; wait_pid "$WPID" 100
+  i=0; while [ "$(wc -l <"$SO/started")" -lt 2 ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  tcheck "[$s] watchdog: the runner starts without nohup, in its own process group, and ignores a hang-up" sh -c "
+    test \"\$(sort '$SO/started')\" = \"\$(printf 'flush group=own hup=ignored\nrun run_abcdefgh2345 group=own hup=ignored')\""
+  mv -f "$SO/runner.real" "$W/remotehound-tasks"
   printf 'RH_TASKS=off\nRH_TASKS_PAUSED=0\n' >"$W/tasks.conf"
   rm -f "$W/state"
   wd config; wait_pid "$WPID" 100
