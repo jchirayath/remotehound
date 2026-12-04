@@ -9,6 +9,8 @@
 //	remotehound firewall-render       print the fail-closed boot table (enforce, break-glass list only)
 //	remotehound gen-secret    print fresh RH_SECRET_KEY, RH_GUAC_JSON_SECRET, RH_CONTROL_TOKEN and RH_FIREWALL_TOKEN values
 //	remotehound config-doc    print every environment variable as a Markdown table
+//	remotehound client-sign   sign the client in this build, on the signer's own computer (docs/RELEASE.md)
+//	remotehound client-verify check a signed client file
 //	remotehound version       print the version
 //
 // CLI output under cmd/ is the program's user interface, so fmt is used here
@@ -96,11 +98,22 @@ func main() {
 			"RH_FIREWALL_TOKEN=%s\n# only if you run rh-firewall: the same value goes to both remotehound and rh-firewall\n", k, g, c, f)
 	case "config-doc":
 		fmt.Print(config.Markdown())
+	case "client-sign":
+		exitOn(clientSign(os.Args[2:], os.Stdout, askPassphrase))
+	case "client-verify":
+		exitOn(clientVerify(os.Args[2:], os.Stdout))
 	case "version":
 		fmt.Printf("remotehound %s (%s)\n", app.Version, app.Commit)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | firewall | firewall-healthcheck | gen-secret | config-doc | version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | firewall | firewall-healthcheck | gen-secret | config-doc | client-sign | client-verify | version)\n", cmd)
 		os.Exit(2)
+	}
+}
+
+func exitOn(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 

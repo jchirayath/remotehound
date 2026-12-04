@@ -256,7 +256,7 @@ Threats and mitigations: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Found som
 
 | Path | What |
 |---|---|
-| `cmd/remotehound` | the binary (`serve`, `healthcheck`, `gen-secret`, `config-doc`, `version`) |
+| `cmd/remotehound` | the binary (`serve`, `healthcheck`, `gen-secret`, `config-doc`, `client-sign`, `client-verify`, `version`) |
 | `internal/core/*` | platform core — the ONLY implementation of config, secrets, logging, audit, authz, outbound HTTP, errors, store, validation, jobs |
 | `internal/tunnel` | embedded SSH tunnel server |
 | `internal/guac` | Guacamole JSON-auth sealing + integration checks |
