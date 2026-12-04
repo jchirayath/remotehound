@@ -542,7 +542,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   delivered once: the server wipes its sealed copy when it answers the fetch). `script_b64` +
   `script_sha256` carry a custom script (`"task":"script"`) or the update script (`client.update`); the
   runner refuses unless the SHA-256 of the decoded bytes equals `script_sha256` and it is ≤ 65536 bytes
-  (`script`) or ≤ 196608 bytes (`client.update`: the whole install script). The runner reads at most
+  (`script`) or ≤ 196608 bytes (`client.update`: the install script, packed, §12.6). The runner reads at most
   307200 bytes of fetch answer and refuses a larger one; it keeps the answer in memory only.
 - `task-result v1 <run-id> <status> <exit>` with the run's output on **stdin** (text; the runner sends
   at most the last 262144 bytes, and the server keeps at most that much) → stdout `ok`, exit 0.
@@ -632,7 +632,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
-| `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, at most 196608 bytes; `client/test/run.sh` checks the size) | `sh` of the hash-checked script | same |
+| `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
@@ -648,9 +648,14 @@ in the process list) and their `-` / no-argument forms prompt on a terminal, so 
 stdin path. The password is never put in any argument on any OS.
 
 **Update mode** (`client.update`). The server renders `bootstrap.sh` with `__RH_BASE_URL__` and
-`__RH_UPDATE__` = `1` (every other placeholder stays as it is) and sends it as `script_b64` with its
-SHA-256. Run as root, it finds the system install (`/etc/remotehound` or
-`/Library/Application Support/RemoteHound`), validates `device.conf` as the watchdog does, rewrites
+`__RH_UPDATE__` = `1` (every other placeholder stays as it is) and **packs** it: `client/update-unpack.sh`,
+whose last line is `#DATA`, then the script as gzip in base64 (lines of 64). That file is `script_b64`, and
+`script_sha256` is its SHA-256. It is an ordinary script to every runner since v1, so the 196608-byte limit
+counts the packed size. Run by the runner, it unpacks the script to `<its own path>.full` (the run's root-only
+folder), runs it with `/bin/sh`, deletes it and exits with its code (after a `KILL` the file stays until the
+run's folder is pruned; it holds no secret). It needs `gzip`, and `base64` or `openssl`; if one is missing or
+the data is damaged it exits 1 and changes nothing. Run as root, the script finds the system install
+(`/etc/remotehound` or `/Library/Application Support/RemoteHound`), validates `device.conf` as the watchdog does, rewrites
 `tunnel.sh`, `knock.sh` (§11), `remotehound-tasks` and `uninstall.sh` (temp file + rename), raises `RH_CLIENT_VERSION` only
 if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `tasks.conf`, restarts the
 tunnel (systemd, launchd, or the nohup watchdog), prints one line

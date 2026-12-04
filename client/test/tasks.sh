@@ -704,12 +704,13 @@ tasks_suite() {
 
   # -- client.update: the real bootstrap in update mode (> 64 KiB) runs through the runner --
   lvl custom
-  sed -e "s#__RH_BASE_URL__#https://rh.test.invalid#" -e "s#__RH_UPDATE__#1#" "$BS" >"$TR/update.sh"
+  sed -e "s#__RH_BASE_URL__#https://rh.test.invalid#" -e "s#__RH_UPDATE__#1#" "$BS" >"$TR/update.full"
+  packupd "$TR/update.full" >"$TR/update.sh"
   printf 'tampered\n' >"$R/tunnel.sh"; printf 'old\n' >"$R/uninstall.sh"
   mkdir -p "$TR/before"; for f in id_ed25519 device.conf tasks.conf known_hosts; do cp "$R/$f" "$TR/before/$f"; done
   mkpay run_cliupd1 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"
   trun run run_cliupd1
-  tcheck "[$s] runner client.update: the update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
+  tcheck "[$s] runner client.update: the packed update script ($(wc -c <"$TR/update.sh" | tr -d ' ') bytes, over 64 KiB) runs: done 0" sh -c "
     test \$(wc -c <'$TR/update.sh') -gt 65536 && grep -qx 'result run_cliupd1 done 0' '$TO/calls' &&
     grep -q 'RemoteHound client updated in $R' '$TO/result-run_cliupd1.out'"
   tcheck "[$s] runner client.update: scripts rewritten; key, tasks.conf, known_hosts kept; device.conf only raises the version (1 -> 6)" sh -c "
@@ -718,6 +719,13 @@ tasks_suite() {
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
     grep -qx 'RH_CLIENT_VERSION=6' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
+  head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
+  mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"
+  trun run run_cliupd3
+  tcheck "[$s] runner client.update: an update that does not unpack fails and changes nothing" sh -c "
+    grep -qx 'result run_cliupd3 failed 1' '$TO/calls' && grep -q 'could not be unpacked; nothing changed' '$TO/result-run_cliupd3.out' &&
+    test \"\$(cat '$R/tunnel.sh')\" = tampered && ! ls '$R'/tasks/runs/run_cliupd*/ | grep -q full"
+  cp "$WORK/tunnel.sh" "$R/tunnel.sh"
   lvl catalog
   mkpay run_cliupd2 client.update '' 2000 120 '' "$(tb64 <"$TR/update.sh")" "$(tsha <"$TR/update.sh")"
   trun run run_cliupd2

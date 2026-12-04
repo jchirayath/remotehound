@@ -3,9 +3,19 @@ package enroll
 // @feature:enroll
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jchirayath/remotehound/client"
 	"github.com/jchirayath/remotehound/internal/firewall"
 )
 
@@ -116,5 +126,72 @@ func TestKnockCapable(t *testing.T) {
 		if knockCapable(v) != want {
 			t.Errorf("knockCapable(%q) = %v", v, !want)
 		}
+	}
+}
+
+// The update a device gets is bootstrap.sh compressed behind the unpacking script; a real sh must run the exact bytes.
+func TestPackUpdate(t *testing.T) {
+	out, err := packUpdate(client.BootstrapSH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > maxUpdateScript/2 {
+		t.Errorf("the packed update is %d bytes: more than half of what devices take (%d)", len(out), maxUpdateScript)
+	}
+	head, data, ok := strings.Cut(string(out), "\n#DATA\n")
+	if !ok || head+"\n#DATA\n" != client.UpdateUnpackSH {
+		t.Fatal("the packed update does not start with update-unpack.sh")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(data, "\n", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(z); err != nil || string(got) != client.BootstrapSH {
+		t.Fatalf("unpacks to %d bytes, want %d (%v)", len(got), len(client.BootstrapSH), err)
+	}
+
+	run := func(b []byte) (string, error) {
+		f := filepath.Join(t.TempDir(), "a folder", "script.sh")
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o, err := exec.Command("/bin/sh", f).CombinedOutput()
+		if left, _ := filepath.Glob(f + ".*"); len(left) > 0 {
+			t.Errorf("left behind: %v", left)
+		}
+		return string(o), err
+	}
+	small, err := packUpdate("echo ran; exit 7\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ee *exec.ExitError
+	if o, err := run(small); o != "ran\n" || !errors.As(err, &ee) || ee.ExitCode() != 7 {
+		t.Errorf("output %q, error %v: want the script's own output and exit code 7", o, err)
+	}
+	for name, b := range map[string][]byte{
+		"cut short": out[:len(out)-2000],
+		"no data":   []byte(client.UpdateUnpackSH),
+		"no gzip trailer": append([]byte(client.UpdateUnpackSH),
+			base64.StdEncoding.EncodeToString(raw[:len(raw)-8])+"\n"...), // all of the script, without its checksum and length
+	} {
+		if o, err := run(b); !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(o, "could not be unpacked; nothing changed") {
+			t.Errorf("%s: output %q, error %v", name, o, err)
+		}
+	}
+}
+
+func TestPackUpdateTooLarge(t *testing.T) {
+	b := make([]byte, maxUpdateScript)
+	_, _ = rand.Read(b) // does not compress
+	if _, err := packUpdate(string(b)); err == nil {
+		t.Fatal("a script that devices would refuse was packed without an error")
 	}
 }

@@ -8,8 +8,12 @@ package enroll
 // docs/specs/CLIENT_PROTOCOL.md §10.
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -251,11 +255,41 @@ func (s *Service) RekeyInstall(deviceID string, key ssh.PublicKey) error {
 // device task (ADR-0007, CLIENT_PROTOCOL §12): only __RH_BASE_URL__ and
 // __RH_UPDATE__ are filled; the script rewrites the watchdog and the task
 // runner in the existing system install and keeps its key and registration.
+// It is sent compressed behind client.UpdateUnpackSH, because enrolled runners
+// refuse a script over maxUpdateScript.
 func (s *Service) UpdateScript() ([]byte, error) {
 	var base string
 	s.Store.View(func(x *model.State) { base = strings.TrimRight(x.Settings.PublicURL, "/") })
 	if !scriptURLRe.MatchString(base) {
 		return nil, errors.New("the Public URL in Settings is not valid")
 	}
-	return []byte(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1").Replace(client.BootstrapSH)), nil
+	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1").Replace(client.BootstrapSH))
+}
+
+// maxUpdateScript is MAX_UPDATE of every runner since client v1 (protocol §12.4).
+const maxUpdateScript = 196608
+
+func packUpdate(script string) ([]byte, error) {
+	var z bytes.Buffer
+	w, err := gzip.NewWriterLevel(&z, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write([]byte(script)); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	out.WriteString(client.UpdateUnpackSH)
+	for b := base64.StdEncoding.EncodeToString(z.Bytes()); b != ""; {
+		n := min(64, len(b)) // openssl's base64 reads only short lines
+		out.WriteString(b[:n] + "\n")
+		b = b[n:]
+	}
+	if out.Len() > maxUpdateScript {
+		return nil, fmt.Errorf("the client update is %d bytes; devices take at most %d", out.Len(), maxUpdateScript)
+	}
+	return out.Bytes(), nil
 }

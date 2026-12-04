@@ -12,6 +12,12 @@ import _ "embed"
 //go:embed bootstrap.sh
 var BootstrapSH string
 
+// UpdateUnpackSH is the first part of a client.update script: it unpacks and
+// runs what follows it, bootstrap.sh compressed (enroll.UpdateScript).
+//
+//go:embed update-unpack.sh
+var UpdateUnpackSH string
+
 // BootstrapPS1 is the PowerShell bootstrap for Windows.
 //
 //go:embed bootstrap.ps1
