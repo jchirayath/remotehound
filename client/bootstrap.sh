@@ -1131,7 +1131,7 @@ login_forget() {
 # Starts the runner outside this watchdog's lifetime, so stopping or
 # restarting the tunnel never kills a running task: a transient systemd unit
 # where systemd runs, else a new process group (launchd ends the job's group).
-# Not with nohup: macOS's refuses to run in a system service.
+# Not with nohup: macOS 26's refuses to run in a system service.
 start_runner() {
   [ "$TASKS_ON" = 1 ] || return 0
   if [ "$TEST" = 1 ] && [ -n "${RH_TEST_TASKS_LOG:-}" ]; then printf '%s\n' "$*" >>"$RH_TEST_TASKS_LOG"; return 0; fi
