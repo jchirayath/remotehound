@@ -178,8 +178,10 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		}
 		// The account that accepts our certificates, as its line said (ADR-0012).
 		d.LoginReported = f.LoginAccount
+		// The keys it checks client updates with (ADR-0013).
+		d.UpdateKeys = f.UpdateKeys
 		if f.Protocol < 2 || d.Transport != model.TransportScript {
-			d.LoginReported = ""
+			d.LoginReported, d.UpdateKeys = "", ""
 		}
 		if d.OS == "macos" { // Mac facts: anything else claiming them is ignored
 			if f.Model != "" {

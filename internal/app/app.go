@@ -171,7 +171,8 @@ func New(cfg *config.Config) (*App, error) {
 	reg := jobs.New()
 	// Device tasks (ADR-0007): the broker behind task-fetch / task-result,
 	// and the scheduler that sends `task` lines.
-	tks := &tasks.Service{Store: st, Audit: aud, Secrets: sec, Blobs: store.NewBlobs(cfg.DataDir), Tunnel: tun,
+	blobs := store.NewBlobs(cfg.DataDir)
+	tks := &tasks.Service{Store: st, Audit: aud, Secrets: sec, Blobs: blobs, Tunnel: tun,
 		UpdateScript: enr.UpdateScript, Kick: func() { _ = reg.RunNow(tasks.SchedulerJob) }}
 	tun.SetTasks(tks)
 	devs.OnConnected = func(string) { tks.Wake() }
@@ -198,7 +199,7 @@ func New(cfg *config.Config) (*App, error) {
 	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
 	a.registerJobs()
 
-	srv := &api.Server{Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
+	srv := &api.Server{ClientFiles: blobs, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
 		TrustedProxies: cfg.TrustedProxies, UserRatePerMinute: cfg.UserRatePerMinute, RecordingsDir: cfg.RecordingsDir, Version: version, Commit: Commit,
 		StartedAt: time.Now(), SSHListen: cfg.SSHAddr, Static: web.SPA(uiweb.UI()), Docs: web.Docs(docs.User),
 		GuacProxy: web.GuacProxy(cfg.GuacURL, cfg.ProxyEmailHeader, cfg.ProxyNameHeader, cfg.ProxyGroupsHeader, cfg.ProxySubjectHeader), GuacPath: cfg.GuacPublicPath,

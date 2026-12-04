@@ -55,13 +55,13 @@ func TestSSHAddrFailsClosed(t *testing.T) {
 // literals, in both script languages, and nothing is left unfilled.
 func TestFillScriptPlacesDiagnosticsValues(t *testing.T) {
 	d := scriptDiag{BaseURL: "https://rh.example.com", IP: scriptIP("2001:db8::7"), SSHAddr: sshAddr("rh.example.com", 2222)}
-	sh := fillScript(client.BootstrapSH, d.BaseURL, "k7q2mx", d)
+	sh := fillScript(client.BootstrapSH, d.BaseURL, "k7q2mx", "", d)
 	for _, want := range []string{"RH_SEEN_IP='2001:db8::7'", "RH_SSH_ADDR='rh.example.com:2222'", "RH_BASE_URL='https://rh.example.com'", "RH_CODE='k7q2mx'"} {
 		if !strings.Contains(sh, want) {
 			t.Errorf("sh script lacks %q", want)
 		}
 	}
-	ps := fillScript(client.BootstrapPS1, d.BaseURL, "k7q2mx", d)
+	ps := fillScript(client.BootstrapPS1, d.BaseURL, "k7q2mx", "", d)
 	for _, want := range []string{"$SeenIp = '2001:db8::7'", "$SshAddr = 'rh.example.com:2222'"} {
 		if !strings.Contains(ps, want) {
 			t.Errorf("ps1 script lacks %q", want)
@@ -75,7 +75,7 @@ func TestFillScriptPlacesDiagnosticsValues(t *testing.T) {
 		}
 	}
 	// Unknown values become empty literals, which the scripts show as "not known".
-	empty := fillScript(client.BootstrapSH, d.BaseURL, "k7q2mx", scriptDiag{BaseURL: d.BaseURL})
+	empty := fillScript(client.BootstrapSH, d.BaseURL, "k7q2mx", "", scriptDiag{BaseURL: d.BaseURL})
 	if !strings.Contains(empty, "RH_SEEN_IP=''") || !strings.Contains(empty, "RH_SSH_ADDR=''") {
 		t.Error("unknown diagnostics values are not empty literals")
 	}

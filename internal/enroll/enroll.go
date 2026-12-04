@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/client"
+	"github.com/jchirayath/remotehound/internal/clientupdate"
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
@@ -593,12 +594,12 @@ const (
 // fillScript substitutes the server's values into a bootstrap template. Every
 // value must already have passed its allow-list: they land inside
 // single-quoted sh / PowerShell literals.
-func fillScript(tpl, base, code string, d scriptDiag) string {
+func fillScript(tpl, base, code, updateKeys string, d scriptDiag) string {
 	return strings.NewReplacer("__RH_BASE_URL__", base, "__RH_CODE__", code,
 		"__RH_SEEN_IP__", d.IP, "__RH_SSH_ADDR__", d.SSHAddr,
 		// The script path gets its knock credential in the redeem answer, never in the script.
 		"__RH_KNOCK_ID__", "", "__RH_KNOCK_SECRET__", "", "__RH_KNOCK_BASE__", "",
-		"__RH_KNOCK_RANGE__", "", "__RH_KNOCK_HOST__", "", "__RH_UPDATE_KEYS__", "").Replace(tpl)
+		"__RH_KNOCK_RANGE__", "", "__RH_KNOCK_HOST__", "", "__RH_UPDATE_KEYS__", updateKeys).Replace(tpl)
 }
 
 // Script renders the bootstrap for code for the client at ip (one Lookup, so
@@ -654,7 +655,7 @@ func (s *Service) Script(code, ip string, ps, byHeader bool) (string, string) {
 			code = ""
 		}
 	}
-	return fillScript(tpl, d.BaseURL, code, d), state
+	return fillScript(tpl, d.BaseURL, code, clientupdate.EnrolKeys(&st), d), state
 }
 
 // RedeemRequest is the POST /api/v1/enroll body.

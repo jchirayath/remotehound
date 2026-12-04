@@ -62,6 +62,43 @@ The break-glass list and trusted proxies are never banned.
 
 Whether a device runs tasks at all is set on the device itself, never here. See [Tasks](tasks.md).
 
+## Client updates
+
+New versions of the RemoteHound client for Mac and Linux devices. A device at task level **custom** gets this server's own version, whatever is set here. A device at **catalog** takes only a version that is **signed** with a key it got when it enrolled. The device checks the signature itself, so someone who takes over this server cannot use an update to run their own code on it.
+
+- **Offer signed client updates**: off by default. When it is on, an admin can run **Update the RemoteHound client** on devices at level catalog. Nothing is sent by itself.
+- **Which versions**: releases only, releases and urgent fixes (the default), or every signed version.
+- **Who signs them**: the RemoteHound project (the default), or you with your own key.
+
+Saving these asks for your passkey if step-up confirmation is on.
+
+### Keys and versions
+
+**A device gets its keys once, when it enrols.** Changing the keys here affects only devices that enrol afterwards. Enrolled devices change their keys only through an update signed with a key they already trust. So set this up before you enrol many devices.
+
+To sign versions yourself:
+
+1. Make two RSA keys on your own computer: one to use, and a spare that you keep somewhere else. [How to make the keys and sign a version](https://github.com/jchirayath/remotehound/blob/main/docs/RELEASE.md#signing-a-client-version-adr-0013).
+2. Under **Client updates: keys and versions**, select **Add public key** and paste the line from each `.pub` file. Compare the fingerprints with `ssh-keygen -l -f <file>.pub`.
+3. Set **Who signs them** to **Me, with my own key** and save.
+4. For each version, select **Upload signed version** and choose the file that the signing command wrote. The server refuses a file that none of your keys signed, and a version number that is already there.
+
+RemoteHound never needs a private key. Never put one on this server.
+
+**Changing to a new key:** add the new public key and keep the old one. Sign the next version with the **old** key and name the new one in it. Remove the old key here only when every device has that version.
+
+**Where devices stand** is at the end of the card:
+
+| State | Meaning |
+|---|---|
+| Update ready | A newer signed version can be sent |
+| Up to date | There is no newer signed version for it |
+| Needs a visit | Its client is older than v7, or tasks are off on it. Enrol it again, or update it at level custom |
+| No key | It enrolled when there was no key to give it. Enrol it again |
+| Other keys | It trusts none of the keys in use now. Send a version signed with a key it has, or enrol it again |
+| Turned off on the device | Root ran `remotehound-tasks updates off` on it. Only root can turn it on again |
+| Not offered | The setting above is off |
+
 ## Device health
 
 - **Collect device health daily** runs the read-only **Collect health facts** task every day at 04:00 UTC

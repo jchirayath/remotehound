@@ -140,8 +140,12 @@ type Device struct {
 	LoginCASealed  string     `json:"login_ca_sealed,omitempty"`
 	LoginEnabledAt *time.Time `json:"login_enabled_at,omitempty"`
 	LoginReported  string     `json:"login_reported,omitempty"`
-	LastSeenAt     time.Time  `json:"last_seen_at"`
-	LastIP         string     `json:"last_ip"`
+	// UpdateKeys is what the last tunnel login said about signed client updates
+	// (ADR-0013): "off" (root turned them off), "none" (no key on the device),
+	// key IDs joined by commas, or "" (a client before v7, or tasks off).
+	UpdateKeys string    `json:"update_keys,omitempty"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	LastIP     string    `json:"last_ip"`
 	// SeenAddrs: the addresses this device enrolled and connected from, at
 	// most MaxSeenAddrs (least recently seen dropped first). A tunnel login
 	// from an address not in it raises device.new_address.
@@ -815,6 +819,64 @@ type Settings struct {
 	// quiet period after a server start, while tunnels reconnect).
 	AlertOnlineAfterMinutes  int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes int `json:"alert_offline_after_minutes"`
+
+	// Signed client updates (ADR-0013, internal/clientupdate). "" reads as the
+	// default (ClientKinds, ClientSigner). ClientUpdateKeys are the admin's own
+	// public keys; SignedClients describes the uploaded versions, whose content
+	// is in the blob store. None of it can change which keys an enrolled device
+	// trusts. Both slices are replaced, never changed in place.
+	ClientUpdatesOffer  bool              `json:"client_updates_offer"`
+	ClientUpdatesKinds  string            `json:"client_updates_kinds"`
+	ClientUpdatesSigner string            `json:"client_updates_signer"`
+	ClientUpdateKeys    []ClientUpdateKey `json:"client_update_keys,omitempty"`
+	SignedClients       []SignedClient    `json:"signed_clients,omitempty"`
+}
+
+// Which signed client versions are offered, and whose.
+const (
+	ClientKindsReleases = "releases" // releases only
+	ClientKindsUrgent   = "urgent"   // releases and urgent fixes (the default)
+	ClientKindsAll      = "all"      // every signed version
+	ClientSignerProject = "project"  // the project's releases (the default)
+	ClientSignerOwn     = "own"      // signed with the admin's own key
+)
+
+// ClientKinds is ClientUpdatesKinds with its default.
+func (s *Settings) ClientKinds() string {
+	if s.ClientUpdatesKinds == "" {
+		return ClientKindsUrgent
+	}
+	return s.ClientUpdatesKinds
+}
+
+// ClientSigner is ClientUpdatesSigner with its default.
+func (s *Settings) ClientSigner() string {
+	if s.ClientUpdatesSigner == "" {
+		return ClientSignerProject
+	}
+	return s.ClientUpdatesSigner
+}
+
+// ClientUpdateKey is a public key that signs client versions.
+type ClientUpdateKey struct {
+	ID          string    `json:"id"`                   // as devices report it: 12 hex digits
+	PublicKey   string    `json:"public_key,omitempty"` // "ssh-rsa AAAA…", no comment
+	Fingerprint string    `json:"fingerprint"`
+	AddedAt     time.Time `json:"added_at,omitzero"`
+	AddedBy     string    `json:"added_by,omitempty"`
+}
+
+// SignedClient is a signed client version the server can send.
+type SignedClient struct {
+	ID             string    `json:"id"`
+	Version        int       `json:"version"`
+	Kind           string    `json:"kind"`
+	Size           int       `json:"size"`
+	KeyID          string    `json:"key_id"`    // the key that signed it
+	TrustIDs       []string  `json:"trust_ids"` // the keys devices trust after it
+	ManifestSHA256 string    `json:"manifest_sha256"`
+	UploadedAt     time.Time `json:"uploaded_at,omitzero"`
+	UploadedBy     string    `json:"uploaded_by,omitempty"`
 }
 
 // HealthDefaults fills the health thresholds that are 0 (an older state).

@@ -259,6 +259,7 @@ a.user.is-active { background: var(--color-brand-primary-container); }
 .chip { display: inline-flex; align-items: center; gap: var(--space-xs); padding: var(--space-xxs) var(--space-sm); border-radius: var(--radius-sm); border: var(--hairline); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); background: var(--color-surface-base); white-space: nowrap; }
 .chip--live { color: var(--color-brand-on-primary-container); background: var(--color-brand-primary-container); border-color: transparent; }
 .os { display: inline-flex; align-items: center; gap: var(--space-xs); white-space: nowrap; }
+.break-all { overflow-wrap: anywhere; }
 .cell-stack { display: inline-flex; flex-direction: column; gap: var(--space-xxs); min-width: 0; }
 .cell-title { font-weight: var(--font-weight-semibold); }
 .cell-sub { font-size: var(--font-size-xs); color: var(--color-text-muted); }

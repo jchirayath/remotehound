@@ -108,7 +108,7 @@ var Catalog = []Def{
 			{Name: "delay_minutes", Label: "Delay", Type: "int", Min: ip(1), Max: ip(60), Default: "1"},
 			{Name: "force", Label: "Even if someone is signed in", Type: "bool", Default: "false"},
 		}},
-	{Name: "client.update", Title: "Update the RemoteHound client", Description: "Replaces the device's watchdog and task runner with this server's version, keeping its key and registration. Needs task level custom.",
+	{Name: "client.update", Title: "Update the RemoteHound client", Description: "Replaces the device's watchdog and task runner, keeping its key and registration. At task level custom the device gets this server's version; at catalog it gets the newest signed version, if Settings, Client updates offers them.",
 		Tab: "platform", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800},
 	// ── targeted: per-machine settings and facts ──
 	{Name: "power.set", Title: "Power settings", Description: "Sets sleep timers (pmset on macOS; systemd-logind and GNOME settings on Linux).",

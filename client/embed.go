@@ -5,7 +5,7 @@
 // device fetches over SSH (enroll.InstallScript).
 package client
 
-import _ "embed"
+import "embed"
 
 // BootstrapSH is the POSIX sh bootstrap for Linux and macOS.
 //
@@ -17,6 +17,12 @@ var BootstrapSH string
 //
 //go:embed update-unpack.sh
 var UpdateUnpackSH string
+
+// Signed is the project's signing keys and its newest signed client version
+// (ADR-0013); internal/clientupdate reads it.
+//
+//go:embed signed
+var Signed embed.FS
 
 // BootstrapPS1 is the PowerShell bootstrap for Windows.
 //

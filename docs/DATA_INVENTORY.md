@@ -8,6 +8,7 @@
 | Device client logs | May contain personal data | memory only (200 lines/device) | Until restart or device delete | Device → Delete |
 | Automatically banned source addresses (reason, counts) | Personal (an IP address) | state.json `firewall_bans` | Until 7 d after the ban ends | Firewall → Banned now → Unban |
 | Notification channel URLs and ntfy tokens | Secret | state.json `notify_channels`, AES-256-GCM sealed (host shown in clear) | Until the channel is removed | Settings → Push and chat notifications → Remove |
+| Signed client updates (ADR-0013): the admin's own public keys, uploaded signed client versions, who added them and when | Internal (the e-mail address of an admin) | state.json `settings`; the files in `blobs/signed-clients/` (public scripts). No private key is ever stored or asked for | Until removed | Settings → Client updates: keys and versions → Remove |
 | SSH sign-in with a passkey (ADR-0012): the account name on the device, who may use it, when it was turned on, the device's CA public key | Internal (the account name can name a person) | state.json `devices` | Until turned off or the device is deleted | Device → Delete |
 | The device's CA private key (ADR-0012) | Secret | state.json, AES-256-GCM sealed. The per-connection keys it signs are never stored | Until turned off or the device is deleted (in `state.json.bak` until the next write, and in backups) | Device → Delete |
 | Service usernames/passwords | Secret | state.json, AES-256-GCM sealed | Until changed/cleared | Services → clear password |

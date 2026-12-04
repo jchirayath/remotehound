@@ -72,7 +72,7 @@ filled in, for this device:
 
 - *Sleeps on AC power* → **Power settings** (`power.set`) with *Applies on* = AC and *Computer sleep* = 0.
 - *Security updates pending* and *Many updates pending* → **Install OS updates** (`os.patch`).
-- *Client update available* → **Update the RemoteHound client** (`client.update`, needs task level custom).
+- *Client update available* → **Update the RemoteHound client** (`client.update`; needs task level custom, or a [signed version](/docs/settings) at level catalog).
 
 If the device cannot run the task now (for example its task level is off), the check says why instead.
 After the task runs, the health changes with the next inventory: use **Collect now** to see it at once.

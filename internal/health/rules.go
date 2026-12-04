@@ -191,9 +191,9 @@ func plural(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + many
 }
 
-func fix(d *model.Device, task string, params map[string]string) *FixTask {
+func fix(d *model.Device, task string, params map[string]string, set *model.Settings) *FixTask {
 	f := &FixTask{Task: task, Params: params}
-	f.Available, f.Why = tasks.Eligible(d, tasks.Lookup(task))
+	f.Available, f.Why = tasks.Eligible(d, tasks.Lookup(task), set)
 	return f
 }
 
@@ -217,7 +217,7 @@ func Evaluate(in Input) Report {
 		rep.CollectedAt = &t
 	}
 	staleAfter := time.Duration(set.HealthInventoryStaleDays) * 24 * time.Hour
-	invOK, invWhy := tasks.Eligible(d, tasks.Lookup(tasks.InventoryTask))
+	invOK, invWhy := tasks.Eligible(d, tasks.Lookup(tasks.InventoryTask), &set)
 	switch {
 	case inv != nil && now.Sub(inv.CollectedAt) <= staleAfter:
 		rep.Inventory = InvFresh
@@ -282,13 +282,13 @@ func Evaluate(in Input) Report {
 				}
 			}
 			add(Issue{Rule: RuleSecurity, Level: lvl, Title: "Security updates pending", Reason: reason,
-				Fix: "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"})})
+				Fix: "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"}, &set)})
 		}
 		// Many updates pending.
 		if inv.UpdatesPending != nil && *inv.UpdatesPending > set.HealthUpdatesWarn {
 			add(Issue{Rule: RuleUpdates, Level: Warning, Title: plural(*inv.UpdatesPending, "update", "updates") + " pending",
 				Reason: fmt.Sprintf("More than %d updates are waiting.", set.HealthUpdatesWarn),
-				Fix:    "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"})})
+				Fix:    "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"}, &set)})
 		}
 		// Low disk.
 		if inv.DiskTotalKB != nil && inv.DiskFreeKB != nil && *inv.DiskTotalKB > 0 {
@@ -320,7 +320,7 @@ func Evaluate(in Input) Report {
 			add(Issue{Rule: RuleSleepAC, Level: Warning, Title: "Sleeps on AC power",
 				Reason:  fmt.Sprintf("The computer sleeps after %s idle on AC power: the device will drop its tunnel when idle.", plural(*inv.SleepACMinutes, "minute", "minutes")),
 				Fix:     "Turn computer sleep off on AC power with the Power settings task (sleep 0 on AC).",
-				FixTask: fix(d, "power.set", map[string]string{"on": "ac", "sleep_minutes": "0"})})
+				FixTask: fix(d, "power.set", map[string]string{"on": "ac", "sleep_minutes": "0"}, &set)})
 		}
 	}
 
@@ -335,10 +335,10 @@ func Evaluate(in Input) Report {
 			}
 			var ft *FixTask
 			if d.OS == "macos" || d.OS == "linux" {
-				ft = fix(d, "client.update", map[string]string{})
+				ft = fix(d, "client.update", map[string]string{}, &set)
 			}
 			add(Issue{Rule: RuleClientOld, Level: lvl, Title: "Client update available", Reason: reason,
-				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom), or re-run the enrol command on the machine.", FixTask: ft})
+				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom, or a signed version from Settings, Client updates), or re-run the enrol command on the machine.", FixTask: ft})
 		}
 	}
 
@@ -348,11 +348,11 @@ func Evaluate(in Input) Report {
 		case inv != nil && now.Sub(inv.CollectedAt) > staleAfter:
 			add(Issue{Rule: RuleInventoryStale, Level: Warning, Title: "Health facts out of date",
 				Reason: "The last inventory is from " + inv.CollectedAt.UTC().Format("2006-01-02") + ".",
-				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{})})
+				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{}, &set)})
 		case inv == nil && now.Sub(*in.CollectSince) > staleAfter:
 			add(Issue{Rule: RuleInventoryStale, Level: Warning, Title: "No health facts yet",
 				Reason: "Collection has been on since " + in.CollectSince.UTC().Format("2006-01-02") + " but this device has sent none.",
-				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{})})
+				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{}, &set)})
 		}
 	}
 

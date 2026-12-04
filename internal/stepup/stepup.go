@@ -69,7 +69,7 @@ const (
 	ActUserDelete          = "user.delete"              //
 	ActUserPasskeysReset   = "user.passkeys_reset"      // an admin removing someone's passkeys
 	ActRecordingDownload   = "recording.download"       //
-	ActSettingsSecurity    = "settings.security"        // public URL, sign-in roles, session lifetimes, recording, retention, RDP certificates, this policy
+	ActSettingsSecurity    = "settings.security"        // public URL, sign-in roles, session lifetimes, recording, retention, RDP certificates, signed client updates, this policy
 	ActPasskeyRegister     = "passkey.register"         // adding a passkey when you already have one
 	ActPasskeyDelete       = "passkey.delete"           //
 	ActPolicyRequired      = "settings.stepup_required" // always confirmed, whatever the current policy
@@ -96,6 +96,10 @@ const (
 	ActProvisioningRevoke = "provisioning.revoke"
 )
 
+// ActClientUpdates: change the admin's own keys for signed client updates, or
+// add or remove a signed version (ADR-0013).
+const ActClientUpdates = "settings.client_updates"
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -116,7 +120,7 @@ var Actions = []Action{
 	{ActUserDelete, "Delete a user"},
 	{ActUserPasskeysReset, "Remove another user's passkeys"},
 	{ActRecordingDownload, "Download a session recording"},
-	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, or the step-up policy"},
+	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, signed client updates, or the step-up policy"},
 	{ActPasskeyRegister, "Add a passkey when you already have one"},
 	{ActPasskeyDelete, "Delete a passkey"},
 	{ActTaskRun, "Run, schedule, retry or resume a device task (read-only tasks excepted)"},
@@ -127,6 +131,7 @@ var Actions = []Action{
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
 	{ActProvisioningCreate, "Create a provisioning code (reusable enrolment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},
+	{ActClientUpdates, "Change the keys for signed client updates, or add or remove a signed version"},
 	{ActPasskeyLogin, "Sign in to a machine over SSH with your passkey instead of its password (always confirmed)"},
 	{ActPasskeyLoginPolicy, "Change who may sign in to a device with a passkey"},
 }
