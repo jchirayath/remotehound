@@ -33,5 +33,6 @@ regexes = [
   '''4c0b569e4c96df157eee1b65dd0e4d41''',     # the example key from the Guacamole manual, used in tests
   '''strings\.Repeat\("ab", 32\)''',
   '''rh-demo-pass''',                          # throwaway password of the e2e container user
+  '''^MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA[A-Za-z0-9+/]{512}AgMBAAE=?$''',   # an RSA 3072 PUBLIC key (client/signed/client.json)
 ]
 paths = ['''e2e/node_modules/''', '''go\.sum''']

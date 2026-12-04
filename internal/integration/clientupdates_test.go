@@ -71,10 +71,19 @@ func signedClient(t *testing.T, version int, kind string, by *rsa.PrivateKey) (j
 	return b, f
 }
 
+// getCU leaves out the version built into the server (client/signed/client.json),
+// which changes with every release: these tests are about uploaded ones.
 func getCU(t *testing.T, h *harness) cuView {
 	t.Helper()
 	var v cuView
 	h.do("GET", "/api/v1/client-updates", nil, 200, &v)
+	uploaded := v.Data.Versions[:0]
+	for _, x := range v.Data.Versions {
+		if x.ID != clientupdate.ProjectID {
+			uploaded = append(uploaded, x)
+		}
+	}
+	v.Data.Versions = uploaded
 	return v
 }
 
