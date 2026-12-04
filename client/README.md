@@ -257,6 +257,9 @@ RH_SHELLS="sh dash" sh client/test/run.sh
 KEEP=1 sh client/test/run.sh             # keep the temp dir for inspection
 ```
 
+On a Mac, dash only checks the syntax, because macOS 26's own `/bin/dash` sometimes crashes when it starts a program.
+CI runs everything with dash on Linux. `RH_SHELLS=dash` runs it on a Mac anyway.
+
 Needs `python3` (fake server) and `ssh-keygen`. `pwsh` is optional, for the PowerShell parse checks.
 Each result line is `PASS @feature:enroll …` or `FAIL @feature:enroll …`.
 
