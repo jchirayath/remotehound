@@ -53,6 +53,40 @@ func TestDuplicateHost(t *testing.T) {
 	}
 }
 
+// The same serial under another hostname is one machine enrolled twice; the
+// message never carries the serial (non-admins see warnings).
+func TestDuplicateSerial(t *testing.T) {
+	a := dev("a", "studio", "macos", "Adas-Mac-Studio")
+	a.Serial = "C02XL0GHJGH5"
+	b := dev("b", "renamed", "macos", "Studio-2")
+	b.Serial = "C02XL0GHJGH5"
+	c := dev("c", "other", "macos", "Other-Mac")
+	c.Serial = "C02OTHER0001"
+	got := identityWarnings(a, []*model.Device{a, b, c}, nil)
+	if len(got) != 1 || got[0].Code != "DUPLICATE_SERIAL" || got[0].OtherDeviceID != "b" {
+		t.Fatalf("got %+v", got)
+	}
+	if strings.Contains(got[0].Message, a.Serial) {
+		t.Fatalf("message leaks the serial: %s", got[0].Message)
+	}
+	a.Product, b.Product = "Mac Studio (2025)", "Dell Inc. XPS 13" // a firmware serial shared by different machines
+	if w := identityWarnings(a, []*model.Device{a, b}, nil); len(w) != 0 {
+		t.Fatalf("different products: %+v", w)
+	}
+	b.Product = a.Product
+	b.Hostname = "adas-mac-studio" // same host too: DUPLICATE_HOST alone
+	if got := identityWarnings(a, []*model.Device{a, b}, nil); len(got) != 1 || got[0].Code != "DUPLICATE_HOST" {
+		t.Fatalf("got %+v", got)
+	}
+	if w := identityWarnings(c, []*model.Device{a, b, c}, nil); len(w) != 0 {
+		t.Fatalf("different serial: %+v", w)
+	}
+	a.Serial, b.Serial, b.Hostname = "", "", "Studio-2"
+	if w := identityWarnings(a, []*model.Device{a, b}, nil); len(w) != 0 {
+		t.Fatalf("no serial: %+v", w)
+	}
+}
+
 // Each one-time session is a new device (ADR-0005): finished ones are a
 // history of sessions on that machine, not a duplicate enrolment.
 func TestEndedOneTimeSessionsAreNotDuplicates(t *testing.T) {

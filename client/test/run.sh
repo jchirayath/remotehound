@@ -259,7 +259,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "8" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "9" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -327,7 +327,7 @@ for s in $RUNSHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=8' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=9' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -355,7 +355,7 @@ for s in $RUNSHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v8, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v9, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -547,7 +547,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=8' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=9' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -555,10 +555,22 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
       grep -Eqx 'model=[A-Za-z0-9,.]+' \"\$a\" && grep -Eqx 'user=[A-Za-z0-9._-]+' \"\$a\" && grep -Eqx 'osver=[0-9.]+' \"\$a\""
     check "[$s] watchdog (macOS): keeps the Mac awake for its own lifetime" sh -c "
       c='$SO/caffeinate'; grep -qx -- '-s' \"\$c\" && grep -qx -- '-w' \"\$c\" && grep -Eqx '[0-9]+' \"\$c\""
+    check "[$s] watchdog (macOS): product name and serial from ioreg" sh -c "
+      a='$SO/args'; grep -Eqx 'product=[A-Za-z0-9._,~-]{1,80}' \"\$a\" && grep -Eqx 'serial=[A-Za-z0-9._-]{1,64}' \"\$a\""
   else
     check "[$s] watchdog (Linux): no Mac facts, no caffeinate" sh -c "
       ! grep -Eq '^(model|user|osver)=' '$SO/args' && test ! -e '$SO/caffeinate'"
   fi
+  # hardware facts (client 9): encoded for a space-split line, hostile bytes dropped, empty left out
+  HW="$WORK/$s hw"; mkdir -p "$HW"
+  # (each run starts unrevoked and without the last run's arguments, so a stale file cannot pass)
+  printf 'Test Board (Rev 2)\n' >"$HW/product"; printf 'C02X;$(reboot) 12\t5\n' >"$HW/serial"
+  rm -f "$W/state" "$SO/args"; wd revoke RH_TEST_HW_DIR="$HW"; wait_pid "$WPID" 100
+  check "[$s] watchdog: product= writes spaces as _ and brackets as ~" grep -qx 'product=Test_Board_~Rev_2~' "$SO/args"
+  check "[$s] watchdog: serial= keeps only [A-Za-z0-9._-]" grep -qx 'serial=C02Xreboot125' "$SO/args"
+  : >"$HW/product"; : >"$HW/serial"
+  rm -f "$W/state" "$SO/args"; wd revoke RH_TEST_HW_DIR="$HW"; wait_pid "$WPID" 100
+  check "[$s] watchdog: no product= or serial= when there is none" sh -c "test -s '$SO/args' && ! grep -Eq '^(product|serial)=' '$SO/args'"
   check "[$s] watchdog: stdin carried the log tail" has "$SO/stdin" "INFO connecting to rh.test.invalid:2222 as $DEV2"
   check "[$s] watchdog: no private key in log or upload" no_secret "$W/id_ed25519" "$W/tunnel.log" "$SO/stdin"
   # device tasks: the level in the agent line, the runner started on "task" and "ok"
@@ -782,7 +794,7 @@ EOF
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v8); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v9); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&

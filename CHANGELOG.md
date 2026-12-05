@@ -5,6 +5,11 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+Client version 9 for macOS and Linux (not yet signed). Devices on version 8 keep working; they report the new facts once they update.
+
+### Added
+- **A device's product name and serial number** (macOS and Linux, client version 9). The device page shows the **Product** (for example *Mac Studio (2025)*, or a Linux PC's maker and model) to everyone who can see the device, and the **Serial number** to admins only. Two devices reporting the same serial under different names show a *This machine may be enrolled twice* warning. A Linux PC reports a serial only from a sudo install (a Raspberry Pi always does). Windows doesn't report these yet. See [Devices → Product and serial number](docs/user/devices.md#product-and-serial-number). API: `product` and, for admins on `GET /devices/{id}`, `serial`; warning code `DUPLICATE_SERIAL`.
+
 ### Fixed
 - **Cmd+V in a session pasted old text or nothing.** Guacamole read this computer's clipboard only when its tab gained focus, so text copied while the session's tab had focus, or in another tab, never reached the session. RemoteHound's Guacamole image now reads the clipboard again when Cmd or Ctrl is pressed and when the tab comes back into view. Text is sent only if it changed; see [Sessions → Copy and paste](docs/user/sessions.md#copy-and-paste). This works where the browser keeps the clipboard permission (Chrome, Edge); Safari and Firefox ask on every read, so there it stays as before. Only the Guacamole image changes.
 

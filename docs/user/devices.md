@@ -61,6 +61,12 @@ Everyone who may use it can do anything that account can do, and so could someon
 
 In the **Overview** tab, change the **Name**, **Group**, **Tags** and **Notes**, then select **Save changes**. If someone else saved a change after you opened the page, you are asked to **Reload** first, so nobody's edit is silently overwritten.
 
+### Product and serial number
+
+Macs and Linux machines with client version 9 or later report their **Product** name (for example *Mac Studio (2025)*, or the maker and model of a Linux PC) and their **Serial number** each time they connect. Everyone who can see the device sees the product; only admins see the serial number. A Linux PC reports its serial only when the tunnel was installed with sudo; Raspberry Pis and other boards report their model and serial either way. Some PCs and virtual machines have no real serial at all, so none is shown. Windows doesn't report either yet.
+
+The device reports these facts and they are not proven. If two devices report the same serial number under different names, both show a **This machine may be enrolled twice** warning.
+
 ## Online/offline alerts
 
 The **Overview** tab's **Alerts** card has two switches, both off for a new device:

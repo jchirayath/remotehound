@@ -132,13 +132,14 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=8                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=9                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
                                          # 6: passkey sign-in over SSH, remotehound-login (section 13)
                                          # 7: signed client versions at level catalog (section 12.12)
                                          # 8: the first signed version; otherwise the same as 7
+                                         # 9: product= and serial= on the agent line (section 4)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1138,6 +1139,35 @@ mac_facts() {
   return 0
 }
 
+# Hardware facts for the agent line (protocol section 4, client 9): product=
+# (spaces as "_", brackets as "~") and serial=, macOS and Linux. Read once per
+# watchdog: system_profiler is slow. Sets HW_FACTS; the server drops
+# placeholders such as "To be filled by O.E.M.".
+hw_facts() {
+  [ -n "${HW_READ:-}" ] && return 0
+  HW_READ=1; HW_FACTS=""; p=""; s=""
+  if [ -n "${RH_TEST_HW_DIR:-}" ] && [ "$TEST" = 1 ]; then
+    p=$(cat "$RH_TEST_HW_DIR/product" 2>/dev/null); s=$(cat "$RH_TEST_HW_DIR/serial" 2>/dev/null)
+  elif [ "$OS" = macos ]; then
+    p=$(ioreg -r -k product-name -d1 2>/dev/null | sed -n 's/.*"product-name" = <"\([^"]*\)">.*/\1/p' | head -n 1)
+    [ -n "$p" ] || p=$(system_profiler SPHardwareDataType 2>/dev/null | sed -n 's/^ *Model Name: //p' | head -n 1)
+    s=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformSerialNumber" = "\([^"]*\)".*/\1/p' | head -n 1)
+  elif [ "$OS" = linux ]; then
+    if [ -r /proc/device-tree/model ]; then p=$(tr -d '\000' </proc/device-tree/model 2>/dev/null)
+    else
+      p=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+      p="$p $(cat /sys/class/dmi/id/product_name 2>/dev/null)"
+    fi
+    if [ -r /proc/device-tree/serial-number ]; then s=$(tr -d '\000' </proc/device-tree/serial-number 2>/dev/null)
+    else s=$(cat /sys/class/dmi/id/product_serial 2>/dev/null); fi
+  fi
+  p=$(printf '%s' "$p" | tr ' ()' '_~~' | tr -cd 'A-Za-z0-9._,~-' | sed 's/^_*//; s/_*$//' | cut -c1-80)
+  s=$(printf '%s' "$s" | tr -cd 'A-Za-z0-9._-' | cut -c1-64)
+  [ -n "$p" ] && HW_FACTS="product=$p"
+  [ -n "$s" ] && HW_FACTS="$HW_FACTS serial=$s"
+  return 0
+}
+
 # Device tasks (protocol section 12): only a system install (root) with the
 # runner next to this file takes part. TASKS_ON says the runner may be
 # started; TASK_LEVEL is what the agent line reports (off when paused).
@@ -1242,6 +1272,7 @@ run_session() {
   [ -z "$LOGIN" ] || set -- "$@" "login=$LOGIN"
   [ -z "$UPDATES" ] || set -- "$@" "updates=$UPDATES"
   if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
+  hw_facts; set -- "$@" $HW_FACTS
   set +f
   ssh "$@" <"$TAILF" >"$FIFO" 2>"$ERRF" &
   SSH_PID=$!

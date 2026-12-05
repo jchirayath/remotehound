@@ -4,7 +4,8 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **8** for macOS and Linux, **5** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **9** for macOS and Linux, **5** for Windows.
+Version 9 adds the hardware facts `product=` and `serial=` to the agent line (§4); nothing else changes.
 Version 8 is the first signed version and otherwise the same as 7.
 Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
 `updates=` fact (§12.12). Version 6 adds passkey sign-in over SSH (§13). Both are for macOS and Linux only.
@@ -179,7 +180,8 @@ Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and 
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
   -p <RH_SSH_PORT> -R 22:localhost:22 -R 3389:localhost:3389 … \
   <RH_DEVICE_ID>@<RH_SSH_HOST> agent v2 os=<os> ver=<client_version> host=<hostname> services=<kind:port,…> \
-  tasks=<off|catalog|custom> [login=<account>] [model=<hw.model> user=<console user> osver=<macOS version>]   ← Mac facts: macOS only
+  tasks=<off|catalog|custom> [login=<account>] [model=<hw.model> user=<console user> osver=<macOS version>] \   ← Mac facts: macOS only
+  [product=<product name> serial=<serial number>]                                                           ← hardware facts: macOS + Linux, client 9
 ```
 (`agent v2` = the v1 facts plus `tasks=`, §12.2. Older watchdogs send `agent v1 …` without it; the
 server accepts both. Windows sends `agent v2 os=windows ver=… host=… services=… tasks=<off|catalog>`
@@ -190,6 +192,23 @@ from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
   `user` = `stat -f%Su /dev/console` (`root` at the login window; `^[A-Za-z_][A-Za-z0-9._-]{0,31}$`),
   `osver` = `sw_vers -productVersion` (`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`). Device-reported, shown as such.
   Unknown keys are ignored, so older servers accept them.
+- Hardware facts (client v9, macOS and Linux, `agent v2` only; each left out when empty). Read once per
+  watchdog start, not per connect:
+  - `product`: macOS — `product-name` from `ioreg -r -k product-name -d1` (Apple silicon, e.g.
+    `Mac Studio (2025)`), else `Model Name` from `system_profiler SPHardwareDataType` (Intel, e.g.
+    `MacBook Pro`). Linux — `/proc/device-tree/model` (Raspberry Pi and other boards), else
+    `/sys/class/dmi/id/sys_vendor` + ` ` + `product_name`.
+  - `serial`: macOS — `IOPlatformSerialNumber` from `ioreg -rd1 -c IOPlatformExpertDevice`. Linux —
+    `/proc/device-tree/serial-number`, else `/sys/class/dmi/id/product_serial` (readable by root only, so
+    a user install on a PC sends none; the device-tree file is readable by everyone).
+  - Encoding, because the line splits on spaces: `product` writes a space as `_` and `(` / `)` as `~`,
+    drops every other character outside `[A-Za-z0-9._,-]` and keeps 80 characters
+    (`Mac_Studio_~2025~`); the server checks `^[A-Za-z0-9._,~-]{1,80}$` and turns `_` back into a space
+    and `~` into `(` at the start of a word, `)` elsewhere. `serial` keeps `[A-Za-z0-9._-]`, 64
+    characters, and the server checks `^[A-Za-z0-9._-]{1,64}$`.
+  - The server drops firmware placeholders (`To be filled by O.E.M.`, `Default string`, `Not Specified`,
+    `System Serial Number`, `0123456789`, one character repeated, …) and keeps the last reported value
+    when a line has none. Device-reported, shown as such; the serial is shown to admins only.
 - On macOS the watchdog runs `caffeinate -s -w <its pid>` (OS X 10.8+): on AC power the Mac does not
   sleep while it runs (on battery it sleeps as usual; the display still sleeps and locks). The
   assertion ends with the watchdog.

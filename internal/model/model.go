@@ -115,6 +115,11 @@ type Device struct {
 	// account signed in at the screen at the last connect). Empty elsewhere.
 	Model       string `json:"model,omitempty"`
 	ConsoleUser string `json:"console_user,omitempty"`
+	// Product and Serial: the machine's product name and serial number as a
+	// macOS or Linux watchdog last reported them (unproven). The serial is
+	// shown to admins only.
+	Product string `json:"product,omitempty"`
+	Serial  string `json:"serial,omitempty"`
 	// InstallFetchedAt: a typed (ssh-manual) device fetched its install script
 	// over SSH (`<id>+install`); only then may it rekey.
 	InstallFetchedAt *time.Time `json:"install_fetched_at,omitempty"`

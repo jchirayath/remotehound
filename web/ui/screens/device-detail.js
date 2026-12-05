@@ -58,6 +58,13 @@ export default function render(ctx) {
   let gmap = new Map()
   let activeTab = ctx.query?.tab || 'overview'
 
+  /** A mutation's response lacks what only the single-device GET carries (the
+   * serial for admins, the install command): keep them from the loaded device. */
+  function keepSingle(next) {
+    if (!next) return next
+    return { ...next, serial: next.serial ?? device.serial, install_command: next.install_command ?? device.install_command }
+  }
+
   async function loadDevice() {
     replace(root, skeleton('detail', 3))
     try {
@@ -98,7 +105,7 @@ export default function render(ctx) {
       actions.push(button({ label: `Rename to ${host}`, icon: 'action.edit', variant: 'secondary', size: 'sm', onClick: async () => {
         try {
           const r = await api.patch(path, { name: host }, device.etag)
-          device = r.data
+          device = keepSingle(r.data)
           toast(`Renamed to ${host}`, { tone: 'success' })
           paint()
         } catch (err) {
@@ -106,10 +113,11 @@ export default function render(ctx) {
         }
       } }))
     }
-    if (w.code === 'DUPLICATE_HOST' && w.other_device_id) {
+    const twice = w.code === 'DUPLICATE_HOST' || w.code === 'DUPLICATE_SERIAL'
+    if (twice && w.other_device_id) {
       actions.push(linkButton({ href: `/devices/${encodeURIComponent(w.other_device_id)}`, label: `Open ${w.other_device_name || 'the other entry'}`, icon: 'domain.nav.devices', size: 'sm' }))
     }
-    const title = w.code === 'DUPLICATE_HOST' ? 'This machine may be enrolled twice' : 'This may not be the machine its name says'
+    const title = twice ? 'This machine may be enrolled twice' : 'This may not be the machine its name says'
     return banner('warning', title, w.message, actions.length ? h('div', { class: 'btn-row' }, actions) : null)
   }
 
@@ -248,7 +256,9 @@ export default function render(ctx) {
         ['Hostname', device.hostname ? h('span', { class: 'mono' }, device.hostname) : null],
         ['Operating system', h('span', null, osIcon(device.os, { withText: true }), device.os_version ? ` ${device.os_version}` : '',
           osSupport(device) ? [' ', badge(osSupport(device).label, 'warning', 'status.warning')] : null), osSupport(device) ? fieldHelp('device.os_support') : undefined],
+        device.product ? ['Product', device.product, fieldHelp('device.product')] : null,
         device.model ? ['Model', h('span', { class: 'mono' }, device.model)] : null,
+        device.serial ? ['Serial number', h('span', { class: 'mono copyable' }, device.serial, copyButton(device.serial, { compact: true, variant: 'ghost', label: 'Copy serial number' })), fieldHelp('device.serial')] : null,
         device.console_user ? ['Signed in at the screen (last connect)', h('span', { class: 'mono' }, device.console_user), fieldHelp('device.console_user')] : null,
         ['Transport', device.transport, fieldHelp('device.transport')],
         ['Connection code', device.connection_code ? h('strong', { class: 'mono' }, device.connection_code) : null, fieldHelp('device.connection_code')],
@@ -334,7 +344,7 @@ export default function render(ctx) {
       submit.disabled = true
       try {
         const r = await api.patch(path, patch, device.etag)
-        device = r.data
+        device = keepSingle(r.data)
         toast('Device saved', { tone: 'success' })
         paint()
       } catch (err) {
@@ -360,7 +370,7 @@ export default function render(ctx) {
             if (!disabled && !(await confirmDialog({ title: `Disable ${device.name}?`, body: 'The tunnel closes now, active sessions end, and the device cannot reconnect until you enable it again.', confirmLabel: 'Disable', tone: 'danger' }))) return
             try {
               const r = await api.post(`${path}/${disabled ? 'enable' : 'disable'}`)
-              device = r.data || { ...device, status: disabled ? 'active' : 'disabled' }
+              device = keepSingle(r.data) || { ...device, status: disabled ? 'active' : 'disabled' }
               toast(disabled ? 'Device enabled' : 'Device disabled', { tone: 'success' })
               paint()
             } catch (err) { toastError(err) }
@@ -458,7 +468,7 @@ export default function render(ctx) {
       save.setAttribute('aria-busy', 'true')
       try {
         const r = await api.put(`${path}/services/rdp/certificate`, { mode, fingerprint: fp })
-        device = r.data
+        device = keepSingle(r.data)
         d.close()
         toast(fp ? 'Certificate pinned' : 'Certificate checking saved', { tone: 'success', detail: 'Applies to the next connection.' })
         activeTab = 'services'
@@ -519,7 +529,7 @@ export default function render(ctx) {
       save.disabled = true
       try {
         const r = await api.put(`${path}/services/${kindField.get()}`, body)
-        device = r.data
+        device = keepSingle(r.data)
         f.password.set('')
         d.close()
         toast(isNew ? `${serviceLabel(kindField.get())} added` : `${serviceLabel(kindField.get())} saved`, { tone: 'success', detail: isNew ? 'The device picks up new services on its next reconnect.' : '' })
@@ -536,7 +546,7 @@ export default function render(ctx) {
     if (!ok) return
     try {
       const r = await api.del(`${path}/services/${s.kind}`)
-      device = r.data || { ...device, services: device.services.filter(x => x.kind !== s.kind) }
+      device = keepSingle(r.data) || { ...device, services: device.services.filter(x => x.kind !== s.kind) }
       toast(`${serviceLabel(s.kind)} removed`, { tone: 'success' })
       activeTab = 'services'
       paint()
@@ -725,7 +735,7 @@ export default function render(ctx) {
     }
     try {
       const r = await api.put(`${path}/tasks`, { cap: c })
-      device = r.data
+      device = keepSingle(r.data)
       toast(c === 'off' ? 'Tasks paused for this device' : c === 'catalog' ? 'Custom scripts no longer sent to this device' : 'Console limit lifted', { tone: 'success' })
       paint()
     } catch (err) { toastError(err) }
@@ -799,7 +809,7 @@ export default function render(ctx) {
       onChange: async (on, input) => {
         try {
           const r = await api.patch(path, { debug: on }, device.etag)
-          device = r.data
+          device = keepSingle(r.data)
           toast(on ? 'Debug logging on' : 'Debug logging off', { tone: 'success' })
         } catch (err) {
           input.checked = !on

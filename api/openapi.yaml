@@ -698,7 +698,7 @@ components:
         identity_warnings:
           type: array
           description: "advisory signs the device is not the machine its name says"
-          items: { type: object, properties: { code: { type: string, enum: [NAME_OS_MISMATCH, DUPLICATE_HOST] }, message: { type: string }, other_device_id: { type: string }, other_device_name: { type: string } } }
+          items: { type: object, properties: { code: { type: string, enum: [NAME_OS_MISMATCH, DUPLICATE_HOST, DUPLICATE_SERIAL] }, message: { type: string }, other_device_id: { type: string }, other_device_name: { type: string } } }
         id: { type: string }
         name: { type: string }
         group_id: { type: string }
@@ -715,6 +715,8 @@ components:
         install_user: { type: string, description: "The account a user-scope install runs as." }
         model: { type: string, description: "Macs only: hardware model (hw.model, e.g. MacBookPro11,1), as the device reported it" }
         console_user: { type: string, description: "Macs only: the account signed in at the screen at the last connect (root = login window), as the device reported it" }
+        product: { type: string, description: "macOS and Linux (client 9+): the machine's product name (e.g. Mac Studio (2025), Dell Inc. XPS 13 9310), as the device reported it" }
+        serial: { type: string, description: "macOS and Linux (client 9+): the machine's serial number, as the device reported it. Admins only, and only on GET /devices/{id}." }
         agent_protocol: { type: integer, description: "1 or 2: the agent line the watchdog last logged in with (0 = typed or never connected); tasks need 2 (ADR-0007)" }
         task_level: { type: string, enum: ["off", catalog, custom], description: "the task level the device itself reported (set on the device by root)" }
         task_cap: { type: string, enum: ["", catalog, "off"], description: "the console's own limit (it can only lower the level)" }

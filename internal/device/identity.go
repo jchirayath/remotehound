@@ -102,6 +102,21 @@ func identityWarnings(d *model.Device, others []*model.Device, online func(strin
 			}
 		}
 	}
+	// The same serial number under a different name: one machine renamed and
+	// enrolled again. The message leaves the serial out (admins only).
+	if d.Serial != "" {
+		for _, o := range others {
+			if o.ID != d.ID && o.Serial == d.Serial && !endedOneTime(o, online) &&
+				(o.Product == "" || d.Product == "" || o.Product == d.Product) && // cloned firmware on other hardware
+
+				(hostKey(d) == "" || hostKey(o) != hostKey(d)) { // else DUPLICATE_HOST said it
+
+				out = append(out, IdentityWarning{Code: "DUPLICATE_SERIAL", OtherDeviceID: o.ID, OtherDeviceName: o.Name,
+					Message: "\"" + o.Name + "\" reports the same serial number. One machine may have been enrolled twice under different names; delete the entry you no longer use."})
+				break
+			}
+		}
+	}
 	return out
 }
 
