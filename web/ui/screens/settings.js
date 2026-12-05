@@ -17,7 +17,7 @@ import { api } from '../lib/api.js'
 import { can, groups, session } from '../lib/session.js'
 import { POLICIES } from '../lib/stepup-data.js'
 import { fieldHelp } from '../lib/help.js'
-import { page, field, button, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
+import { page, field, button, linkButton, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { relativeTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
@@ -27,11 +27,12 @@ import { geoStatus as geoStatusOf, CREDIT, LICENCE } from '../lib/geo-data.js'
 /** IP location: where the databases stand, with DB-IP's credit and licence. */
 function geoStatus(geo) {
   const s = geoStatusOf(geo)
-  const credit = h('p', { class: 'field__help' },
-    h('a', { href: CREDIT.href, target: '_blank', rel: 'noopener noreferrer' }, CREDIT.label), ', licensed ',
-    h('a', { href: LICENCE.href, target: '_blank', rel: 'noopener noreferrer' }, LICENCE.label), '. Locations are approximate, and VPNs hide the real one.')
+  const credit = h('div', { class: 'btn-row' },
+    linkButton({ href: CREDIT.href, label: CREDIT.label, icon: 'domain.action.open', variant: 'ghost', size: 'sm', newTab: true }),
+    linkButton({ href: LICENCE.href, label: `Licence: ${LICENCE.label}`, icon: 'domain.action.open', variant: 'ghost', size: 'sm', newTab: true }))
   const line = s.tone === 'neutral' ? h('p', { class: 'muted' }, s.text) : banner(s.tone, 'Location data', s.text)
-  return h('div', { class: 'geo-status' }, line, credit)
+  return h('div', { class: 'geo-status' }, line,
+    h('p', { class: 'field__help' }, 'Locations are approximate, and VPNs hide the real one.'), credit)
 }
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
