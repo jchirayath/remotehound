@@ -5,6 +5,9 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
+### Fixed
+- **Cmd+V in a session pasted old text or nothing.** Guacamole read this computer's clipboard only when its tab gained focus, so text copied while the session's tab had focus, or in another tab, never reached the session. RemoteHound's Guacamole image now reads the clipboard again when Cmd or Ctrl is pressed and when the tab comes back into view. Text is sent only if it changed; see [Sessions → Copy and paste](docs/user/sessions.md#copy-and-paste). This works where the browser keeps the clipboard permission (Chrome, Edge); Safari and Firefox ask on every read, so there it stays as before. Only the Guacamole image changes.
+
 ## [0.7.0] — 2026-12-04
 
 Client version 8 for macOS and Linux. It is the first signed version and otherwise the same as version 7, which was never in a release. Devices keep working on version 5; update the client to get these changes. Devices on version 5 or older take version 8 only through an update at task level `custom` or a new enrolment; from version 8 on, signed versions reach them at level `catalog`.

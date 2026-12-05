@@ -12,6 +12,18 @@ Your live sessions, refreshing every five seconds (turn **Live** off to stop). F
 - **Join** on your own live session reopens it, as long as you may still connect to that device. If an admin changed your role or groups, your open sessions were closed and cannot be rejoined.
 - A remote session ends with your RemoteHound sign-in: when the sign-in reaches its maximum length (Settings, 12 hours by default), and after the inactivity limit if no desktop is open.
 
+## Copy and paste
+
+In Chrome and Edge, the browser asks once to let RemoteHound see what you copied. Allow it, and whatever you copied last is ready to paste. Without it, paste through Guacamole's menu (below).
+
+- **Paste into an SSH terminal:** Cmd+V on a Mac, or right-click on any computer. Ctrl+Shift+V does not paste.
+- **Paste into a desktop (RDP, VNC):** use the remote system's own paste keys, such as Ctrl+V on Windows.
+- **Copy out of an SSH terminal:** select the text with the mouse; it is copied as you select. Cmd+C does not copy there.
+- **Guacamole's menu:** press **Ctrl+Alt+Shift**. Its **Clipboard** box shows what the session holds; text you type or paste into it is sent to the session.
+- **Safari and Firefox** ask each time a page reads the clipboard, so RemoteHound does not read it for you there. Click outside the browser and back into the session's tab before pasting, or use Guacamole's menu.
+
+With the permission allowed, each time you press Cmd or Ctrl in a session's tab, the text on your clipboard is sent to that session if it changed, so it is ready to paste. In a desktop session it lands on the remote machine's clipboard, where its programs, and anyone else signed in to it or sharing your session, can read it. Copy a password just before pasting it, not before opening a session you would not trust with it.
+
 ## Shared with me
 
 Sessions other people invited you to, with a badge showing your access (*view only* or *control*). Select **Join** to open the session in a new tab (in the same tab on a phone).
