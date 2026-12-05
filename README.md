@@ -210,7 +210,7 @@ can do:
   the single logging module.
 - **Supply chain:** one external Go module (`golang.org/x/crypto`), distroless non-root image pinned
   by digest, CI actions pinned to commit SHAs, whole-history secret scanning, `govulncheck` and Trivy on
-  every push.
+  every pull request and on `main`.
 
 Threats and mitigations: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Found something?
 **Please report it privately** — see [SECURITY.md](SECURITY.md).

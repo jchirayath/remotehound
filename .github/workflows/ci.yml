@@ -1,6 +1,13 @@
 # Build and test gates (§7.1). Actions are pinned to commit SHAs (SEC-17).
 name: ci
-on: [push, pull_request]
+# A pull request runs once, not again for the push to its branch; a newer push cancels the older run.
+# main and release tags always run to the end.
+on:
+  push: { branches: [main], tags: ["v*"] }
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions: { contents: read }
 jobs:
   secrets:
@@ -36,12 +43,19 @@ jobs:
         with: { node-version: 22 }
       - run: node --test web/ui/tests/*.test.mjs   # Node 22 does not accept a directory here
   client:
+    # Every test with every shell, one job per shell: one after another they take about an hour.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [sh, dash, bash, zsh-sh]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
         with: { persist-credentials: false }
       - run: sudo apt-get update && sudo apt-get install -y dash zsh
       - run: sh client/test/run.sh
+        env: { RH_SHELLS: "${{ matrix.shell }}" }
   oldssh:
     # The older-Mac command and the install-over-SSH flow with a real pre-6.5 OpenSSH client
     # (Debian wheezy's 6.0p1: no ed25519, like OS X 10.9/10.10's 6.2), in a container.
