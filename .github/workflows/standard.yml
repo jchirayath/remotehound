@@ -1,7 +1,14 @@
 # Engineering standard gate (§7.1): tokens, generated-code drift, site build scan, TEST-7 map, banned-API lint.
 # Installed by engineering-standard/bin/adopt.sh; repo-owned after that (add your stack's tests and scanners).
 name: standard
-on: [push, pull_request]
+# A pull request runs once, not again for the push to its branch; a newer push cancels the older run.
+# main and release tags always run to the end.
+on:
+  push: { branches: [main], tags: ["v*"] }
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions: { contents: read }
 jobs:
   standard:

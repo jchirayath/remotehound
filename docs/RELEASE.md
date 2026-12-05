@@ -54,7 +54,7 @@ never tag on a partial or re-run-until-green result.
 ## Also before tagging
 
 - `go test ./...`, `node --test web/ui/tests/`, `sh client/test/run.sh`, `./ci/guards.sh`
-  and `tools/standard/check.sh` pass (CI runs them on every push).
+  and `tools/standard/check.sh` pass (CI runs them on every pull request, on `main` and on release tags).
 - The `## [Unreleased]` section of `CHANGELOG.md` becomes `## [X.Y.Z] — <date>`; security
   fixes are disclosed there once users can update (VULN-7).
 - An upgrade from the previous release keeps devices online (RUNBOOK "Upgrade / roll back").
