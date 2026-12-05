@@ -584,9 +584,20 @@ mac_leg() {
     t rh diag "$OUT/mac-script.out" "$CALLER_IP" "macOS script install"
     t rh wait-online "$MACS" true 60
     sh "$MAC_APP_DIR/uninstall.sh" > "$OUT/mac-uninstall.out" 2>&1 || true
-    if [ ! -e "$MAC_PLIST" ] && [ ! -d "$MAC_APP_DIR" ] && ! launchctl print "gui/$(id -u)/$MAC_LABEL" >/dev/null 2>&1; then
+    # launchctl bootout returns while the agent is still exiting (launchd shows it "SIGTERMed" for about 0.1 s,
+    # seen in gate rh-e2e-20261205-050351): give it 10 s to go before calling anything left behind.
+    mac_left=""
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      mac_left=""
+      [ -e "$MAC_PLIST" ] && mac_left="$mac_left plist"
+      [ -d "$MAC_APP_DIR" ] && mac_left="$mac_left folder"
+      launchctl print "gui/$(id -u)/$MAC_LABEL" >/dev/null 2>&1 && mac_left="$mac_left launchd-job"
+      [ -z "$mac_left" ] && break
+      sleep 1
+    done
+    if [ -z "$mac_left" ]; then
       tpass "macOS uninstall.sh removed the launchd agent and its folder"; MAC_SCRIPT_INSTALLED=0
-    else tfail "macOS uninstall.sh left something behind (the cleanup removes it)"; fi
+    else tfail "macOS uninstall.sh left something behind after 10 s:$mac_left (the cleanup removes it)"; fi
     t rh wait-online "$MACS" false 60
   fi
 
