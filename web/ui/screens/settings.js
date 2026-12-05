@@ -22,6 +22,17 @@ import { relativeTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
+import { geoStatus as geoStatusOf, CREDIT, LICENCE } from '../lib/geo-data.js'
+
+/** IP location: where the databases stand, with DB-IP's credit and licence. */
+function geoStatus(geo) {
+  const s = geoStatusOf(geo)
+  const credit = h('p', { class: 'field__help' },
+    h('a', { href: CREDIT.href, target: '_blank', rel: 'noopener noreferrer' }, CREDIT.label), ', licensed ',
+    h('a', { href: LICENCE.href, target: '_blank', rel: 'noopener noreferrer' }, LICENCE.label), '. Locations are approximate, and VPNs hide the real one.')
+  const line = s.tone === 'neutral' ? h('p', { class: 'muted' }, s.text) : banner(s.tone, 'Location data', s.text)
+  return h('div', { class: 'geo-status' }, line, credit)
+}
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
 export const SECTIONS = [
@@ -86,6 +97,10 @@ export const SECTIONS = [
     { k: 'health_security_crit_days', label: 'Critical when security updates wait longer than', type: 'number', min: 1, max: 365, suffix: 'days' },
     { k: 'health_inventory_stale_days', label: 'Warn when health facts are older than', type: 'number', min: 1, max: 90, suffix: 'days' },
   ]],
+  ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address e-mails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
+    { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 licence)', type: 'checkbox' },
+    { k: 'geo_city', label: 'Include the city (a larger download: about 130 MB on disk instead of 20 MB)', type: 'checkbox' },
+  ], cur => geoStatus(cur.geo)],
   ['Notifications: device online/offline', 'When a device with its alerts on counts as back or gone. Each device turns its alerts on in its Overview (or several at once from the Devices list).', [
     { k: 'alert_online_after_minutes', label: '"Came online" only after being offline for', type: 'number', min: 1, max: 1440, suffix: 'minutes' },
     { k: 'alert_offline_after_minutes', label: '"Went offline" only after staying offline for', type: 'number', min: 1, max: 1440, suffix: 'minutes' },
@@ -169,7 +184,7 @@ export default function render(ctx) {
   function paint() {
     fields = {}
     const msg = h('div', { class: 'form__msg' })
-    const sections = SECTIONS.map(([title, desc, specs]) => h('section', { class: 'card settings__section', 'aria-labelledby': `s-${specs[0].k}` },
+    const sections = SECTIONS.map(([title, desc, specs, extra]) => h('section', { class: 'card settings__section', 'aria-labelledby': `s-${specs[0].k}` },
       h('div', { class: 'settings__intro' }, h('h2', { id: `s-${specs[0].k}`, class: 'card__title' }, title), h('p', { class: 'muted' }, desc)),
       h('div', { class: 'settings__fields' }, specs.map(s => {
         const f = field({
@@ -183,7 +198,7 @@ export default function render(ctx) {
         }
         fields[s.k] = f
         return f.el
-      }))))
+      }), extra ? extra(current) : null)))
     const rf = field({ id: 'settings.roles_claim', label: 'Role claim', value: current.roles_claim || '', mono: true, placeholder: 'groups', disabled: !writable, onInput: sync })
     fields.roles_claim = rf
     roles = rolesEditor(current.roles_map)

@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"github.com/jchirayath/remotehound/internal/geo"
 	"html"
 	"regexp"
 	"strings"
@@ -92,6 +93,7 @@ type message struct {
 	url    string // button target (may start with {{URL}})
 	after  string // closing paragraph (digests)
 	owner  string // also sent to this address, whatever its owner opted out of
+	geo    bool   // a fact holds an IP location: credit DB-IP (its licence asks for it)
 }
 
 func (m message) k() kind {
@@ -188,6 +190,9 @@ func (m message) text() string {
 	if m.after != "" {
 		b.WriteString("\n" + m.after + "\n")
 	}
+	if m.geo {
+		b.WriteString("\nLocations are approximate. " + geo.Credit + " (" + geo.CreditURL + ").\n")
+	}
 	return b.String()
 }
 
@@ -262,6 +267,9 @@ func (m message) html(footer, footerURL string) string {
 		e(footer))
 	if footerURL != "" {
 		b.WriteString(` <a class="rh-link" href="` + e(footerURL) + `" style="color:` + cLink + `">Notification settings</a>`)
+	}
+	if m.geo {
+		b.WriteString(`<br>Locations are approximate. <a class="rh-link" href="` + e(geo.CreditURL) + `" style="color:` + cLink + `">` + e(geo.Credit) + `</a>`)
 	}
 	b.WriteString(`</p></div></td></tr></table></td></tr></table></body></html>`)
 	return b.String()

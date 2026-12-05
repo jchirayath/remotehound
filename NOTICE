@@ -14,3 +14,8 @@ The deployment bundle (deploy/compose.yml) runs, unmodified, these separately li
 - Apache Guacamole (guacamole/guacamole, guacamole/guacd) — Apache License 2.0, The Apache Software Foundation.
 - Caddy (caddy) — Apache License 2.0.
 - Vector (timberio/vector, optional "logs" profile) — Mozilla Public License 2.0.
+
+Optional data, downloaded at run time only when an admin turns on IP location in Settings (never bundled):
+
+- DB-IP Lite IP-to-country, IP-to-city and IP-to-ASN databases (https://db-ip.com) — Creative Commons
+  Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/). "IP location by DB-IP".

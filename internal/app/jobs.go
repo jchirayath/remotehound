@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/jobs"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/firewall"
+	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
@@ -55,6 +56,10 @@ func (a *App) registerJobs() {
 			Run: a.Firewall.ProcessBans,
 		})
 	}
+	a.Jobs.Register(jobs.Job{
+		Name: geo.JobName, Description: "IP location: when Settings turn it on, downloads this month's DB-IP Lite databases (country or city, and network operator) and checks them before use; does nothing while it is off or the files are current.",
+		Interval: 6 * time.Hour, Timeout: 15 * time.Minute, Run: a.Geo.Update,
+	})
 	a.Jobs.Register(jobs.Job{
 		Name: tasks.SchedulerJob, Description: "Device tasks: starts due schedules, sends waiting runs to online devices (within each task's concurrency), marks runs missed when their window passed, and pauses rollouts over their failure rate.",
 		Interval: 30 * time.Second, Timeout: 25 * time.Second, Quiet: true, Run: a.Tasks.Tick,

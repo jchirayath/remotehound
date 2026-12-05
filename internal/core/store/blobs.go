@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,4 +79,61 @@ func (b *Blobs) Delete(ns, id string) error {
 		return err
 	}
 	return nil
+}
+
+// ErrTooLarge: PutFrom's reader went past its limit; nothing was stored.
+var ErrTooLarge = errors.New("blob larger than its limit")
+
+// PutFrom streams r into ns/id, for values too large to hold in memory (the
+// IP location databases). At most max bytes are taken (ErrTooLarge past
+// that). check, when set, sees the complete temporary file before it
+// replaces the old value; an error from it leaves the old value in place.
+func (b *Blobs) PutFrom(ns, id string, r io.Reader, max int64, check func(f *os.File) error) error {
+	p, err := b.path(ns, id)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600) // #nosec G304 -- validated name under the data dir
+	if err != nil {
+		return err
+	}
+	fail := func(err error) error { f.Close(); os.Remove(tmp); return err }
+	n, err := io.Copy(f, io.LimitReader(r, max+1))
+	if err != nil {
+		return fail(err)
+	}
+	if n > max {
+		return fail(ErrTooLarge)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if check != nil {
+		if err := check(f); err != nil {
+			return fail(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// Open opens ns/id for reading, or returns (nil, nil) when it does not
+// exist. A value replaced later stays readable through the open file.
+func (b *Blobs) Open(ns, id string) (*os.File, error) {
+	p, err := b.path(ns, id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p) // #nosec G304 -- validated name under the data dir
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return f, err
 }
