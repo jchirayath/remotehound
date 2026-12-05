@@ -27,7 +27,9 @@ test('@feature:settings client update states, kinds and choices match the server
 })
 
 test('@feature:settings the device summary starts with what needs something', () => {
-  assert.equal(stateSummary({ current: 3, ready: 2, no_key: 1 }), '2 update ready, 1 no key, 3 up to date')
+  assert.equal(stateSummary({ current: 3, ready: 2, no_key: 1 }), '2 updates ready, 1 no key, 3 up to date')
+  assert.equal(stateSummary({ ready: 1, old_client: 1 }), '1 update ready, 1 needs a visit')
+  assert.equal(stateSummary({ old_client: 3 }), '3 need a visit')
   assert.equal(stateSummary({}), '')
   assert.deepEqual(sortDevices([{ state: 'current' }, { state: 'new-state' }, { state: 'ready' }]).map(d => d.state), ['ready', 'current', 'new-state'])
   assert.equal(updateState('new-state').label, 'new-state')

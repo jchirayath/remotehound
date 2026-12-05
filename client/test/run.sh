@@ -45,6 +45,8 @@ PASSES=0; FAILS=0; ENDED=0
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
   [ -n "$KNOCK_PID" ] && kill "$KNOCK_PID" 2>/dev/null
+  # The power-loss tests kill a runner with -9. On macOS its awk sometimes never sees the end of its pipe and stays.
+  pkill -f "$WORK/" 2>/dev/null
   [ -n "${KEEP:-}" ] || rm -rf "$WORK"; [ -n "${KEEP:-}" ] && echo "kept $WORK"
 }
 # A shell that stops halfway (an error in a test) can still exit 0: only a run that

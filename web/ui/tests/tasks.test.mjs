@@ -8,6 +8,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ROUTES } from '../lib/routes.js'
 import {
+  taskLevel,
   RUN_STATUS, runStatus, validateParams, buildScheduleBody, cleanTarget, hasTarget, targetsFromQuery, raiseCommand,
   taskCapability, capChoices, levelAllows, runDurationMs, whenSummary, countsSummary, defaultParams, tasksForTab, byteLength,
   checkSet, setValue, setItems, bundlePackageLabels, tabFromQuery, TASK_TABS, listJoin,
@@ -248,4 +249,10 @@ test('@feature:tasks screens use lib/api.js only and show output as text', () =>
   const run = readFileSync(join(here, '..', 'screens', 'task-run.js'), 'utf8')
   assert.match(run, /h\('pre', \{ class: 'task-output'[^)]*\}, r\.output\)/, 'output goes in as a text child of <pre>')
   assert.match(run, /body\.secret = o\.secret|buildScheduleBody/, 'the secret goes through buildScheduleBody')
+})
+
+test('@feature:tasks only tasks that need level custom say so; client.update also reaches level catalog', () => {
+  assert.deepEqual(taskLevel({ name: 'script', level: 'custom' }), { label: 'Needs level custom', tone: 'warning', note: 'Needs devices at level custom.' })
+  assert.deepEqual(taskLevel({ name: 'client.update', level: 'custom' }), { label: 'Level catalog or custom', tone: 'info', note: null })
+  assert.deepEqual(taskLevel({ name: 'os.patch', level: 'catalog' }), { label: 'Level catalog', tone: 'info', note: null })
 })

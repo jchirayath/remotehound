@@ -3,10 +3,10 @@
  * (clientupdate.State) and the kinds the signing command's; a UI test checks both.
  */
 export const UPDATE_STATES = {
-  ready: { label: 'Update ready', tone: 'info' },
+  ready: { label: 'Update ready', many: 'updates ready', tone: 'info' },
   current: { label: 'Up to date', tone: 'success' },
   not_offered: { label: 'Not offered', tone: 'neutral' },
-  old_client: { label: 'Needs a visit', tone: 'warning' },
+  old_client: { label: 'Needs a visit', many: 'need a visit', tone: 'warning' },
   off: { label: 'Turned off on the device', tone: 'neutral' },
   no_key: { label: 'No key', tone: 'warning' },
   other_key: { label: 'Other keys', tone: 'warning' },
@@ -18,9 +18,10 @@ export const KIND_LABELS = { release: 'Release', urgent: 'Urgent fix', build: 'O
 
 export function updateState(s) { return UPDATE_STATES[s] || { label: String(s || 'Unknown'), tone: 'neutral' } }
 
-/** "2 update ready, 1 no key": the counts of the states that have devices, the ones to act on first. */
+/** "2 updates ready, 1 no key": the counts of the states that have devices, the ones to act on first. */
 export function stateSummary(counts) {
-  return ORDER.filter(s => counts?.[s]).map(s => `${counts[s]} ${updateState(s).label.toLowerCase()}`).join(', ')
+  const words = (s) => (counts[s] > 1 && updateState(s).many) || updateState(s).label.toLowerCase()
+  return ORDER.filter(s => counts?.[s]).map(s => `${counts[s]} ${words(s)}`).join(', ')
 }
 
 /** Devices in the same order, so the ones that need something come first. */

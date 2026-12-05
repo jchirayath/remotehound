@@ -353,3 +353,13 @@ export function byteLength(s) {
   return new TextEncoder().encode(String(s ?? '')).length
 }
 export const SCRIPT_MAX_BYTES = 65536
+
+/**
+ * The level a catalog task needs. The server lists client.update as custom, but it also reaches devices
+ * at level catalog, with a signed version (ADR-0013); its description says when.
+ */
+export function taskLevel(task) {
+  if (task.name === 'client.update') return { label: 'Level catalog or custom', tone: 'info', note: null }
+  if (task.level === 'custom') return { label: 'Needs level custom', tone: 'warning', note: 'Needs devices at level custom.' }
+  return { label: 'Level catalog', tone: 'info', note: null }
+}

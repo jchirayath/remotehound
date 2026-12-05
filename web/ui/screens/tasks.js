@@ -21,7 +21,7 @@ import { can } from '../lib/session.js'
 import { page, tabs, grid, button, iconButton, badge, relTime, load, filterSelect, confirmDialog, toast, toastError, drawer, skeleton, formError, deviceLink, banner } from '../lib/ui.js'
 import { durationMs, osLabel } from '../lib/format.js'
 import { loadCatalog, openRunDialog, openScriptForm, openRunOutput, runActions } from './task-run.js'
-import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery } from '../lib/tasks-data.js'
+import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery, taskLevel } from '../lib/tasks-data.js'
 
 /** The catalog card tabs: intro line and list name. */
 const CARD_TABS = {
@@ -63,7 +63,7 @@ export default function render(ctx) {
           h('p', { class: 'mono muted' }, task.name),
           task.description ? h('p', null, task.description) : null,
           h('div', { class: 'chips' },
-            badge(task.level === 'custom' ? 'Needs level custom' : 'Level catalog', task.level === 'custom' ? 'warning' : 'info'),
+            badge(taskLevel(task).label, taskLevel(task).tone),
             task.idempotent ? badge('Safe to repeat', 'neutral') : null,
             task.restarts ? badge('May restart', 'warning') : null,
             ...(task.os || []).map(os => badge(osLabel(os), 'neutral'))),
