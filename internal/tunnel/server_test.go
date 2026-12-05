@@ -371,6 +371,41 @@ func TestParseAgentCommand(t *testing.T) {
 	}
 }
 
+// Hardware facts (client 9): decoded from the space-free encoding, placeholders
+// and unsafe values dropped, and only on agent v2 (never a typed hello).
+func TestParseHardwareFacts(t *testing.T) {
+	f, _ := ParseAgentCommand("agent v2 os=macos product=Mac_Studio_~2025~ serial=C02XL0GHJGH5")
+	if f.Product != "Mac Studio (2025)" || f.Serial != "C02XL0GHJGH5" {
+		t.Fatalf("%q %q", f.Product, f.Serial)
+	}
+	f, _ = ParseAgentCommand("agent v2 os=linux product=Dell_Inc._XPS_13_9310 serial=7Q2X9K3")
+	if f.Product != "Dell Inc. XPS 13 9310" || f.Serial != "7Q2X9K3" {
+		t.Fatalf("%q %q", f.Product, f.Serial)
+	}
+	f, _ = ParseAgentCommand("agent v2 os=linux product=QEMU_Standard_PC_~Q35_ICH9,_2009~")
+	if f.Product != "QEMU Standard PC (Q35 ICH9, 2009)" {
+		t.Fatalf("%q", f.Product)
+	}
+	for _, line := range []string{
+		"agent v2 product=To_be_filled_by_O.E.M. serial=To-be-filled-by-O.E.M.",
+		"agent v2 product=System_Product_Name serial=System_Serial_Number",
+		"agent v2 product=Default_string serial=0123456789",
+		"agent v2 product=___ serial=00000000",
+		"agent v2 product=System_manufacturer_System_Product_Name serial=Base_Board_Serial_Number",
+		"agent v2 product=To_Be_Filled_By_O.E.M._To_Be_Filled_By_O.E.M. serial=Not_Available",
+		"agent v2 product=Default_string_Default_string serial=Type1ProductConfigId",
+		"agent v2 product=Mac$(reboot) serial=C02;reboot",
+		"agent v2 product=" + strings.Repeat("a", 81) + " serial=" + strings.Repeat("b1", 33),
+		"agent v1 product=Mac_Studio serial=C02XL0GHJGH5",
+		"hello v1 product=Mac_Studio serial=C02XL0GHJGH5",
+	} {
+		f, _ := parseFacts(line, strings.Fields(line)[0])
+		if f.Product != "" || f.Serial != "" {
+			t.Errorf("%s: kept %q %q", line, f.Product, f.Serial)
+		}
+	}
+}
+
 func FuzzParseAgentCommand(f *testing.F) {
 	f.Add("agent v1 os=linux services=ssh:22")
 	f.Fuzz(func(t *testing.T, s string) { _, _ = ParseAgentCommand(s) })

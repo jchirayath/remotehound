@@ -94,6 +94,10 @@ type Facts struct {
 	// Macs only (older-Mac command, macOS watchdog): hw.model, the account
 	// signed in at the screen, and sw_vers -productVersion.
 	Model, ConsoleUser, OSVersion string
+	// Product and Serial: the machine's product name ("Mac Studio (2025)",
+	// "Dell Inc. XPS 13 9310") and serial number, from macOS and Linux
+	// watchdogs (protocol section 4, client 9). Placeholders are dropped here.
+	Product, Serial string
 	// Protocol is the agent line's version (1 or 2; 0 for a typed hello).
 	// TaskLevel is what an `agent v2` line reported (ADR-0007): "off" for
 	// v1, hello, and any value that is not a level.
@@ -2079,7 +2083,7 @@ func parseFacts(cmd, verb string) (Facts, error) {
 	}
 	for _, kv := range fields[2:] {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !factRe.MatchString(v) {
+		if !ok || (!factRe.MatchString(v) && k != "product") { // product= has its own, with "~"
 			continue
 		}
 		switch k {
@@ -2107,6 +2111,14 @@ func parseFacts(cmd, verb string) (Facts, error) {
 		case "osver":
 			if osverRe.MatchString(v) {
 				f.OSVersion = v
+			}
+		case "product":
+			if f.Protocol == 2 && productRe.MatchString(v) {
+				f.Product = productName(v)
+			}
+		case "serial":
+			if f.Protocol == 2 && serialRe.MatchString(v) && !placeholderFact(v) {
+				f.Serial = v
 			}
 		case "tasks":
 			if f.Protocol == 2 && (v == model.TaskLevelCatalog || v == model.TaskLevelCustom) {
@@ -2146,4 +2158,67 @@ var (
 	modelRe    = regexp.MustCompile(`^[A-Za-z0-9,.]{1,64}$`)
 	userFactRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
 	osverRe    = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`)
+	// productRe: the client writes spaces as "_" and "(" ")" as "~", since
+	// the line splits on spaces; serialRe: what firmware serials look like.
+	productRe = regexp.MustCompile(`^[A-Za-z0-9._,~-]{1,80}$`)
+	serialRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
+
+// productName turns a product= value back into words: "_" is a space and
+// "~" a bracket, opening before a word and closing after one
+// ("Mac_Studio_~2025~" → "Mac Studio (2025)"). "" if it is a placeholder.
+func productName(v string) string {
+	var b strings.Builder
+	for i, r := range v {
+		switch r {
+		case '_':
+			b.WriteByte(' ')
+		case '~':
+			if i == 0 || v[i-1] == '_' {
+				b.WriteByte('(')
+			} else {
+				b.WriteByte(')')
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	s := strings.Join(strings.Fields(b.String()), " ")
+	if placeholderFact(s) {
+		return ""
+	}
+	return s
+}
+
+// placeholderFact: the strings firmware ships in place of a real product
+// name or serial number ("To be filled by O.E.M.", "System Serial Number",
+// "0123456789", "000000"), which say nothing about the machine.
+func placeholderFact(v string) bool {
+	k := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return -1
+	}, v)
+	if k == "" || strings.Trim(k, k[:1]) == "" { // "0000", "xxxx"
+		return true
+	}
+	switch k {
+	case "na", "oem", "0123456789", "123456789", "1234567890":
+		return true
+	}
+	// Placeholders also come in pairs: Linux joins vendor and product
+	// ("System manufacturer System Product Name", "Default string Default
+	// string"), so the value is one if nothing is left once they are removed.
+	for _, p := range placeholders {
+		k = strings.ReplaceAll(k, p, "")
+	}
+	return k == ""
+}
+
+var placeholders = []string{"tobefilledbyoem", "defaultstring", "notspecified", "notapplicable", "notavailable",
+	"systemmanufacturer", "systemproductname", "systemserialnumber", "chassismanufacturer", "chassisserialnumber",
+	"baseboardserialnumber", "type1productconfigid", "serialnumber", "unknown", "invalid", "empty", "none"}

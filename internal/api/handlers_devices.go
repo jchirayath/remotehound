@@ -59,6 +59,9 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := s.Devices.ToView(d)
+	if authz.ActorFrom(r.Context()).IsAdmin() { // serial numbers: admins only
+		v.Serial = d.Serial
+	}
 	if s.Enroll != nil {
 		v.InstallCommand = s.Enroll.InstallCommand(d)
 	}

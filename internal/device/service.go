@@ -191,6 +191,16 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 				d.ConsoleUser = f.ConsoleUser
 			}
 		}
+		// Product name and serial: macOS and Linux watchdogs (protocol section 4).
+		// A line without them (older client) keeps what was last reported.
+		if (d.OS == "macos" || d.OS == "linux") && d.Transport == model.TransportScript {
+			if f.Product != "" {
+				d.Product = f.Product
+			}
+			if f.Serial != "" {
+				d.Serial = f.Serial
+			}
+		}
 		// Services the device reports but the registry lacks are added
 		// (e.g. Screen Sharing turned on after enrolment). Existing ones keep
 		// their settings. Nothing is removed automatically.
@@ -428,6 +438,11 @@ type View struct {
 	// Model, ConsoleUser: Mac facts as the device reported them ("" elsewhere).
 	Model       string `json:"model,omitempty"`
 	ConsoleUser string `json:"console_user,omitempty"`
+	// Product: the machine's product name as a macOS or Linux device reported
+	// it. Serial: its serial number; set by the single-device GET, for admins
+	// only.
+	Product string `json:"product,omitempty"`
+	Serial  string `json:"serial,omitempty"`
 	// InstallCommand makes a typed macOS/Linux device permanent over SSH. Set
 	// by the single-device GET only (it needs the server's SSH address).
 	InstallCommand string     `json:"install_command,omitempty"`
@@ -563,7 +578,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 	}
 	v := View{ID: d.ID, Name: d.Name, GroupID: d.GroupID, OS: d.OS, OSVersion: d.OSVersion, Hostname: d.Hostname,
 		Status: d.Status, Online: online, Transport: d.Transport, KeyFingerprint: d.KeyFingerprint,
-		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, SeenAddrs: seenView(d), ConnectedSince: timePtr(since), ConnectionCode: code,
+		ClientVersion: d.ClientVersion, InstallScope: d.InstallScope, InstallUser: d.InstallUser, Model: d.Model, ConsoleUser: d.ConsoleUser, Product: d.Product, LastSeenAt: timePtr(d.LastSeenAt), LastIP: d.LastIP, SeenAddrs: seenView(d), ConnectedSince: timePtr(since), ConnectionCode: code,
 		Notes: d.Notes, Tags: append([]string{}, d.Tags...), Debug: d.Debug, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, ETag: d.ETag(),
 		AgentProtocol: d.AgentProtocol, TaskLevel: d.TaskLevel, TaskCap: d.TaskCap, TaskEffective: d.TaskEffective()}
 	v.PasskeyLogin = passkeyLoginView(d)
