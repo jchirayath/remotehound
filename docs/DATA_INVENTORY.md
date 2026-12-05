@@ -5,6 +5,8 @@
 | Operator email, display name, IdP subject | Personal | state.json `users` | Until the user is deleted | Users → Delete |
 | Operator IP + user agent | Personal | audit.jsonl, logs | Audit 365 d (setting), logs per collector (30 d) | Ages out; audit records identify actors by user ID |
 | Device hostname, OS, last IP, the last 20 addresses it enrolled and connected from (`seen_addrs`); on Macs the model and the account signed in at the screen (`console_user`); on macOS and Linux the product name and serial number (`product`, `serial`; the serial is shown to admins only) | Personal (device of a person) | state.json `devices` | Until the device is deleted | Device → Delete |
+| IP location databases (DB-IP Lite, when Settings turn IP location on) | Public (third-party data, CC BY 4.0) | `blobs/geo/` in the data folder | Replaced monthly; kept while the setting is off | Delete `blobs/geo/` with the setting off |
+| Approximate location of an address (country/city, network operator) in knock and new-address notifications | Personal (derived from an IP address) | e-mails and push/chat messages only; not stored by RemoteHound | Per the recipient's mailbox / channel | Recipient's side |
 | Device client logs | May contain personal data | memory only (200 lines/device) | Until restart or device delete | Device → Delete |
 | Automatically banned source addresses (reason, counts) | Personal (an IP address) | state.json `firewall_bans` | Until 7 d after the ban ends | Firewall → Banned now → Unban |
 | Notification channel URLs and ntfy tokens | Secret | state.json `notify_channels`, AES-256-GCM sealed (host shown in clear) | Until the channel is removed | Settings → Push and chat notifications → Remove |

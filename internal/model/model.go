@@ -824,6 +824,12 @@ type Settings struct {
 	// quiet period after a server start, while tunnels reconnect).
 	AlertOnlineAfterMinutes  int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes int `json:"alert_offline_after_minutes"`
+	// IP location (internal/geo): GeoEnabled downloads DB-IP's free Lite
+	// databases monthly (the admin accepts their CC BY 4.0 licence by turning
+	// it on) and adds an approximate location to addresses in notifications;
+	// GeoCity takes the city edition instead of the country one. Off by default.
+	GeoEnabled bool `json:"geo_enabled"`
+	GeoCity    bool `json:"geo_city"`
 
 	// Signed client updates (ADR-0013, internal/clientupdate). "" reads as the
 	// default (ClientKinds, ClientSigner). ClientUpdateKeys are the admin's own

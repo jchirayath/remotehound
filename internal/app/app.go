@@ -33,6 +33,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
+	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -68,6 +69,7 @@ type App struct {
 	Tasks    *tasks.Service
 	Health   *health.Service
 	Presence *presence.Watcher
+	Geo      *geo.Service
 	API      *api.Server
 	Handler  http.Handler
 }
@@ -195,11 +197,18 @@ func New(cfg *config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// IP location (internal/geo): off until an admin turns it on in Settings.
+	gs := &geo.Service{Blobs: blobs, Audit: aud, HTTP: geo.NewHTTP(), Wanted: func() (on, city bool) {
+		st.View(func(x *model.State) { on, city = x.Settings.GeoEnabled, x.Settings.GeoCity })
+		return on, city
+	}}
+	gs.Load()
+	nt.Locate = gs.Describe
 	aud.Subscribe(nt.OnAudit)
-	a := &App{Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
+	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
 	a.registerJobs()
 
-	srv := &api.Server{ClientFiles: blobs, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
+	srv := &api.Server{ClientFiles: blobs, Geo: gs, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
 		TrustedProxies: cfg.TrustedProxies, UserRatePerMinute: cfg.UserRatePerMinute, RecordingsDir: cfg.RecordingsDir, Version: version, Commit: Commit,
 		StartedAt: time.Now(), SSHListen: cfg.SSHAddr, Static: web.SPA(uiweb.UI()), Docs: web.Docs(docs.User),
 		GuacProxy: web.GuacProxy(cfg.GuacURL, cfg.ProxyEmailHeader, cfg.ProxyNameHeader, cfg.ProxyGroupsHeader, cfg.ProxySubjectHeader), GuacPath: cfg.GuacPublicPath,

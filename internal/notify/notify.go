@@ -65,7 +65,10 @@ type Notifier struct {
 	PublicURL  func() string
 	Describe   func(resource string) string // "device:dev_x" → "Ada laptop (macOS, group Ops)"
 	Counters   func() Counters              // nil when the firewall is off
-	Now        func() time.Time
+	// Locate describes where an address is ("Berlin, Germany · AS3320
+	// Deutsche Telekom AG"), or "" (IP location off or unknown).
+	Locate func(addr string) string
+	Now    func() time.Time
 	// HTTP posts to push/chat channels (NewChannelHTTP: SSRF guard on, URL
 	// never logged); Secrets opens their sealed credentials.
 	HTTP    Doer
@@ -292,11 +295,14 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	case "device.new_address":
 		// Raised once per device and address (the device's history), never for
 		// the first login after enrolment; folded into the digest over the cap.
+		ip, _ := e.Attrs["client_ip"].(string)
+		prevIP, _ := e.Attrs["previous_ip"].(string)
+		loc, prevLoc := n.where(ip), n.where(prevIP)
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindAddress, title: fmt.Sprintf("Device connected from a new address: {{DEVICE}} from %v", e.Attrs["client_ip"]),
 			lead:   "A device's tunnel connected from an address it has not used before.",
-			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Previous address", e.Attrs["previous_ip"])),
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("New address", e.Attrs["client_ip"]), factOf("Location", loc), factOf("Previous address", withPlace(prevIP, prevLoc))),
 			note:   "This is normal when a laptop travels or a home connection gets a new address. If it is not expected, disable the device.",
-			action: "Review the device", url: devURL})
+			action: "Review the device", url: devURL, geo: loc != "" || prevLoc != ""})
 	case "passkey.register":
 		// To its owner too, whatever they opted out of: a stolen session can
 		// often add a passkey, and after 24 hours it opens SSH sessions
@@ -394,13 +400,30 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		if devID != "" {
 			action, url = "Open the device", urlRef("/devices/"+devID+"?tab=firewall")
 		}
+		loc, prevLoc := n.where(addr), n.where(prev)
 		n.queueLocked(e.Resource, CatFirewall, message{kind: kindKnock, title: "Knock opened " + addr + " for " + who,
 			lead: lead,
-			facts: facts(factOf("Device", dev), factOf("Knock command", "{{DEVICE}}"), how, factOf("Address", addr),
-				factOf("Previous address", prev), factOf("Ports", e.Attrs["profiles"]), factOf("Until", e.Attrs["expires_at"])),
+			facts: facts(factOf("Device", dev), factOf("Knock command", "{{DEVICE}}"), how, factOf("Address", addr), factOf("Location", loc),
+				factOf("Previous address", withPlace(prev, prevLoc)), factOf("Ports", e.Attrs["profiles"]), factOf("Until", e.Attrs["expires_at"])),
 			note:   "If this address is not one you expect for this device or command, close the opening and delete the command on the Firewall screen.",
-			action: action, url: url})
+			action: action, url: url, geo: loc != "" || prevLoc != ""})
 	}
+}
+
+// where is Locate for addr ("" without it, or when nothing is known).
+func (n *Notifier) where(addr string) string {
+	if n.Locate == nil || addr == "" {
+		return ""
+	}
+	return n.Locate(addr)
+}
+
+// withPlace: "203.0.113.7 (Berlin, Germany)", or addr alone.
+func withPlace(addr, place string) string {
+	if addr == "" || place == "" {
+		return addr
+	}
+	return addr + " (" + place + ")"
 }
 
 // ownerRef names whom a firewall entry belongs to (device, else group, else

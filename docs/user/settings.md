@@ -110,6 +110,17 @@ RemoteHound never needs a private key. Never put one on this server.
 
 See [Device health](health.md).
 
+## IP location
+
+Adds an approximate location to the addresses in **knock** and **new address** e-mails (and the push and chat messages made from them), for example *Berlin, Germany · AS3320 Deutsche Telekom AG*.
+
+- **Download DB-IP Lite and show locations** (off by default). RemoteHound downloads [DB-IP](https://db-ip.com)'s free Lite databases for countries and network operators, about 10 MB, and keeps them in its data folder. It looks addresses up on this server and never sends them to DB-IP or anyone else. The databases are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): by turning this on you accept that licence, and every e-mail that shows a location credits DB-IP.
+- **Include the city** uses DB-IP's city database instead (about 60 MB to download, 130 MB on disk), so locations also name a city and region.
+
+DB-IP publishes new files at the start of each month. RemoteHound checks every 6 hours and downloads them once. Until this month's are out, it keeps using last month's. A file that is damaged or isn't the expected database is refused, and the one in use stays. The section shows which month's data is in use and the last download error, if any. If downloads keep failing for 45 days, it warns that the data is old.
+
+Locations are approximate. City results are often tens of kilometres off, and VPNs, mobile networks and cloud servers show the provider's location rather than the person's. Private addresses (home and office networks) are never looked up. Turning the setting off stops using the data; the files stay on disk until it is turned on again.
+
 ## Notifications: device online/offline
 
 For devices whose online/offline alerts are on ([Devices](devices.md#onlineoffline-alerts)):

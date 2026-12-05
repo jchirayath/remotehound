@@ -13,6 +13,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
+	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/notify"
@@ -54,6 +55,7 @@ type Server struct {
 	Tasks             *tasks.Service    // device tasks (ADR-0007); nil answers 503
 	Health            *health.Service   // device health (ADR-0010); nil answers 503
 	ClientFiles       *store.Blobs      // uploaded signed client versions (ADR-0013)
+	Geo               *geo.Service      // IP location; nil: Settings show it as unavailable
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string

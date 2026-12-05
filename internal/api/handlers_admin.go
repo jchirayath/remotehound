@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/firewall"
+	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
@@ -725,6 +726,8 @@ type settingsView struct {
 	model.Settings
 	ETag   string         `json:"etag"`
 	StepUp stepUpSettings `json:"step_up"`
+	// Geo: the IP location databases as they are now (read-only).
+	Geo geo.Status `json:"geo"`
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -744,7 +747,11 @@ func (s *Server) toSettingsView(st model.Settings) settingsView {
 	st.StepUpPolicy, st.RDPCertMode = st.StepUp(), st.RDPCerts()
 	st.ClientUpdatesKinds, st.ClientUpdatesSigner = st.ClientKinds(), st.ClientSigner()
 	st.ClientUpdateKeys, st.SignedClients = nil, nil
-	return settingsView{Settings: st, ETag: etag, StepUp: s.stepUpSettings()}
+	gs := geo.Status{Enabled: st.GeoEnabled, State: "off", Files: []geo.File{}}
+	if s.Geo != nil {
+		gs = s.Geo.Status()
+	}
+	return settingsView{Settings: st, ETag: etag, StepUp: s.stepUpSettings(), Geo: gs}
 }
 
 type settingsPatch struct {
@@ -789,6 +796,9 @@ type settingsPatch struct {
 	HealthUpdatesWarn        *int  `json:"health_updates_warn"`
 	HealthSecurityCritDays   *int  `json:"health_security_crit_days"`
 	HealthInventoryStaleDays *int  `json:"health_inventory_stale_days"`
+	// IP location (internal/geo).
+	GeoEnabled *bool `json:"geo_enabled"`
+	GeoCity    *bool `json:"geo_city"`
 	// Device online/offline alerts (internal/presence).
 	AlertOnlineAfterMinutes  *int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes *int `json:"alert_offline_after_minutes"`
@@ -911,6 +921,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var out model.Settings
 	var changed []string
 	collectWas, updatesWere := false, ""
+	var geoWas [2]bool
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
 		updatesWere = clientUpdateChoices(x)
@@ -1042,6 +1053,13 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.TasksOperatorsRun != nil {
 			set("tasks_operators_run", func() { x.TasksOperatorsRun = *p.TasksOperatorsRun })
 		}
+		geoWas = [2]bool{x.GeoEnabled, x.GeoCity}
+		if p.GeoEnabled != nil {
+			set("geo_enabled", func() { x.GeoEnabled = *p.GeoEnabled })
+		}
+		if p.GeoCity != nil {
+			set("geo_city", func() { x.GeoCity = *p.GeoCity })
+		}
 		collectWas = x.HealthCollect
 		if p.HealthCollect != nil {
 			set("health_collect", func() { x.HealthCollect = *p.HealthCollect })
@@ -1095,6 +1113,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.Health.SyncCollect(r.Context(), authz.ActorFrom(r.Context()).UserID); err != nil {
 			logx.L().ErrorContext(r.Context(), "Health collection schedule not updated", logx.Event("health.collect"), logx.Err(err))
 		}
+	}
+	if [2]bool{out.GeoEnabled, out.GeoCity} != geoWas && s.Jobs != nil {
+		_ = s.Jobs.RunNow(geo.JobName) // fetch (or let go of) the databases now, not in 6 hours
 	}
 	w.Header().Set("ETag", out.ETag())
 	writeJSON(w, http.StatusOK, s.toSettingsView(out), nil)
