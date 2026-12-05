@@ -15,7 +15,7 @@ updates_setup() {
     openssl rsa -in "$SG/$k" -pubout 2>/dev/null | grep -v '^-' | tr -d '\n' >"$SG/$k.b64"
     ssh-keygen -y -P '' -f "$SG/$k" >"$SG/$k.pub"
   done
-  for v in 6 7 8 9; do sed "s/^RH_CLIENT_VERSION=7 /RH_CLIENT_VERSION=$v /" "$BS" >"$SG/v$v.sh"; done
+  for v in 6 7 8 9; do sed "s/^RH_CLIENT_VERSION=[0-9]* /RH_CLIENT_VERSION=$v /" "$BS" >"$SG/v$v.sh"; done
   { cat "$SG/v8.sh"; echo 'if then'; } >"$SG/syntax.sh"                           # the script itself
   sed 's/^# RemoteHound tunnel watchdog.*/if then/' "$SG/v8.sh" >"$SG/badfile.sh"  # a file it writes
   sed 's/^RH_TASKS_EOF$/exit 3\nRH_TASKS_EOF/; s/^SELF=\$0$/exit 3/' "$SG/v8.sh" >"$SG/badrun.sh"   # a runner that does not start
