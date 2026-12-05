@@ -406,3 +406,75 @@ func TestDisabledGranteeLosesJoinedSession(t *testing.T) {
 	h.do("PATCH", "/api/v1/users/"+u.Data.ID, map[string]any{"disabled": false}, 200, nil, "If-Match", cur.Data.ETag)
 	h.asGen(u.Data.ID, 2).do("POST", "/api/v1/sessions/"+sid+"/join", nil, 404, nil)
 }
+
+// Two sessions in one browser. After a new sign-in Guacamole's web app ends the
+// one it had before (DELETE /api/session with the older token). That used to close
+// the first terminal as soon as a second one opened.
+func TestSecondSessionKeepsTheFirst(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator"}, 201, &u)
+	op := h.as(u.Data.ID)
+	ended := func(tok string) bool {
+		fg.mu.Lock()
+		defer fg.mu.Unlock()
+		for _, r := range fg.revoked {
+			if r == tok {
+				return true
+			}
+		}
+		return false
+	}
+	n := 0
+	link := func() string { // each Connect has its own connection, as in real links
+		n++
+		s, err := guac.Seal(guacKey(t, h), guac.AuthData{Username: "dev@localhost", Expires: guac.Expiry(time.Now(), time.Minute),
+			Connections: map[string]guac.Connection{fmt.Sprintf("c%d", n): {Protocol: "ssh"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	del := func(who *harness, tok string) int {
+		c, _ := guacDo(t, who, "DELETE", "/guacamole/api/session", nil, "Guacamole-Token", tok)
+		return c
+	}
+
+	_, first := redeem(t, h, link())
+	code, body := guacDo(t, h, "POST", "/guacamole/api/tokens", url.Values{"data": {link()}, "token": {first}})
+	if code != 200 || !strings.Contains(body, "GUACTOKEN2") {
+		t.Fatalf("second sign-in: %d %s", code, body)
+	}
+	if c := del(op, first); c != 403 || ended(first) {
+		t.Fatalf("another user ended it: %d", c)
+	}
+	// More than one token is never the app's own request: it goes to Guacamole.
+	if c, _ := guacDo(t, h, "DELETE", "/guacamole/api/session?token=GUACTOKEN2", nil, "Guacamole-Token", "GUACTOKEN2"); c != 204 || !ended("GUACTOKEN2") {
+		t.Fatalf("two tokens: %d", c)
+	}
+	if c := del(h, first); c != 204 || ended(first) {
+		t.Fatalf("the second sign-in ended the first session (%d, forwarded %v)", c, ended(first))
+	}
+	if c, _ := guacDo(t, h, "GET", "/guacamole/api/session/data/json/self", nil, "Guacamole-Token", first); c != 200 || fg.seen() != "header="+first+" query= form=" {
+		t.Fatalf("the first session does not work any more: %d", c)
+	}
+
+	// Logging out in either tab still ends that session, and Sign out ends what was kept.
+	if c := del(h, first); c != 204 || !ended(first) {
+		t.Fatalf("log out of the first session: %d, forwarded %v", c, ended(first))
+	}
+	_, third := redeem(t, h, link())
+	if c := del(h, third); c != 204 || !ended(third) {
+		t.Fatalf("log out of the newest session: %d", c)
+	}
+	_, third = redeem(t, h, link())
+	_, fourth := redeem(t, h, link())
+	if c := del(h, third); c != 204 || ended(third) {
+		t.Fatalf("third session: %d", c)
+	}
+	h.do("POST", "/auth/logout", nil, 204, nil)
+	if !fg.waitRevoked(third) || !fg.waitRevoked(fourth) {
+		t.Fatal("Sign out left a kept session running")
+	}
+}

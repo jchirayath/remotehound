@@ -46,6 +46,7 @@ type Sessions struct {
 	blobs  map[string]*blobInfo   // sha256(data) -> first redemption
 	revGen map[string]uint64      // user -> revocations so far (a token answer from before one is discarded)
 	owners map[string]*ownerState // RemoteHound session ID -> what Expire checks
+	signIn uint64                 // sign-ins answered so far
 }
 
 // Owner is the RemoteHound session a Guacamole token is issued through.
@@ -62,10 +63,12 @@ type ownerState struct {
 }
 
 type tokenInfo struct {
-	userID   string
-	sid      string
-	lastUsed time.Time
-	open     int // live WebSocket tunnels through the proxy
+	userID    string
+	sid       string
+	lastUsed  time.Time
+	open      int       // live WebSocket tunnels through the proxy
+	signIn    uint64    // order of the latest sign-in answered with this token; 0: none
+	keepUntil time.Time // until then KeepOlder may answer once for a token from an earlier sign-in
 }
 
 type blobInfo struct {
@@ -86,6 +89,11 @@ var (
 	ErrUnknownToken  = errors.New("guacamole token not issued through this RemoteHound")
 	maxTokenIdle     = 24 * time.Hour
 	maxTrackedTokens = 20000
+)
+
+const (
+	keepOlderFor = 30 * time.Second // the web app ends the older sign-in at once; this allows for a slow network
+	inUseFor     = time.Minute      // a token used this recently counts as in use (the HTTP tunnel, a tab still opening)
 )
 
 func (s *Sessions) init() {
@@ -124,6 +132,7 @@ func (s *Sessions) Redeem(userID, email, data string, now time.Time) ([]byte, er
 		if b.userID == userID && !b.pending && b.token != "" {
 			if t, ok := s.tokens[b.token]; ok {
 				t.lastUsed = now
+				s.signedInLocked(t, now)
 				return b.body, nil
 			}
 		}
@@ -170,8 +179,47 @@ func (s *Sessions) Redeemed(ctx context.Context, o Owner, data, token string, bo
 	}
 	b.pending, b.token, b.body = false, token, append([]byte{}, body...)
 	s.bindLocked(token, o, now)
+	if t, ok := s.tokens[token]; ok && t.userID == userID {
+		s.signedInLocked(t, now)
+	}
 	s.mu.Unlock()
 	return true
+}
+
+func (s *Sessions) signedInLocked(t *tokenInfo, now time.Time) {
+	s.signIn++
+	t.signIn, t.keepUntil = s.signIn, now.Add(keepOlderFor)
+}
+
+// KeepOlder reports whether a request to end token's Guacamole session is only
+// Guacamole's web app tidying up after a newer sign-in in the same browser, while
+// the older session is in use in another tab. The app keeps one sign-in per
+// browser and ends the previous one as soon as a new one is answered, which would
+// close the user's other terminal or desktop. Each sign-in excuses one such
+// request, for a short time, and only for the same user and RemoteHound session;
+// a log out, and everything Revoke and Expire do, ends sessions as always.
+// Call it before Allow, which marks the token as used.
+func (s *Sessions) KeepOlder(userID, sid, token string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.tokens[token]
+	if !ok || old.userID != userID || old.sid != sid {
+		return false
+	}
+	// The earliest sign-in after the old one: with several opened together, each
+	// request then finds its own.
+	var newer *tokenInfo
+	for _, t := range s.tokens {
+		if t.signIn > old.signIn && t.userID == userID && t.sid == sid && now.Before(t.keepUntil) &&
+			(newer == nil || t.signIn < newer.signIn) {
+			newer = t
+		}
+	}
+	if newer == nil {
+		return false
+	}
+	newer.keepUntil = time.Time{}
+	return old.open > 0 || now.Sub(old.lastUsed) < inUseFor
 }
 
 // Bind records that token belongs to userID: a token answer to a request

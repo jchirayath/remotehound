@@ -22,6 +22,7 @@ Run RemoteHound's live smoke test and report each step's result verbatim.
    `adduser -D -s /bin/sh rh && echo rh:rh-demo-pass | chpasswd` and enable `PasswordAuthentication yes`):
    `cd e2e && npm install && node live/session-share.mjs <dir>` — real SSH session in Guacamole, view-only
    share joined by the operator, grantee denied re-share/end, admin ends it. Look at the screenshots.
+   Then `node live/parallel-sessions.mjs <dir>` — several sessions stay open side by side in one browser.
 8. Tear down: `docker rm -f rh-device` and `docker compose … down -v`.
 
 State clearly anything that failed or was skipped. Never expose the e2e overlay beyond localhost.

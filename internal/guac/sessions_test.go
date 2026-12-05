@@ -4,6 +4,7 @@ package guac
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -265,5 +266,108 @@ func TestEvictionSparesOpenTunnelsAndFailsClosed(t *testing.T) {
 	}
 	if !rec.has("IDLE") {
 		t.Fatal("evicted token was not ended in Guacamole")
+	}
+}
+
+// Guacamole's web app ends the previous sign-in right after a new one. That one
+// request is answered for a session that is in use; every other end goes through.
+func TestKeepOlder(t *testing.T) {
+	s, rec, key := newRegistry(t)
+	now := time.Now()
+	o := Owner{UserID: "usr_a", SID: "sid1"}
+	login := func(o Owner, tok string, at time.Time) string {
+		t.Helper()
+		blob, err := Seal(key, AuthData{Username: o.UserID + "@example.com", Expires: Expiry(at, 10*time.Minute), Connections: map[string]Connection{tok: {Protocol: "ssh"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Redeem(o.UserID, o.UserID+"@example.com", blob, at); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Redeemed(context.Background(), o, blob, tok, []byte(`{}`), at) {
+			t.Fatal("not bound: " + tok)
+		}
+		return blob
+	}
+	blobA := login(o, "A", now)
+	defer s.TunnelOpened([]string{"A"})()
+	if s.KeepOlder("usr_a", "sid1", "A", now) {
+		t.Fatal("kept although nothing newer signed in")
+	}
+	later := now.Add(5 * time.Minute)
+	login(o, "B", later)
+	if s.KeepOlder("usr_b", "sid1", "A", later) || s.KeepOlder("usr_a", "sid2", "A", later) || s.KeepOlder("usr_a", "sid1", "B", later) || s.KeepOlder("usr_a", "sid1", "NONE", later) {
+		t.Fatal("kept for another user, another browser, the new session itself or an unknown token")
+	}
+	if !s.KeepOlder("usr_a", "sid1", "A", later) {
+		t.Fatal("an open session was not kept")
+	}
+	if s.KeepOlder("usr_a", "sid1", "A", later) {
+		t.Fatal("kept twice: a real log out must end the session")
+	}
+
+	// A reload of the first tab signs in again with its own link: B is the older one now.
+	defer s.TunnelOpened([]string{"B"})()
+	if cached, err := s.Redeem("usr_a", "usr_a@example.com", blobA, later.Add(time.Minute)); err != nil || cached == nil {
+		t.Fatalf("reload: %v %v", cached, err)
+	}
+	if !s.KeepOlder("usr_a", "sid1", "B", later.Add(time.Minute)) {
+		t.Fatal("a reload of one tab ended the other")
+	}
+
+	// Too late, or not in use any more: it ends as before.
+	login(o, "C", later.Add(2*time.Minute))
+	if s.KeepOlder("usr_a", "sid1", "A", later.Add(2*time.Minute+keepOlderFor)) {
+		t.Fatal("kept long after the newer sign-in")
+	}
+	p := Owner{UserID: "usr_p", SID: "sid3"}
+	login(p, "P1", now)
+	login(p, "P2", later)
+	if s.KeepOlder("usr_p", "sid3", "P1", later) {
+		t.Fatal("kept a session nobody uses")
+	}
+	defer s.TunnelOpened([]string{"P1"})()
+	if s.KeepOlder("usr_p", "sid3", "P1", later) {
+		t.Fatal("the same sign-in was used twice")
+	}
+
+	// A newer sign-in of somebody else, or of this user in another browser, excuses nothing.
+	q := Owner{UserID: "usr_q", SID: "sid4"}
+	login(q, "Q1", later)
+	defer s.TunnelOpened([]string{"Q1"})()
+	login(Owner{UserID: "usr_q", SID: "sid5"}, "Q2", later)
+	login(Owner{UserID: "usr_r", SID: "sid4"}, "R1", later)
+	if s.KeepOlder("usr_q", "sid4", "Q1", later) {
+		t.Fatal("kept because of another browser's or another user's sign-in")
+	}
+
+	// Two sessions opened almost together: both requests come after both sign-ins, in either order.
+	for i := range 40 {
+		o := Owner{UserID: "usr_m", SID: fmt.Sprintf("m%d", i)}
+		a, b, c := fmt.Sprintf("MA%d", i), fmt.Sprintf("MB%d", i), fmt.Sprintf("MC%d", i)
+		login(o, a, later)
+		login(o, b, later)
+		login(o, c, later)
+		if i%2 == 1 {
+			a, b = b, a
+		}
+		if !s.KeepOlder(o.UserID, o.SID, a, later) || !s.KeepOlder(o.UserID, o.SID, b, later) {
+			t.Fatalf("round %d: one of two older sessions was not kept", i)
+		}
+	}
+
+	// A kept session is still ended by its time limit.
+	login(q, "Q3", later)
+	if !s.KeepOlder("usr_q", "sid4", "Q1", later) {
+		t.Fatal("not kept")
+	}
+	s.Expire(context.Background(), func(o Owner, _ time.Time, _ bool) string {
+		if o.SID == "sid4" {
+			return "absolute_timeout"
+		}
+		return ""
+	})
+	if !rec.has("Q1") || !s.Stale([]string{"Q1"})["Q1"] {
+		t.Fatal("a kept session outlived its time limit")
 	}
 }
