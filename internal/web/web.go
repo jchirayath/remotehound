@@ -174,7 +174,8 @@ func GuacProxy(target *url.URL, identityHeaders ...string) http.Handler {
 // browser fails with "The requested connection does not exist" (found testing
 // SSH then RDP from one browser, 2026-11-21). When a login carries data, drop
 // the stale token so Guacamole creates a fresh session for exactly that blob.
-// Earlier sessions keep running on their own tunnels and tokens.
+// Earlier sessions keep running on their own tunnels and tokens: the app then
+// asks to end the previous one, which api.guacGate answers (guac.KeepOlder).
 func freshGuacLogin(r *http.Request) error {
 	if !guac.IsTokensLogin(r) { // the same test as api.guacGate
 		return nil

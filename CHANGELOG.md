@@ -17,6 +17,7 @@ Client version 8 for macOS and Linux. It is the first signed version and otherwi
 - **Client updates are sent compressed**, at less than half the size. Enrolled devices refuse an update over 192 KiB and the client had almost reached that. Nothing has to change on the devices; they need `gzip`, and without it the update fails and changes nothing.
 
 ### Fixed
+- **A second session in the same browser closed the first one.** Guacamole's web page ends its previous sign-in when a new one starts, so opening another SSH, RDP or VNC session could close the one you had open and leave its tab on Guacamole's **Login** page. Sessions in several tabs now stay open side by side.
 - **macOS: device tasks never started on a Mac installed with `sudo`.** They stayed at "Sent to device". The client started its task runner through `nohup`, which macOS 26 refuses in a system service (older versions were not checked). An affected Mac on version 5 or older cannot update itself with the **Update the RemoteHound client** task for the same reason: run the enrol command on it again.
 
 ### Security

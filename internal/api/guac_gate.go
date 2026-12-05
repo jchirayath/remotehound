@@ -103,6 +103,12 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 				slog.Int("app.count", len(stale)))
 			toks = guacTokens(r, form)
 		}
+		if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/api/session") && len(toks) == 1 &&
+			s.GuacSessions.KeepOlder(a.UserID, owner.SID, toks[0], now) {
+			logx.L().InfoContext(r.Context(), "Older Guacamole session kept", logx.Event("guacamole.session_kept"))
+			w.WriteHeader(http.StatusNoContent) // what Guacamole answers; its app ignores it
+			return
+		}
 		gen, err := s.GuacSessions.Allow(a.UserID, toks, now) // tokens and generation checked together
 		if err != nil {
 			s.guacDenied(w, r, err)
