@@ -276,6 +276,10 @@
         {
           "problem": "A session I closed is still listed as active",
           "fix": "The tunnel closes the connection when Guacamole lets go, usually within a few seconds. If it persists, end it."
+        },
+        {
+          "problem": "Paste does not work in a session",
+          "fix": "In Chrome or Edge, allow RemoteHound to see what you copied when the browser asks; to change it later, select the icon left of the address bar, then **Site settings → Clipboard**. In an SSH terminal paste with Cmd+V (Mac) or right-click; Ctrl+Shift+V does not paste. In Safari or Firefox, click outside the browser and back into the session's tab before pasting. **Ctrl+Alt+Shift** opens Guacamole's menu, whose Clipboard box always works."
         }
       ],
       "doc": "/docs/sessions"

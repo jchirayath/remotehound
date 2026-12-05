@@ -1,0 +1,6 @@
+{
+    "guacamoleVersion" : "1.6.0",
+    "name"             : "RemoteHound clipboard",
+    "namespace"        : "remotehound-clipboard",
+    "js"               : [ "clipboard.js" ]
+}

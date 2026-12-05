@@ -10,6 +10,7 @@
 #
 #   * a current Tomcat 9 base (digest-pinned) instead of 9.0.106;
 #   * only the one extension RemoteHound uses: guacamole-auth-json;
+#   * plus RemoteHound's own JavaScript-only extension (clipboard/);
 #   * Jackson 2.19.0 and Guava 32.1.3 — in the WAR and in guacamole-auth-json —
 #     replaced with patched releases from Maven Central, each pinned by SHA-256
 #     (ADD --checksum).
@@ -67,6 +68,12 @@ RUN set -eu; \
     n=$(unzip -l auth-json.jar | grep -cE ' (jackson|guava|failureaccess)[^/]*\.jar$'); \
     [ "$n" = 5 ] || { echo "expected 5 patched jars in auth-json, found $n" >&2; exit 1; }
 
+# RemoteHound's own extension: JavaScript only, no Java (clipboard/clipboard.js says why).
+COPY clipboard/ clipboard/
+# Fixed file times and no extra fields, so the same source gives the same jar on every checkout.
+RUN cd clipboard && TZ=UTC touch -t 198001010000 guac-manifest.json clipboard.js \
+ && TZ=UTC zip -q -X -D ../remotehound-clipboard.jar guac-manifest.json clipboard.js
+
 # --- runtime -------------------------------------------------------------------
 FROM ${TOMCAT}
 ENV GUACAMOLE_HOME=/etc/guacamole \
@@ -80,6 +87,8 @@ COPY --from=upstream /opt/guacamole/extensions/guacamole-auth-json /opt/guacamol
 COPY --from=upstream /opt/guacamole/environment/JSON_ /opt/guacamole/environment/JSON_
 COPY --from=war /work/guacamole.war /opt/guacamole/webapp/guacamole.war
 COPY --from=war /work/auth-json.jar /opt/guacamole/extensions/guacamole-auth-json/guacamole-auth-json.jar
+# GUACAMOLE_HOME is the template the entrypoint links into the real one, extensions included.
+COPY --from=war /work/remotehound-clipboard.jar /etc/guacamole/extensions/remotehound-clipboard.jar
 USER guacamole
 WORKDIR /opt/guacamole
 EXPOSE 8080
