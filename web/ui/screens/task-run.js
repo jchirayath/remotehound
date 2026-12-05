@@ -17,7 +17,7 @@ import { drawer, field, checkList, button, segmented, toast, toastError, applyFi
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
 import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
-import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, setItems, bundlePackageLabels, listJoin } from '../lib/tasks-data.js'
+import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, setItems, bundlePackageLabels, listJoin, taskLevel } from '../lib/tasks-data.js'
 
 let catalogCache = null
 /** The catalog, cached for the page's life (it changes only with a server release). */
@@ -217,7 +217,7 @@ export function openRunDialog(o = {}) {
         paramFields[p.name] = { f: pf, p }
         els.push(pf.el)
       }
-      const meta = [t.description, t.level === 'custom' ? 'Needs devices at level custom.' : null,
+      const meta = [t.description, taskLevel(t).note,
         t.restarts ? 'It may restart the machine.' : null, t.os?.length ? `Runs on ${listJoin(t.os.map(osLabel))}.` : null,
         t.at_least_one?.length > 1 ? `Set at least one: ${listJoin(t.at_least_one.map(n => String((t.params || []).find(p => p.name === n)?.label || n).split(' (')[0].toLowerCase()), 'or')}.` : null].filter(Boolean).join(' ')
       taskAbout.textContent = meta
