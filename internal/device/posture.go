@@ -195,7 +195,10 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 				lost = true
 				return
 			}
-			if d := st.Devices[id]; d != nil && !w.override && posture.AtRisk(st, id) {
+			// An override counts only while its person may still override (a
+			// demoted admin's link is a plain link again).
+			override := w.override && st.Devices[id] != nil && authz.Can(a, authz.DevicePosture, authz.Resource{GroupID: st.Devices[id].GroupID})
+			if d := st.Devices[id]; d != nil && !override && posture.AtRisk(st, id) {
 				name = d.Name
 				return
 			}

@@ -23,7 +23,7 @@ func TestBlobAllowedRefusesDevicesAtRisk(t *testing.T) {
 	now := time.Now().UTC()
 	if err := fs.Update(func(st *model.State) error {
 		for _, id := range []string{"dev_risk", "dev_ok"} {
-			st.Devices[id] = &model.Device{Meta: model.Meta{ID: id, CreatedAt: now}, Name: id}
+			st.Devices[id] = &model.Device{Meta: model.Meta{ID: id, CreatedAt: now}, Name: id, GroupID: "grp_a"}
 		}
 		st.DevicePosture["dev_risk"] = &model.DevicePosture{DeviceID: "dev_risk", State: model.PostureAtRisk, Since: &now}
 		st.Sessions["ses_1"] = &model.Session{Meta: model.Meta{ID: "ses_1"}, DeviceID: "dev_risk", GuacConnID: "gcn_live", StartedAt: now}
@@ -52,6 +52,14 @@ func TestBlobAllowedRefusesDevicesAtRisk(t *testing.T) {
 		if err := s.BlobAllowed(blob(tc.c), admin); (err != nil) != tc.deny {
 			t.Errorf("%s: err=%v, want deny=%v", name, err, tc.deny)
 		}
+	}
+	// An override counts only while its person may still override: the same
+	// admin, demoted to operator (still in the group), gets the at-risk refusal.
+	demoted := &authz.Actor{UserID: "usr_admin", Role: model.RoleOperator, GroupIDs: []string{"grp_a"}}
+	if err := s.BlobAllowed(blob(guac.Connection{ID: "gcn_override"}), demoted); err == nil {
+		t.Error("a demoted admin's override link got through")
+	} else if e, ok := err.(*apierr.Error); !ok || e.Code != apierr.CodeDeviceAtRisk {
+		t.Errorf("a demoted admin's override link: %v, want DEVICE_AT_RISK", err)
 	}
 	// The tunnel claiming a pending connection (attribution takes the first
 	// one for the device and service, not necessarily this link's) must not
