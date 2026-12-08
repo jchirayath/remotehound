@@ -1,6 +1,6 @@
 # ADR-0015 — Device posture: read the machine's own malware protection, and quarantine on a finding
 
-Status: **proposed** (2026-12-05). Design only; nothing is built. Builds on ADR-0007 (tasks and consent on the
+Status: **accepted** (2026-12-07; proposed 2026-12-05). The maintainer's answers to the open questions are under "Decisions" at the end and override the text above them where they differ. Client version: **10** for macOS and Linux (9 is the product/serial change), Windows `bootstrap.ps1` v6. Builds on ADR-0007 (tasks and consent on the
 device), ADR-0008 (notifications), ADR-0009 (step-up), ADR-0010 (inventory and health rules) and ADR-0013 (signed
 client updates). Contract to change when built: docs/specs/CLIENT_PROTOCOL.md (new §12.13), api/openapi.yaml
 (`posture` on `Device` and `Settings`, the posture endpoints), docs/THREAT_MODEL.md, docs/DATA_INVENTORY.md.
@@ -240,15 +240,20 @@ looks like a path (§3). Visible to everyone with `device.read`, like health fac
 - **Drop the tunnel on a finding.** Removes the way to fix the machine. Rejected.
 - **End open sessions by default.** Gives anyone who can trigger a finding a way to kick admins out. Kept as a Setting.
 
-## Open questions for the user
-1. Should a threat Defender already removed quarantine the device? Proposed: only if it ran in the last 14 days.
-2. Should admins have a *Connect anyway* (step-up every time, audited) while at risk? Proposed: no, fix through tasks.
-3. End open sessions on quarantine by default? Proposed: no, with a Setting.
-4. Quarantine a device that stops reporting? Proposed: warn only.
-5. An ignore list for threat names (Defender may flag RemoteHound itself as a remote-admin tool)? Proposed: no;
-   admins clear, and the acknowledgement keeps it cleared.
-6. E-mail admins only, or also the operators of the device's group? Proposed: admins only.
-7. Posture checks off until an admin turns them on, every 6 h? Or on by default for consenting devices?
-8. Linux with no antivirus: ignore, info or warning? Proposed: ignore.
-9. Should a machine that re-enrols while at risk (provisioning *replace*) start at risk? Proposed: yes.
-10. Build `security.scan` in the first version, or later? Proposed: later.
+## Decisions (maintainer, 2026-12-07)
+1. **A removed threat quarantines only if it ran in the last 14 days**; otherwise it is a warning on the Health view.
+2. **Admins may Connect anyway** while a device is at risk: admins only, a passkey every time (whatever the step-up
+   setting), audited (`device.connect` with attr `posture_override`). Operators and viewers are refused. *(Changed
+   from the proposal.)*
+3. **Open sessions stay open.** The e-mail and the posture card list them with **End**; there is no setting that ends
+   them automatically.
+4. **A device that stops reporting is a warning only** ("posture unknown" after 2 days); never quarantined for it.
+5. **An ignore list of threat names** in Settings: exact names, admin-only, passkey, audited (`settings.update` field
+   `posture_ignore`). An ignored detection is a warning, never a quarantine. *(Changed from the proposal.)*
+6. **E-mail admins only** (a new notification category, opt-out on the Profile).
+7. **Scheduled checks are off** until an admin turns them on (every 6 h); **Check now** works on any eligible device.
+8. **Linux without a scanner shows as info** ("no scanner", with a hint to install ClamAV); never a warning or a
+   quarantine. *(Changed from the proposal.)*
+9. **A re-enrolled machine starts at risk** when the new entry matches the quarantined one (same serial number, or
+   same hostname and OS), so re-enrolling cannot clear a quarantine.
+10. **`security.scan` comes later**, with its own design and review.

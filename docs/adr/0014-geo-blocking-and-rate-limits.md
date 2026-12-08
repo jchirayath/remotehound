@@ -1,6 +1,6 @@
 # ADR-0014 — Country blocking and per-source rate limits (tunnel, knocks, web console)
 
-Status: **proposed** (2026-12-05). Design only; nothing is built. Builds on ADR-0006 (rh-firewall, allowlist,
+Status: **accepted** (2026-12-07; proposed 2026-12-05). The maintainer's answers to the open questions are under "Decisions" at the end and override the text above them where they differ. Builds on ADR-0006 (rh-firewall, allowlist,
 knocking, bans) and ADR-0009 (step-up). Depends on the geo module (a separate PR: an in-repo reader for DB-IP Lite
 MMDB files and a monthly download job), which this ADR uses but does not design.
 
@@ -256,13 +256,14 @@ Admin only (`settings.write`); any change to a field below needs a step-up (adde
   browser stages still pass; a burst of connects from one client VM is counted and dropped while another device stays
   online; the break-glass address (the suite's own) is never affected.
 
-## Open questions for the maintainer
-1. Ship the country list empty (recommended), or pre-select some countries?
-2. Knock bypass on by default (recommended), or should a blocked country never be able to knock?
-3. Also offer "allow only these countries"? Stronger, and smaller sets for a small allow list, but easier to lock
-   yourself out with.
-4. When enforce starts, should open tunnels and console sessions from a blocked country be closed? Recommended: no.
-5. Should enforce need a minimum time in monitor (for example 24 h), or only a warning?
-6. Add a country filter in Caddy on betty (PodcastHost repo) to save TLS work, and buy Azure DDoS IP Protection for
-   betty's public IP?
-7. Should the enrolment routes be country-blocked too (recommended: yes, they follow `geo_web`)?
+## Decisions (maintainer, 2026-12-07)
+1. **Country list ships empty.** An admin picks the countries; nothing is blocked after the upgrade.
+2. **Knock bypass on by default.** A device's own knock gets it past a country block; the knock e-mail says the
+   country was blocked.
+3. **Block list only.** No "allow only these countries" mode in the first version.
+4. **Open tunnels and sessions stay open** when enforce starts; only new connections are refused.
+5. **No minimum monitor time.** Settings show who would have been blocked so far, and enforce is refused if it would
+   block the admin's own address or no data is loaded.
+6. **Nothing outside RemoteHound for now:** no Caddy country filter, no Azure DDoS IP Protection. Revisit if betty is
+   ever flooded.
+7. **Enrolment follows the same rules** as the web console (`geo_web`): `/e/{code}`, redeem and enrolment over SSH.
