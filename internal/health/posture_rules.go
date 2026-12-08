@@ -21,6 +21,7 @@ const (
 	RulePostureDetections = "posture_detections"
 	RulePostureScanner    = "posture_no_scanner"
 	RulePostureUnknown    = "posture_unknown"
+	RulePostureIncomplete = "posture_incomplete"
 )
 
 // PostureUnknownAfter: a device that was reporting and has sent nothing for
@@ -35,6 +36,7 @@ var postureRules = []struct{ ID, Checks string }{
 	{RulePostureDetections, "removed threats that never ran, ignored detections (info); rkhunter warnings or chkrootkit infected lines (warning)"},
 	{RulePostureScanner, "Linux with no ClamAV signatures, rkhunter or chkrootkit (info)"},
 	{RulePostureUnknown, "a device that was reporting its posture has sent nothing for 2 days (warning)"},
+	{RulePostureIncomplete, "the latest report could not read the machine's detections: a threat probe failed or its detections were refused (warning)"},
 }
 
 func init() { Rules = append(Rules, postureRules...) }
@@ -74,6 +76,12 @@ func postureIssues(in Input, set *model.Settings, now time.Time, add func(Issue)
 			Fix:     "Check it now. If it keeps failing, look at the device's task history and task level; something on the machine may have stopped it.",
 			FixTask: fix(d, tasks.PostureTask, map[string]string{}, set)})
 		return // the rest would describe an old report
+	}
+	if miss := posture.Incomplete(rep); len(miss) > 0 && p.State != model.PostureAtRisk {
+		add(Issue{Rule: RulePostureIncomplete, Level: Warning, Title: "Threat check incomplete",
+			Reason:  "The latest report could not read the machine's detections (" + strings.Join(miss, ", ") + "), so it says nothing about threats.",
+			Fix:     "Check it again. If it keeps failing, read the run's output in the device's task history; the protection's log or service may be unreadable or stopped.",
+			FixTask: fix(d, tasks.PostureTask, map[string]string{}, set)})
 	}
 	protectionIssue(rep, d, add)
 	hardeningIssue(rep, d, add)

@@ -4,7 +4,7 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **9** for macOS and Linux, **5** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **10** for macOS and Linux, **6** for Windows.
 Version 9 adds the hardware facts `product=` and `serial=` to the agent line (§4); nothing else changes.
 Version 8 is the first signed version and otherwise the same as 7.
 Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
@@ -647,6 +647,18 @@ other command is refused (the session ends). The connection is closed after 60 s
   last 20 runs: ID, task, state, exit, time), `enable catalog|custom`, `disable`, `pause`, `resume`,
   `updates on|off` (the last five as root).
 
+
+### 12.5a Minimum client version per task
+
+A catalog entry may carry `min_client`: the first client version, per OS, whose runner knows the task
+(`system.inventory` 2 on macOS and Linux; `logs.errors` 4 everywhere; `security.posture` 10 on macOS and
+Linux, 6 on Windows). The server reads the device's reported client version (`ver=` on the agent
+line) and does not make a run for a device below it, or one that reported no version: such a device is
+*not eligible*, with the reason, and a fleet-wide system schedule (health, posture) skips it. The
+device's Health view shows *Client update available*. This is the server being polite, not a security
+boundary: a runner still refuses any task it does not know (§12.5). A server test checks that the
+clients it ships meet every `min_client`.
+
 ### 12.6 The catalog (client code; the runner's schema is the authority)
 
 | Task | Level | Idempotent | Parameters (strings on the wire) | macOS | Linux |
@@ -695,7 +707,8 @@ prompts, no enrolment steps; an invalid install exits 1 with nothing changed.
 ### 12.7 `system.inventory`: read-only health facts (ADR-0010; client v2)
 
 The first task that changes nothing. Shipped from client version 2 (`RH_CLIENT_VERSION=2`; an older
-runner refuses it as an unknown task, and the server shows the device's client as out of date). Level
+runner would refuse it as an unknown task, so the server does not send it there: the catalog's
+`min_client` (§12.5a) — and shows the device's client as out of date). Level
 `catalog`; no parameters; server time limit 600 s (the runner's ceiling is 1800 s); idempotent.
 
 **Probes.** Each runs with stdin from `/dev/null`, stderr discarded, under its own timeout (15 s; 60 s for
@@ -1107,9 +1120,9 @@ device.
 ### 12.11 `logs.errors`: the error log, summarised on the device (client v4)
 
 Read-only, like `system.inventory`. Shipped from client version 4 (`RH_CLIENT_VERSION=4`,
-`$ClientVersion = '4'`); an older runner refuses it as an unknown task (§12.5), and the server shows the
-device's client as out of date (it does not check the version before sending: the device is the
-authority). Level `catalog`; macOS, Linux and Windows (§12.9); idempotent; server time limit 600 s (the
+`$ClientVersion = '4'`); an older runner would refuse it as an unknown task (§12.5), so the server does
+not send it there (`min_client`, §12.5a) and shows the device's client as out of date. The runner still
+refuses a task it does not know: it stays the authority. Level `catalog`; macOS, Linux and Windows (§12.9); idempotent; server time limit 600 s (the
 runner's ceiling is 1800 s). The device reads its own log and sends back **only a summary it worked out
 itself**, never the raw entries.
 
@@ -1274,7 +1287,8 @@ the files `.connected` and `.installing`, and the meaning of `previous/`.
 ### 12.13 `security.posture`: what the machine's own protection knows (ADR-0015; client v10, Windows v6)
 
 Read-only, like `system.inventory`. Shipped from client version 10 (`RH_CLIENT_VERSION=10`) on macOS and Linux and
-`$ClientVersion = '6'` on Windows (§12.9); an older runner refuses it as an unknown task (§12.5). Level `catalog`;
+`$ClientVersion = '6'` on Windows (§12.9); an older runner would refuse it as an unknown task (§12.5), so the server
+does not send it there (`min_client`, §12.5a). Level `catalog`;
 no parameters (any parameter is refused); idempotent; server time limit 300 s. It **never** scans, updates signatures
 (`freshclam`, `Update-MpSignature`, `xprotect update`, `rkhunter --update`), starts a service or changes a setting.
 

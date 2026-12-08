@@ -264,12 +264,15 @@ func (p *parser) threat(e any) (model.PostureThreat, bool) {
 		t.Count = n
 	}
 	if v, ok := m["last_unix"]; ok {
-		n, ok := numberIn(v, 946684800, p.now.Add(24*time.Hour).Unix())
-		if !ok {
-			return t, false
+		// A time out of range (a device clock running ahead, a forged date)
+		// drops the time alone, never the detection: without a time the
+		// detection counts as recent (Quarantines), so this fails closed.
+		if n, ok := numberIn(v, 946684800, p.now.Add(24*time.Hour).Unix()); ok {
+			at := time.Unix(int64(n), 0).UTC()
+			t.LastAt = &at
+		} else {
+			p.drop("threats[].last_unix")
 		}
-		at := time.Unix(int64(n), 0).UTC()
-		t.LastAt = &at
 	}
 	for _, v := range m { // flat: no nested values
 		switch v.(type) {

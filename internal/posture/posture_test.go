@@ -62,7 +62,6 @@ func TestParseThreatValidation(t *testing.T) {
 		`{"source":"defender","name":"x","state":"gone"}`,
 		`{"source":"defender","name":"x","state":"active","executed":"yes"}`,
 		`{"source":"defender","name":"x","state":"active","count":0}`,
-		`{"source":"defender","name":"x","state":"active","last_unix":1}`,
 		`{"source":"defender","name":"x","state":"active","nested":{"a":1}}`,
 		`"just a string"`,
 	}
@@ -81,6 +80,58 @@ func TestParseThreatValidation(t *testing.T) {
 	rep, _ = Parse(line(`{"v":1,"threats":[`+strings.Join(many, ",")+`]}`), "r", now)
 	if len(rep.Threats) != 20 || !slices.Contains(rep.Dropped, "threats") {
 		t.Errorf("21 threats: kept %d, dropped %v", len(rep.Threats), rep.Dropped)
+	}
+}
+
+// A detection time out of range (a clock running ahead, a forged date) drops
+// the time alone: the detection is kept, has no time, and so still
+// quarantines (fail closed).
+func TestParseBadTimeKeepsTheDetection(t *testing.T) {
+	future := now.Add(72 * time.Hour).Unix()
+	rep, err := Parse(line(fmt.Sprintf(`{"v":1,"threats":[`+
+		`{"source":"defender","name":"Trojan:Win32/Future","state":"remediated","executed":true,"last_unix":%d},`+
+		`{"source":"clamav","name":"Unix.Trojan.Old-1","state":"active","last_unix":1}]}`, future)), "r", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Threats) != 2 || rep.Threats[0].LastAt != nil || rep.Threats[1].LastAt != nil {
+		t.Fatalf("threats %+v", rep.Threats)
+	}
+	if !slices.Equal(rep.Dropped, []string{"threats[].last_unix"}) {
+		t.Errorf("dropped %v", rep.Dropped)
+	}
+	for _, th := range rep.Threats {
+		if !Quarantines(th, model.Settings{}, now) {
+			t.Errorf("%s does not quarantine", th.Name)
+		}
+	}
+}
+
+// A report that could not read detections is "incomplete", never "ok": it
+// says nothing about threats. At risk stays at risk.
+func TestBriefIncomplete(t *testing.T) {
+	rep := model.PostureReport{CollectedAt: now, ProbeErrors: []string{"firewall", "clamd_journal"}}
+	p := &model.DevicePosture{Latest: &rep}
+	if b := BriefOf(p); b.State != "incomplete" || b.CheckedAt == nil {
+		t.Errorf("brief %+v", b)
+	}
+	if got := Incomplete(&rep); !slices.Equal(got, []string{"clamd_journal"}) {
+		t.Errorf("incomplete %v", got)
+	}
+	rep.ProbeErrors = []string{"firewall"}
+	if b := BriefOf(p); b.State != "ok" {
+		t.Errorf("non-threat probe: %+v", b)
+	}
+	rep.Dropped = []string{"threats_total"}
+	if b := BriefOf(p); b.State != "incomplete" {
+		t.Errorf("threats_total refused: %+v", b)
+	}
+	p.State = model.PostureAtRisk
+	if b := BriefOf(p); b.State != "at_risk" {
+		t.Errorf("at risk: %+v", b)
+	}
+	if Incomplete(nil) != nil {
+		t.Error("nil report")
 	}
 }
 

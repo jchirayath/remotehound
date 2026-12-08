@@ -19,17 +19,26 @@ The check is a read-only task, **Check security posture** (`security.posture`). 
 inventory, it needs the device's task level to be *catalog* or *custom* (see [Device tasks](/docs/tasks)).
 A device needs a client that knows the task: client version 10 on macOS and Linux (a signed update
 reaches devices at level *catalog* once Settings offers it), version 6 on Windows (an Administrator runs
-the install command again; the task level is kept). Older clients answer that they do not know it, the
-run fails, and the device stays **Not checked**.
+the install command again; the task level is kept). The check is not sent to older clients: the device
+stays **Not checked**, and **Device → Health** shows *Client update available* as a warning that says
+it cannot check its posture until it is updated.
 
 ## Where you see it
 
 - **Devices**: a device at risk shows an **At risk** badge by its name. Filter **Posture** to *At risk*,
-  *Protection weak or off*, *No threats reported* or *Not checked*.
+  *Threat check incomplete*, *Protection weak or off*, *No threats reported* or *Not checked*.
 - **Device**: a red banner while the device is at risk. **Health → Security posture** shows the state,
   why it is at risk, the latest report and the last 10 reports. **Check now** runs the check once.
 - **Device → Health** also lists posture checks that need attention: protection off or out of date,
-  OS protections off, threats seen and handled, no scanner on a Linux machine, and no report for 2 days.
+  OS protections off, threats seen and handled, no scanner on a Linux machine, no report for 2 days,
+  and a check that could not read the machine's detections.
+
+**Threat check incomplete** means the latest report came back, but the part that reads detections
+failed: Defender's status or detection list, or ClamAV's log files and journal (unreadable, timed out,
+or none found). Such a report says nothing about threats, so it never shows as *No threats reported*.
+**Check now** runs it again; if it keeps failing, the run's output in the device's task history names
+what could not be read. A detection whose time the server refuses (a clock running far ahead) is
+kept without its time, and counts as recent.
 - **Overview → Health**: *At risk (sessions refused)* among the top issues, linking to the filtered list.
 
 Everyone who can see a device can see its posture (viewers too).

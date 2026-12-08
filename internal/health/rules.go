@@ -65,8 +65,12 @@ var Rules = []struct{ ID, Checks string }{
 // checks); raise it each autumn.
 const MacOSOldestSupported = 15
 
-// InventoryMinClient is the first sh client version with system.inventory.
-const InventoryMinClient = 2
+// tooOld: d's client is older than the first version that runs task
+// (tasks.Def.MinClient), so the server never sends it there.
+func tooOld(d *model.Device, task string) bool {
+	def := tasks.Lookup(task)
+	return def != nil && tasks.ClientTooOld(d, def) != ""
+}
 
 // FixTask is a catalog task that fixes an issue, with its parameters.
 type FixTask struct {
@@ -331,9 +335,13 @@ func Evaluate(in Input) Report {
 		cur := CurrentClient(d.OS)
 		if have, err := strconv.Atoi(d.ClientVersion); err == nil && cur > 0 && have < cur {
 			lvl, reason := Info, fmt.Sprintf("The device runs client v%d; this server ships v%d.", have, cur)
-			if (d.OS == "macos" || d.OS == "linux") && have < InventoryMinClient && in.CollectSince != nil {
+			if in.CollectSince != nil && tooOld(d, tasks.InventoryTask) {
 				lvl = Warning
 				reason += " It cannot collect health facts until it is updated."
+			}
+			if set.PostureCollect && tooOld(d, tasks.PostureTask) {
+				lvl = Warning
+				reason += " It cannot check its security posture until it is updated."
 			}
 			var ft *FixTask
 			if d.OS == "macos" || d.OS == "linux" {

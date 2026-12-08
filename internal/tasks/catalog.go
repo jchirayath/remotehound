@@ -9,6 +9,7 @@
 package tasks
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,6 +68,27 @@ type Def struct {
 	// AtLeastOne: at least one of these parameters must be non-empty
 	// (power.set's timers, software.install's bundles and packages).
 	AtLeastOne []string `json:"at_least_one,omitempty"`
+	// MinClient: the first client version, per OS, whose runner knows the
+	// task. An older client refuses it as unknown, so Eligible does not send
+	// it there (the Health view's client update issue says why).
+	MinClient map[string]int `json:"min_client,omitempty"`
+}
+
+// ClientTooOld reports why d's client cannot run def (empty: it can): its
+// version is below def.MinClient for its OS, or not reported.
+func ClientTooOld(d *model.Device, def *Def) string {
+	want := def.MinClient[d.OS]
+	if want == 0 {
+		return ""
+	}
+	have, err := strconv.Atoi(d.ClientVersion)
+	if err != nil {
+		return fmt.Sprintf("the device has not reported its client version (client v%d or later needed)", want)
+	}
+	if have < want {
+		return fmt.Sprintf("the client is v%d; this task needs v%d or later (update the client)", have, want)
+	}
+	return ""
 }
 
 func ip(n int) *int { return &n }
@@ -136,12 +158,14 @@ var Catalog = []Def{
 	// Read-only (ADR-0010): facts for the Health view; every probe has a
 	// timeout and the output is one capped JSON line (CLIENT_PROTOCOL §12.7).
 	{Name: InventoryTask, Title: "Collect health facts", Description: "Reads OS version, pending updates, disk space, uptime, battery, sleep, encryption, firewall and sharing settings for the Health view. Reads only; changes nothing.",
-		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 600, Recurring: true},
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 600, Recurring: true,
+		MinClient: map[string]int{"macos": 2, "linux": 2}},
 	// Read-only (CLIENT_PROTOCOL §12.11): the device reads its own error log
 	// and sends back a summary it worked out itself, never the raw log. Log
 	// lines may name people, so the output is for admins only (AdminOutput).
 	{Name: LogsErrorsTask, Title: "Analyze error logs", Description: "Reads the error and fault entries of the last hours (log show on macOS, the journal or syslog on Linux, the System and Application event logs on Windows) and summarises them on the device: how many, the top sources, the most frequent messages and the latest entries. Reads only; changes nothing. The output is shown to admins only.",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, AdminOutput: true, TimeoutSeconds: 600, Recurring: true,
+		MinClient: map[string]int{"macos": 4, "linux": 4, "windows": 4},
 		Params: []Param{
 			{Name: "hours", Label: "Hours to look back (1–168)", Type: "int", Min: ip(1), Max: ip(168), Default: "24"},
 		}},
@@ -149,7 +173,8 @@ var Catalog = []Def{
 	// (Defender, XProtect, ClamAV / rkhunter / chkrootkit) and its OS
 	// protections. Never scans, updates or changes anything.
 	{Name: PostureTask, Title: "Check security posture", Description: "Reads what the machine's own protection already knows: Microsoft Defender's state and detections on Windows, the XProtect version and the OS protections on macOS, ClamAV, rkhunter and chkrootkit on Linux where installed, and the firewall and disk encryption. A detection the server's policy treats as a finding marks the device at risk. Reads only; never scans or changes anything.",
-		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 300, Recurring: true},
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 300, Recurring: true,
+		MinClient: map[string]int{"macos": 10, "linux": 10, "windows": 6}},
 	// ── scripts ──
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},

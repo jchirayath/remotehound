@@ -21,6 +21,16 @@ test('@feature:posture every state has words and an icon, not only a colour', ()
   assert.equal(postureState('at_risk').tone, 'danger')
   assert.ok(atRisk({ posture: { state: 'at_risk' } }))
   assert.ok(!atRisk({ posture: { state: 'ok' } }) && !atRisk({}) && !atRisk(null))
+  // A report that could not read detections must not look like a clean one.
+  assert.equal(postureState('incomplete').tone, 'warning')
+  assert.notEqual(postureState('incomplete').label, postureState('ok').label)
+})
+
+test('@feature:posture the states are the contract\'s PostureBrief states', () => {
+  const line = read('api', 'openapi.yaml').split('\n').find(l => l.trim().startsWith('PostureBrief:'))
+  const m = line && line.match(/state: \{ type: string, enum: \[([^\]]+)\]/)
+  assert.ok(m, 'PostureBrief.state enum')
+  assert.deepEqual(m[1].split(',').map(s => s.trim()).sort(), Object.keys(POSTURE_STATES).sort())
 })
 
 test('@feature:posture list filter and intervals match the server', () => {

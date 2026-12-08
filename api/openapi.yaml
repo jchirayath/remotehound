@@ -195,7 +195,7 @@ paths:
         - { name: group_id, in: query, schema: { type: string } }
         - { name: os, in: query, schema: { type: string, enum: [linux, macos, windows, unknown] } }
         - { name: health, in: query, description: "device health level (ADR-0010); attention = warning or critical", schema: { type: string, enum: [ok, info, warning, critical, attention] } }
-        - { name: posture, in: query, description: "security posture (ADR-0015): at_risk = quarantined; weak = a posture_protection or posture_hardening issue; ok = reported and neither; unknown = never reported", schema: { type: string, enum: [at_risk, weak, ok, unknown] } }
+        - { name: posture, in: query, description: "security posture (ADR-0015): at_risk = quarantined; incomplete = the latest report could not read the machine's detections; weak = a posture weakness at warning or worse; ok = reported and none of these; unknown = never reported", schema: { type: string, enum: [at_risk, incomplete, weak, ok, unknown] } }
         - { name: order_by, in: query, schema: { type: string, enum: ["name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc"] } }
       responses:
         "200": { description: devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
@@ -1045,10 +1045,10 @@ components:
     Runtime: { type: object, properties: { version: { type: string }, commit: { type: string }, go_version: { type: string }, started_at: { type: string }, uptime_seconds: { type: integer }, goroutines: { type: integer }, heap_bytes: { type: integer }, log_level: { type: string }, auth_mode: { type: string }, store_path: { type: string }, store_recovered_from_backup: { type: boolean }, tunnels_online: { type: integer }, ssh_listen: { type: string } } }
     CatalogParam: { type: object, properties: { name: { type: string }, label: { type: string }, type: { type: string, enum: [enum, int, bool, string, secret, set], description: "set: a comma-separated subset of choices — every entry one of choices[].value, no duplicates, at most max_items, matching pattern (CLIENT_PROTOCOL §12.8)" }, enum: { type: array, items: { type: string } }, min: { type: integer }, max: { type: integer }, pattern: { type: string }, required: { type: boolean }, default: { type: string }, choices: { type: array, description: "set only: the allowed values in display order", items: { $ref: "#/components/schemas/CatalogChoice" } }, max_items: { type: integer, description: "set only: the most entries", example: 40 } } }
     CatalogChoice: { type: object, required: [value, label], properties: { value: { type: string, example: network-tools }, label: { type: string }, packages: { type: array, items: { type: string }, description: "software bundles: the package IDs the bundle installs" } } }
-    CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads, changes nothing (system.inventory, logs.errors)" }, admin_output: { type: boolean, description: "the output may contain personal data (log lines): only admins may run the task, and only those who may read logs see its output (logs.errors)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [software, platform, targeted, scripts], description: "console grouping (CLIENT_PROTOCOL §12.10); presentation only" }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux, windows] } }, at_least_one: { type: array, items: { type: string }, description: "at least one of these parameters must be non-empty (power.set, software.install)" }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
+    CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads, changes nothing (system.inventory, logs.errors)" }, admin_output: { type: boolean, description: "the output may contain personal data (log lines): only admins may run the task, and only those who may read logs see its output (logs.errors)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [software, platform, targeted, scripts], description: "console grouping (CLIENT_PROTOCOL §12.10); presentation only" }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux, windows] } }, at_least_one: { type: array, items: { type: string }, description: "at least one of these parameters must be non-empty (power.set, software.install)" }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, min_client: { type: object, additionalProperties: { type: integer }, description: "the first client version, per OS, that runs the task (system.inventory, logs.errors, security.posture); older clients are not eligible" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
     # TaskSchedule gains system: "health" for the schedule Settings → health_collect keeps, and "posture" for the one
     # posture_collect keeps (pause/stop answer 409 TASK_RUN_STATE).
-    PostureBrief: { type: object, description: "security posture in lists (ADR-0015)", properties: { state: { type: string, enum: [at_risk, ok, unknown] }, since: { type: string, format: date-time, description: "at_risk: when the quarantine began" }, checked_at: { type: string, format: date-time, description: "the latest report" } } }
+    PostureBrief: { type: object, description: "security posture in lists (ADR-0015)", properties: { state: { type: string, enum: [at_risk, incomplete, ok, unknown], description: "incomplete: the latest report could not read the machine's detections (a threat probe failed, or its detections were refused), so it says nothing about threats" }, since: { type: string, format: date-time, description: "at_risk: when the quarantine began" }, checked_at: { type: string, format: date-time, description: "the latest report" } } }
     PostureThreat:
       type: object
       properties:
@@ -1101,7 +1101,7 @@ components:
       type: object
       properties:
         device_id: { type: string }
-        state: { type: string, enum: [at_risk, ok, unknown] }
+        state: { type: string, enum: [at_risk, incomplete, ok, unknown] }
         at_risk: { type: boolean }
         since: { type: string, format: date-time }
         checked_at: { type: string, format: date-time }
@@ -1114,7 +1114,7 @@ components:
     HealthIssue:
       type: object
       properties:
-        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown] }
+        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown, posture_incomplete] }
         level: { type: string, enum: [info, warning, critical] }
         title: { type: string }
         reason: { type: string }

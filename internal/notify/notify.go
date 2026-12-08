@@ -41,8 +41,9 @@ const (
 
 const (
 	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
-	instantPerHour    = 20            // instant e-mails per hour, all kinds but device_status (beyond: digest)
+	instantPerHour    = 20            // instant e-mails per hour, all kinds without a budget of their own (beyond: digest)
 	statusPerHour     = 10            // device online/offline e-mails per hour, a budget of their own (beyond: digest)
+	posturePerHour    = 10            // "device at risk" e-mails per hour, a budget of their own (beyond: digest)
 	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
 	taskFailQuiet     = time.Hour     // one e-mail per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
@@ -85,14 +86,14 @@ type Notifier struct {
 	chStats   map[string]ChannelStat
 	queue     []instant
 	sentTimes []time.Time
-	// statusTimes: the device_status budget (statusPerHour), separate from sentTimes.
-	statusTimes []time.Time
-	keyTimes    map[string][]time.Time // the same per account ("owner:…") or device ("login:…"), see takeKeyLocked
-	loginTimes  []time.Time            // the same for "passkey sign-in turned on", which devices trigger
-	knockSeen   map[string]time.Time
-	dg          digest
-	prev        Counters
-	stats       Stats
+	// catTimes: the budgets of the categories in ownBudget, separate from sentTimes.
+	catTimes   map[string][]time.Time
+	keyTimes   map[string][]time.Time // the same per account ("owner:…") or device ("login:…"), see takeKeyLocked
+	loginTimes []time.Time            // the same for "passkey sign-in turned on", which devices trigger
+	knockSeen  map[string]time.Time
+	dg         digest
+	prev       Counters
+	stats      Stats
 	// health: newly critical device rules waiting for the next digest (ADR-0010).
 	health     []healthLine
 	healthMore int
@@ -295,7 +296,7 @@ func (n *Notifier) OnAudit(e audit.Event) {
 				factOf("Removed from the pool (deleted)", poolText(e.Attrs["trimmed_names"], e.Attrs["keep_newest"]))),
 			note: note, action: "Review the device", url: devURL})
 	case "device.posture_at_risk":
-		// ADR-0015: instant, under the hourly cap (beyond it, into the digest).
+		// ADR-0015: instant, under the posture budget (beyond it, into the digest).
 		// Marking a device that is already at risk sends nothing more.
 		if already, _ := e.Attrs["already"].(bool); already {
 			return
@@ -594,15 +595,21 @@ func (n *Notifier) countLocked(kind, src string) {
 // queueLocked adds an instant e-mail, or folds it into the digest when the
 // hourly cap or the queue is full (a burst of real events stays readable).
 //
-// Device online/offline notices have their own hourly budget (statusPerHour)
-// and never use the shared one: devices drive their volume and operators can
-// switch them on in bulk, so they must not be able to push new-device,
-// firewall or knock e-mails into the digest (THREAT_MODEL D3).
+// The categories in ownBudget have an hourly budget of their own and never
+// use the shared one: devices drive their volume (online/offline notices,
+// which operators can also switch on in bulk; a fleet-wide false positive
+// putting many devices at risk), so they must not be able to push
+// new-device, firewall or knock e-mails into the digest (THREAT_MODEL D3).
 func (n *Notifier) queueLocked(resource, category string, m message) {
 	now := n.now()
 	budget, limit := &n.sentTimes, instantPerHour
-	if category == CatDeviceStatus {
-		budget, limit = &n.statusTimes, statusPerHour
+	if own, ok := ownBudget[category]; ok {
+		if n.catTimes == nil {
+			n.catTimes = map[string][]time.Time{}
+		}
+		b := n.catTimes[category]
+		budget, limit = &b, own
+		defer func() { n.catTimes[category] = b }()
 	}
 	if m.owner != "" {
 		// Each account has its own budget and the queue cap does not apply:
@@ -638,6 +645,10 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	*budget = append(*budget, now)
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 }
+
+// ownBudget: categories with an hourly e-mail budget of their own (see
+// queueLocked).
+var ownBudget = map[string]int{CatDeviceStatus: statusPerHour, CatPosture: posturePerHour}
 
 // loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
 const loginPerDeviceHour = 3
@@ -818,7 +829,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 			cats = append(cats, fmt.Sprintf("%s %d", c, k))
 		}
 		sort.Strings(cats)
-		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour, or %d device online/offline): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, dg.folded, strings.Join(cats, ", ")))
+		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour, %d device online/offline or %d devices at risk): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, posturePerHour, dg.folded, strings.Join(cats, ", ")))
 		alarm = true
 	}
 	if !alarm || len(lines) == 0 {

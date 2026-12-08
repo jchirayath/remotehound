@@ -9,6 +9,7 @@ import { absoluteTime, plural } from './format.js'
 /** States. Every state has text and an icon, so colour is never the only signal. */
 export const POSTURE_STATES = Object.freeze({
   at_risk: { label: 'At risk', tone: 'danger', icon: 'status.danger' },
+  incomplete: { label: 'Threat check incomplete', tone: 'warning', icon: 'status.warning' },
   ok: { label: 'No threats reported', tone: 'success', icon: 'status.success' },
   unknown: { label: 'Not checked', tone: 'neutral', icon: 'status.info' },
 })
@@ -20,6 +21,7 @@ export const atRisk = (device) => device?.posture?.state === 'at_risk'
 /** Device-list filter choices (the server's ?posture=). */
 export const POSTURE_FILTER = Object.freeze([
   { value: 'at_risk', label: 'At risk' },
+  { value: 'incomplete', label: 'Threat check incomplete' },
   { value: 'weak', label: 'Protection weak or off' },
   { value: 'ok', label: 'No threats reported' },
   { value: 'unknown', label: 'Not checked' },

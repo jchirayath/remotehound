@@ -140,6 +140,37 @@ func Clear(p *model.DevicePosture, by string, now time.Time) []model.PostureFind
 	return acked
 }
 
+// threatProbes are the client probes that read detections (CLIENT_PROTOCOL
+// §12.13): Defender's status and detections on Windows, ClamAV's log files
+// and journal on Linux, and "no ClamAV log could be read". A suffix
+// (_timeout, _capped) names how the probe failed.
+var threatProbes = []string{"defender", "threats", "clamd_log", "clamd_journal", "clamd_no_log"}
+
+// Incomplete names what kept rep from covering the machine's detections: a
+// threat probe that failed, or detections the server refused. A report that
+// could not read detections says nothing about threats, so it must not show
+// as "no threats reported". Empty: the report is complete.
+func Incomplete(rep *model.PostureReport) []string {
+	if rep == nil {
+		return nil
+	}
+	var out []string
+	for _, e := range rep.ProbeErrors {
+		for _, p := range threatProbes {
+			if e == p || strings.HasPrefix(e, p+"_") {
+				out = append(out, e)
+				break
+			}
+		}
+	}
+	for _, d := range rep.Dropped {
+		if d == "threats" || d == "threats[]" || d == "threats_total" {
+			out = append(out, "refused "+d)
+		}
+	}
+	return out
+}
+
 // AtRisk reports whether the device is quarantined.
 func AtRisk(st *model.State, deviceID string) bool {
 	p := st.DevicePosture[deviceID]

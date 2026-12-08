@@ -142,7 +142,8 @@ func (s *Service) BlobAllowed(d guac.AuthData) error {
 }
 
 // postureFilter is the device list's ?posture= value for a device: at_risk,
-// weak (reporting, with a posture weakness at warning or worse), ok or unknown.
+// incomplete (the latest report could not read detections), weak (reporting,
+// with a posture weakness at warning or worse), ok or unknown.
 func postureFilter(b posture.Brief, rep health.Report) string {
 	if b.State != "ok" {
 		return b.State
