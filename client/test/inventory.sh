@@ -44,13 +44,14 @@ case "$c $*" in
   "uname -r") echo '6.8.0-45-generic' ;;
   "apt-get -s -o Debug::NoLocking=1 dist-upgrade")
     printf 'Reading package lists...\nInst libssl3 [3.0.2-0ubuntu1.10] (3.0.2-0ubuntu1.18 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])\nInst openssl [3.0.2-0ubuntu1.10] (3.0.2-0ubuntu1.18 Ubuntu:22.04/jammy-security [amd64])\nInst vim [2:8.2.3995-1ubuntu2.15] (2:8.2.3995-1ubuntu2.17 Ubuntu:22.04/jammy-updates [amd64])\nConf vim (2:8.2.3995-1ubuntu2.17 Ubuntu:22.04/jammy-updates [amd64])\n' ;;
-  "lsblk -rno TYPE") printf 'disk\npart\ncrypt\nlvm\n' ;;
+  "findmnt -no SOURCE /") echo /dev/mapper/vg-root ;;
+  "lsblk -rnso TYPE /dev/mapper/vg-root") printf 'lvm\ncrypt\npart\ndisk\n' ;;
   "ufw status") printf 'Status: inactive\n' ;;
   *) exit 0 ;;
 esac
 EOF
   chmod 755 "$ISTUB/_stub"
-  for c in sw_vers softwareupdate sysctl pmset system_profiler fdesetup socketfilterfw launchctl uname apt-get lsblk ufw; do
+  for c in sw_vers softwareupdate sysctl pmset system_profiler fdesetup socketfilterfw launchctl uname apt-get findmnt lsblk ufw; do
     ln -sf _stub "$ISTUB/$c"
   done
 }
@@ -76,7 +77,7 @@ ione() {   # exactly one inventory line, version 1, at most 8 KiB, and nothing b
   printf '%s\n' "$io_j" | grep -Eq '^\{"v":1(,"[a-z_]+":("[A-Za-z0-9 ._()/+,-]*"|[0-9]+|true|false))*\}$'
 }
 ireadonly() {   # nothing but the read-only commands ran, and no recorded OS change
-  if grep -Ev '^(sw_vers |softwareupdate -l$|sysctl -n kern\.boottime$|pmset -g (batt|custom)$|system_profiler SPPowerDataType$|fdesetup status$|socketfilterfw --getglobalstate$|launchctl list com\.(openssh\.sshd|apple\.screensharing)$|uname -r$|apt-get -s -o Debug::NoLocking=1 dist-upgrade$|lsblk -rno TYPE$|ufw status$)' "$TO/inv.log" | grep -q .; then
+  if grep -Ev '^(sw_vers |softwareupdate -l$|sysctl -n kern\.boottime$|pmset -g (batt|custom)$|system_profiler SPPowerDataType$|fdesetup status$|socketfilterfw --getglobalstate$|launchctl list com\.(openssh\.sshd|apple\.screensharing)$|uname -r$|apt-get -s -o Debug::NoLocking=1 dist-upgrade$|findmnt -no SOURCE /$|lsblk -rnso TYPE /dev/mapper/vg-root$|ufw status$)' "$TO/inv.log" | grep -q .; then
     echo "  other commands ran:"; cat "$TO/inv.log"; return 1
   fi
   ! grep -q . "$TO/os.log"

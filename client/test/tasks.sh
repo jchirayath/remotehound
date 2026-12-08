@@ -717,7 +717,7 @@ tasks_suite() {
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=10' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=11' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
   mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"

@@ -46,18 +46,27 @@ case $c in
     printf '%s.123456 ada-laptop clamd[812]: SelfCheck: Database status OK.\n' "$TP_J1"
     printf '%s.000001 ada-laptop clamd[812]: /home/ada/Downloads/eicar.com: Win.Test.EICAR_HDB-1(44d88612fea8a8f36de82e1278abb02f:68) FOUND\n' "$TP_J1"
     printf '%s.000002 ada-laptop clamd[812]: /var/tmp/.x/bot: Unix.Trojan.Mirai-1 FOUND\n' "$TP_J2" ;;
-  systemctl) printf 'active\ninactive\n' ;;
+  systemctl) [ "${TP_SCMODE:-}" = empty ] || printf 'active\ninactive\n' ;;
   getenforce) echo Permissive ;;
   ufw) printf 'Status: active\n' ;;
-  lsblk) printf 'disk\npart\ncrypt\n' ;;
+  findmnt) echo "${TP_ROOTSRC:-/dev/mapper/root}" ;;
+  lsblk)   # -rnso TYPE <root>: the root device and what it sits on
+    case ${TP_ROOTENC:-crypt} in
+      crypt) printf 'crypt\npart\ndisk\n' ;;
+      plain) printf 'part\ndisk\n' ;;   # another disk may be LUKS: it does not count
+    esac ;;
+  firewall-cmd) [ "${TP_FWMODE:-}" = error ] && { echo 'Error: dbus' >&2; exit 2; }; echo 'not running'; exit 252 ;;
   *) exit 0 ;;
 esac
 exit 0
 EOF
   chmod 755 "$PSTUB/_stub"
-  for c in xprotect defaults log spctl csrutil fdesetup socketfilterfw journalctl systemctl getenforce ufw lsblk; do
+  for c in xprotect defaults log spctl csrutil fdesetup socketfilterfw journalctl systemctl getenforce ufw findmnt lsblk firewall-cmd; do
     ln -sf _stub "$PSTUB/$c"
   done
+  # The same without ufw, for a firewalld machine (used with a PATH of system folders only).
+  mkdir -p "$PSTUB-noufw"; cp "$PSTUB/_stub" "$PSTUB-noufw/_stub"
+  for c in journalctl systemctl findmnt lsblk firewall-cmd; do ln -sf _stub "$PSTUB-noufw/$c"; done
 }
 
 posture_suite() {
@@ -72,12 +81,13 @@ posture_suite() {
   # prun ID: the runner with the stubs first on PATH (TP_OS, TP_HANG, TP_FAIL, TP_TIMEOUT), sets RC
   prun() {
     : >"$TO/ps.log"
-    env PATH="$PSTUB:$TSTUB:$PATH" TZ=UTC RH_TEST_MODE=1 RH_TEST_ROOT=1 RH_TEST_BOOT_ID=boot1 RH_TEST_OS="${TP_OS:-linux}" RH_TEST_NOW="$PS_NOW" \
+    env PATH="${TP_PATH:-$PSTUB:$TSTUB:$PATH}" TZ=UTC RH_TEST_MODE=1 RH_TEST_ROOT=1 RH_TEST_BOOT_ID=boot1 RH_TEST_OS="${TP_OS:-linux}" RH_TEST_NOW="$PS_NOW" \
       RH_TEST_KILL_GRACE=1 RH_TEST_DIR="$TR" RH_TEST_POSTURE_ROOT="$PSR" RH_TEST_TRUSTED_UID="$(id -u)" \
       RH_TEST_LOG_SHOW="$PSTUB/log" RH_TEST_JOURNALCTL="${TP_JCTL:-$PSTUB/journalctl}" RH_TEST_XPROTECT="${TP_XPROTECT:-$PSTUB/xprotect}" \
       RH_TEST_SYSTEMCTL="${TP_SYSTEMCTL:-$PSTUB/systemctl}" RH_TEST_GETENFORCE="${TP_GETENFORCE:-$TR/no-getenforce}" \
       RH_TEST_SOCKETFILTERFW="$PSTUB/socketfilterfw" RH_TEST_PROBE_TIMEOUT="${TP_TIMEOUT:-}" RH_TEST_LOG_TAIL="${TP_TAIL:-}" \
       TS_OUT="$TO" TS_PAY="$TP" TP_HANG="${TP_HANG:-}" TP_FAIL="${TP_FAIL:-}" TP_JMODE="${TP_JMODE:-}" \
+      TP_SCMODE="${TP_SCMODE:-}" TP_ROOTSRC="${TP_ROOTSRC:-}" TP_ROOTENC="${TP_ROOTENC:-}" TP_FWMODE="${TP_FWMODE:-}" \
       TP_XP_INSTALLED="$(ps_at $((PS_NOW - 5 * 3600)) '%Y-%m-%d %H:%M:%S')" \
       TP_XPR_OLD="$(ps_at $((PS_NOW - 30 * 3600)) '%Y-%m-%d %H:%M:%S').100" TP_XPR_LAST="$(ps_at $((PS_NOW - 2 * 3600 - 60)) '%Y-%m-%d %H:%M:%S').200" \
       TP_J1=$((PS_NOW - 3 * 86400)) TP_J2=$((PS_NOW - 3600)) \
@@ -123,7 +133,7 @@ for k, v in d.items():
 ' || { echo "  $1: the line breaks the server's rules: $(pline "$1")"; return 1; }
   }
   preadonly() {   # nothing but the read-only commands ran, and no recorded OS change
-    if grep -Ev '^(xprotect version|defaults read .*XProtect\.bundle/Contents/Info CFBundleShortVersionString|log show --last 7d --style compact --predicate processImagePath BEGINSWITH "/Library/Apple/System/Library/CoreServices/XProtect\.app/Contents/MacOS/XProtectRemediator"|spctl --status|csrutil status|fdesetup status|socketfilterfw --getglobalstate|journalctl -a -q -o short-unix --no-pager --since -14d _SYSTEMD_UNIT=clamav-daemon\.service _SYSTEMD_UNIT=clamd@scan\.service( _UID=[0-9]+)+|systemctl is-active clamav-daemon\.service clamd@scan\.service|getenforce|ufw status|lsblk -rno TYPE)$' "$TO/ps.log" | grep -q .; then
+    if grep -Ev '^(xprotect version|defaults read .*XProtect\.bundle/Contents/Info CFBundleShortVersionString|log show --last 7d --style compact --predicate processImagePath BEGINSWITH "/Library/Apple/System/Library/CoreServices/XProtect\.app/Contents/MacOS/XProtectRemediator"|spctl --status|csrutil status|fdesetup status|socketfilterfw --getglobalstate|journalctl -a -q -o short-unix --no-pager --since -14d _SYSTEMD_UNIT=clamav-daemon\.service _SYSTEMD_UNIT=clamd@scan\.service( _UID=[0-9]+)+|systemctl is-active clamav-daemon\.service clamd@scan\.service|getenforce|ufw status|firewall-cmd --state|findmnt -no SOURCE /|lsblk -rnso TYPE /dev/[^ ]+)$' "$TO/ps.log" | grep -q .; then
       echo "  other commands ran:"; cat "$TO/ps.log"; return 1
     fi
     ! grep -q . "$TO/os.log"
@@ -292,6 +302,48 @@ for k, v in d.items():
   tcheck "[$s] security.posture: a detection without a time counts (no last_unix) while the log is recent, not once it is old" sh -c "
     grep -q '\"name\":\"Eicar-Test-Signature\",\"state\":\"unknown\",\"count\":1}' '$TO/result-run_pstnot01.out' &&
     grep -q '\"threats_total\":0,\"threats\":\[\]' '$TO/result-run_pstnot02.out'"
+
+  # -- failures are named, never read as "none" or "off" (review of 2026-12-08) -----------------
+  rm -rf "$PSR"; mkdir -p "$PSR/var/lib/clamav" "$PSR/var/log/clamav"
+  printf 'ClamAV-VDB:07 Dec 2026:27480:1:90\n' >"$PSR/var/lib/clamav/daily.cld"
+  printf '%s -> /tmp/a: Unix.File.Found-1 FOUND\n' "$(fmt_clam $((PS_NOW - 600)))" >"$PSR/var/log/clamav/clamav.log"; chmod 640 "$PSR/var/log/clamav/clamav.log"
+  TP_FAIL=journalctl; ppay run_pstjf01; prun run_pstjf01; unset TP_FAIL
+  tcheck "[$s] security.posture: journalctl fails -> clamd_journal named; the log file's detections still reported" phas run_pstjf01 \
+    'clamd_journal' '"threats_total":1' 'Unix.File.Found-1'
+  tcheck "[$s] security.posture: ... within the server's rules" pvalid run_pstjf01
+  rm -f "$PSR/var/log/clamav/clamav.log"
+  TP_FAIL=journalctl; ppay run_pstjf02; prun run_pstjf02; unset TP_FAIL
+  tcheck "[$s] security.posture: ClamAV, no log file and the journal unreadable -> clamd_no_log, no threats claimed (never a false all-clear)" sh -c "
+    grep -qx 'result run_pstjf02 done 0' '$TO/calls' && grep -q 'clamd_no_log' '$TO/result-run_pstjf02.out' &&
+    grep -q 'clamd_journal' '$TO/result-run_pstjf02.out' && ! grep -Eq 'threats_total|\"threats\"' '$TO/result-run_pstjf02.out'"
+  tcheck "[$s] security.posture: ... within the server's rules" pvalid run_pstjf02
+  ppay run_pstjf03; prun run_pstjf03
+  tcheck "[$s] security.posture: ClamAV, no log file, the journal read -> threats_total 0 from the journal, no error" sh -c "
+    grep -qx 'result run_pstjf03 done 0' '$TO/calls' && grep -q '\"threats_total\":2' '$TO/result-run_pstjf03.out' && ! grep -q 'clamd_no_log' '$TO/result-run_pstjf03.out'"
+  TP_JCTL="$TR/no-journalctl"; ppay run_pstjf04; prun run_pstjf04; unset TP_JCTL
+  tcheck "[$s] security.posture: ClamAV with no journalctl and no log file -> clamd_no_log" phas run_pstjf04 'clamd_no_log'
+  TP_SCMODE=empty; ppay run_pstsc01; prun run_pstsc01; unset TP_SCMODE
+  tcheck "[$s] security.posture: systemctl answers nothing -> clamd unknown (named), not off" sh -c "
+    grep -q '\"errors\":\"[a-z_,]*clamd[,\"]' '$TO/result-run_pstsc01.out' && ! grep -q '\"clamd\":' '$TO/result-run_pstsc01.out'"
+  # Disk encryption is the root device's: a LUKS disk elsewhere does not make / encrypted.
+  TP_ROOTENC=plain; ppay run_pstenc01; prun run_pstenc01; unset TP_ROOTENC
+  tcheck "[$s] security.posture: / on a plain disk -> encryption off (whatever else is LUKS)" phas run_pstenc01 '"encryption":"off"'
+  TP_ROOTSRC=rpool/ROOT/ubuntu; ppay run_pstenc02; prun run_pstenc02; unset TP_ROOTSRC
+  tcheck "[$s] security.posture: / not on a block device (ZFS) -> encryption unknown, named" sh -c "
+    grep -q '\"errors\":\"[a-z_,]*encryption' '$TO/result-run_pstenc02.out' && ! grep -q '\"encryption\":' '$TO/result-run_pstenc02.out'"
+  TP_ROOTSRC='/dev/mapper/luks-1[/@]'; ppay run_pstenc03; prun run_pstenc03; unset TP_ROOTSRC
+  tcheck "[$s] security.posture: btrfs subvolume source (dev[/@]) -> the device is checked" sh -c "
+    grep -q '\"encryption\":\"on\"' '$TO/result-run_pstenc03.out' && grep -qx 'lsblk -rnso TYPE /dev/mapper/luks-1' '$TO/ps.log'"
+  # firewalld: only "running" and "not running" are answers; a D-Bus error is unknown, not off.
+  if ! PATH=/usr/bin:/bin command -v ufw >/dev/null 2>&1; then
+    TP_PATH="$PSTUB-noufw:$TSTUB:/usr/bin:/bin"; ppay run_pstfw01; prun run_pstfw01
+    TP_FWMODE=error; ppay run_pstfw02; prun run_pstfw02; unset TP_FWMODE TP_PATH
+    tcheck "[$s] security.posture (firewalld): not running -> off; a D-Bus error -> firewall named, not off" sh -c "
+      grep -q '\"firewall\":\"off\"' '$TO/result-run_pstfw01.out' &&
+      grep -q '\"errors\":\"[a-z_,]*firewall' '$TO/result-run_pstfw02.out' && ! grep -q '\"firewall\":' '$TO/result-run_pstfw02.out'"
+  fi
+  tcheck "[$s] security.posture: only read-only commands ran" preadonly
+  rm -rf "$PSR"
 
   # -- parameters and consent, as for every catalog task ------------------------------------------
   ppay run_pstprm01 '"deep":"true"'; prun run_pstprm01

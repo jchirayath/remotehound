@@ -212,6 +212,14 @@ $pj = Read-Text (Join-Path (Join-Path $Runs 'run_upd001') 'payload.json')
 Check 'catalog: software.update fetched, run, done 0, output delivered' ($res.Count -eq 1 -and $res[0].Status -eq 'done' -and $res[0].Exit -eq '0' -and $res[0].Output -match 'hello from the task') ($res | ConvertTo-Json -Compress)
 Check 'payload.json on disk has secret_b64 and script_b64 blanked' ($pj -match '"secret_b64":""' -and $pj -match '"script_b64":""' -and $pj -notmatch 'c2VjcmV0' -and $pj -notmatch 'ZWNobyBoaQ')
 Check 'outbox empty after delivery; state done' (@(Get-ChildItem -LiteralPath $Outbox -File).Count -eq 0 -and (Run-State 'run_upd001') -eq 'done')
+# Module logging (event 4103) records what a cmdlet is given: ConvertFrom-Json must never see the secret or script.
+$script:CfjSeen = New-Object System.Collections.ArrayList
+function ConvertFrom-Json { param([Parameter(ValueFromPipeline = $true)]$InputObject) process { [void]$script:CfjSeen.Add([string]$InputObject); Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject $InputObject } }
+$script:Ssh.Payloads['run_upd002'] = New-Payload 'run_upd002' 'software.update' @{} -Secret 'c2VjcmV0'
+Invoke-CmdRun 'run_upd002'
+Remove-Item Function:\ConvertFrom-Json
+$seen = $script:CfjSeen -join ' '
+Check 'fetch: the payload text reaches ConvertFrom-Json with secret_b64 and script_b64 already blanked' ($seen -match 'run_upd002' -and $seen -notmatch 'c2VjcmV0' -and $seen -notmatch 'ZWNobyBoaQ' -and (Get-Result 'run_upd002')[0].Status -eq 'done') $seen
 $script:Ssh.Payloads['run_lge001'] = New-Payload 'run_lge001' 'logs.errors' @{ hours = '6' }
 Invoke-CmdRun 'run_lge001'
 $res = Get-Result 'run_lge001'
@@ -830,7 +838,7 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 6" ($bsText -cmatch "\`$ClientVersion = '6'")
+Check "bootstrap: ClientVersion is 7" ($bsText -cmatch "\`$ClientVersion = '7'")
 
 # ---- security.posture (protocol 12.13): Defender, Security Center, firewall, BitLocker, through a stub ----
 Check 'catalog: security.posture is in the Windows catalog, takes no parameters, is idempotent' ($TaskParams.ContainsKey('security.posture') -and @($TaskParams['security.posture']).Count -eq 0 -and (Test-Idempotent 'security.posture') -and (Params 'security.posture' @{}).Err -eq '')
@@ -887,12 +895,22 @@ $w = $j.threats[0]; $fl = $j.threats[1]; $e = $j.threats[3]
 Check 'posture (Windows): states, executed, counts and times from the detections' ($w.state -eq 'active' -and $w.executed -eq $true -and $w.count -eq 1 -and $fl.state -eq 'failed' -and $e.state -eq 'remediated' -and $e.executed -eq $false -and $e.count -eq 2 -and [Math]::Abs($e.last_unix - [DateTimeOffset]::new($now.AddDays(-2)).ToUnixTimeSeconds()) -le 1 -and $j.window_days -eq 14) $r.Raw
 Check 'posture (Windows): firewall on for some profiles -> partial; BitLocker on' ($j.firewall -eq 'partial' -and $j.encryption -eq 'on' -and $null -eq $j.errors) $r.Raw
 Check 'posture (Windows): no file path, user name or Resources leave the computer' (-not $r.All.Contains([string][char]92) -and $r.All -notmatch 'ada|Users|Downloads|secret|eicar\.com|Resources') $r.All
-Check 'posture (Windows): only read-only queries ran' (@($script:PsCalls | Where-Object { $_ -notmatch '^(Get-MpComputerStatus|Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct|Get-MpThreat|Get-MpThreatDetection|Get-NetFirewallProfile|Get-BitLockerVolume -MountPoint ''[A-Za-z]:'') -ErrorAction Stop$' }).Count -eq 0) ($script:PsCalls -join ' | ')
+Check 'posture (Windows): only read-only queries ran' (@($script:PsCalls | Where-Object { $_ -notmatch '^(Get-MpComputerStatus|Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct|Get-MpThreat|Get-MpThreatDetection|Get-NetFirewallProfile -PolicyStore ActiveStore|Get-BitLockerVolume -MountPoint ''[A-Za-z]:'') -ErrorAction Stop$' }).Count -eq 0) ($script:PsCalls -join ' | ')
+Check 'posture (Windows): the firewall as it applies, Group Policy included (ActiveStore)' (@($script:PsCalls | Where-Object { $_ -ceq 'Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop' }).Count -eq 1) ($script:PsCalls -join ' | ')
+$saveDet = $script:PsAns['Get-MpThreatDetection']; $saveThr = $script:PsAns['Get-MpThreat']
+$script:PsAns['Get-MpThreat'] = Ok @([pscustomobject]@{ ThreatID = 2147711111; ThreatName = 'Trojan:Win32/Undated.A'; IsActive = $false; DidThreatExecute = $true })
+$script:PsAns['Get-MpThreatDetection'] = Ok @([pscustomobject]@{ ThreatID = 2147711111; ThreatStatusID = 102; InitialDetectionTime = $null; LastThreatStatusChangeTime = $null })
+$r = PsRun 'run_pswin06'; $j = $r.J
+Check 'posture (Windows): a failed removal with no detection time stays failed (never dropped as unknown)' ($j.threats_total -eq 1 -and $j.threats[0].name -eq 'Trojan:Win32/Undated.A' -and $j.threats[0].state -eq 'failed' -and $null -eq $j.threats[0].last_unix) $r.Raw
+$script:PsAns['Get-MpThreatDetection'] = $saveDet; $script:PsAns['Get-MpThreat'] = $saveThr
 # Defender passive, another product in charge: that product, no Defender details.
 $script:PsAns['Get-MpComputerStatus'] = Ok ([pscustomobject]@{ AMRunningMode = 'Passive Mode'; AntivirusEnabled = $true; AMServiceEnabled = $true; RealTimeProtectionEnabled = $false })
 $script:PsAns['Get-CimInstance'] = Ok @([pscustomobject]@{ displayName = 'Windows Defender'; productState = 393472 }, [pscustomobject]@{ displayName = 'Contoso AV <Pro>'; productState = 266240 })
 $r = PsRun 'run_pswin02'; $j = $r.J
 Check 'posture (Windows): Defender passive and another product on -> that product, on; no real-time or tamper facts' ($j.av_product -eq 'Contoso AV Pro' -and $j.av_state -eq 'on' -and $null -eq $j.av_realtime -and $null -eq $j.av_tamper) $r.Raw
+$script:PsAns['Get-CimInstance'] = Ok @([pscustomobject]@{ displayName = 'Windows Defender'; productState = 393472 }, [pscustomobject]@{ displayName = 'Bitdefender Antivirus Plus'; productState = 266240 })
+$r = PsRun 'run_pswin05'; $j = $r.J
+Check 'posture (Windows): Bitdefender is another product, not Defender (exact name, case-sensitive)' ($j.av_product -eq 'Bitdefender Antivirus Plus' -and $j.av_state -eq 'on') $r.Raw
 # No Defender, no Security Center (Windows Server without the feature), no BitLocker module.
 $script:PsAns.Remove('Get-MpComputerStatus'); $script:PsAns['Get-CimInstance'] = @{ Ok = $false; Out = @(); Err = 'Invalid namespace' }; $script:PsAns.Remove('Get-BitLockerVolume')
 $r = PsRun 'run_pswin03'; $j = $r.J

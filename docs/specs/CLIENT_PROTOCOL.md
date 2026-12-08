@@ -4,7 +4,7 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **10** for macOS and Linux, **6** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **11** for macOS and Linux, **7** for Windows.
 Version 9 adds the hardware facts `product=` and `serial=` to the agent line (§4); nothing else changes.
 Version 8 is the first signed version and otherwise the same as 7.
 Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
@@ -728,8 +728,8 @@ cache), but no package lists are refreshed on purpose.
 | `boot_unix`, `uptime_seconds` | `sysctl -n kern.boottime` | `/proc/uptime` |
 | `battery_present`, `battery_percent`, `battery_cycles`, `battery_condition` | `pmset -g batt` (`InternalBattery`), `system_profiler SPPowerDataType` (`Cycle Count`, `Condition`) | the first `Battery` in `/sys/class/power_supply`: `capacity`, `cycle_count`; condition `Service Recommended` when `energy_full` (or `charge_full`) is under 80 % of its `_design` value, else `Normal`; `battery_present` false when the folder has no battery |
 | `sleep_ac_minutes`, `sleep_battery_minutes` | `pmset -g custom`: `sleep` under `AC Power:` / `Battery Power:` | logind: the last `IdleAction` / `IdleActionSec` in `/etc/systemd/logind.conf` and `/etc/systemd/logind.conf.d/*.conf`; `suspend`, `hibernate`, `hybrid-sleep`, `suspend-then-hibernate` → the minutes (default 30), anything else → 0; the same value for both |
-| `encryption` | `fdesetup status` | `lsblk -rno TYPE` has `crypt` (only when `lsblk` exists) |
-| `firewall` | `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate` | `ufw status`, else `firewall-cmd --state` (when present) |
+| `encryption` | `fdesetup status` | the device `/` is on: `findmnt -no SOURCE /` (a btrfs `[subvolume]` cut off), then `lsblk -rnso TYPE <device>` (it and every device under it) has `crypt` (client v11; before, any `crypt` device on the machine counted). A root that is not a `/dev` device (ZFS, overlay) or no `findmnt`: the probe fails. Only when `lsblk` exists |
+| `firewall` | `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate` | `ufw status`, else `firewall-cmd --state` (when present; `running` = on, `not running` = off, anything else fails the probe, client v11) |
 | `remote_login`, `screen_sharing` | `launchctl list com.openssh.sshd` / `com.apple.screensharing` exits 0 → `on`, else `off` | — |
 
 **Result.** The run's output ends with exactly one line
@@ -914,7 +914,7 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 
 ### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '6'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '7'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -1284,7 +1284,7 @@ fails, the runner that may bring the device back is still there.
 A future client version has to keep the argument `--signed-update`, the command `_stop-update`, the folder `next/`,
 the files `.connected` and `.installing`, and the meaning of `previous/`.
 
-### 12.13 `security.posture`: what the machine's own protection knows (ADR-0015; client v10, Windows v6)
+### 12.13 `security.posture`: what the machine's own protection knows (ADR-0015; client v10, Windows v6; fixes in v11 / Windows v7)
 
 Read-only, like `system.inventory`. Shipped from client version 10 (`RH_CLIENT_VERSION=10`) on macOS and Linux and
 `$ClientVersion = '6'` on Windows (§12.9); an older runner would refuse it as an unknown task (§12.5), so the server
@@ -1294,7 +1294,13 @@ no parameters (any parameter is refused); idempotent; server time limit 300 s. I
 
 **Probes.** Each runs with stdin from `/dev/null` under its own time limit (15 s; 90 s for the macOS `log show`,
 60 s for the journal, 30 s for each Windows cmdlet); at most 64 KiB of a probe's output is read. A probe that fails
-or times out leaves its facts out and is named in `errors` (`<name>` or `<name>_timeout`).
+or times out leaves its facts out and is named in `errors` (`<name>` or `<name>_timeout`). A probe's failure
+is never read as a negative answer (client v11, Windows v7): `journalctl` exiting non-zero is `clamd_journal`;
+ClamAV present with no detection source read in full (no trusted log file, the journal unread) is
+`clamd_no_log`, and then `threats` and `threats_total` are left out; `systemctl is-active` or `firewall-cmd
+--state` printing no known state is `clamd` or `firewall`, not `off`. The server counts a report whose threat
+probe failed (`defender`, `threats`, `clamd_log`, `clamd_journal`, `clamd_no_log`, with any suffix) as
+*incomplete*, never as "no threats".
 
 | OS | Source | Keys |
 |---|---|---|
@@ -1302,14 +1308,14 @@ or times out leaves its facts out and is named in `errors` (`<name>` or `<name>_
 | macOS | `log show --last 7d --style compact --predicate 'processImagePath BEGINSWITH "/Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediator"'`, the newest entry (shown only: anyone can start those programs) | `xpr_last_run_hours` |
 | macOS | `spctl --status`, `csrutil status` (`unknown (Custom Configuration)` counts as off), `fdesetup status`, `socketfilterfw --getglobalstate` | `gatekeeper`, `sip`, `encryption`, `firewall` |
 | Linux | `/var/lib/clamav/daily.cld` or `daily.cvd` (the newer): file time, and the version from its header (`ClamAV-VDB:<date>:<version>:…`); `clamscan`, `clamd` or `clamdscan` on the PATH also mean ClamAV is there | `av_product` `ClamAV`, `av_sig_age_hours`, `av_sig_version` |
-| Linux | `systemctl is-active clamav-daemon.service clamd@scan.service` (any `active`) | `clamd` |
+| Linux | `systemctl is-active clamav-daemon.service clamd@scan.service` (any `active` = on; only `inactive`, `failed`, `unknown`, `activating`, `deactivating`, `reloading` = off; nothing = the probe failed) | `clamd` |
 | Linux | `FOUND` lines of clamd's own log files (`/var/log/clamav/clamav.log`, `/var/log/clamav/clamd.log`, `/var/log/clamd.scan`; the last 32 MiB of each, NUL bytes removed; clamd's local `LogTime` times are read by awk, and since clamd appends in order a line's time never goes below the one before it, so a file name holding a newline and an old date cannot date its own detection out of the window; a time more than 5 minutes ahead is not taken (that line counts as one without a time); a line without a time takes the last time seen if it is inside the window; `LogTime` is read from clamd's own config (`/etc/clamav/clamd.conf`, `/etc/clamd.d/scan.conf`, trusted as the logs are; absent means off) and, without one, a log where a line without a time comes before any timed line (the first line aside) is taken to have it off; with `LogTime` off no time in the log is taken at all and its detections count, without `last_unix`, while the file is recent; a file longer than what is read, cut at a time inside the window, names `clamd_log_capped`) and of `journalctl -a -q -o short-unix --since -14d _SYSTEMD_UNIT=clamav-daemon.service _SYSTEMD_UNIT=clamd@scan.service _UID=0 [_UID=<clamav>] [_UID=<clamscan>]` (picked out as it is read, so no line cap applies before; a message split by a newline keeps its entry's time, and only an unindented line starting with the time is a new entry; the newest 2000, more names `clamd_journal_capped` in `errors`). The ClamAV accounts come from `/etc/passwd` and `/etc/group` only | `window_days` 14, `threats` (source `clamav`, state `unknown`), `threats_total` |
 | Linux | `/var/log/rkhunter.log` (file time, lines with `Warning:`), `/var/log/chkrootkit/log.today` (file time, lines with `INFECTED`) | `rkhunter_age_hours`, `rkhunter_warnings`, `chkrootkit_age_hours`, `chkrootkit_infected` |
-| Linux | `/etc/ld.so.preload` (a line that is not blank or a comment = `on`); `getenforce`, else `/sys/kernel/security/apparmor/profiles` (any `(enforce)` = `enforcing`, else any `(complain)` = `permissive`, else `off`), else `/sys/module/apparmor/parameters/enabled` = `N` (`off`); `lsblk`, `ufw` / `firewall-cmd` as in §12.7 | `ld_preload`, `mac_enforce`, `encryption`, `firewall` |
+| Linux | `/etc/ld.so.preload` (a line that is not blank or a comment = `on`); `getenforce`, else `/sys/kernel/security/apparmor/profiles` (any `(enforce)` = `enforcing`, else any `(complain)` = `permissive`, else `off`), else `/sys/module/apparmor/parameters/enabled` = `N` (`off`); `findmnt` / `lsblk`, `ufw` / `firewall-cmd` as in §12.7 | `ld_preload`, `mac_enforce`, `encryption`, `firewall` |
 | Windows | `Get-MpComputerStatus`: `AMRunningMode` containing `Passive` = `passive`; `AntivirusEnabled` (and the service) = `on`; else `off`; the module missing = `absent` | `av_product` `Microsoft Defender`, `av_state`; only when `on`: `av_realtime`, `av_tamper`, `av_sig_version`, `av_sig_age_hours`, `quick_scan_age_hours`, `full_scan_age_hours` (a time before 2000 = never, left out) |
-| Windows | `Get-CimInstance root/SecurityCenter2 AntiVirusProduct` (client editions; its absence on Windows Server is not an error): a product other than Defender with `(productState >> 12) & 0xF = 1` | when Defender is not `on`: `av_product` = that product's name (allow-listed characters), `av_state` `on` |
-| Windows | `Get-MpThreat` (name, `IsActive`, `DidThreatExecute`) joined on `ThreatID` with `Get-MpThreatDetection` (count, the newest of `InitialDetectionTime` / `LastThreatStatusChangeTime`, its `ThreatStatusID`); `Resources` (file paths) are never read into the output | `window_days` 14, `threats` (source `defender`), `threats_total` |
-| Windows | `Get-NetFirewallProfile` (on for all profiles, some, none); `Get-BitLockerVolume -MountPoint <system drive>` (`ProtectionStatus` `On`; no BitLocker module on Home editions: left out) | `firewall`, `encryption` |
+| Windows | `Get-CimInstance root/SecurityCenter2 AntiVirusProduct` (client editions; its absence on Windows Server is not an error): a product other than Defender (its name not starting with `Windows Defender` or `Microsoft Defender`, case-sensitive: Bitdefender is another product) with `(productState >> 12) & 0xF = 1` | when Defender is not `on`: `av_product` = that product's name (allow-listed characters), `av_state` `on` |
+| Windows | `Get-MpThreat` (name, `IsActive`, `DidThreatExecute`) joined on `ThreatID` with `Get-MpThreatDetection` (count, the newest of `InitialDetectionTime` / `LastThreatStatusChangeTime`, its `ThreatStatusID`; a detection without a time still gives its status when no dated one came before); `Resources` (file paths) are never read into the output | `window_days` 14, `threats` (source `defender`), `threats_total` |
+| Windows | `Get-NetFirewallProfile -PolicyStore ActiveStore` (the profiles as they apply, Group Policy included: on for all, some, none); `Get-BitLockerVolume -MountPoint <system drive>` (`ProtectionStatus` `On`; no BitLocker module on Home editions: left out) | `firewall`, `encryption` |
 
 **Detections.**
 - `ThreatStatusID` maps to `state`: 1 → `active`; 2, 3, 4, 6 → `remediated`; 5 → `allowed`; 102, 103, 104, 105,
