@@ -659,6 +659,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
+| `security.posture` (client v10) | catalog | yes (read-only) | — (none: any parameter is refused) | XProtect version and age, Remediator's last run, Gatekeeper, SIP, FileVault, firewall, §12.13 | ClamAV signatures, `clamd`, detections from clamd's own log and journal, rkhunter, chkrootkit, `/etc/ld.so.preload`, SELinux / AppArmor, firewall, disk encryption, §12.13 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
 | `client.signed` (client v7) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
@@ -898,9 +899,9 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 | `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
 | `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
-### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5)
+### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '5'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '6'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -993,6 +994,7 @@ task names match case-sensitively, as everywhere in the protocol — `Software.I
 | `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
 | `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalised: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarised on the device (§12.11). The source is the event's provider; the message is `[event <id>] <the event text, every run of line breaks, tabs and spaces made one space>` (v4: only the first line, often just a heading) (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
+| `security.posture` (v6) | yes (read-only) | — (none) | `Get-MpComputerStatus`, `Get-MpThreat`, `Get-MpThreatDetection`, `Get-CimInstance root/SecurityCenter2 AntiVirusProduct`, `Get-NetFirewallProfile`, `Get-BitLockerVolume` on the system drive, each in its own runspace with a 30 s limit; §12.13 |
 
 **Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
 `%ProgramData%\RemoteHoundChocolatey\chocolatey` if `choco.exe` is there, else `%ProgramData%\chocolatey`.
@@ -1099,7 +1101,7 @@ lines, and `RH_TASKS`.
 The console shows catalog tasks in tabs by purpose (`tab` in the catalog API): **Software**
 (`software.install`, `software.update`), **Platform updates** (`os.patch`, `system.restart`,
 `client.update`), **Targeted** (per-machine settings and facts: `power.set`, `user.add`,
-`system.inventory`, `logs.errors`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
+`system.inventory`, `logs.errors`, `security.posture`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
 device.
 
 ### 12.11 `logs.errors`: the error log, summarised on the device (client v4)
@@ -1268,6 +1270,89 @@ fails, the runner that may bring the device back is still there.
 
 A future client version has to keep the argument `--signed-update`, the command `_stop-update`, the folder `next/`,
 the files `.connected` and `.installing`, and the meaning of `previous/`.
+
+### 12.13 `security.posture`: what the machine's own protection knows (ADR-0015; client v10, Windows v6)
+
+Read-only, like `system.inventory`. Shipped from client version 10 (`RH_CLIENT_VERSION=10`) on macOS and Linux and
+`$ClientVersion = '6'` on Windows (§12.9); an older runner refuses it as an unknown task (§12.5). Level `catalog`;
+no parameters (any parameter is refused); idempotent; server time limit 300 s. It **never** scans, updates signatures
+(`freshclam`, `Update-MpSignature`, `xprotect update`, `rkhunter --update`), starts a service or changes a setting.
+
+**Probes.** Each runs with stdin from `/dev/null` under its own time limit (15 s; 90 s for the macOS `log show`,
+60 s for the journal, 30 s for each Windows cmdlet); at most 64 KiB of a probe's output is read. A probe that fails
+or times out leaves its facts out and is named in `errors` (`<name>` or `<name>_timeout`).
+
+| OS | Source | Keys |
+|---|---|---|
+| macOS | `xprotect version` (macOS 15+: version and install time); else `defaults read …/XProtect.bundle/Contents/Info CFBundleShortVersionString` and the `Info.plist` file time | `av_product` `XProtect`, `av_state` (`on` if the bundle exists, else `absent`), `xprotect_version`, `av_sig_age_hours` |
+| macOS | `log show --last 7d --style compact --predicate 'processImagePath BEGINSWITH "/Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediator"'`, the newest entry (shown only: anyone can start those programs) | `xpr_last_run_hours` |
+| macOS | `spctl --status`, `csrutil status` (`unknown (Custom Configuration)` counts as off), `fdesetup status`, `socketfilterfw --getglobalstate` | `gatekeeper`, `sip`, `encryption`, `firewall` |
+| Linux | `/var/lib/clamav/daily.cld` or `daily.cvd` (the newer): file time, and the version from its header (`ClamAV-VDB:<date>:<version>:…`); `clamscan`, `clamd` or `clamdscan` on the PATH also mean ClamAV is there | `av_product` `ClamAV`, `av_sig_age_hours`, `av_sig_version` |
+| Linux | `systemctl is-active clamav-daemon.service clamd@scan.service` (any `active`) | `clamd` |
+| Linux | `FOUND` lines of clamd's own log files (`/var/log/clamav/clamav.log`, `/var/log/clamav/clamd.log`, `/var/log/clamd.scan`; the last 32 MiB of each, NUL bytes removed; clamd's local `LogTime` times are read by awk, and since clamd appends in order a line's time never goes below the one before it, so a file name holding a newline and an old date cannot date its own detection out of the window; a time more than 5 minutes ahead is not taken (that line counts as one without a time); a line without a time takes the last time seen if it is inside the window; `LogTime` is read from clamd's own config (`/etc/clamav/clamd.conf`, `/etc/clamd.d/scan.conf`, trusted as the logs are; absent means off) and, without one, a log where a line without a time comes before any timed line (the first line aside) is taken to have it off; with `LogTime` off no time in the log is taken at all and its detections count, without `last_unix`, while the file is recent; a file longer than what is read, cut at a time inside the window, names `clamd_log_capped`) and of `journalctl -a -q -o short-unix --since -14d _SYSTEMD_UNIT=clamav-daemon.service _SYSTEMD_UNIT=clamd@scan.service _UID=0 [_UID=<clamav>] [_UID=<clamscan>]` (picked out as it is read, so no line cap applies before; a message split by a newline keeps its entry's time, and only an unindented line starting with the time is a new entry; the newest 2000, more names `clamd_journal_capped` in `errors`). The ClamAV accounts come from `/etc/passwd` and `/etc/group` only | `window_days` 14, `threats` (source `clamav`, state `unknown`), `threats_total` |
+| Linux | `/var/log/rkhunter.log` (file time, lines with `Warning:`), `/var/log/chkrootkit/log.today` (file time, lines with `INFECTED`) | `rkhunter_age_hours`, `rkhunter_warnings`, `chkrootkit_age_hours`, `chkrootkit_infected` |
+| Linux | `/etc/ld.so.preload` (a line that is not blank or a comment = `on`); `getenforce`, else `/sys/kernel/security/apparmor/profiles` (any `(enforce)` = `enforcing`, else any `(complain)` = `permissive`, else `off`), else `/sys/module/apparmor/parameters/enabled` = `N` (`off`); `lsblk`, `ufw` / `firewall-cmd` as in §12.7 | `ld_preload`, `mac_enforce`, `encryption`, `firewall` |
+| Windows | `Get-MpComputerStatus`: `AMRunningMode` containing `Passive` = `passive`; `AntivirusEnabled` (and the service) = `on`; else `off`; the module missing = `absent` | `av_product` `Microsoft Defender`, `av_state`; only when `on`: `av_realtime`, `av_tamper`, `av_sig_version`, `av_sig_age_hours`, `quick_scan_age_hours`, `full_scan_age_hours` (a time before 2000 = never, left out) |
+| Windows | `Get-CimInstance root/SecurityCenter2 AntiVirusProduct` (client editions; its absence on Windows Server is not an error): a product other than Defender with `(productState >> 12) & 0xF = 1` | when Defender is not `on`: `av_product` = that product's name (allow-listed characters), `av_state` `on` |
+| Windows | `Get-MpThreat` (name, `IsActive`, `DidThreatExecute`) joined on `ThreatID` with `Get-MpThreatDetection` (count, the newest of `InitialDetectionTime` / `LastThreatStatusChangeTime`, its `ThreatStatusID`); `Resources` (file paths) are never read into the output | `window_days` 14, `threats` (source `defender`), `threats_total` |
+| Windows | `Get-NetFirewallProfile` (on for all profiles, some, none); `Get-BitLockerVolume -MountPoint <system drive>` (`ProtectionStatus` `On`; no BitLocker module on Home editions: left out) | `firewall`, `encryption` |
+
+**Detections.**
+- `ThreatStatusID` maps to `state`: 1 → `active`; 2, 3, 4, 6 → `remediated`; 5 → `allowed`; 102, 103, 104, 105,
+  107 → `failed`; anything else → `unknown`; `IsActive` → `active` whatever the status.
+- A Defender threat is listed when it is `active`, `failed` or `allowed`, or its newest detection is within the
+  14-day window. A ClamAV detection is listed when its time is within the window (rules for clamd's log times above). A clamd log line without a time (`LogTime no`) counts, without `last_unix`, only while its file changed
+  within the window.
+- One entry per name: `count` is the number of detections (a log line and a journal entry with the same time and
+  name count once), and `last_unix` is the newest. Defender sorts `active` / `failed` / `allowed` first, then
+  `remediated` that ran, then the rest, each newest first. ClamAV sorts newest first. At most 20 are listed, and
+  `threats_total` counts all of them.
+- A name must match `^[A-Za-z0-9 ._:/!()+-]{1,96}$` with at most one `/`, not first; anything else (a path, a forged
+  value with quotes, an unusual third-party name) is counted as `unrecognised-name` with its state, so it is never
+  sent and never silently dropped.
+
+**Trusted sources only.** Any local user can write to the journal (`logger`) and the unified log under any name,
+and could name a file so that it looks like a detection.
+- clamd log files count only if they are regular files (not links) owned by root, `clamav` or `clamscan`, not
+  writable by others, writable by their group only if that group is root's or ClamAV's, and in a folder owned by
+  one of those accounts that others cannot write (and its group only if trusted, or `syslog`, for Ubuntu's `/var/log`); otherwise they are skipped and `clamd_log` is named in `errors`.
+- Journal entries are matched on `_SYSTEMD_UNIT` and `_UID`, which journald sets, never on message text.
+- On macOS only entries whose process image path is inside `XProtect.app` count, and only for the time of the last
+  run: XProtect Remediator's reports are redacted in the log (`<private>`), so a Mac reports protection status
+  only and never a threat.
+- Accepted residuals: a local user who makes clamd log a detection (EICAR, or a file name clamd writes into its log
+  line by line) can put that one device at risk (THREAT_MODEL S10, D5); it never clears anything. One who makes clamd
+  log more than 32 MiB (or the journal more than 2000 detections) within a check interval can push an older one out
+  of what is read; the run then names the cap in `errors`, and a finding an earlier run recorded stays. On Windows a Defender cmdlet stuck in a
+  native call cannot be interrupted: the runner moves on after 30 s and leaves that runspace behind.
+- Times are parsed with `date -j -f` on macOS, never `date -d` (before macOS 12, BSD `date -d` sets the kernel's DST
+  value); GNU `date -d` elsewhere.
+
+**Privacy.** Only product names, on/off states, versions, ages, counts, signature names, their state and time leave
+the computer. Never file paths (Defender's `Resources`, the path before ClamAV's `FOUND`), user names, process
+names, hashes (ClamAV's `(<md5>:<size>)` suffix is cut) or raw log lines. Log text read during the run stays in
+the run's work folder and is deleted at the end, even when the run is stopped at its time limit.
+
+**The result line.** The output ends with a few human-readable lines and **exactly one** line:
+
+```
+RH-POSTURE-V1 <run-id> {"v":1,...}
+```
+
+`<run-id>` is the run's own ID from `task-fetch`. One flat JSON object plus the `threats` list of flat objects,
+only the keys above, at most 8000 bytes (else `{"v":1,"errors":"too_large"}`). A key that is absent means unknown,
+never "fine": a Linux machine without ClamAV sends no `threats` at all. The server (`internal/posture`) validates
+every value again. It ignores marker lines with another run ID or none, so text a probe echoed (a log line someone
+wrote earlier cannot know the ID of a later run) cannot pass for the report. It refuses the output when two lines
+carry this run's ID, and when the line is missing, over 8 KiB, not one JSON object, has more than 64 keys, nests
+anywhere but `threats`, or is not version 1.
+
+**Tests.** `client/test/posture.sh` runs the task under every shell with stub commands and fixture files, including
+hanging and failing probes, forged and old detections, a log others can write, paths in the input, and 600
+detections. `client/test/tasks_ps1.ps1` runs the Windows query wrapper with a real time limit, plus canned
+Defender, Security Center, firewall and BitLocker answers. Test-mode overrides (only with `RH_TEST_MODE=1`):
+`RH_TEST_POSTURE_ROOT` (a fake `/`), `RH_TEST_TRUSTED_UID`, `RH_TEST_XPROTECT`, `RH_TEST_SYSTEMCTL`,
+`RH_TEST_GETENFORCE`, `RH_TEST_JOURNALCTL`, `RH_TEST_LOG_SHOW`, `RH_TEST_SOCKETFILTERFW`, `RH_TEST_PROBE_TIMEOUT`.
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 
