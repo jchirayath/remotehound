@@ -56,6 +56,27 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y dash zsh
       - run: sh client/test/run.sh
         env: { RH_SHELLS: "${{ matrix.shell }}" }
+  setup:
+    # The newcomer path: deploy/install.sh against a stub docker in three shells, then for real:
+    # the installer runs `remotehound setup` from the freshly built image with scripted answers, and
+    # the bundle it writes must be one compose accepts (not started: no DNS or certificate here).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+        with: { persist-credentials: false }
+      - run: sudo apt-get update && sudo apt-get install -y dash
+      - run: sh deploy/test/install_test.sh
+        env: { RH_TEST_SHELLS: "sh dash bash" }
+      - run: docker build -t remotehound:ci .
+      - name: Install with the real image, then validate the bundle
+        run: |
+          printf '%s\n' rh.example.org admin@example.org 3 Iv1.ci ci-secret '' '' > "$RUNNER_TEMP/answers"
+          RH_IMAGE=remotehound REMOTEHOUND_VERSION=ci RH_NO_START=1 RH_INSTALL_INPUT="$RUNNER_TEMP/answers" \
+            RH_DIR="$RUNNER_TEMP/bundle" sh deploy/install.sh
+          cd "$RUNNER_TEMP/bundle"
+          test "$(stat -c %a .env)" = 600
+          grep -Eq '^RH_AUTH_PROVIDERS=github( |$)' .env
+          docker compose config -q
   oldssh:
     # The older-Mac command and the install-over-SSH flow with a real pre-6.5 OpenSSH client
     # (Debian wheezy's 6.0p1: no ed25519, like OS X 10.9/10.10's 6.2), in a container.

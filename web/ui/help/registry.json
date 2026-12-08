@@ -1042,7 +1042,7 @@
     },
     "overview.getting_started": {
       "title": "Get your first device online",
-      "body": "Four steps, a few minutes. Nothing is installed on the device.",
+      "body": "A few minutes. Nothing is installed on the device. Ticks appear as you go; hide the list when you are done with it.",
       "steps": [
         {
           "id": "integration",
@@ -1067,6 +1067,27 @@
           "label": "Open a session",
           "href": "/devices",
           "hint": "Open the device and select Connect."
+        },
+        {
+          "id": "passkey",
+          "admin": true,
+          "label": "Add a passkey to your account",
+          "href": "/profile",
+          "hint": "Admin changes ask for it. Add a second one (a phone or security key) as a spare."
+        },
+        {
+          "id": "email",
+          "admin": true,
+          "label": "Turn on e-mail alerts",
+          "href": "/docs/getting-started#turn-on-e-mail-alerts",
+          "hint": "New devices, firewall changes and a security digest, by e-mail to admins."
+        },
+        {
+          "id": "team",
+          "admin": true,
+          "label": "Invite your team",
+          "href": "/users",
+          "hint": "Add their e-mail and role; they sign in with the same provider."
         }
       ]
     },

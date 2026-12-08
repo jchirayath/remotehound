@@ -1,6 +1,7 @@
 /**
  * Overview (/) — fleet health at a glance: stat cards, Guacamole health, recent activity, quick
- * actions, and a getting-started checklist while no devices exist.
+ * actions, and a getting-started checklist until its steps are done or it is hidden (first-run
+ * steps for admins: passkey, e-mail alerts, inviting the team; lib/overview-data.js).
  * Data: GET /api/v1/overview (refreshed every 30 s while visible); the Health card (ADR-0010) reads
  * GET /api/v1/health/summary on the same refresh and has its own loading / empty / error states.
  */
@@ -13,6 +14,12 @@ import { emptyHelp } from '../lib/help.js'
 import { page, statCard, button, linkButton, badge, relTime, skeleton, errorState, emptyState, toast, toastError, mascot } from '../lib/ui.js'
 import { number, plural, eventLabel as humanEvent } from '../lib/format.js'
 import { healthLevel, ruleLabel, summaryCounts } from '../lib/health-data.js'
+import { checklistDone, checklistSteps, showChecklist } from '../lib/overview-data.js'
+
+const HIDE_KEY = 'rh.checklist.hidden'
+function checklistHidden() {
+  try { return globalThis.localStorage?.getItem(HIDE_KEY) === '1' } catch (e) { log.debug('overview.checklist_storage', { reason: e?.name }); return false }
+}
 
 const GUAC = {
   ok: { label: 'Healthy', tone: 'success', icon: 'status.success' },
@@ -154,27 +161,36 @@ export default function render(ctx) {
         : emptyState('overview.activity'))
 
     const parts = [fleet, stats, healthBox]
-    if (!o.devices_total) parts.unshift(checklist(o))
+    const gs = checklist(o)
+    if (gs) parts.unshift(gs)
     return h('div', { class: 'overview' }, h('div', { class: 'overview__main' }, parts), activity)
   }
 
   function checklist(o) {
     const e = emptyHelp('overview.getting_started') || { title: 'Get started', steps: [] }
-    const done = {
-      integration: o.guacamole === 'ok',
-      group: (o.groups_total || 0) > 0,
-      enroll: (o.devices_total || 0) > 0 || (o.enrollments_open || 0) > 0,
-      connect: (o.sessions_24h || 0) > 0,
-    }
+    const me = session.me || {}
+    const steps = checklistSteps(e.steps, o, me)
+    const done = checklistDone(o, me)
+    if (!showChecklist(steps, done, checklistHidden())) return null
+    const left = steps.filter(s => !done[s.id]).length
+    const hide = button({
+      label: 'Hide checklist', variant: 'ghost', size: 'sm', onClick: () => {
+        try { globalThis.localStorage?.setItem(HIDE_KEY, '1') } catch (err) { log.debug('overview.checklist_storage', { reason: err?.name }) }
+        log.info('overview.checklist_hidden', { left })
+        refresh()
+      },
+    })
     return h('section', { class: 'card checklist', 'aria-labelledby': 'gs-h' },
       h('div', { class: 'checklist__art checklist__art--mascot', 'aria-hidden': 'true' }, mascot('waiting')),
       h('div', null,
         h('h2', { id: 'gs-h', class: 'card__title' }, e.title),
         e.body ? h('p', { class: 'muted' }, e.body) : null,
-        h('ol', { class: 'checklist__list' }, (e.steps || []).map(s => h('li', { class: ['checklist__item', done[s.id] && 'is-done'] },
+        h('p', { class: 'muted', 'aria-live': 'polite' }, left === 1 ? '1 step left.' : `${left} steps left.`),
+        h('ol', { class: 'checklist__list' }, steps.map(s => h('li', { class: ['checklist__item', done[s.id] && 'is-done'] },
           h('span', { class: 'checklist__tick', 'aria-hidden': 'true' }, done[s.id] ? icon('state.check', { size: 'sm' }) : null),
           h('span', { class: 'checklist__text' }, h('a', { href: s.href }, s.label), s.hint ? h('span', { class: 'checklist__hint' }, s.hint) : null),
-          h('span', { class: 'sr-only' }, done[s.id] ? '(done)' : '(to do)'))))))
+          h('span', { class: 'sr-only' }, done[s.id] ? '(done)' : '(to do)')))),
+        h('div', { class: 'checklist__actions' }, hide)))
   }
 
   refresh()

@@ -157,19 +157,30 @@ in the way. Consent is given once, by whoever runs the command; after that every
 
 ## 🚀 Quick start
 
-**You need:** a Docker host with a DNS name, ports 80/443 for the console, and TCP 2222 reachable by
-your devices.
+**You need:** a Linux host with a DNS name pointing at it, ports 80/443 for the console, TCP 2222
+reachable by your devices, and an OAuth app at Google, Microsoft Entra, GitHub or any OpenID Connect
+provider (the installer tells you the redirect URI and where to click).
 
 ```bash
-git clone https://github.com/jchirayath/remotehound && cd remotehound/deploy
-cp .env.example .env && chmod 600 .env
-docker run --rm ghcr.io/jchirayath/remotehound gen-secret >> .env
-$EDITOR .env          # set RH_DOMAIN, RH_PUBLIC_URL, sign-in provider(s), bootstrap admin
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/jchirayath/remotehound/main/deploy/install.sh | sh
 ```
 
-Open `https://<your domain>`, sign in as the bootstrap admin, check **Integration** is all green, then
-**Enroll** your first machine. The full guide — sign-in providers, backups, upgrades, rotating
+It checks Docker (and offers to install it), asks for your domain, your e-mail and the provider's client
+ID and secret, generates every other secret, writes a ready bundle to `./remotehound` and starts it. Open
+`https://<your domain>`, sign in, and follow the checklist on the Overview to enroll your first machine.
+
+<details>
+<summary><b>Without the installer</b></summary>
+
+```bash
+mkdir remotehound && cd remotehound
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/bundle" ghcr.io/jchirayath/remotehound setup --dir /bundle
+docker compose up -d --wait
+```
+
+Or the long way: copy `deploy/` from this repository, `cp .env.example .env`, append
+`docker run --rm ghcr.io/jchirayath/remotehound gen-secret`, and edit `.env`.
+</details> The full guide — sign-in providers, backups, upgrades, rotating
 secrets — is in [docs/RUNBOOK.md](docs/RUNBOOK.md); every setting is in [docs/CONFIG.md](docs/CONFIG.md).
 
 <details>

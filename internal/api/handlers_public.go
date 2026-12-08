@@ -454,7 +454,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	out := map[string]any{}
 	total, online, pending, active, day, open, groups := 0, 0, 0, 0, 0, 0, 0
+	seesUsers := authz.Can(a, authz.UserRead, authz.Any)
+	users := 0
 	s.Store.View(func(st *model.State) {
+		if seesUsers { // the getting-started checklist's "invite your team" step
+			users = len(st.Users)
+		}
 		visible := map[string]bool{}
 		for _, d := range st.Devices {
 			if !authz.SeesGroup(a, d.GroupID) {
@@ -493,6 +498,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	out["devices_total"], out["devices_online"], out["devices_pending"] = total, online, pending
 	out["sessions_active"], out["sessions_24h"], out["enrollments_open"] = active, day, open
 	out["groups_total"] = groups
+	if seesUsers {
+		out["users_total"] = users
+	}
 	out["guacamole"] = s.Guac.Health()
 	out["jobs_failing"] = s.Jobs.Failing()
 	recent := []any{}

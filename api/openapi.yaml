@@ -706,6 +706,7 @@ components:
         sessions_24h: { type: integer }
         enrollments_open: { type: integer }
         groups_total: { type: integer }
+        users_total: { type: integer, description: "only for people who may read users (admins); omitted otherwise" }
         guacamole: { type: string, enum: [ok, degraded, down, unknown] }
         jobs_failing: { type: integer }
         recent_activity: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }

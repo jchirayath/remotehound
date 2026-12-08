@@ -9,6 +9,32 @@ test('@feature:overview overview shows live numbers and the Guacamole state', as
   await expect(page.getByText(/guacamole/i).first()).toBeVisible()
 })
 
+test('@feature:overview @feature:setup the getting-started checklist ticks itself off, has admin steps, and can be hidden', async ({ page }) => {
+  // A fresh install: one admin, the integration healthy, a device enrolled, no session yet.
+  await page.route('**/api/v1/overview', async route => {
+    const res = await route.fetch()
+    const body = await res.json()
+    Object.assign(body.data, { guacamole: 'ok', devices_total: 1, sessions_24h: 0, users_total: 1 })
+    await route.fulfill({ response: res, json: body })
+  })
+  await open(page, '/')
+  await page.evaluate(() => localStorage.removeItem('rh.checklist.hidden'))
+  await page.reload()
+  const list = page.getByRole('region', { name: 'Get your first device online' })
+  await expect(list).toBeVisible()
+  await expect(list.getByRole('listitem').filter({ hasText: 'Check the Guacamole integration' })).toContainText('(done)')
+  await expect(list.getByRole('listitem').filter({ hasText: 'Open a session' })).toContainText('(to do)')
+  await expect(list.getByRole('link', { name: 'Invite your team' })).toHaveAttribute('href', '/users')
+  await expect(list.getByRole('link', { name: 'Turn on e-mail alerts' })).toBeVisible()
+  await a11y(page)
+  await list.getByRole('button', { name: 'Hide checklist' }).click()
+  await expect(list).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByText(/guacamole/i).first()).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Get your first device online' })).toHaveCount(0)
+  await page.evaluate(() => localStorage.removeItem('rh.checklist.hidden'))
+})
+
 test('@feature:enroll create an enrolment code and see both one-liners', async ({ page }) => {
   await open(page, '/enroll')
   await page.getByRole('button', { name: 'Create code' }).click()

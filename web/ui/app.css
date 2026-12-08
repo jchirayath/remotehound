@@ -526,13 +526,14 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .checklist { flex-direction: row; align-items: flex-start; gap: var(--space-xl); border-color: color-mix(in srgb, var(--color-brand-primary) 30%, transparent); background: linear-gradient(135deg, var(--tint-brand), transparent 60%), var(--color-surface-raised); }
 .checklist__art { display: grid; place-items: center; flex: none; width: calc(var(--space-xxxl) + var(--space-lg)); height: calc(var(--space-xxxl) + var(--space-lg)); border-radius: var(--radius-xl); background: var(--color-brand-primary); color: var(--color-brand-on-primary); }
 .checklist__art--mascot { align-items: end; overflow: hidden; width: calc(var(--space-xxxl) * 2.25); height: calc(var(--space-xxxl) * 2.25); padding-top: var(--space-md); border-radius: var(--radius-full); background: var(--color-brand-primary-container); --mascot-w: calc(var(--space-xxxl) * 1.75); }
-.checklist__list { list-style: none; margin: var(--space-md) 0 0; padding: 0; display: grid; gap: var(--space-sm); counter-reset: step; }
+.checklist__list { list-style: none; margin: var(--space-md) 0 0; padding: 0; display: grid; gap: var(--space-xxs); counter-reset: step; }
 .checklist__item { display: flex; gap: var(--space-md); align-items: flex-start; }
-.checklist__tick { display: grid; place-items: center; flex: none; width: var(--space-xl); height: var(--space-xl); border-radius: var(--radius-full); border: 2px solid var(--color-border-strong); margin-top: var(--space-xxs); }
+.checklist__tick { display: grid; place-items: center; flex: none; width: var(--space-xl); height: var(--space-xl); border-radius: var(--radius-full); border: 2px solid var(--color-border-strong); margin-top: calc((var(--touch) - var(--space-xl)) / 2); }
 .checklist__item.is-done .checklist__tick { background: var(--color-status-success); border-color: var(--color-status-success); color: var(--color-status-on-success); }
 .checklist__item.is-done a { color: var(--color-text-muted); text-decoration: line-through; }
 .checklist__text { display: flex; flex-direction: column; }
-.checklist__text a { font-weight: var(--font-weight-semibold); min-height: var(--space-xl); }
+.checklist__actions { margin-top: var(--space-md); }
+.checklist__text a { display: inline-flex; align-items: center; font-weight: var(--font-weight-semibold); min-height: var(--touch); }
 .checklist__hint { font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
 /* device */
