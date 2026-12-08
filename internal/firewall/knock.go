@@ -133,8 +133,9 @@ type Verifier struct {
 
 	// Counters for the security digest (traffic deliberately not audited).
 	junk, missCount, throttled int64
-	topJunk                    map[string]int64 // since the last TakeStats: source → junk datagrams
-	flagged                    []netip.Addr     // sources that reached the throttle since TakeFlagged
+	topJunk                    map[string]int64      // since the last TakeStats: source → junk datagrams
+	topMiss                    map[KnockSource]int64 // since the last TakeStats: (source, credential) → wrong-port datagrams
+	flagged                    []netip.Addr          // sources that reached the throttle since TakeFlagged
 }
 
 // TakeFlagged returns the sources that reached the bad-datagram throttle
@@ -148,20 +149,38 @@ func (v *Verifier) TakeFlagged() []netip.Addr {
 	return out
 }
 
-// KnockStats is the verifier's cumulative counters plus the junk sources
-// seen since the previous call.
+// KnockSource is an address that sent wrong-port datagrams naming a real
+// credential (the ID is not secret; it travels in every knock).
+type KnockSource struct{ Src, CredID string }
+
+// KnockStats is the verifier's cumulative counters plus the junk and miss
+// sources seen since the previous call.
 type KnockStats struct {
 	Junk, Misses, Throttled int64
 	TopJunk                 map[string]int64
+	TopMisses               map[KnockSource]int64
 }
 
-// TakeStats returns the counters and resets the top-sources table.
+// TakeStats returns the counters and resets the top-sources tables.
 func (v *Verifier) TakeStats() KnockStats {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	s := KnockStats{Junk: v.junk, Misses: v.missCount, Throttled: v.throttled, TopJunk: v.topJunk}
-	v.topJunk = nil
+	s := KnockStats{Junk: v.junk, Misses: v.missCount, Throttled: v.throttled, TopJunk: v.topJunk, TopMisses: v.topMiss}
+	v.topJunk, v.topMiss = nil, nil
 	return s
+}
+
+// countMiss counts one wrong-port datagram for a real credential (the table is
+// bounded like topJunk: past 1024 keys only known ones grow).
+func (v *Verifier) countMiss(src netip.Addr, cred string) {
+	v.missCount++
+	if v.topMiss == nil {
+		v.topMiss = map[KnockSource]int64{}
+	}
+	k := KnockSource{Src: src.String(), CredID: cred}
+	if _, ok := v.topMiss[k]; ok || len(v.topMiss) < 1024 {
+		v.topMiss[k]++
+	}
 }
 
 func (v *Verifier) countJunk(src netip.Addr) {
@@ -280,7 +299,7 @@ func (v *Verifier) Feed(ds []Datagram, lookup func(id string) (KnockCred, bool),
 			// genuine sequence), but a spray burns the window after
 			// missBudget misses, so finding the ports costs ~range³, not
 			// ~3×range. A step-0 miss counts against both candidate windows.
-			v.missCount++
+			v.countMiss(src, id)
 			burnedNow := false
 			for _, cw := range cands {
 				if v.miss(missKey{src, id, cw}) {

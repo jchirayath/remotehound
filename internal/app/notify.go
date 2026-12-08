@@ -14,6 +14,32 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 )
 
+// knockMissSources labels wrong-port knock sources for the security digest:
+// "addr (whose knock)", noting when addr is the one that knock last opened
+// (then it is almost surely the owner on a flaky network, not a stranger).
+func knockMissSources(s *model.State, m map[firewall.KnockSource]int64) map[string]int64 {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(m))
+	for k, n := range m {
+		who := k.CredID
+		if kc, ok := s.KnockCreds[k.CredID]; ok {
+			switch d, dok := s.Devices[kc.DeviceID]; {
+			case kc.DeviceID != "" && dok:
+				who = d.Name
+			case kc.Label != "":
+				who = strconv.Quote(kc.Label)
+			}
+			if kc.LastAddr != "" && kc.LastAddr == k.Src {
+				who += ", its last knock address"
+			}
+		}
+		out[k.Src+" ("+who+")"] += n
+	}
+	return out
+}
+
 // describeDevice: "name (os, host h, group g)", or "" if there is no such device.
 func describeDevice(s *model.State, id string) string {
 	d, ok := s.Devices[id]
@@ -106,8 +132,10 @@ func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec n
 	if fw.Configured() {
 		n.Counters = func() notify.Counters {
 			k := fw.TakeKnockStats()
+			var misses map[string]int64
+			st.View(func(s *model.State) { misses = knockMissSources(s, k.TopMisses) })
 			return notify.Counters{KnockJunk: k.Junk, KnockMisses: k.Misses, KnockThrottled: k.Throttled,
-				TopKnockSources: k.TopJunk, BlockedPackets: fw.BlockedPackets()}
+				TopKnockSources: k.TopJunk, TopKnockMisses: misses, BlockedPackets: fw.BlockedPackets()}
 		}
 	}
 	// Push/chat channels admins added in Settings (sealed in state.json).
