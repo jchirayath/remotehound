@@ -78,6 +78,27 @@ test('@feature:posture Security posture card: the server\'s answer for a device 
   await a11y(page)
 })
 
+test('@feature:posture Security posture card: a report that could not read detections is "Threat check incomplete", never "No threats reported"', async ({ page, request }, info) => {
+  const id = await enrolDevice(request, { name: `${NAME}-inc`, os: 'linux' })
+  const latest = { collected_at: now(), run_id: 'run_e2epostinc', av_product: 'ClamAV', clamd: 'on', av_sig_age_hours: 5, firewall: 'on', probe_errors: ['clamd_journal'] }
+  await page.route(url => url.pathname === `/api/v1/devices/${id}/posture`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+    data: { device_id: id, state: 'incomplete', at_risk: false, checked_at: now(), findings: [], latest, history: [latest] },
+  }) }))
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme })
+    await open(page, `/devices/${id}?tab=health`)
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+    const card = page.getByRole('region', { name: 'Security posture' })
+    await expect(card).toContainText('Threat check incomplete') // words, not only colour
+    await expect(card).not.toContainText('No threats reported')
+    await expect(card).toContainText('clamd_journal') // what could not be read
+    await expect(page.getByRole('alert').filter({ hasText: 'At risk' })).toHaveCount(0)
+    await a11y(page)
+    expect(await small(page, '.posture')).toEqual([])
+    await page.screenshot({ path: info.outputPath(`device-posture-incomplete-${scheme}.png`), fullPage: true })
+  }
+})
+
 test('@feature:posture Security posture card: error state shows the request ID and retries', async ({ page, request }) => {
   const id = await enrolDevice(request, { name: `${NAME}-err`, os: 'linux' })
   page.allowedErrors = [/500/]

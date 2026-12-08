@@ -116,6 +116,29 @@ func TestEligibility(t *testing.T) {
 			t.Errorf("case %d: %v %q, want %q", i, ok, why, c.want)
 		}
 	}
+	// A client older than a task's MinClient refuses it as unknown, so the
+	// server does not send it (security.posture: sh v10, Windows v6).
+	pt := Lookup(PostureTask)
+	for _, c := range []struct {
+		os, version, want string
+	}{
+		{"linux", "10", ""},
+		{"macos", "11", ""},
+		{"linux", "9", "the client is v9; this task needs v10 or later"},
+		{"windows", "6", ""},
+		{"windows", "5", "the client is v5; this task needs v6 or later"},
+		{"linux", "", "has not reported its client version"},
+		{"linux", "v10", "has not reported its client version"},
+	} {
+		ok, why := Eligible(dev(func(d *model.Device) { d.OS, d.ClientVersion = c.os, c.version }), pt, &model.Settings{})
+		if (c.want == "") != ok || !strings.Contains(why, c.want) {
+			t.Errorf("posture on %s client %q: %v %q, want %q", c.os, c.version, ok, why, c.want)
+		}
+	}
+	// A task without MinClient ignores the version.
+	if ok, why := Eligible(dev(func(d *model.Device) { d.ClientVersion = "" }), ps, &model.Settings{}); !ok {
+		t.Errorf("power.set with no client version: %q", why)
+	}
 	// The console can never raise a level.
 	if l := dev(func(d *model.Device) { d.TaskCap = "custom" }).TaskEffective(); l != "catalog" {
 		t.Fatalf("cap raised the level to %s", l)

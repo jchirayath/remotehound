@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
 var t0 = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -194,6 +195,9 @@ func TestRules(t *testing.T) {
 		{name: "client v1: info", dev: func(d *model.Device) { d.ClientVersion = "1" }, online: true, rule: RuleClientOld, level: Info, fix: "client.update"},
 		{name: "client v1 while collecting: warning", dev: func(d *model.Device) { d.ClientVersion = "1" }, online: true, collect: true, health: fresh(nil),
 			rule: RuleClientOld, level: Warning},
+		{name: "client v9, posture checks off: info", dev: func(d *model.Device) { d.ClientVersion = "9" }, online: true, rule: RuleClientOld, level: Info},
+		{name: "client v9 while posture checks are on: warning", dev: func(d *model.Device) { d.ClientVersion = "9" }, online: true,
+			set: func(s *model.Settings) { s.PostureCollect = true }, rule: RuleClientOld, level: Warning},
 		{name: "typed device: client not judged", dev: func(d *model.Device) { d.Transport, d.ClientVersion = model.TransportManual, "OpenSSH_9.6" }, online: true, status: OK, invSt: InvTasksOff},
 		{name: "inventory 4 days old while collecting: warning", health: func() *model.DeviceHealth {
 			h := fresh(nil)
@@ -302,8 +306,17 @@ func TestBriefCountsWarningsAndWorse(t *testing.T) {
 }
 
 func TestCurrentClientFromTheEmbeddedScripts(t *testing.T) {
-	if CurrentClient("linux") < InventoryMinClient || CurrentClient("macos") != CurrentClient("linux") || CurrentClient("windows") < 1 || CurrentClient("plan9") != 0 {
+	if CurrentClient("macos") != CurrentClient("linux") || CurrentClient("windows") < 1 || CurrentClient("plan9") != 0 {
 		t.Fatalf("sh %d, ps1 %d", CurrentClient("linux"), CurrentClient("windows"))
+	}
+	// The clients this server ships run every task in its catalog: a task's
+	// MinClient can never be ahead of the embedded scripts.
+	for _, def := range tasks.Catalog {
+		for os, want := range def.MinClient {
+			if got := CurrentClient(os); got < want {
+				t.Errorf("%s needs %s client v%d; the server ships v%d", def.Name, os, want, got)
+			}
+		}
 	}
 }
 

@@ -189,8 +189,8 @@ Linux: `clamscan` (no `--remove`), `nice`/`ionice`, of `/tmp`, `/var/tmp`, `/dev
 
 ### 10. Clients and protocol
 - **macOS and Linux:** the next client version (v9 at the time of writing) adds `security.posture` to the runner
-  and its schema. It reaches `catalog` devices through `client.signed` (ADR-0013); older clients refuse the task as
-  unknown and show *Client update available*.
+  and its schema. It reaches `catalog` devices through `client.signed` (ADR-0013); the server does not send the task
+  to older clients (`min_client`, CLIENT_PROTOCOL §12.5a), and their Health view shows *Client update available*.
 - **Windows:** `bootstrap.ps1` `$ClientVersion = '6'` adds it to `remotehound-tasks.ps1`. Windows has no remote
   update, so an Administrator re-runs the one-liner (the level is kept).
 - **CLIENT_PROTOCOL.md:** new §12.13 (probes per OS, trusted-field rules, the line, the key table, test hooks),

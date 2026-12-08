@@ -130,6 +130,9 @@ func Eligible(d *model.Device, def *Def, set *model.Settings) (bool, string) {
 	case !slices.Contains(def.OS, d.OS):
 		return false, "this task does not run on " + d.OS
 	}
+	if why := ClientTooOld(d, def); why != "" {
+		return false, why
+	}
 	eff := d.TaskEffective()
 	switch {
 	case eff == model.TaskLevelOff && d.TaskCap == model.TaskLevelOff && model.TaskLevelRank(d.TaskLevel) > 0:

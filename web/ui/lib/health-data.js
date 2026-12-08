@@ -57,6 +57,7 @@ export const RULE_LABELS = Object.freeze({
   posture_detections: 'Threats seen',
   posture_no_scanner: 'No malware scanner',
   posture_unknown: 'Security posture unknown',
+  posture_incomplete: 'Threat check incomplete',
 })
 export const ruleLabel = (id) => RULE_LABELS[id] || String(id || '')
 

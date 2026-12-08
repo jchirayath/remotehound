@@ -24,7 +24,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	v.OneOf("/os", q.Get("os"), "linux", "macos", "windows", "unknown")
 	v.OneOf("/order_by", q.Get("order_by"), "name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc")
 	v.OneOf("/health", q.Get("health"), "ok", "info", "warning", "critical", "attention")
-	v.OneOf("/posture", q.Get("posture"), "at_risk", "weak", "ok", "unknown")
+	v.OneOf("/posture", q.Get("posture"), "at_risk", "weak", "incomplete", "ok", "unknown")
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return

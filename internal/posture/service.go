@@ -108,7 +108,7 @@ func findingNames(fs []model.PostureFinding) []string {
 // View is GET /devices/{id}/posture and the posture part of a device.
 type View struct {
 	DeviceID  string                 `json:"device_id"`
-	State     string                 `json:"state"` // at_risk | ok | unknown (as Brief)
+	State     string                 `json:"state"` // at_risk | incomplete | ok | unknown (as Brief)
 	AtRisk    bool                   `json:"at_risk"`
 	Since     *time.Time             `json:"since,omitempty"`
 	CheckedAt *time.Time             `json:"checked_at,omitempty"`
@@ -121,12 +121,14 @@ type View struct {
 
 // Brief is the posture summary on every device view and the list filter.
 type Brief struct {
-	State     string     `json:"state"` // at_risk | ok | unknown
+	State     string     `json:"state"` // at_risk | incomplete | ok | unknown
 	Since     *time.Time `json:"since,omitempty"`
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
-// BriefOf summarises p (nil: never reported).
+// BriefOf summarises p (nil: never reported). incomplete: the latest report
+// could not read the machine's detections (Incomplete), so it cannot say
+// "no threats reported".
 func BriefOf(p *model.DevicePosture) Brief {
 	switch {
 	case p != nil && p.State == model.PostureAtRisk:
@@ -138,6 +140,9 @@ func BriefOf(p *model.DevicePosture) Brief {
 		return b
 	case p != nil && p.Latest != nil:
 		t := p.Latest.CollectedAt
+		if len(Incomplete(p.Latest)) > 0 {
+			return Brief{State: "incomplete", CheckedAt: &t}
+		}
 		return Brief{State: "ok", CheckedAt: &t}
 	}
 	return Brief{State: "unknown"}

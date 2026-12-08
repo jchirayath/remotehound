@@ -149,6 +149,38 @@ func TestPresenceHasItsOwnBudget(t *testing.T) {
 	}
 }
 
+// "Device at risk" e-mails (ADR-0015) have their own hourly budget too: a
+// fleet-wide false positive putting many devices at risk folds into the
+// digest and leaves the shared budget alone, so a new device still mails.
+func TestPostureHasItsOwnBudget(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	for i := 0; i < posturePerHour+3; i++ {
+		n.OnAudit(audit.Event{Event: "device.posture_at_risk", Outcome: audit.Success, Resource: "device:dev_r" + string(rune('a'+i)),
+			Attrs: map[string]any{"by": "system", "findings": []string{"clamav:Eicar-Test-Signature (active)"}}})
+	}
+	for i := 0; i < instantPerHour; i++ {
+		n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_" + string(rune('a'+i))})
+	}
+	_ = n.SendQueued(context.Background())
+	risk, created := 0, 0
+	for _, s := range m.msgs {
+		switch {
+		case strings.Contains(s.subject, "Device at risk"):
+			risk++
+		case strings.Contains(s.subject, "Device created"):
+			created++
+		}
+	}
+	if risk != posturePerHour || created != instantPerHour {
+		t.Fatalf("at-risk e-mails %d (want %d), device-created e-mails %d (want %d)", risk, posturePerHour, created, instantPerHour)
+	}
+	_ = n.Digest(context.Background())
+	if last := m.msgs[len(m.msgs)-1]; !strings.Contains(last.body, "posture 3") {
+		t.Fatalf("digest: %s", last.body)
+	}
+}
+
 func TestMinutesText(t *testing.T) {
 	for in, want := range map[any]any{5: "5 min", 60: "1 h 0 min", 125: "2 h 5 min", float64(1500): "1 day 1 h", 3000: "2 days 2 h", "x": nil} {
 		if got := minutesText(in); got != want {

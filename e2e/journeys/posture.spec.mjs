@@ -73,6 +73,12 @@ test('@feature:posture @feature:devices admin marks a device at risk: banner, ba
   await expect(row).toContainText('At risk')
   await page.getByRole('combobox', { name: 'Posture' }).selectOption('ok')
   await expect(page.getByRole('row', { name: new RegExp(NAME) })).toHaveCount(0)
+  // The server takes ?posture=incomplete (no 400); a device at risk is not in it.
+  await page.getByRole('combobox', { name: 'Posture' }).selectOption({ label: 'Threat check incomplete' })
+  await expect(page).toHaveURL(/posture=incomplete/)
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(page.getByRole('row', { name: new RegExp(NAME) })).toHaveCount(0)
+  await expect(page.getByRole('alert').filter({ hasText: /request/i })).toHaveCount(0)
 
   // Clear asks for a passkey every time, whatever the step-up policy; this admin has none.
   await open(page, `/devices/${id}`)
