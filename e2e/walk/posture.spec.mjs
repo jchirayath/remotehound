@@ -89,8 +89,10 @@ test('@feature:posture Security posture card: a report that could not read detec
     await open(page, `/devices/${id}?tab=health`)
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
     const card = page.getByRole('region', { name: 'Security posture' })
-    await expect(card).toContainText('Threat check incomplete') // words, not only colour
-    await expect(card).not.toContainText('No threats reported')
+    // The state badge, in words (not only colour); the card's help text names every state, so check the badge itself.
+    const state = card.locator('.badge').first()
+    await expect(state).toHaveText('Threat check incomplete')
+    await expect(state).toHaveClass(/badge--warning/)
     await expect(card).toContainText('clamd_journal') // what could not be read
     await expect(page.getByRole('alert').filter({ hasText: 'At risk' })).toHaveCount(0)
     await a11y(page)
