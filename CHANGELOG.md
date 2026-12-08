@@ -5,7 +5,7 @@ Security fixes are disclosed here once users can update (VULN-7).
 
 ## [Unreleased]
 
-Client version 11 for macOS and Linux (not yet signed) and Windows client version 7. Devices on version 8 keep working; they report the new facts once they update. Windows devices update when an Administrator runs the install command again (their task level is kept).
+Client version 11 for macOS and Linux, signed with the project key (`client-1`), and Windows client version 7. Devices on version 8 at task level `catalog` update straight to 11 once their server runs this release and offers signed updates (versions 9 and 10 were never signed and are skipped). Windows devices update when an Administrator runs the install command again (their task level is kept).
 
 ### Added
 - **A device's product name and serial number** (macOS and Linux, client version 9). The device page shows the **Product** (for example *Mac Studio (2025)*, or a Linux PC's maker and model) to everyone who can see the device, and the **Serial number** to admins only. Two devices reporting the same serial under different names show a *This machine may be enrolled twice* warning. A Linux PC reports a serial only from a sudo install (a Raspberry Pi always does). Windows doesn't report these yet. See [Devices → Product and serial number](docs/user/devices.md#product-and-serial-number). API: `product` and, for admins on `GET /devices/{id}`, `serial`; warning code `DUPLICATE_SERIAL`.
