@@ -9,6 +9,7 @@
 import { h, replace, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { ownedSummary } from '../lib/users-data.js'
+import { log } from '../lib/log.js'
 import { session, can, groups, groupMap } from '../lib/session.js'
 import { page, grid, button, iconButton, field, checkList, drawer, confirmDialog, toast, toastError, applyFieldErrors, formError, badge, groupPill, relTime, banner } from '../lib/ui.js'
 
@@ -87,7 +88,7 @@ export default function render(ctx) {
   async function remove(user) {
     // What they created keeps working without them unless it is revoked too (on by default).
     let owns = null
-    try { owns = (await api.get(`/api/v1/users/${encodeURIComponent(user.id)}`)).data.owns } catch { /* the list's answer is enough to delete */ }
+    try { owns = (await api.get(`/api/v1/users/${encodeURIComponent(user.id)}`)).data.owns } catch (err) { log.warn('users.owns_unavailable', { status: err?.status, request_id: err?.requestId }) /* the list's answer is enough to delete */ }
     const made = ownedSummary(owns)
     const revoke = made ? checkList({ id: 'users.revoke_owned', label: 'What they created', options: [{ value: 'yes', label: `Also delete ${made}` }], value: ['yes'] }) : null
     const body = h('div', null,
