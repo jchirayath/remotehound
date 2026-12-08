@@ -340,13 +340,11 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	a := authz.ActorFrom(r.Context())
 	ctx := r.Context()
 	if in.PostureOverride {
-		// The permission is checked in Connect (403 for non-admins); the
-		// passkey here, forced whatever the policy.
+		// connectTarget checks the permission again; the passkey is asked
+		// below, after the device checks, forced whatever the policy.
 		if a.Role != model.RoleAdmin {
+			s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+r.PathValue("id"), map[string]any{"service": in.Service, "posture_override": true, "reason": "not an admin"})
 			s.fail(w, r, apierr.Forbidden("Only admins can connect to a device that is at risk."))
-			return
-		}
-		if !s.stepUpGate(w, r, stepup.ActPostureOverride, true) {
 			return
 		}
 		ctx = device.WithPostureOverride(ctx)
@@ -354,6 +352,11 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	passkey, err := s.Devices.PlanConnect(ctx, a, r.PathValue("id"), in.Service, in.Login, s.StepUp.CanConfirm(a.UserID, stepup.ActPasskeyLogin))
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// Only once the device exists and may be connected to: nobody is asked
+	// to confirm an action that would fail anyway.
+	if in.PostureOverride && !s.stepUpGate(w, r, stepup.ActPostureOverride, true) {
 		return
 	}
 	// Forced: the passkey stands in for the machine's password, so neither the

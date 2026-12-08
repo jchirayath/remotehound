@@ -38,6 +38,7 @@ const (
 
 var (
 	errNoReport    = errors.New("no posture line in the output")
+	errAmbiguous   = errors.New("more than one posture line in the output")
 	errTooLarge    = errors.New("the posture line is larger than 8 KiB")
 	errBadJSON     = errors.New("the posture line is not a JSON object")
 	errVersion     = errors.New("the posture report is not version 1")
@@ -60,14 +61,21 @@ var (
 // but threats, or is not version 1.
 func Parse(output []byte, runID string, now time.Time) (*model.PostureReport, error) {
 	var line []byte
+	n := 0
 	for _, l := range bytes.Split(output, []byte("\n")) {
 		l = bytes.TrimRight(l, "\r")
 		if bytes.HasPrefix(l, []byte(Marker)) {
 			line = l[len(Marker):]
+			n++
 		}
 	}
 	if line == nil {
 		return nil, errNoReport
+	}
+	if n > 1 {
+		// The client prints exactly one; a second can only come from a probe
+		// echoing something it read, which could hide the real report.
+		return nil, errAmbiguous
 	}
 	if len(line) > MaxLine {
 		return nil, errTooLarge

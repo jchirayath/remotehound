@@ -14,6 +14,8 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -183,7 +185,15 @@ func TestPostureFindingQuarantinesUntilCleared(t *testing.T) {
 	h.do("POST", "/api/v1/devices/"+ada.id+"/posture/clear", map[string]any{"note": ""}, 400, nil)
 	h.do("POST", "/api/v1/devices/"+ada.id+"/posture/clear", map[string]any{"note": "x"}, 403, nil) // no passkey yet
 	a := wt.New(wt.ES256)
-	registerPasskey(t, h, a, "Ada key")
+	pk := registerPasskey(t, h, a, "Ada key")
+	// A passkey added just now cannot do it (a stolen session could add one).
+	st, body = h.call("POST", "/api/v1/devices/"+ada.id+"/posture/clear", map[string]any{"note": "Scanned clean; Mirai binary removed."})
+	if st != 403 || code(body) != "PASSKEY_TOO_NEW" {
+		t.Fatalf("clear with a new passkey: %d %v", st, body)
+	}
+	if err := h.app.Store.Update(func(st *model.State) error { st.Passkeys[pk].CreatedAt = time.Now().Add(-25 * time.Hour); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	st, body = h.call("POST", "/api/v1/devices/"+ada.id+"/posture/clear", map[string]any{"note": "Scanned clean; Mirai binary removed."})
 	chID, ch, action := stepUpChallenge(t, st, body)
 	if action != "device.posture_clear" {
@@ -279,5 +289,69 @@ func TestPostureDeniedPaths(t *testing.T) {
 		if _, _, action := stepUpChallenge(t, st, out); action != "settings.security" {
 			t.Fatalf("%v: action %q", body, action)
 		}
+	}
+}
+
+// The tunnel refuses a connection to a device at risk before anything reaches
+// the device, whatever Guacamole token opened it: here a link minted before
+// the quarantine, dialled as guacd would (ADR-0015 §7). An admin's override,
+// with a settled passkey, gets through.
+func TestPostureTunnelRefusesConnections(t *testing.T) {
+	f := newAccessFixture(t)
+	h := f.h
+	var conn struct{ Data struct{ URL string } }
+	h.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh"}, 200, &conn)
+	var params map[string]string
+	for _, c := range openBlob(t, h, conn.Data.URL).Connections {
+		params = c.Parameters
+	}
+	h.do("POST", "/api/v1/devices/"+f.devID+"/posture/quarantine", map[string]any{"note": "seen beaconing"}, 200, nil)
+
+	g, err := net.Dial("tcp", net.JoinHostPort(params["hostname"], params["port"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	g.SetReadDeadline(time.Now().Add(3 * time.Second)) //nolint:errcheck
+	if b, _ := io.ReadAll(g); len(b) != 0 {
+		t.Fatalf("the device answered a connection while at risk: %q", b)
+	}
+	var list struct{ Data []struct{ ID string } }
+	h.do("GET", "/api/v1/sessions?active=true&device_id="+f.devID, nil, 200, &list)
+	if len(list.Data) != 0 {
+		t.Fatalf("a refused connection was recorded as a session: %+v", list.Data)
+	}
+
+	// Connect anyway: admins only, with a settled passkey.
+	f.op.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh", "posture_override": true}, 403, nil)
+	if auditCountOutcome(h, "session.open", "denied") < 1 {
+		t.Fatal("the operator's refused override was not audited")
+	}
+	a := wt.New(wt.ES256)
+	pk := registerPasskey(t, h, a, "Ada key")
+	if st, body := h.call("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh", "posture_override": true}); st != 403 || code(body) != "PASSKEY_TOO_NEW" {
+		t.Fatalf("override with a new passkey: %d %v", st, body)
+	}
+	if err := h.app.Store.Update(func(st *model.State) error { st.Passkeys[pk].CreatedAt = time.Now().Add(-25 * time.Hour); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	st, body := h.call("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh", "posture_override": true})
+	chID, ch, action := stepUpChallenge(t, st, body)
+	if action != "device.posture_override" {
+		t.Fatalf("action %q", action)
+	}
+	confirm(t, h, a, chID, ch)
+	h.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh", "posture_override": true}, 200, &conn)
+	for _, c := range openBlob(t, h, conn.Data.URL).Connections {
+		params = c.Parameters
+	}
+	g2, err := net.Dial("tcp", net.JoinHostPort(params["hostname"], params["port"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g2.Close()
+	g2.SetReadDeadline(time.Now().Add(3 * time.Second)) //nolint:errcheck
+	if _, err := io.ReadFull(g2, make([]byte, 7)); err != nil {
+		t.Fatalf("the override connection did not reach the device: %v", err)
 	}
 }

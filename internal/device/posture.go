@@ -49,6 +49,29 @@ func postureOverride(ctx context.Context) bool {
 	return v
 }
 
+// AdmitSession implements tunnel.SessionGate (ADR-0015 §7): a connection to a
+// device at risk is closed before it reaches the device, unless an admin's
+// "connect anyway" link for that device and service is still pending. This is
+// what stops a Guacamole token minted before the quarantine (a reconnect, or
+// the connection picked again from Guacamole's home page) from opening a new
+// connection: the gate only sees the link once.
+func (s *Service) AdmitSession(deviceID, kind string) bool {
+	var risk bool
+	s.Store.View(func(st *model.State) { risk = posture.AtRisk(st, deviceID) })
+	if !risk {
+		return true
+	}
+	now := time.Now()
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	for _, p := range s.pending {
+		if p.deviceID == deviceID && p.kind == kind && p.postureOverride && p.until.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 // BlobAllowed is the Guacamole gate's posture check (ADR-0015 §7): a connect
 // link minted before the device was quarantined (valid up to the connect
 // token lifetime) is refused, unless it was an admin's "connect anyway"; a
@@ -81,15 +104,21 @@ func (s *Service) BlobAllowed(d guac.AuthData) error {
 		return nil
 	}
 	var name string
+	unknownJoin := false
 	s.Store.View(func(st *model.State) {
 		for _, w := range ws {
 			id := w.device
 			if w.join != "" {
+				id = ""
 				for _, ss := range st.Sessions {
 					if ss.GuacConnID == w.join {
 						id = ss.DeviceID
 						break
 					}
+				}
+				if id == "" { // fail closed: a join into no known session
+					unknownJoin = true
+					return
 				}
 			}
 			if d := st.Devices[id]; d != nil && posture.AtRisk(st, id) {
@@ -98,6 +127,9 @@ func (s *Service) BlobAllowed(d guac.AuthData) error {
 			}
 		}
 	})
+	if unknownJoin {
+		return fmt.Errorf("%w: join into an unknown session", guac.ErrBadBlob)
+	}
 	if name != "" {
 		return apierr.Conflict(apierr.CodeDeviceAtRisk, atRiskDetail(name))
 	}

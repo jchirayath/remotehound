@@ -48,15 +48,18 @@ Two more things put a device at risk:
 
 - An admin selects **Mark at risk…** on the device's Security posture card (for example after seeing
   it beacon on the proxy).
-- A machine is **enrolled again** while the same machine (same serial number, or the same hostname and
-  OS) is at risk. Re-enrolling cannot clear a quarantine.
+- A machine is **enrolled again into the same group** while the same machine (same serial number, or the
+  same hostname and OS) is at risk there. Re-enrolling cannot clear a quarantine, and replacing or
+  trimming old entries of a provisioning code never removes a device at risk. (Deleting the entry by
+  hand does remove its quarantine; the delete is in the audit log.)
 
 A later clean report does **not** lift it; only an admin's Clear does.
 
 ## While a device is at risk
 
 - **New sessions are refused**: Connect, joining a shared session and sharing one all answer
-  *The device is at risk*. A connect link made just before the quarantine is refused too.
+  *The device is at risk*. A connect link made just before the quarantine is refused too, and so is
+  reconnecting from a Guacamole tab that was already open.
 - **Open sessions are not ended.** End them from the device's Sessions tab if you need to.
 - **Tasks still run**, so you can check and fix the machine (run a full scan, update signatures, look
   at the protection's own history).
@@ -67,6 +70,9 @@ A later clean report does **not** lift it; only an admin's Clear does.
 In an emergency an admin can select **Connect anyway (passkey)** under the Connect button. It asks for
 your passkey whatever the step-up policy (a confirmation covers 5 minutes), and the session is recorded
 in the audit log as an override. Operators and viewers cannot.
+
+Clear and Connect anyway only accept a passkey you added **at least 24 hours ago**, so that a passkey
+someone else added to your account is noticed first (you and the admins get an e-mail when one is added).
 
 ## Clearing a device
 

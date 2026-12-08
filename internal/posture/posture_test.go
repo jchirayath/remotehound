@@ -108,11 +108,30 @@ func TestParseRefusesWholeLine(t *testing.T) {
 	}
 }
 
-func TestParseLastLineCounts(t *testing.T) {
-	out := []byte(Marker + `{"v":1,"av_state":"off"}` + "\n" + Marker + `{"v":1,"av_state":"on"}` + "\r\n")
-	rep, err := Parse(out, "r", now)
-	if err != nil || rep.AVState != "on" {
+// Exactly one posture line: a second (a probe echoing what it read) could hide
+// the real report, so the output is refused.
+func TestParseOneLineOnly(t *testing.T) {
+	out := []byte("probe noise\n" + Marker + `{"v":1,"av_state":"on"}` + "\r\n")
+	if rep, err := Parse(out, "r", now); err != nil || rep.AVState != "on" {
 		t.Fatalf("%+v %v", rep, err)
+	}
+	two := []byte(Marker + `{"v":1,"av_state":"off"}` + "\n" + Marker + `{"v":1,"av_state":"on"}` + "\r\n")
+	if _, err := Parse(two, "r", now); err == nil {
+		t.Fatal("two posture lines accepted")
+	}
+}
+
+// A device sending many threats cannot push an admin's finding out.
+func TestCapKeepsManualFindings(t *testing.T) {
+	p := &model.DevicePosture{DeviceID: "d"}
+	Mark(p, ReasonManual, "seen beaconing", now)
+	var fs []model.PostureFinding
+	for i := 0; i < 2*maxFindings; i++ {
+		fs = append(fs, model.PostureFinding{Key: fmt.Sprint(i), Reason: ReasonThreat})
+	}
+	mark(p, fs, now)
+	if len(p.Findings) != maxFindings || p.Findings[0].Reason != ReasonManual || p.Findings[len(p.Findings)-1].Key != fmt.Sprint(2*maxFindings-1) {
+		t.Fatalf("%d findings, first %+v", len(p.Findings), p.Findings[0])
 	}
 }
 
@@ -213,13 +232,15 @@ func TestMarkAndInherit(t *testing.T) {
 		t.Fatal("an unrelated device inherited")
 	}
 	same := func(a, b *model.Device) bool { return a.OS == b.OS && a.Hostname == b.Hostname }
-	st.Devices["third"] = &model.Device{Meta: model.Meta{ID: "third", CreatedAt: later}, GroupID: "grp_other", Hostname: "ada-mac", OS: "macos"}
+	st.Devices["third"] = &model.Device{Meta: model.Meta{ID: "third", CreatedAt: later}, Hostname: "ada-mac", OS: "macos"}
 	if Inherit(st, st.Devices["third"], same, now) == nil {
 		t.Fatal("same hostname and OS did not inherit")
 	}
-	// In another group, the note does not name the other device.
-	if f := st.DevicePosture["third"].Findings[0]; strings.Contains(f.Note, "ada-mac") || strings.Contains(f.Note, "(old)") {
-		t.Errorf("another group's device named: %+v", f)
+	// Another group: never matched (identity is device-reported; a device in
+	// one group must not quarantine another group's new entries).
+	st.Devices["elsewhere"] = &model.Device{Meta: model.Meta{ID: "elsewhere", CreatedAt: later}, GroupID: "grp_other", Hostname: "ada-mac", OS: "macos", Serial: "C02XYZ"}
+	if Inherit(st, st.Devices["elsewhere"], same, now) != nil || AtRisk(st, "elsewhere") {
+		t.Fatal("a device in another group inherited the quarantine")
 	}
 	// Enrolled before the quarantine began: not a re-enrolment.
 	st.Devices["before"] = &model.Device{Meta: model.Meta{ID: "before", CreatedAt: now.Add(-time.Hour)}, Hostname: "ada-mac", OS: "macos"}

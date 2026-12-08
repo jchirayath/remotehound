@@ -305,7 +305,11 @@ func (s *Service) settled(p *model.Passkey) bool {
 }
 
 // needsSettled reports whether only a settled passkey can confirm action.
-func needsSettled(action string) bool { return action == ActPasskeyLogin }
+func needsSettled(action string) bool {
+	// Waving a device at risk through (ADR-0015) is as sensitive as an SSH
+	// shell: a passkey a stolen session just added must not do it.
+	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride
+}
 
 // CanConfirm reports whether the user has a passkey that can confirm action.
 func (s *Service) CanConfirm(userID, action string) bool {

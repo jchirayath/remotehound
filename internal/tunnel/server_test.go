@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,8 @@ type fakeHooks struct {
 	dev      *model.Device
 	port     int
 	sessions int
+	// refuseSessions: AdmitSession says no (a device at risk, ADR-0015).
+	refuseSessions bool
 	closed   int
 	logs     []string
 	facts    Facts
@@ -84,6 +87,13 @@ func (f *fakeHooks) SessionOpened(string, string, string) string {
 	return "ses_" + strconv.Itoa(f.sessions)
 }
 func (f *fakeHooks) SessionClosed(string, int64, int64) { f.mu.Lock(); f.closed++; f.mu.Unlock() }
+
+// AdmitSession (SessionGate): admits unless refuseSessions is set.
+func (f *fakeHooks) AdmitSession(string, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.refuseSessions
+}
 func (f *fakeHooks) AddService(id, kind string, port int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -256,6 +266,65 @@ func TestRemoteForwardCarriesTrafficAndRecordsSession(t *testing.T) {
 	}
 	if h.facts.OS != "linux" || len(h.logs) != 1 || !strings.Contains(h.logs[0], "hello from the device") {
 		t.Fatalf("facts/logs not received: %+v %v", h.facts, h.logs)
+	}
+}
+
+// Denied path (ADR-0015): when the SessionGate refuses, a listener connection
+// is closed before any channel is opened to the device, and no session is
+// recorded; probes (a direct channel) are not affected.
+func TestSessionGateRefusesBeforeTheDevice(t *testing.T) {
+	srv, signer, h := setup(t)
+	h.refuseSessions = true
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	sess, _ := c.NewSession()
+	stdin, _ := sess.StdinPipe()
+	stdout, _ := sess.StdoutPipe()
+	if err := sess.Start("agent v1 os=linux ver=1 host=box services=ssh:22"); err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	line := make([]byte, 64)
+	stdout.Read(line) //nolint:errcheck // control line
+	ln, err := c.Listen("tcp", "localhost:22")
+	if err != nil {
+		t.Fatalf("forward refused: %v", err)
+	}
+	var reached atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			reached.Add(1)
+			io.WriteString(conn, "SSH-2.0-FakeDevice\r\n")
+			conn.Close()
+		}
+	}()
+	for !srv.Online("dev_test01") || len(srv.Forwarded("dev_test01")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(h.port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second)) //nolint:errcheck
+	b, _ := io.ReadAll(conn)
+	conn.Close()
+	if len(b) != 0 || reached.Load() != 0 {
+		t.Fatalf("a refused connection reached the device: %q (%d channels)", b, reached.Load())
+	}
+	if res := srv.Probe(context.Background(), "dev_test01", "ssh", 22); !res.OK {
+		t.Fatalf("probe failed: %+v", res)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sessions != 0 {
+		t.Fatalf("sessions recorded = %d", h.sessions)
 	}
 }
 

@@ -267,18 +267,30 @@ Differences from the decision above, found while building the server part (the c
 - **The policy is fixed** (the rules in "Decision" with decision 1), plus the ignore list (decision 5); per-rule actions
   are not configurable. The step-up-gated Settings fields are `posture_collect`, `posture_interval_hours` (1, 6 or 24)
   and `posture_ignore`.
-- **The override's passkey confirmation** is the step-up grant, which covers dangerous actions for 5 minutes
-  (ADR-0009), so "a passkey every time" means a confirmation at most 5 minutes old. It is audited on `session.open`
-  (attr `posture_override`), not on a separate `device.connect` record.
-- **Links minted before a quarantine:** the Guacamole gate checks every connect link against the server's own record of
-  the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses one for a
-  device at risk unless it was an admin's override. A link this server run did not mint is refused (fail closed).
+- **The passkey confirmation for Clear and the override** is the step-up grant, which covers dangerous actions for 5
+  minutes (ADR-0009), so "a passkey every time" means a confirmation at most 5 minutes old. Both need a passkey added
+  at least 24 hours ago (as passkey sign-in, ADR-0012), so one a stolen session just added cannot do it
+  (`PASSKEY_TOO_NEW`). The override is audited on `session.open` (attr `posture_override`), not on a separate
+  `device.connect` record; a non-admin's request is audited as denied.
+- **Enforced at the tunnel too:** the tunnel asks a new optional hook, `SessionGate.AdmitSession`, before it opens a
+  channel for a listener connection, and RemoteHound refuses connections to a device at risk unless an admin's override
+  link for it is pending. Without it, a Guacamole token minted before the quarantine could open new connections (a
+  reconnect), since the gate sees each link only once. It narrows what reaches a device and widens nothing.
+- **Links minted before a quarantine:** the Guacamole gate also checks every connect link against the server's own
+  record of the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses
+  one for a device at risk unless it was an admin's override. A link this server run did not mint, or a join into an
+  unknown session, is refused (fail closed).
+- **Parsing:** the output must hold exactly one marker line (not "the last one"): two are refused, so a probe that
+  echoes text an attacker wrote cannot replace the report. CLIENT_PROTOCOL §12.13 must say so (client PR).
 - **Open sessions (decision 3):** the posture card lists them with **End** while the device is at risk; the e-mail
   says they were not ended and points to the device page, but does not list them.
 - **A clear goes to the security digest**, not an instant e-mail; entering at risk is instant (category `posture`).
 - **"Posture unknown" (decision 4)** is a health warning after 48 h without a report; no e-mail.
-- **Re-enrolment (decision 9):** only a device created after the quarantine began inherits it, and never one an admin
-  has cleared. Its stored note names the other entry only within the same group; the audit record always names it.
+- **Re-enrolment (decision 9):** only a device in the **same group**, created after the quarantine began, inherits it,
+  and never one an admin has cleared. Serial and hostname are the device's own word, so matching across groups would
+  let a device in one group quarantine another group's machines (or collide on a default hostname). Replace and
+  keep-newest-N trimming never delete a device at risk (that would erase its quarantine); an admin's manual delete
+  does, and is audited.
 - **macOS:** XProtect Remediator's reports are redacted in the unified log (`<private>`) and its database is not
   readable, so a Mac reports protection status only (XProtect version, Remediator's last run, Gatekeeper, SIP,
   FileVault, the firewall) and is never quarantined by a detection. (`XProtectRemediatorEicar` exists, so "EICAR is not

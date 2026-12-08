@@ -91,11 +91,27 @@ func Mark(p *model.DevicePosture, reason, note string, now time.Time) bool {
 	return mark(p, []model.PostureFinding{{Key: reason + "|" + strconv.FormatInt(now.UnixNano(), 10), Reason: reason, Note: note}}, now)
 }
 
-func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool {
-	p.Findings = append(p.Findings, fs...)
-	if len(p.Findings) > maxFindings {
-		p.Findings = p.Findings[len(p.Findings)-maxFindings:]
+// capFindings keeps at most maxFindings, dropping the oldest threat findings
+// first: a device reporting many fake threats must not push an admin's
+// manual or re-enrolment finding (and its note) out of the list.
+func capFindings(fs []model.PostureFinding) []model.PostureFinding {
+	drop := len(fs) - maxFindings
+	if drop <= 0 {
+		return fs
 	}
+	out := make([]model.PostureFinding, 0, maxFindings)
+	for _, f := range fs {
+		if drop > 0 && f.Reason == ReasonThreat {
+			drop--
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool {
+	p.Findings = capFindings(append(p.Findings, fs...))
 	if p.State == model.PostureAtRisk {
 		return false
 	}
@@ -144,7 +160,10 @@ func Inherit(st *model.State, d *model.Device, same func(a, b *model.Device) boo
 	}
 	for id, p := range st.DevicePosture {
 		o := st.Devices[id]
-		if id == d.ID || o == nil || p.State != model.PostureAtRisk || p.Since == nil || d.CreatedAt.Before(*p.Since) {
+		// Same group only: serial and hostname are the device's own word, so
+		// a device in one group must not be able to quarantine new entries
+		// of another group's machines (or collide on a default hostname).
+		if id == d.ID || o == nil || o.GroupID != d.GroupID || p.State != model.PostureAtRisk || p.Since == nil || d.CreatedAt.Before(*p.Since) {
 			continue
 		}
 		if (d.Serial != "" && d.Serial == o.Serial) || same(d, o) {
@@ -153,14 +172,7 @@ func Inherit(st *model.State, d *model.Device, same func(a, b *model.Device) boo
 				np = &model.DevicePosture{DeviceID: d.ID}
 				st.DevicePosture[d.ID] = np
 			}
-			// Name the other entry only within the same group: readers of
-			// this device may not see another group's (the audit record,
-			// for admins, always names it).
-			note := "the same machine as another device that is at risk (see the audit log)"
-			if o.GroupID == d.GroupID {
-				note = "the same machine as " + o.Name + " (" + o.ID + "), which is at risk"
-			}
-			Mark(np, ReasonReenrolled, note, now)
+			Mark(np, ReasonReenrolled, "the same machine as "+o.Name+" ("+o.ID+"), which is at risk", now)
 			return o
 		}
 	}
