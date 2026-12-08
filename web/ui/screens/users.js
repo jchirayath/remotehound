@@ -8,6 +8,7 @@
  */
 import { h, replace, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
+import { ownedSummary } from '../lib/users-data.js'
 import { session, can, groups, groupMap } from '../lib/session.js'
 import { page, grid, button, iconButton, field, checkList, drawer, confirmDialog, toast, toastError, applyFieldErrors, formError, badge, groupPill, relTime, banner } from '../lib/ui.js'
 
@@ -84,10 +85,18 @@ export default function render(ctx) {
   }
 
   async function remove(user) {
-    const ok = await confirmDialog({ title: `Delete ${user.display_name || user.email}?`, body: 'They are signed out and cannot sign in again unless you add them back. Their audit history is kept.', confirmLabel: 'Delete user', tone: 'danger' })
+    // What they created keeps working without them unless it is revoked too (on by default).
+    let owns = null
+    try { owns = (await api.get(`/api/v1/users/${encodeURIComponent(user.id)}`)).data.owns } catch { /* the list's answer is enough to delete */ }
+    const made = ownedSummary(owns)
+    const revoke = made ? checkList({ id: 'users.revoke_owned', label: 'What they created', options: [{ value: 'yes', label: `Also delete ${made}` }], value: ['yes'] }) : null
+    const body = h('div', null,
+      h('p', null, 'They are signed out and cannot sign in again unless you add them back. Their audit history is kept.'),
+      revoke ? revoke.el : null)
+    const ok = await confirmDialog({ title: `Delete ${user.display_name || user.email}?`, body, confirmLabel: 'Delete user', tone: 'danger' })
     if (!ok) return
     try {
-      await api.del(`/api/v1/users/${encodeURIComponent(user.id)}`)
+      await api.del(`/api/v1/users/${encodeURIComponent(user.id)}${revoke && revoke.get().includes('yes') ? '?revoke_owned=true' : ''}`)
       toast('User deleted', { tone: 'success' })
       g.reload()
     } catch (err) { toastError(err) }

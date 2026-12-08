@@ -320,6 +320,12 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	case "device.new_address":
 		// Raised once per device and address (the device's history), never for
 		// the first login after enrolment; folded into the digest over the cap.
+		// A device drives these: a stolen key reconnecting from address after
+		// address gets perSourceHour of the shared budget, not all of it.
+		if !n.takeKeyLocked("address:"+e.Resource, perSourceHour, n.now()) {
+			n.foldLocked(CatDevices)
+			return
+		}
 		ip, _ := e.Attrs["client_ip"].(string)
 		prevIP, _ := e.Attrs["previous_ip"].(string)
 		loc, prevLoc := n.where(ip), n.where(prevIP)
@@ -402,6 +408,12 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.knockSeen[key] = n.now()
 		if len(n.knockSeen) > 4096 {
 			n.knockSeen = map[string]time.Time{key: n.now()}
+		}
+		// One credential knocking from address after address (a copied knock
+		// command) gets perSourceHour of the shared budget, not all of it.
+		if !n.takeKeyLocked("knock_open:"+e.Resource, perSourceHour, n.now()) {
+			n.foldLocked(CatFirewall)
+			return
 		}
 		devID, _ := e.Attrs["device_id"].(string)
 		dev := resRef("device", devID)
@@ -653,6 +665,17 @@ var ownBudget = map[string]int{CatDeviceStatus: statusPerHour, CatPosture: postu
 // loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
 const loginPerDeviceHour = 3
 
+// perSourceHour: "connected from a new address" e-mails per device, and
+// "knock opened an address" e-mails per knock credential, per hour; more are
+// counted in the digest. They still use the shared budget, so one device or
+// copied knock command cannot use it all (THREAT_MODEL D3).
+const perSourceHour = 3
+
+// healthDigestsPerHour: the health digest's own budget. It goes out at most
+// once per digest window (15 minutes), so this never holds a real one back,
+// and it never takes from the shared budget other alerts use.
+const healthDigestsPerHour = 4
+
 // takeKeyLocked spends one of key's perHour slots, or reports that they are
 // used up.
 func (n *Notifier) takeKeyLocked(key string, perHour int, now time.Time) bool {
@@ -717,7 +740,7 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}
 	hl, more := n.health, n.healthMore
 	n.health, n.healthMore = nil, 0
-	healthOK := len(hl) == 0 || n.takeSlotLocked()
+	healthOK := len(hl) == 0 || n.takeKeyLocked("health_digest", healthDigestsPerHour, n.now())
 	if !healthOK { // over the hourly cap: kept for the next window
 		n.health, n.healthMore = hl, more
 	}
@@ -740,28 +763,20 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	if !any {
 		return firstErr
 	}
-	if err := n.deliver(ctx, CatSecurity, msg); err != nil {
+	// Events folded into it were meant for their own category's recipients
+	// (devices, firewall, posture…), who may not get the security digest:
+	// it goes to them too, so a held-back alert is never lost to them.
+	cats := []string{CatSecurity}
+	for c := range dg.foldedBy {
+		if c != CatSecurity {
+			cats = append(cats, c)
+		}
+	}
+	slices.Sort(cats[1:])
+	if err := n.deliverAny(ctx, cats, msg); err != nil {
 		return err
 	}
 	return firstErr
-}
-
-// takeSlotLocked uses one of the hourly e-mail slots (the same cap as
-// instant e-mails); false when the hour's cap is reached.
-func (n *Notifier) takeSlotLocked() bool {
-	now := n.now()
-	keep := n.sentTimes[:0]
-	for _, t := range n.sentTimes {
-		if now.Sub(t) < time.Hour {
-			keep = append(keep, t)
-		}
-	}
-	n.sentTimes = keep
-	if len(n.sentTimes) >= instantPerHour {
-		return false
-	}
-	n.sentTimes = append(n.sentTimes, now)
-	return true
 }
 
 // healthLine is one device's newly critical rule, for the health digest.
@@ -890,13 +905,20 @@ func topSources64(m map[string]int64) string {
 // deliver sends one message to every recipient of category: each admin's
 // e-mail (when SMTP is set up) and each channel that takes the category.
 func (n *Notifier) deliver(ctx context.Context, category string, m message) error {
+	return n.deliverAny(ctx, []string{category}, m)
+}
+
+// deliverAny sends m once to every channel and recipient that wants any of
+// categories (the first names it in logs).
+func (n *Notifier) deliverAny(ctx context.Context, categories []string, m message) error {
+	category := categories[0]
 	subject, body := m.subject(), m.text()
 	n.mu.Lock()
 	chs := append([]Channel(nil), n.channels...)
 	n.mu.Unlock()
 	var firstErr error
 	for _, c := range chs {
-		if !c.wants(category) {
+		if !slices.ContainsFunc(categories, c.wants) {
 			continue
 		}
 		if err := n.sendChannel(ctx, c, subject, body); err != nil && firstErr == nil {
@@ -905,7 +927,13 @@ func (n *Notifier) deliver(ctx context.Context, category string, m message) erro
 	}
 	var to []string
 	if n.Recipients != nil && n.Mailer != nil {
-		to = n.Recipients(category)
+		for _, cat := range categories {
+			for _, addr := range n.Recipients(cat) {
+				if !slices.Contains(to, addr) {
+					to = append(to, addr)
+				}
+			}
+		}
 	}
 	if m.owner != "" && n.Mailer != nil && !slices.Contains(to, m.owner) {
 		to = append(slices.Clone(to), m.owner)

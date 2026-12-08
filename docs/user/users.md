@@ -16,7 +16,10 @@ The Users screen controls who can sign in, what they can do and which devices th
 ## Block or remove someone
 
 - **Block sign-in** suspends a user immediately and ends their sessions, but keeps them in the list and in the audit log.
-- **Delete** removes the user. Their audit history is kept.
+- **Delete** removes the user. Their audit history is kept. Notification channels, provisioning codes and knock
+  commands they created belong to your organisation and keep working after they go, unless you leave
+  **Also delete …** ticked in the confirmation (it is ticked when they created any). Untick it if others still use
+  them, for example a team chat channel or a provisioning code in a build system.
 - Blocking or deleting someone, or changing their role or groups, also **closes any remote desktop or terminal they have open** right away, including sessions they joined from someone else. They can connect again with their new rights.
 
 ## Safety rules

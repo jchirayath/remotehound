@@ -66,3 +66,29 @@ func TestPruneKeepsChainVerifiable(t *testing.T) {
 		t.Fatalf("chain broken after prune: %v", err)
 	}
 }
+
+// A refused request often names its target from the URL path: the resource is
+// kept only when its ID looks like one, so nobody can write their own text
+// (a forged line, markup, a path, something huge) into the audit trail,
+// whichever producer recorded it.
+func TestResourceIsBounded(t *testing.T) {
+	for in, want := range map[string]string{
+		"device:dev_0123456789abcdef":        "device:dev_0123456789abcdef",
+		"recording:s1.guac":                  "recording:s1.guac",
+		"job:audit-verify":                   "job:audit-verify",
+		"":                                   "",
+		"device:":                            "device:invalid",
+		"device:" + strings.Repeat("a", 129): "device:invalid",
+		"device:" + strings.Repeat("b", 128): "device:" + strings.Repeat("b", 128),
+		"device:dev_x\nforged line":          "device:invalid",
+		"device:dev_<script>":                "device:invalid",
+		"recording:../../etc/passwd":         "recording:invalid",
+		"session:ses_1:extra":                "session:invalid",
+		"Bad Kind:dev_1":                     "invalid",
+		"dev_plain":                          "dev_plain",
+	} {
+		if got := safeResource(in); got != want {
+			t.Errorf("safeResource(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

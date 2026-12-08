@@ -379,3 +379,29 @@ func TestPersonNameDropsIDsAndEmails(t *testing.T) {
 		}
 	}
 }
+
+// The session limits come from the store (a read lock), so they are asked for
+// only once a cookie's signature is good: a request with no session cookie,
+// or a forged one, never reaches the store before any rate limit applies.
+func TestSessionLimitsAreReadOnlyForASignedCookie(t *testing.T) {
+	s := &Sessions{Key: []byte(strings.Repeat("k", 32)), Secure: true}
+	asked := 0
+	limits := func() (time.Duration, time.Duration) { asked++; return time.Hour, 24 * time.Hour }
+	if s.ReadLimits(nil, httptest.NewRequest("GET", "/api/v1/devices", nil), limits) != nil || asked != 0 {
+		t.Fatalf("no cookie: limits asked %d times", asked)
+	}
+	forged := httptest.NewRequest("GET", "/api/v1/devices", nil)
+	forged.AddCookie(&http.Cookie{Name: SessionCookie, Value: "eyJ1aWQiOiJ1c3JfMSJ9.bm90LWEtc2lnbmF0dXJl"})
+	if s.ReadLimits(nil, forged, limits) != nil || asked != 0 {
+		t.Fatalf("forged cookie: limits asked %d times", asked)
+	}
+	w := httptest.NewRecorder()
+	s.Issue(w, "usr_1", 0)
+	good := httptest.NewRequest("GET", "/api/v1/devices", nil)
+	for _, c := range w.Result().Cookies() {
+		good.AddCookie(c)
+	}
+	if s.ReadLimits(nil, good, limits) == nil || asked != 1 {
+		t.Fatalf("signed cookie: session missing or limits asked %d times", asked)
+	}
+}

@@ -1,6 +1,6 @@
 // @kind:e2e
 // Main journeys through the real UI against the live bundle (TEST-0 e2e kind).
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice, sshPublicKey, auditFor } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice, sshPublicKey, auditFor, a11y } from '../fixtures.mjs'
 import { SEED_DEVICE } from '../global-setup.mjs'
 
 test('@feature:overview overview shows live numbers and the Guacamole state', async ({ page }) => {
@@ -141,8 +141,23 @@ test('@feature:users add, edit, block and delete a user; each change audited onc
   // The signed-in admin cannot delete themselves: no delete button on their own row.
   await expect(page.getByRole('button', { name: 'Delete admin@example.com' })).toHaveCount(0)
 
+  // What they created keeps working unless deleted too: the confirmation lists it, ticked. (Forced answer:
+  // in this bundle everyone acts as the same admin, so this user cannot have created anything.)
+  await page.route(url => url.pathname === `/api/v1/users/${id}`, async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const res = await route.fetch()
+    const body = await res.json()
+    body.data.owns = { notify_channels: 0, provisioning_codes: 1, knock_commands: 2 }
+    await route.fulfill({ response: res, body: JSON.stringify(body) })
+  })
   await page.getByRole('button', { name: `Delete ${email}` }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete user' }).click()
+  const confirm = page.getByRole('alertdialog')
+  const also = confirm.getByRole('checkbox', { name: 'Also delete 1 provisioning code, 2 knock commands' })
+  await expect(also).toBeChecked()
+  await a11y(page)
+  const del = page.waitForRequest(r => r.method() === 'DELETE' && r.url().includes(`/api/v1/users/${id}`))
+  await confirm.getByRole('button', { name: 'Delete user' }).click()
+  expect((await del).url()).toContain('revoke_owned=true')
   await expect(page.getByText('User deleted')).toBeVisible()
   await expect(page.getByRole('cell', { name: email, exact: true })).toHaveCount(0)
 
