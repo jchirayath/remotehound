@@ -65,7 +65,7 @@ export function geoRulesPanel(o) {
       const s = ruleState(status)
       replace(stateBox, s.tone === 'neutral' ? h('p', { class: 'muted' }, `${s.title}. ${s.text}`) : banner(s.tone, s.title, s.text),
         h('p', { class: 'field__help' }, `Your address: ${status.you.addr}${status.you.country ? ` (${countryName(status.you.country)})` : ''}. `,
-          'Countries come from ', h('a', { href: CREDIT.href, target: '_blank', rel: 'noopener' }, CREDIT.label), ', looked up on this server.'))
+          `Countries come from the IP location data (${CREDIT.label}, credited under IP location below), looked up on this server.`))
       paintAdd()
       paintWarn()
     } catch (e) {
