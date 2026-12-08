@@ -95,7 +95,9 @@ export default function render(ctx) {
     const top = (s.top_issues || []).length
       ? h('ol', { class: 'health-summary__top', 'aria-label': 'Top issues' }, s.top_issues.map(t => {
         const lv = healthLevel(t.level)
-        return h('li', null, badge(lv.label, lv.tone, lv.icon), ' ', h('span', null, ruleLabel(t.rule)), h('span', { class: 'muted' }, ` · ${plural(t.devices, 'device')}`))
+        // Devices at risk (ADR-0015) link to the filtered list: they refuse sessions until cleared.
+        const label = t.rule === 'posture_at_risk' ? h('a', { href: '/devices?posture=at_risk', class: 'link' }, ruleLabel(t.rule)) : h('span', null, ruleLabel(t.rule))
+        return h('li', null, badge(lv.label, lv.tone, lv.icon), ' ', label, h('span', { class: 'muted' }, ` · ${plural(t.devices, 'device')}`))
       }))
       : h('p', { class: 'muted' }, 'No issues: every device passes its checks.')
     const note = s.collect_enabled ? null

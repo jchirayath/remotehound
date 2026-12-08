@@ -104,7 +104,7 @@ func (s *Service) Device(a *authz.Actor, id string) (DeviceReport, error) {
 		}
 		found = true
 		h := st.DeviceHealth[id]
-		out = DeviceReport{DeviceID: id, Report: Evaluate(Input{Device: d, Health: h, Settings: st.Settings, Online: online, Now: now, CollectSince: CollectSince(st)}),
+		out = DeviceReport{DeviceID: id, Report: Evaluate(Input{Device: d, Health: h, Settings: st.Settings, Online: online, Now: now, CollectSince: CollectSince(st), Posture: st.DevicePosture[id]}),
 			History: []model.Inventory{}}
 		if h != nil {
 			if h.Latest != nil {
@@ -152,7 +152,7 @@ func (s *Service) Summary(a *authz.Actor) Summary {
 			if d.Status != model.DeviceActive || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
 				continue
 			}
-			ins = append(ins, Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: now, CollectSince: since})
+			ins = append(ins, Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: now, CollectSince: since, Posture: st.DevicePosture[d.ID]})
 		}
 		// Evaluate inside the read lock: the records are shared, not copies.
 		top := map[string]*TopIssue{}
@@ -237,7 +237,7 @@ func (s *Service) Evaluate(ctx context.Context) error {
 		since := CollectSince(st)
 		for id, d := range st.Devices {
 			h := st.DeviceHealth[id]
-			r := Evaluate(Input{Device: d, Health: h, Settings: st.Settings, Online: online[id], Now: now, CollectSince: since})
+			r := Evaluate(Input{Device: d, Health: h, Settings: st.Settings, Online: online[id], Now: now, CollectSince: since, Posture: st.DevicePosture[id]})
 			var crit []string
 			for _, is := range r.Issues {
 				if is.Level == Critical {

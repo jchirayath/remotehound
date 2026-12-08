@@ -20,6 +20,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/tasks"
@@ -57,6 +58,7 @@ type Server struct {
 	StepUp            *stepup.Service        // passkeys and step-up confirmation (ADR-0009); never nil
 	Tasks             *tasks.Service         // device tasks (ADR-0007); nil answers 503
 	Health            *health.Service        // device health (ADR-0010); nil answers 503
+	Posture           *posture.Service       // device posture (ADR-0015); nil answers 503
 	ClientFiles       *store.Blobs           // uploaded signed client versions (ADR-0013)
 	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
 	GeoGate           *geoblock.Gate         // country rules (ADR-0014); nil: none
@@ -136,6 +138,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/v1/devices/{id}/logs", priv(s.deviceLogs))
 	mux.Handle("PUT /api/v1/devices/{id}/tasks", priv(s.putDeviceTasks))
 	mux.Handle("GET /api/v1/devices/{id}/health", priv(s.deviceHealth))
+	mux.Handle("GET /api/v1/devices/{id}/posture", priv(s.devicePosture))
+	mux.Handle("POST /api/v1/devices/{id}/posture/clear", priv(s.clearPosture))
+	mux.Handle("POST /api/v1/devices/{id}/posture/quarantine", priv(s.quarantinePosture))
 	mux.Handle("PATCH /api/v1/devices/{id}/alerts", priv(s.patchDeviceAlerts))
 	mux.Handle("GET /api/v1/health/summary", priv(s.healthSummary))
 

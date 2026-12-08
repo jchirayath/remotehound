@@ -70,8 +70,11 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 	case stepup.NeedBlocked:
 		if s.StepUp.HasPasskey(a.UserID) && !s.StepUp.CanConfirm(a.UserID, action) {
 			s.Audit.Record(r.Context(), "stepup.required", audit.Denied, "user:"+a.UserID, map[string]any{"action": action, "reason": "passkey_too_new"})
-			s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodePasskeyTooNew,
-				"A passkey can sign you in to machines 24 hours after you added it, so that one added by someone else is noticed first. Until then, connect with a password."))
+			msg := "A passkey can sign you in to machines 24 hours after you added it, so that one added by someone else is noticed first. Until then, connect with a password."
+			if action == stepup.ActPostureClear || action == stepup.ActPostureOverride {
+				msg = "A passkey can clear a device at risk, or connect to one anyway, 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask another admin."
+			}
+			s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodePasskeyTooNew, msg))
 			return false
 		}
 		s.Audit.Record(r.Context(), "stepup.required", audit.Denied, "user:"+a.UserID, map[string]any{"action": action, "reason": "no_passkey"})

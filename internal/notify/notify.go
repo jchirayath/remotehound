@@ -25,10 +25,13 @@ const (
 	// CatDeviceStatus: a device whose alert switches are on came online or
 	// went offline (internal/presence decides; one e-mail each).
 	CatDeviceStatus = "device_status"
+	// CatPosture: a device was quarantined because its own protection
+	// reported a threat, or an admin marked it (ADR-0015).
+	CatPosture = "posture"
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatTasks, CatHealth}
+var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatTasks, CatHealth, CatPosture}
 
 // Job names.
 const (
@@ -234,6 +237,8 @@ var securityKinds = map[string]string{
 	"passkey.delete|success":  "Passkeys removed",
 	"stepup.recovery|success": "Step-up turned off by RH_STEPUP_RECOVERY",
 	"firewall.ban|success":    "Addresses banned automatically on the protected ports",
+	// ADR-0015: a quarantine lifted (the instant e-mail went out when it began).
+	"device.posture_clear|success": "Devices cleared after being at risk",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
@@ -289,6 +294,24 @@ func (n *Notifier) OnAudit(e audit.Event) {
 				factOf("Replaced (deleted)", listText(e.Attrs["replaced_names"])),
 				factOf("Removed from the pool (deleted)", poolText(e.Attrs["trimmed_names"], e.Attrs["keep_newest"]))),
 			note: note, action: "Review the device", url: devURL})
+	case "device.posture_at_risk":
+		// ADR-0015: instant, under the hourly cap (beyond it, into the digest).
+		// Marking a device that is already at risk sends nothing more.
+		if already, _ := e.Attrs["already"].(bool); already {
+			return
+		}
+		by := "Its own malware protection reported a threat."
+		switch {
+		case e.Attrs["matched_device_name"] != nil:
+			by = fmt.Sprintf("It is the same machine as %v, which is at risk, enrolled again.", e.Attrs["matched_device_name"])
+		case e.UserEmail != "":
+			by = "An admin marked it at risk."
+		}
+		n.queueLocked(e.Resource, CatPosture, message{kind: kindPosture, title: "Device at risk: {{DEVICE}}",
+			lead:   by + " New sessions to it are refused until an admin clears it.",
+			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Findings", listText(e.Attrs["findings"])), factOf("Marked by", e.UserEmail)),
+			note:   "Open sessions were not ended: the device page lists them, with End. Tasks still run, so you can check and fix the machine. A clean report does not lift this; only Clear does.",
+			action: "Review the device", url: devURL})
 	case "device.create":
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "Device created: {{DEVICE}}",
 			lead:  "A device was created by hand.",

@@ -50,6 +50,13 @@ export const RULE_LABELS = Object.freeze({
   sleep_on_ac: 'Sleeps on AC power',
   client_old: 'Client update available',
   inventory_stale: 'Health facts out of date',
+  // Security posture (ADR-0015)
+  posture_at_risk: 'At risk (sessions refused)',
+  posture_protection: 'Malware protection weak',
+  posture_hardening: 'OS protections off',
+  posture_detections: 'Threats seen',
+  posture_no_scanner: 'No malware scanner',
+  posture_unknown: 'Security posture unknown',
 })
 export const ruleLabel = (id) => RULE_LABELS[id] || String(id || '')
 

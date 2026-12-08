@@ -24,6 +24,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	v.OneOf("/os", q.Get("os"), "linux", "macos", "windows", "unknown")
 	v.OneOf("/order_by", q.Get("order_by"), "name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc")
 	v.OneOf("/health", q.Get("health"), "ok", "info", "warning", "critical", "attention")
+	v.OneOf("/posture", q.Get("posture"), "at_risk", "weak", "ok", "unknown")
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return
@@ -34,7 +35,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		status = "" // pending = never seen; filtered below
 	}
 	items, next, total := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
-		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"), Health: q.Get("health"),
+		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"), Health: q.Get("health"), Posture: q.Get("posture"),
 		Online: boolParam(r, "online"), PageSize: size, PageToken: token,
 	})
 	if q.Get("status") == "pending" {
@@ -314,6 +315,9 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Service string `json:"service"`
 		Login   string `json:"login"`
+		// PostureOverride: an admin connects to a device at risk anyway
+		// (ADR-0015); a passkey is asked for every time.
+		PostureOverride bool `json:"posture_override"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -334,9 +338,25 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := authz.ActorFrom(r.Context())
-	passkey, err := s.Devices.PlanConnect(r.Context(), a, r.PathValue("id"), in.Service, in.Login, s.StepUp.CanConfirm(a.UserID, stepup.ActPasskeyLogin))
+	ctx := r.Context()
+	if in.PostureOverride {
+		// connectTarget checks the permission again; the passkey is asked
+		// below, after the device checks, forced whatever the policy.
+		if a.Role != model.RoleAdmin {
+			s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+r.PathValue("id"), map[string]any{"service": in.Service, "posture_override": true, "reason": "not an admin"})
+			s.fail(w, r, apierr.Forbidden("Only admins can connect to a device that is at risk."))
+			return
+		}
+		ctx = device.WithPostureOverride(ctx)
+	}
+	passkey, err := s.Devices.PlanConnect(ctx, a, r.PathValue("id"), in.Service, in.Login, s.StepUp.CanConfirm(a.UserID, stepup.ActPasskeyLogin))
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// Only once the device exists and may be connected to: nobody is asked
+	// to confirm an action that would fail anyway.
+	if in.PostureOverride && !s.stepUpGate(w, r, stepup.ActPostureOverride, true) {
 		return
 	}
 	// Forced: the passkey stands in for the machine's password, so neither the
@@ -344,7 +364,7 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	if passkey && !s.stepUpGate(w, r, stepup.ActPasskeyLogin, true) {
 		return
 	}
-	res, err := s.Devices.Connect(r.Context(), a, r.PathValue("id"), in.Service, passkey)
+	res, err := s.Devices.Connect(ctx, a, r.PathValue("id"), in.Service, passkey)
 	if err != nil {
 		s.fail(w, r, err)
 		return

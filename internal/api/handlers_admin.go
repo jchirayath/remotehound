@@ -22,6 +22,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
@@ -799,6 +800,10 @@ type settingsPatch struct {
 	HealthUpdatesWarn        *int  `json:"health_updates_warn"`
 	HealthSecurityCritDays   *int  `json:"health_security_crit_days"`
 	HealthInventoryStaleDays *int  `json:"health_inventory_stale_days"`
+	// Device posture (ADR-0015).
+	PostureCollect       *bool     `json:"posture_collect"`
+	PostureIntervalHours *int      `json:"posture_interval_hours"`
+	PostureIgnore        *[]string `json:"posture_ignore"`
 	// IP location (internal/geo).
 	GeoEnabled *bool `json:"geo_enabled"`
 	GeoCity    *bool `json:"geo_city"`
@@ -878,6 +883,19 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/rate_limit_knock_per_second", p.RateLimitKnockPerSecond, firewall.MinKnockPerSecond, firewall.MaxKnockPerSecond)
 	if p.RateLimitMode != nil {
 		v.OneOf("/rate_limit_mode", *p.RateLimitMode, model.GeoOff, model.GeoMonitor, model.GeoEnforce)
+	}
+	if p.PostureIntervalHours != nil && *p.PostureIntervalHours != 1 && *p.PostureIntervalHours != 6 && *p.PostureIntervalHours != 24 {
+		v.Add("/posture_interval_hours", "OUT_OF_RANGE", "Every 1, 6 or 24 hours.")
+	}
+	if p.PostureIgnore != nil {
+		if len(*p.PostureIgnore) > 50 {
+			v.Add("/posture_ignore", "TOO_MANY", "List at most 50 threat names.")
+		}
+		for i, name := range *p.PostureIgnore {
+			if !posture.ThreatNameOK(name) {
+				v.Add("/posture_ignore/"+strconv.Itoa(i), "INVALID", "An exact threat name as the device reports it, e.g. PUA:Win32/Presenoker.")
+			}
+		}
 	}
 	if p.GeoProfiles != nil {
 		if len(*p.GeoProfiles) > 16 {
@@ -968,6 +986,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var out model.Settings
 	var changed []string
 	collectWas, updatesWere := false, ""
+	var postureWas string
 	var geoWas [2]bool
 	var ruleWas string
 	err = s.Store.Update(func(st *model.State) error {
@@ -1156,6 +1175,16 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.HealthCollect != nil {
 			set("health_collect", func() { x.HealthCollect = *p.HealthCollect })
 		}
+		postureWas = postureRule(x)
+		if p.PostureCollect != nil {
+			set("posture_collect", func() { x.PostureCollect = *p.PostureCollect })
+		}
+		if p.PostureIntervalHours != nil {
+			set("posture_interval_hours", func() { x.PostureIntervalHours = *p.PostureIntervalHours })
+		}
+		if p.PostureIgnore != nil {
+			set("posture_ignore", func() { x.PostureIgnore = sortedUnique(*p.PostureIgnore) })
+		}
 		ints := []struct {
 			name string
 			in   *int
@@ -1201,7 +1230,17 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if is := geoRule(&out); is != ruleWas { // who may reach the server
 		attrs["geo_before"], attrs["geo_after"] = ruleWas, is
 	}
+	if is := postureRule(&out); is != postureWas { // what quarantines a device
+		attrs["posture_before"], attrs["posture_after"] = postureWas, is
+	}
 	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
+	if postureRule(&out) != postureWas && s.Posture != nil {
+		// Device posture checks (ADR-0015): create, retime or stop the
+		// schedule now (audited as task.create / task.delete).
+		if err := s.Posture.SyncSchedule(r.Context(), authz.ActorFrom(r.Context()).UserID); err != nil {
+			logx.L().ErrorContext(r.Context(), "Posture schedule not updated", logx.Event("posture.schedule"), logx.Err(err))
+		}
+	}
 	if out.HealthCollect != collectWas && s.Health != nil {
 		// Device health collection (ADR-0010): create or stop the daily
 		// schedule now (audited as task.create / task.delete); the job keeps it.
@@ -1324,6 +1363,20 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 		next.RateLimitKnockPerSecond = *p.RateLimitKnockPerSecond
 	}
 	if geoRule(&next) != geoRule(&cur) {
+		auth = true
+	}
+	// What quarantines a device, and whether devices are checked (ADR-0015).
+	pnext := cur
+	if p.PostureCollect != nil {
+		pnext.PostureCollect = *p.PostureCollect
+	}
+	if p.PostureIntervalHours != nil {
+		pnext.PostureIntervalHours = *p.PostureIntervalHours
+	}
+	if p.PostureIgnore != nil {
+		pnext.PostureIgnore = sortedUnique(*p.PostureIgnore)
+	}
+	if postureRule(&pnext) != postureRule(&cur) {
 		auth = true
 	}
 	toRequired := false
@@ -1478,6 +1531,13 @@ func lastingEntryFor(a netip.Addr, profile string, st *model.State) bool {
 		}
 	}
 	return false
+}
+
+// postureRule summarises the posture settings for the audit record and for
+// "did it change" (step-up, schedule).
+func postureRule(x *model.Settings) string {
+	return "collect=" + strconv.FormatBool(x.PostureCollect) + " every_hours=" + strconv.Itoa(x.PostureIntervalHours) +
+		" ignore=" + strings.Join(x.PostureIgnore, ",")
 }
 
 // sortedUnique sorts and de-duplicates a list of names.

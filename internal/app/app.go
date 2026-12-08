@@ -39,6 +39,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/presence"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
@@ -69,6 +70,7 @@ type App struct {
 	Notifier *notify.Notifier
 	Tasks    *tasks.Service
 	Health   *health.Service
+	Posture  *posture.Service
 	Presence *presence.Watcher
 	Geo      *geo.Service
 	API      *api.Server
@@ -204,6 +206,10 @@ func New(cfg *config.Config) (*App, error) {
 	// Device health (ADR-0010): system.inventory results are parsed and stored.
 	hl := &health.Service{Store: st, Audit: aud, Tunnel: tun, Tasks: tks}
 	tks.OnInventory = hl.Ingest
+	// Device posture (ADR-0015): security.posture results are parsed, the
+	// policy applied, and findings quarantine the device.
+	pst := &posture.Service{Store: st, Audit: aud, Tasks: tks}
+	tks.OnPosture = pst.Ingest
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)
@@ -241,7 +247,7 @@ func New(cfg *config.Config) (*App, error) {
 		return gs.Describe(addr)
 	}
 	aud.Subscribe(nt.OnAudit)
-	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
+	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Posture: pst, Presence: pres}
 	a.registerJobs()
 
 	srv := &api.Server{ClientFiles: blobs, Geo: gs, GeoGate: gate, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -272,6 +278,7 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	srv.Tasks = tks
 	srv.Health = hl
+	srv.Posture = pst
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,

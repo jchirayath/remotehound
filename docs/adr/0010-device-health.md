@@ -50,6 +50,12 @@ fixes it (with whether this device can run it now):
 | sleep on AC > 0 ("the device will drop its tunnel when idle") | warning | `power.set` `on=ac, sleep_minutes=0` |
 | client older than this server's (from the embedded scripts) | info; warning while collecting if it cannot run the inventory | `client.update` |
 | inventory older than 3 d (or none 3 d into collection) while collection is on | warning | `system.inventory` |
+| *Security posture (ADR-0015, `internal/health/posture_rules.go`):* at risk (quarantined) | critical | — |
+| antivirus off / passive / absent, real-time or tamper protection off, signatures > 7 d / > 30 d | warning / critical | — |
+| firewall, Gatekeeper, SIP or disk encryption off, `/etc/ld.so.preload` in use | warning | — |
+| threats removed that never ran, ignored detections; rkhunter warnings or chkrootkit infected lines | info; warning | — |
+| Linux with no ClamAV signatures, rkhunter or chkrootkit | info | — |
+| no posture report for 2 days from a device that was reporting | warning | `security.posture` |
 
 The thresholds are Settings (`health_*`, validated: critical beyond warning). A disabled device is not
 checked. A device's status is its worst issue's level.

@@ -110,6 +110,18 @@ RemoteHound never needs a private key. Never put one on this server.
 
 See [Device health](health.md).
 
+## Security posture
+
+- **Check device security posture** runs the read-only **Check security posture** task (and once right
+  away) on every device whose task level allows it. It reads the machine's own malware protection and OS
+  protections and changes nothing. Off by default. Turning it off ends the schedule; devices already at
+  risk stay at risk until an admin clears them.
+- **How often**: every hour, every 6 hours or once a day.
+- **Threat names that never put a device at risk**: one exact name per line, as the device reports it
+  (for example `PUA:Win32/Presenoker`); at most 50.
+
+Changing any of these asks for your passkey when step-up is on. See [Device security posture](posture.md).
+
 ## Location and rate limits
 
 Refuse, or first just watch, connections from countries you choose. A country rule removes background scanning and noise; it is not a lock. VPNs and cloud servers in other countries walk straight past it, so keys, passkeys and sign-in stay what keeps people out.

@@ -21,6 +21,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
+	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
@@ -72,6 +73,10 @@ func (a *App) registerJobs() {
 	a.Jobs.Register(jobs.Job{
 		Name: health.JobName, Description: "Device health: keeps the daily health collection schedule in line with Settings, and sends devices that newly turned critical to the health digest (once per device and rule a day).",
 		Interval: 15 * time.Minute, Timeout: time.Minute, Run: a.Health.Evaluate,
+	})
+	a.Jobs.Register(jobs.Job{
+		Name: posture.JobName, Description: "Device posture: keeps the security posture check schedule in line with Settings, and drops the posture records of deleted devices.",
+		Interval: 15 * time.Minute, Timeout: time.Minute, Run: a.Posture.Sync,
 	})
 	a.Jobs.Register(jobs.Job{
 		Name: tasks.RetentionJob, Description: "Deletes finished device task runs and their output older than the task output retention setting (default 90 days).",

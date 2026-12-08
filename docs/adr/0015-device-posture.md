@@ -257,3 +257,47 @@ looks like a path (§3). Visible to everyone with `device.read`, like health fac
 9. **A re-enrolled machine starts at risk** when the new entry matches the quarantined one (same serial number, or
    same hostname and OS), so re-enrolling cannot clear a quarantine.
 10. **`security.scan` comes later**, with its own design and review.
+
+## As built (server side)
+Differences from the decision above, found while building the server part (the client part, v10 and
+`bootstrap.ps1` v6, comes separately):
+- **One permission, `device.posture`** (admins, group-scoped: 404 for another group before 403), covers Clear, Mark at
+  risk and Connect anyway, instead of a separate `device.posture_clear`. Step-up actions: `device.posture_clear` and
+  `device.posture_override` (a passkey whatever the policy), `device.posture_mark` (per the policy).
+- **The policy is fixed** (the rules in "Decision" with decision 1), plus the ignore list (decision 5); per-rule actions
+  are not configurable. The step-up-gated Settings fields are `posture_collect`, `posture_interval_hours` (1, 6 or 24)
+  and `posture_ignore`.
+- **The passkey confirmation for Clear and the override** is the step-up grant, which covers dangerous actions for 5
+  minutes (ADR-0009), so "a passkey every time" means a confirmation at most 5 minutes old. Both need a passkey added
+  at least 24 hours ago (as passkey sign-in, ADR-0012), so one a stolen session just added cannot do it
+  (`PASSKEY_TOO_NEW`). The override is audited on `session.open` (attr `posture_override`), not on a separate
+  `device.connect` record; a non-admin's request is audited as denied.
+- **Enforced at the tunnel too:** the tunnel asks a new optional hook, `SessionGate.AdmitSession`, before it opens a
+  channel for a listener connection, and RemoteHound refuses connections to a device at risk unless an admin's override
+  link for it is pending. Without it, a Guacamole token minted before the quarantine could open new connections (a
+  reconnect), since the gate sees each link only once. It narrows what reaches a device and widens nothing.
+- **Links minted before a quarantine:** the Guacamole gate also checks every connect link against the server's own
+  record of the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses
+  one for a device at risk unless it was an admin's override. A link this server run did not mint, or a join into an
+  unknown session, is refused (fail closed).
+- **Parsing:** the line is `RH-POSTURE-V1 <run_id> <json>`, with the run's ID from `task-fetch`. Marker lines without
+  this run's ID are ignored, so a probe that echoes text an attacker wrote earlier cannot pass for the report; two
+  with it are refused. CLIENT_PROTOCOL §12.13 must say so (client PR).
+- **Override admits one connection:** the tunnel's check uses up the override when it admits a connection, and that
+  connection is attributed to the admin.
+- **Open sessions (decision 3):** the posture card lists them with **End** while the device is at risk; the e-mail
+  says they were not ended and points to the device page, but does not list them.
+- **A clear goes to the security digest**, not an instant e-mail; entering at risk is instant (category `posture`).
+- **"Posture unknown" (decision 4)** is a health warning after 48 h without a report; no e-mail.
+- **Re-enrolment (decision 9):** only a device in the **same group**, created after the quarantine began, inherits it,
+  and never one an admin has cleared. Serial and hostname are the device's own word, so matching across groups would
+  let a device in one group quarantine another group's machines (or collide on a default hostname). Replace and
+  keep-newest-N trimming never delete a device at risk (that would erase its quarantine); an admin's manual delete
+  does, and is audited.
+- **macOS:** XProtect Remediator's reports are redacted in the unified log (`<private>`) and its database is not
+  readable, so a Mac reports protection status only (XProtect version, Remediator's last run, Gatekeeper, SIP,
+  FileVault, the firewall) and is never quarantined by a detection. (`XProtectRemediatorEicar` exists, so "EICAR is not
+  an XProtect target" above is wrong; it just cannot be read.)
+- **Schedule:** a server schedule of a new kind, `every` (`every_hours`), kept by Settings like the health schedule
+  (`system: "posture"`); users cannot create one.
+- **Not built yet:** the Azure gate stages and the client probes (client PR).

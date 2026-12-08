@@ -62,8 +62,15 @@ Every probe has its own time limit; a probe that fails or times out is left out 
 | Sleeps on AC power | warning: the device will drop its tunnel when idle |
 | Client update available | info; warning while collection is on and the client is too old to collect |
 | Health facts out of date | warning when collection is on and the latest inventory is older than 3 days (Settings) |
+| At risk (sessions refused) | critical: the device's malware protection reported a threat, or an admin marked it ([security posture](/docs/posture)) |
+| Malware protection weak | warning: antivirus off, passive or missing, real-time or tamper protection off, signatures older than 7 days (critical after 30) |
+| OS protections off | warning: firewall, Gatekeeper, System Integrity Protection or disk encryption off, or `/etc/ld.so.preload` in use |
+| Threats seen | info: threats removed before they ran, or on the ignore list; warning: rkhunter or chkrootkit warnings |
+| No malware scanner | info: a Linux machine with no ClamAV signatures, rkhunter or chkrootkit |
+| Security posture unknown | warning: a device that was sending posture reports has sent none for 2 days |
 
-A disabled device is not checked.
+The security posture checks need **Settings → Security posture** on (or **Check now** on the device). A
+disabled device is not checked.
 
 ### Fixing an issue
 

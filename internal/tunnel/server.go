@@ -1699,6 +1699,15 @@ func (dc *deviceConn) forwardMap() map[int]int {
 	return m
 }
 
+// SessionGate is an optional extension of Hooks: AdmitSession is asked for
+// every connection to a tunnel listener before anything is sent to the
+// device; false closes it unforwarded. It can only narrow what reaches a
+// device, never widen it. RemoteHound uses it to refuse sessions to a device
+// at risk (ADR-0015) whatever Guacamole token opened them.
+type SessionGate interface {
+	AdmitSession(deviceID, kind string) bool
+}
+
 type forwardedTCPPayload struct {
 	Addr       string
 	Port       uint32
@@ -1720,6 +1729,11 @@ func (dc *deviceConn) proxy(ctx context.Context, f *forward, c net.Conn) {
 	defer c.Close()
 	originHost, originPortS, _ := net.SplitHostPort(c.RemoteAddr().String())
 	originPort, _ := strconv.Atoi(originPortS)
+	if g, ok := dc.srv.cfg.Hooks.(SessionGate); ok && !g.AdmitSession(dc.id, f.kind) {
+		dc.log().WarnContext(ctx, "Session refused before reaching the device", logx.Event("tunnel.session_refused"), slog.String("app.service", f.kind))
+		metrics.Default.Inc("remotehound_tunnel_sessions_refused_total", "Listener connections refused before reaching the device (ADR-0015).", "service", f.kind)
+		return
+	}
 	payload := ssh.Marshal(forwardedTCPPayload{Addr: f.bindAddr, Port: uint32(f.remotePort), OriginAddr: originHost, OriginPort: uint32(originPort)})
 	ch, reqs, err := dc.conn.OpenChannel("forwarded-tcpip", payload)
 	if err != nil {

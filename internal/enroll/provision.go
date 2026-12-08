@@ -48,6 +48,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/posture"
 )
 
 // Limits of a provisioning code.
@@ -355,8 +356,8 @@ func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []r
 	var out []replacedDevice
 	for id, o := range x.Devices {
 		if id == d.ID || o.GroupID != d.GroupID || o.ProvisioningCodeID == "" || o.Status != model.DeviceActive ||
-			!device.SameMachine(o, d) || online(id) {
-			continue
+			!device.SameMachine(o, d) || online(id) || posture.AtRisk(x, id) {
+			continue // a device at risk is never removed automatically: it would erase its quarantine (ADR-0015)
 		}
 		// Only this code's own devices, or those of a code since revoked (a
 		// rotation): a leaked code cannot delete what another live code enrolled.
@@ -406,8 +407,8 @@ func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online
 	}
 	var out []replacedDevice
 	for _, o := range pool[keep:] {
-		if online(o.ID) || now.Sub(lastActive(o)) < PoolRecentGuard {
-			continue
+		if online(o.ID) || now.Sub(lastActive(o)) < PoolRecentGuard || posture.AtRisk(x, o.ID) {
+			continue // a device at risk is never trimmed: it would erase its quarantine (ADR-0015)
 		}
 		out = append(out, replacedDevice{ID: o.ID, Name: o.Name})
 	}

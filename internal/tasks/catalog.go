@@ -77,6 +77,10 @@ const InventoryTask = "system.inventory"
 // LogsErrorsTask is the read-only error log summary (CLIENT_PROTOCOL §12.11).
 const LogsErrorsTask = "logs.errors"
 
+// PostureTask is the read-only security posture check (ADR-0015,
+// CLIENT_PROTOCOL §12.13).
+const PostureTask = "security.posture"
+
 var (
 	unixOS = []string{"macos", "linux"}
 	allOS  = []string{"macos", "linux", "windows"}
@@ -141,6 +145,11 @@ var Catalog = []Def{
 		Params: []Param{
 			{Name: "hours", Label: "Hours to look back (1–168)", Type: "int", Min: ip(1), Max: ip(168), Default: "24"},
 		}},
+	// Read-only (ADR-0015): what the machine's own malware protection knows
+	// (Defender, XProtect, ClamAV / rkhunter / chkrootkit) and its OS
+	// protections. Never scans, updates or changes anything.
+	{Name: PostureTask, Title: "Check security posture", Description: "Reads what the machine's own protection already knows: Microsoft Defender's state and detections on Windows, the XProtect version and the OS protections on macOS, ClamAV, rkhunter and chkrootkit on Linux where installed, and the firewall and disk encryption. A detection the server's policy treats as a finding marks the device at risk. Reads only; never scans or changes anything.",
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 300, Recurring: true},
 	// ── scripts ──
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},

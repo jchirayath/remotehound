@@ -264,6 +264,7 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 	var out tunnel.Redeemed
 	var dev *model.Device
 	var warnings []string
+	var inherited *model.Device // a quarantined machine this re-enrols (ADR-0015)
 	err := s.Store.Update(func(x *model.State) error {
 		e := x.Enrollments[enrollmentID]
 		if e == nil {
@@ -305,6 +306,7 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 		}
 		device.NoteAddress(d, r.IP, now, true)
 		x.Devices[d.ID] = d
+		inherited = device.InheritPosture(x, d, now)
 		warnings = device.RedeemWarnings(d, x.Devices)
 		e.UsedAt, e.DeviceID = now, d.ID
 		e.Touch(now)
@@ -329,6 +331,9 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 		detail["identity_warnings"] = warnings
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
+	if inherited != nil {
+		device.AuditInherited(ctx, s.Audit, dev.ID, inherited)
+	}
 	if s.OnEnrolled != nil {
 		s.OnEnrolled(ctx, dev.ID, r.IP)
 	}
