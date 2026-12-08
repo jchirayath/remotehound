@@ -7,12 +7,34 @@ RemoteHound lets you open SSH, Remote Desktop (RDP) and VNC sessions to Linux, m
 - RemoteHound and its Guacamole bundle are running, and you can sign in.
 - The SSH tunnel port (2222 by default) is reachable from the internet, so devices behind home or office routers can dial out to it.
 
-## Four steps to your first session
+## Your first session
 
 1. **Check the integration.** Open [Integration](/docs/integration) and select **Run checks**. Every check should pass.
 2. **Create a group (optional).** Groups decide which devices operators and viewers can see. See [Groups](/docs/groups).
 3. **Enroll a device.** Open [Enroll](/docs/enroll), select **Create code**, and type the command shown on the machine.
 4. **Connect.** When the device appears, open it from [Devices](/docs/devices) and select **Connect**.
+
+The **Overview** shows these steps as a checklist that ticks itself off. Admins also see three more:
+
+5. **Add a passkey** on your [Profile](/docs/profile). Changing roles, settings or the firewall asks for it. Add a second one (a phone or a security key) as a spare, so losing one device does not lock you out.
+6. **Turn on e-mail alerts** (below).
+7. **Invite your team** on [Users](/docs/users): add each person's e-mail and role. They sign in with the same provider you use.
+
+Select **Hide checklist** when you no longer need it.
+
+## Turn on e-mail alerts
+
+RemoteHound e-mails admins about new devices, firewall changes and anything suspicious (see [Profile](/docs/profile#e-mail-notifications)). It needs an SMTP server that offers TLS. The server's administrator sets it in the bundle's `.env` file, then restarts:
+
+```env
+RH_SMTP_HOST=mail.example.com
+RH_SMTP_PORT=587
+RH_SMTP_USER=remotehound@example.com
+RH_SMTP_PASSWORD=...
+RH_SMTP_FROM=RemoteHound <remotehound@example.com>
+```
+
+`docker compose up -d` applies it. The setup wizard (`remotehound setup`) asks for these too. Then select **Send me a test e-mail** on the [Settings](/docs/settings) screen to check that mail arrives.
 
 ## Finding your way around
 

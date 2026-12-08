@@ -98,6 +98,8 @@ func main() {
 			"RH_FIREWALL_TOKEN=%s\n# only if you run rh-firewall: the same value goes to both remotehound and rh-firewall\n", k, g, c, f)
 	case "config-doc":
 		fmt.Print(config.Markdown())
+	case "setup":
+		exitOn(runSetup(os.Args[2:], os.Stdin, os.Stdout))
 	case "client-sign":
 		exitOn(clientSign(os.Args[2:], os.Stdout, askPassphrase))
 	case "client-verify":
@@ -105,7 +107,7 @@ func main() {
 	case "version":
 		fmt.Printf("remotehound %s (%s)\n", app.Version, app.Commit)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | firewall | firewall-healthcheck | gen-secret | config-doc | client-sign | client-verify | version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (serve | healthcheck | control | control-healthcheck | firewall | firewall-healthcheck | gen-secret | config-doc | setup | client-sign | client-verify | version)\n", cmd)
 		os.Exit(2)
 	}
 }

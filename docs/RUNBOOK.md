@@ -2,11 +2,28 @@
 
 ## Deploy
 
-1. DNS: point `RH_DOMAIN` at the host. Open TCP 80, 443 and the SSH tunnel port (default 2222).
-2. `cd deploy && cp .env.example .env && chmod 600 .env`
-3. `docker run --rm ghcr.io/jchirayath/remotehound gen-secret >> .env`, then set `RH_DOMAIN`, `RH_PUBLIC_URL`,
-   OIDC values and `RH_BOOTSTRAP_ADMIN`.
-4. `docker compose up -d` → sign in → **Integration**: every check green → **Settings**: confirm SSH public host/port.
+1. DNS: point the console's name at the host. Open TCP 80, 443 and the SSH tunnel port (default 2222).
+2. Register an OAuth app with your sign-in provider (the wizard prints the redirect URI and where to click).
+3. Run the installer, which checks Docker and the ports, asks the questions, writes the bundle and starts it:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/jchirayath/remotehound/main/deploy/install.sh | sh
+   ```
+   Or by hand, in an empty directory (no git clone needed: the bundle files come from the image):
+   ```bash
+   docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/bundle" ghcr.io/jchirayath/remotehound setup --dir /bundle
+   docker compose up -d --wait
+   ```
+   Unattended: `setup --yes --domain … --admin … --provider google|entra|github|oidc --client-id … --client-secret-file …`
+   (plus `--tenant` for Entra, `--issuer`/`--issuer-name` for OIDC). Nothing is written unless the answers
+   pass the server's own configuration check.
+4. Sign in → **Integration**: every check green → **Settings**: confirm SSH public host/port. The Overview's
+   checklist covers the rest (first device, passkey, e-mail alerts, inviting the team).
+
+`setup` writes `.env` (0600, fresh `RH_SECRET_KEY` and `RH_GUAC_JSON_SECRET`, the image's version pinned in
+`REMOTEHOUND_VERSION`) from `.env.example`, so every other setting is there, commented, to change later.
+Running it again keeps `.env` and refreshes the bundle files; a file you edited is kept and the new one
+written beside it as `<name>.new`. `--force` starts over with new secrets: every sealed credential, session
+and enrolment link is then lost, so do not use it on a live server.
 
 Behind an existing proxy (no Caddy): delete the `caddy` service, publish remotehound `8080` to your proxy,
 set `RH_TRUSTED_PROXIES` to its address, and proxy WebSockets with no read timeout.
@@ -20,6 +37,9 @@ attached to the release. The steps are in [RELEASE.md](RELEASE.md).
 ## Upgrade / roll back
 
 ```bash
+# setup pins REMOTEHOUND_VERSION in .env: set the new version there first (or leave it at latest).
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/bundle" ghcr.io/jchirayath/remotehound:<new> setup --dir /bundle
+                                                      # refreshes compose.yml & co. (keeps .env and edited files)
 docker compose pull && docker compose up -d          # upgrade
 REMOTEHOUND_VERSION=<previous> docker compose up -d   # roll back (state schema is forward-checked: a newer
                                                       # schema refuses to start on an older binary — restore the

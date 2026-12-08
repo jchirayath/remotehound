@@ -98,7 +98,7 @@ RemoteHound's session check first (defence in depth on top of Guacamole's own to
 ## 4. Components inside the binary
 
 ```
-cmd/remotehound/            main: subcommands serve | version | healthcheck | gen-secret | enroll
+cmd/remotehound/            main: subcommands serve | version | healthcheck | gen-secret | setup | enroll
 internal/core/              ── platform core (§1 of the standard), the ONLY implementations ──
   config/   CORE-1          typed env config, validated at boot, documented keys
   secrets/  CORE-2          data-encryption key, AES-GCM seal/open, guac JSON key
@@ -118,9 +118,10 @@ internal/enroll/            enrolment codes, script rendering (sh / ps1), redeem
 internal/device/            device service: CRUD, services, credentials (sealed), probes
 internal/api/               HTTP handlers (/api/v1), middleware (request id, logging, authz, rate limit, CSRF)
 internal/web/               server assembly, security headers, static UI, Guacamole reverse proxy
+internal/setup/             first-run wizard (`remotehound setup`): questions → .env + bundle files, checked by config.Load
 web/ui/                     the SPA (vanilla ES modules, no build step), generated tokens.css, icons
 client/                     bootstrap.sh, bootstrap.ps1 (templates rendered by internal/enroll)
-deploy/                     compose.yml, Caddyfile, .env.example, vector.toml
+deploy/                     compose.yml, Caddyfile, .env.example, vector.toml (embedded for setup), install.sh
 docs/                       this file, ADRs, threat model, runbook, SLOs, observability, user docs
 ```
 

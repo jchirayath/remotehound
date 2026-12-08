@@ -532,6 +532,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .checklist__item.is-done .checklist__tick { background: var(--color-status-success); border-color: var(--color-status-success); color: var(--color-status-on-success); }
 .checklist__item.is-done a { color: var(--color-text-muted); text-decoration: line-through; }
 .checklist__text { display: flex; flex-direction: column; }
+.checklist__actions { margin-top: var(--space-md); }
 .checklist__text a { font-weight: var(--font-weight-semibold); min-height: var(--space-xl); }
 .checklist__hint { font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
