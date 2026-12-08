@@ -2,7 +2,7 @@
 
 The Tasks screen runs maintenance and one-off changes on devices without opening a desktop session or typing a password: installing and updating software, operating system patches, restarts, client updates, adding a user, power settings, error log summaries and, for admins, custom scripts. You can run a task on one device, a hand-picked set, a group or a tag, now or on a schedule.
 
-Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`) and on **Windows** devices installed from an Administrator PowerShell. Windows devices run the software tasks (install and update, with Chocolatey), restarts and **Analyze error logs**, at level catalog at most.
+Tasks work on **macOS and Linux** devices installed system-wide (with `sudo`) and on **Windows** devices installed from an Administrator PowerShell. Windows devices run the software tasks (install and update, with Chocolatey), restarts, **Analyze error logs** and **Check security posture**, at level catalog at most.
 
 The catalog is split into tabs by purpose, so installing software and keeping the platform current are easy to tell apart:
 
@@ -50,6 +50,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 | **Add a user** (`user.add`) | Targeted | Linux: `useradd`, the password on stdin. Not on Macs (macOS cannot set a password unattended without exposing it). Skipped if the user exists. | User name, full name, administrator, password. |
 | **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
 | **Analyze error logs** (`logs.errors`) | Targeted | Reads the error entries of the last hours and summarises them **on the device** (see [Analyze error logs](#analyze-error-logs)): macOS `log show`, Linux the journal (or `/var/log/syslog`), Windows the System and Application event logs. Reads only; changes nothing. Safe to repeat. Admins only. | Hours to look back: 1 to 168 (default 24). |
+| **Check security posture** (`security.posture`) | Targeted | Reads what the machine's own malware protection and OS settings report (Microsoft Defender on Windows, XProtect on macOS, ClamAV, rkhunter and chkrootkit on Linux; the firewall and disk encryption) for [Device security posture](posture.md). Needs client version 10 (Windows: 6). Reads only; never scans or changes anything. Safe to repeat. | — |
 | **Custom script** | Scripts | An admin's sh script. Needs level custom. | — |
 
 A **user.add** password is sealed on the server, delivered to the device once, and wiped as soon as the device has fetched it. It is never shown again or written to any log.

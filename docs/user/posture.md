@@ -17,8 +17,10 @@ is on.
 
 The check is a read-only task, **Check security posture** (`security.posture`). Like the health
 inventory, it needs the device's task level to be *catalog* or *custom* (see [Device tasks](/docs/tasks)).
-A device needs a client that knows the task: older clients answer that they do not know it, the run
-fails, and the device stays **Not checked**.
+A device needs a client that knows the task: client version 10 on macOS and Linux (a signed update
+reaches devices at level *catalog* once Settings offers it), version 6 on Windows (an Administrator runs
+the install command again; the task level is kept). Older clients answer that they do not know it, the
+run fails, and the device stays **Not checked**.
 
 ## Where you see it
 

@@ -83,7 +83,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '5'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9)
+    $ClientVersion = '6'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -1141,8 +1141,9 @@ $tasksPs1 = @'
 # only an Administrator on this computer can change:
 #   off      nothing (the default)
 #   catalog  the tasks built into this file: software.install (Chocolatey; the
-#            Microsoft Store, as the signed-in user), software.update (choco upgrade all), system.restart and
-#            logs.errors (reads the event logs, changes nothing). The server
+#            Microsoft Store, as the signed-in user), software.update (choco upgrade all), system.restart,
+#            logs.errors (reads the event logs, changes nothing) and security.posture (reads what
+#            Microsoft Defender and the firewall report, changes nothing). The server
 #            only names a task and sends parameters; every parameter is checked
 #            against this file's own rules before anything runs.
 # Windows has no level custom: custom scripts and client updates are refused.
@@ -1230,6 +1231,7 @@ $TaskParams['software.install'] = @('bundles', 'packages')
 $TaskParams['software.update'] = @()
 $TaskParams['system.restart'] = @('delay_minutes', 'force')
 $TaskParams['logs.errors'] = @('hours')
+$TaskParams['security.posture'] = @()
 $CustomTasks = @('script', 'client.update')
 
 # ---- small helpers ------------------------------------------------------------------
@@ -1509,7 +1511,7 @@ function Get-InstallSet($Ok) {
     if ($Ok['packages']) { foreach ($i in ($Ok['packages'] -split ',')) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } }
     return , $ids.ToArray()
 }
-function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update' -or $Task -ceq 'logs.errors') }
+function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update' -or $Task -ceq 'logs.errors' -or $Task -ceq 'security.posture') }
 function Get-Ceiling([string]$Task) { if ($Task -ceq 'software.install') { return 3600 } return 1800 }
 function Get-StartState([string]$Task) { if ($Task -ceq 'system.restart') { return 'reboot_pending' } return 'running' }
 
@@ -2399,6 +2401,174 @@ function Invoke-LogsErrors($Ok) {
     foreach ($l in (Format-RhErrorSummary $recs $h 'the System and Application event logs, Critical and Error events' ($recs.Count -ge $LgMax) $r.Stopped)) { Write-Out $l }
     return 0
 }
+# ---- security.posture: what the machine's own protection knows (protocol 12.13) ---------------
+# Reads only: Microsoft Defender's status and its detections, other antivirus
+# products registered with Windows Security Center, the firewall profiles and
+# BitLocker on the system drive. Never scans, updates signatures or changes a
+# setting. Every query has its own time limit; one that fails or times out
+# leaves its facts out and is named in "errors". No file path (Defender's
+# Resources), user or process name leaves the computer: only signature names,
+# states, counts and times. Ends with exactly one line
+# "RH-POSTURE-V1 <run-id> <json>", at most 8000 bytes; the server decides what
+# the facts mean.
+$PsWin = 14; $PsTime = 30
+# Invoke-RhTimed NAME SECONDS COMMAND: COMMAND's output in a runspace of its
+# own, stopped after SECONDS. @{ Ok; Out; Err } with Err 'timeout', 'notfound'
+# (the cmdlet is not on this edition) or the error text. (The tests replace this.)
+function Invoke-RhTimed([string]$Name, [int]$Seconds, [string]$Command) {
+    $ps = [PowerShell]::Create(); $done = $false
+    try {
+        [void]$ps.AddScript($Command)
+        $h = $ps.BeginInvoke()
+        if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
+            [void]$ps.BeginStop($null, $null)
+            return @{ Ok = $false; Out = @(); Err = 'timeout' }
+        }
+        $done = $true
+        $e = $null
+        try { $out = @($ps.EndInvoke($h)) } catch { $e = $_.Exception }
+        # A missing cmdlet is a non-terminating error in a script: it shows up in the error stream.
+        if ($null -eq $e -and $ps.Streams.Error.Count -gt 0) { $e = $ps.Streams.Error[0].Exception }
+        if ($null -ne $e) {
+            $x = $e; while ($x) { if ($x -is [Management.Automation.CommandNotFoundException]) { return @{ Ok = $false; Out = @(); Err = 'notfound' } }; $x = $x.InnerException }
+            while ($e.InnerException) { $e = $e.InnerException }
+            return @{ Ok = $false; Out = @(); Err = (Clean $e.Message 200) }
+        }
+        return @{ Ok = $true; Out = $out; Err = '' }
+    } finally { if ($done) { $ps.Dispose() } }
+}
+function Get-RhHoursSince($When) {
+    if ($null -eq $When) { return $null }
+    try { $d = [datetime]$When } catch { return $null }
+    if ($d.Year -lt 2000) { return $null }
+    $h = [Math]::Floor(((Get-Date) - $d).TotalHours)
+    if ($h -lt 0) { $h = 0 }
+    if ($h -gt 87600) { return $null }
+    return [int]$h
+}
+function Get-RhUnix($When) {
+    if ($null -eq $When) { return $null }
+    try { $d = ([datetime]$When).ToUniversalTime() } catch { return $null }
+    if ($d.Year -lt 2000) { return $null }
+    return [long]([DateTimeOffset]::new($d.Ticks, [TimeSpan]::Zero)).ToUnixTimeSeconds()
+}
+# A signature name, never anything that looks like a path (the server checks the same).
+function Test-RhThreatName([string]$n) {
+    return ($n -cmatch '^[A-Za-z0-9 ._:/!()+-]{1,96}\z') -and (($n.ToCharArray() | Where-Object { $_ -eq '/' }).Count -le 1) -and -not $n.StartsWith('/')
+}
+# ThreatStatusID (MSFT_MpThreatDetection) -> the protocol's state.
+function Get-RhThreatState($Id) {
+    switch ([int]$Id) {
+        1 { return 'active' }
+        { $_ -in 2, 3, 4, 6 } { return 'remediated' }
+        5 { return 'allowed' }
+        { $_ -in 102, 103, 104, 105, 107 } { return 'failed' }
+    }
+    return 'unknown'
+}
+# Get-RhPosture: @{ Facts = ordered facts; Errors = probe names; Threats = how many were kept }.
+function Get-RhPosture {
+    $f = [ordered]@{ v = 1 }; $errs = New-Object System.Collections.ArrayList
+    $err = { param($n, $r) $e = $n; if ($r.Err -eq 'timeout') { $e = $n + '_timeout' }; if (-not $errs.Contains($e)) { [void]$errs.Add($e) } }
+    # Defender
+    $def = ''; $st = $null
+    $r = Invoke-RhTimed 'defender' $PsTime 'Get-MpComputerStatus -ErrorAction Stop'
+    if ($r.Ok -and @($r.Out).Count -ge 1) {
+        $st = @($r.Out)[0]
+        if ([string]$st.AMRunningMode -match 'Passive') { $def = 'passive' }
+        elseif ($st.AntivirusEnabled -eq $true -and $st.AMServiceEnabled -ne $false) { $def = 'on' }
+        else { $def = 'off' }
+    } elseif ($r.Err -eq 'notfound') { $def = 'absent' }
+    else { & $err 'defender' $r }
+    # Other antivirus products (Windows Security Center; client editions only).
+    $other = ''
+    $r = Invoke-RhTimed 'av_products' $PsTime 'Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop'
+    if ($r.Ok) {
+        foreach ($p in @($r.Out)) {
+            $n = [string]$p.displayName
+            $state = 0; try { $state = [int]$p.productState } catch { }
+            if ($n -match 'Defender' -or (($state -shr 12) -band 0xF) -ne 1) { continue }
+            $n = (Clean ($n -replace '[^A-Za-z0-9 ._()+-]', '') 64).Trim()
+            if ($n) { $other = $n; break }
+        }
+    } elseif ($r.Err -eq 'timeout') { & $err 'av_products' $r }   # no Security Center (Windows Server) is not an error
+    if ($def -ne 'on' -and $other) { $f['av_product'] = $other; $f['av_state'] = 'on' }
+    elseif ($def) {
+        if ($def -ne 'absent') { $f['av_product'] = 'Microsoft Defender' }
+        $f['av_state'] = $def
+    }
+    if ($def -eq 'on') {
+        $f['av_realtime'] = $(if ($st.RealTimeProtectionEnabled -eq $true) { 'on' } else { 'off' })
+        if ($null -ne $st.IsTamperProtected) { $f['av_tamper'] = $(if ($st.IsTamperProtected -eq $true) { 'on' } else { 'off' }) }
+        $sv = [string]$st.AntivirusSignatureVersion; if (Test-Value '^[A-Za-z0-9._-]{1,32}\z' $sv) { $f['av_sig_version'] = $sv }
+        foreach ($kv in @(@('av_sig_age_hours', $st.AntivirusSignatureLastUpdated), @('quick_scan_age_hours', $st.QuickScanEndTime), @('full_scan_age_hours', $st.FullScanEndTime))) {
+            $h = Get-RhHoursSince $kv[1]; if ($null -ne $h) { $f[$kv[0]] = $h }
+        }
+    }
+    # Defender's detections: names, states and times only (never Resources, the file paths).
+    $nThreats = $null
+    if ($def -and $def -ne 'absent') {
+        $rt = Invoke-RhTimed 'threats' $PsTime 'Get-MpThreat -ErrorAction Stop'
+        $rd = Invoke-RhTimed 'threats' $PsTime 'Get-MpThreatDetection -ErrorAction Stop'
+        if ($rt.Ok -and $rd.Ok) {
+            $since = (Get-Date).AddDays(-$PsWin)
+            $byId = @{}
+            foreach ($d in @($rd.Out)) {
+                $k = [string]$d.ThreatID; if (-not $k) { continue }
+                $t = $d.InitialDetectionTime; try { if ($d.LastThreatStatusChangeTime -and [datetime]$d.LastThreatStatusChangeTime -gt [datetime]$t) { $t = $d.LastThreatStatusChangeTime } } catch { }
+                if (-not $byId.ContainsKey($k)) { $byId[$k] = @{ N = 0; Last = $null; Status = 0 } }
+                $e = $byId[$k]; $e.N++
+                try { if ($null -eq $e.Last -or [datetime]$t -gt [datetime]$e.Last) { $e.Last = $t; $e.Status = $d.ThreatStatusID } } catch { }
+            }
+            $list = New-Object System.Collections.ArrayList
+            foreach ($t in @($rt.Out)) {
+                $name = [string]$t.ThreatName
+                if (-not (Test-RhThreatName $name)) { $name = 'unrecognised-name' }   # counted, never sent, never dropped
+                $e = $byId[[string]$t.ThreatID]
+                $state = 'unknown'
+                if ($t.IsActive -eq $true) { $state = 'active' } elseif ($e) { $state = Get-RhThreatState $e.Status }
+                $last = $null; if ($e) { $last = $e.Last }
+                $recent = $false; try { $recent = ($null -ne $last -and [datetime]$last -ge $since) } catch { }
+                if (-not ($state -in 'active', 'failed', 'allowed') -and -not $recent) { continue }
+                $o = [ordered]@{ source = 'defender'; name = $name; state = $state }
+                if ($null -ne $t.DidThreatExecute) { $o['executed'] = [bool]$t.DidThreatExecute }
+                $o['count'] = [int][Math]::Min([Math]::Max(1, $(if ($e) { $e.N } else { 1 })), 100000)
+                $u = Get-RhUnix $last; if ($null -ne $u) { $o['last_unix'] = $u }
+                $rank = 2; if ($state -in 'active', 'failed', 'allowed') { $rank = 0 } elseif ($state -eq 'remediated' -and $o['executed'] -eq $true) { $rank = 1 }
+                [void]$list.Add(@{ Rank = $rank; Unix = $(if ($null -ne $u) { $u } else { 0 }); O = $o })
+            }
+            $nThreats = $list.Count
+            $f['window_days'] = $PsWin
+            $f['threats_total'] = $nThreats
+            $f['threats'] = @($list | Sort-Object -Property @{ Expression = { $_.Rank } }, @{ Expression = { $_.Unix }; Descending = $true } | Select-Object -First 20 | ForEach-Object { $_.O })
+        } else { if (-not $rt.Ok) { & $err 'threats' $rt } else { & $err 'threats' $rd } }
+    }
+    # Firewall: on for every profile, some, or none.
+    $r = Invoke-RhTimed 'firewall' $PsTime 'Get-NetFirewallProfile -ErrorAction Stop'
+    if ($r.Ok -and @($r.Out).Count -ge 1) {
+        $on = @($r.Out | Where-Object { [string]$_.Enabled -eq 'True' }).Count
+        $f['firewall'] = $(if ($on -eq @($r.Out).Count) { 'on' } elseif ($on -eq 0) { 'off' } else { 'partial' })
+    } elseif ($r.Err -ne 'notfound') { & $err 'firewall' $r }
+    # BitLocker on the system drive (no BitLocker module on Home editions: left out).
+    $sd = [string]$env:SystemDrive; if ($sd -notmatch '^[A-Za-z]:\z') { $sd = 'C:' }
+    $r = Invoke-RhTimed 'encryption' $PsTime ("Get-BitLockerVolume -MountPoint '{0}' -ErrorAction Stop" -f $sd)
+    if ($r.Ok -and @($r.Out).Count -ge 1) {
+        $f['encryption'] = $(if ([string]@($r.Out)[0].ProtectionStatus -eq 'On') { 'on' } else { 'off' })
+    } elseif ($r.Err -ne 'notfound') { & $err 'encryption' $r }
+    if ($errs.Count -gt 0) { $f['errors'] = ($errs -join ',') }
+    return @{ Facts = $f; Errors = @($errs); Threats = $nThreats; Defender = $def }
+}
+function Invoke-Posture([string]$Id) {
+    $p = Get-RhPosture
+    $json = $p.Facts | ConvertTo-Json -Compress -Depth 4
+    if ($Utf8.GetByteCount($json) -gt 8000) { $json = '{"v":1,"errors":"too_large"}' }
+    Write-Out "Security posture: what this computer's own protection reports. Nothing was scanned or changed."
+    if ($null -ne $p.Threats) { Write-Out ('Microsoft Defender detections kept (active, or in the last {0} days): {1}' -f $PsWin, $p.Threats) }
+    elseif ($p.Defender -eq 'absent') { Write-Out 'Microsoft Defender is not on this computer: no detections can be reported.' }
+    if ($p.Errors.Count -gt 0) { Write-Out ('Some facts could not be read: {0}' -f ($p.Errors -join ',')) }
+    Write-Out ('RH-POSTURE-V1 {0} {1}' -f $Id, $json)
+    return 0
+}
 function Invoke-Exec([string]$Id) {
     if (-not (Test-Value $RunRe $Id)) { return 1 }
     if (-not (Read-DeviceConf)) { return 1 }
@@ -2420,6 +2590,7 @@ function Invoke-Exec([string]$Id) {
         'software.update' { return Invoke-SoftwareUpdate }
         'system.restart' { return Invoke-SystemRestart $D $ok }
         'logs.errors' { return Invoke-LogsErrors $ok }
+        'security.posture' { return Invoke-Posture $Id }
     }
     return 1
 }

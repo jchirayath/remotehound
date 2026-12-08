@@ -132,7 +132,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=9                      # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=10                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -140,6 +140,7 @@ RH_CLIENT_VERSION=9                      # 2: the watchdog knocks by itself (sec
                                          # 7: signed client versions at level catalog (section 12.12)
                                          # 8: the first signed version; otherwise the same as 7
                                          # 9: product= and serial= on the agent line (section 4)
+                                         # 10: security.posture, what the machine's own protection knows (section 12.13)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1535,8 +1536,8 @@ rh_write_tasks() {
 # What this computer runs is decided HERE, by its level in tasks.conf, which
 # only root on this computer can change:
 #   off      nothing (the default)
-#   catalog  the maintenance tasks built into this file (and system.inventory
-#            and logs.errors, which only read). The server only names a task and sends
+#   catalog  the maintenance tasks built into this file (and system.inventory,
+#            logs.errors and security.posture, which only read). The server only names a task and sends
 #            parameters; every parameter is checked against this file's own
 #            rules before anything runs. Also new versions of this client, but
 #            only newer ones signed with a key in update-keys ("updates off"
@@ -1972,7 +1973,7 @@ consent() {
 
 idempotent() {   # DIR TASK
   case $2 in
-    os.patch|software.update|software.install|power.set|system.inventory|logs.errors) return 0 ;;
+    os.patch|software.update|software.install|power.set|system.inventory|logs.errors|security.posture) return 0 ;;
     script) grep -q '^# remotehound: idempotent' "$1/script.sh" 2>/dev/null ;;
     *) return 1 ;;
   esac
@@ -2164,7 +2165,7 @@ process_run() {
   fi
   TASK=$(kvget "$KV" task)
   case $TASK in
-    os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory|logs.errors) need=catalog ;;
+    os.patch|software.update|software.install|user.add|power.set|system.restart|system.inventory|logs.errors|security.posture) need=catalog ;;
     client.update|script) need=custom ;;
     client.signed) need=signed ;;
     *) SECRET_B64=""; finish "$D" "$id" refused -1 "refused: unknown task '$(clean "$TASK" 40)' (this client does not have it)"; return 0 ;;
@@ -3193,6 +3194,42 @@ probe() {
 }
 pfail() { inv_err "$1"; return 1; }
 
+# Disk encryption and firewall: the same facts for system.inventory and security.posture.
+enc_mac() {
+  if probe 15 encryption fdesetup status && [ "$PRC" = 0 ]; then
+    if grep -q 'FileVault is On' "$PO"; then inv_onoff encryption on
+    elif grep -q 'FileVault is Off' "$PO"; then inv_onoff encryption off
+    else pfail encryption; fi
+  else pfail encryption; fi
+}
+fw_mac() {
+  if probe 15 firewall "$SFW" --getglobalstate && [ "$PRC" = 0 ]; then
+    if grep -qi 'enabled' "$PO"; then inv_onoff firewall on
+    elif grep -qi 'disabled' "$PO"; then inv_onoff firewall off
+    else pfail firewall; fi
+  else pfail firewall; fi
+}
+enc_linux() {
+  if have lsblk; then
+    if probe 15 encryption lsblk -rno TYPE && [ "$PRC" = 0 ]; then
+      if grep -qx crypt "$PO"; then inv_onoff encryption on; else inv_onoff encryption off; fi
+    else pfail encryption; fi
+  fi
+}
+fw_linux() {
+  if have ufw; then
+    if probe 15 firewall ufw status && [ "$PRC" = 0 ]; then
+      if grep -q '^Status: active' "$PO"; then inv_onoff firewall on
+      elif grep -q '^Status: inactive' "$PO"; then inv_onoff firewall off
+      else pfail firewall; fi
+    else pfail firewall; fi
+  elif have firewall-cmd; then
+    if probe 15 firewall firewall-cmd --state; then
+      if grep -qx running "$PO"; then inv_onoff firewall on; else inv_onoff firewall off; fi
+    fi
+  fi
+}
+
 inv_mac() {
   if probe 15 os sw_vers && [ "$PRC" = 0 ]; then
     inv_str os_name "$(awk -F':' '$1 ~ /ProductName/ { sub(/^[ \t]+/, "", $2); print $2; exit }' "$PO")" 64
@@ -3231,16 +3268,8 @@ inv_mac() {
     inv_num sleep_ac_minutes "$(awk '/^AC Power/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $1 == "sleep" { print $2; exit }' "$PO")"
     inv_num sleep_battery_minutes "$(awk '/^Battery Power/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $1 == "sleep" { print $2; exit }' "$PO")"
   else pfail power; fi
-  if probe 15 encryption fdesetup status && [ "$PRC" = 0 ]; then
-    if grep -q 'FileVault is On' "$PO"; then inv_onoff encryption on
-    elif grep -q 'FileVault is Off' "$PO"; then inv_onoff encryption off
-    else pfail encryption; fi
-  else pfail encryption; fi
-  if probe 15 firewall "$SFW" --getglobalstate && [ "$PRC" = 0 ]; then
-    if grep -qi 'enabled' "$PO"; then inv_onoff firewall on
-    elif grep -qi 'disabled' "$PO"; then inv_onoff firewall off
-    else pfail firewall; fi
-  else pfail firewall; fi
+  enc_mac
+  fw_mac
   # A launchd job that is loaded = the sharing service is on.
   if probe 15 sharing launchctl list com.openssh.sshd; then
     if [ "$PRC" = 0 ]; then inv_onoff remote_login on; else inv_onoff remote_login off; fi
@@ -3322,22 +3351,8 @@ inv_linux() {
   # Linux does not tell AC and battery apart here: one value for both.
   sm=$(logind_sleep)
   if valid '^[0-9]{1,6}$' "${sm:-x}"; then inv_num sleep_ac_minutes "$sm"; inv_num sleep_battery_minutes "$sm"; fi
-  if have lsblk; then
-    if probe 15 encryption lsblk -rno TYPE && [ "$PRC" = 0 ]; then
-      if grep -qx crypt "$PO"; then inv_onoff encryption on; else inv_onoff encryption off; fi
-    else pfail encryption; fi
-  fi
-  if have ufw; then
-    if probe 15 firewall ufw status && [ "$PRC" = 0 ]; then
-      if grep -q '^Status: active' "$PO"; then inv_onoff firewall on
-      elif grep -q '^Status: inactive' "$PO"; then inv_onoff firewall off
-      else pfail firewall; fi
-    else pfail firewall; fi
-  elif have firewall-cmd; then
-    if probe 15 firewall firewall-cmd --state; then
-      if grep -qx running "$PO"; then inv_onoff firewall on; else inv_onoff firewall off; fi
-    fi
-  fi
+  enc_linux
+  fw_linux
 }
 
 t_inventory() {
@@ -3367,6 +3382,8 @@ t_inventory() {
 # there are deleted at the end); no log, setting or service is touched.
 LG_MAX=10000; LG_TIME=300; LG_SCAN=200000; LG_TOP=15; LG_LATEST=20
 lg_date() {   # EPOCH FORMAT: that time, local (GNU date -d, else BSD date -r)
+  # Never "date -d" on a Mac: before macOS 12, BSD date reads -d as "set the kernel's DST value".
+  if [ "$OS" = macos ]; then date -r "$1" "+$2" 2>/dev/null; return; fi
   date -d "@$1" "+$2" 2>/dev/null || date -r "$1" "+$2" 2>/dev/null
 }
 # lg_read CMD...: the last LG_MAX lines of CMD's stdout (cut at 1024 bytes,
@@ -3526,6 +3543,353 @@ t_logs_errors() {
   rm -f "$LG_RAW" "$LG_TSV"
   return 0
 }
+# ---- security.posture: what the machine's own protection knows (protocol 12.13) ------------
+# Reads facts only: never scans, updates signatures, or changes a setting. Every
+# probe has a time limit and its stdin from /dev/null; a probe that fails or
+# times out leaves its facts out and is named in "errors". Detections are read
+# only from sources a local user cannot write: clamd's own log file (a regular
+# file owned by root or the ClamAV account, not writable by others) and journal
+# entries matched on _SYSTEMD_UNIT and _UID (set by journald, not the sender);
+# on macOS only entries whose process image is inside XProtect.app. No file
+# path, user name or raw log line leaves the computer: only signature names,
+# counts and times. The output ends with exactly one line
+# "RH-POSTURE-V1 <run-id> <json>" (at most 8000 bytes); the server decides
+# what the facts mean.
+PS_WIN=14      # days of detections read
+PS_FOUND=2000  # journal detection lines read (the newest); more is named in errors
+PS_TAIL=33554432  # bytes read from the end of each clamd log file
+# clamd log lines -> "epoch<TAB>name" for each FOUND line (epoch empty when the
+# log has no times and the file is recent). LogTime lines look like
+# "Mon Dec  7 10:00:00 2026 -> ..." in local time (off = the zone's offset).
+# The first time seen is written to the file "first".
+PS_LAWK='function days(y, m, d,   era, yoe, doy) {
+    y -= (m <= 2); era = int((y >= 0 ? y : y - 399) / 400); yoe = y - era * 400
+    doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+    return era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
+  }
+  BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " "); for (i = 1; i <= 12; i++) mon[mn[i]] = i; last = "" }
+  {
+    l = $0; t = ""; timed = 0
+    if (l ~ /^[A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]+ [0-9][0-9]:[0-9][0-9]:[0-9][0-9] [0-9][0-9][0-9][0-9] -> /) {
+      timed = 1; split(l, w, " "); split(w[4], hms, ":")
+      if (w[2] in mon) t = days(w[5] + 0, mon[w[2]], w[3] + 0) * 86400 + hms[1] * 3600 + hms[2] * 60 + hms[3] - off
+      l = substr(l, index(l, " -> ") + 4)
+    }
+    # A log with LogTime on starts every write with a time, so a line without one
+    # comes only right after a timed line. One before any timed line (the first
+    # line may be cut by tail) means LogTime is off: then every time seen was
+    # written by a file name, and none is taken.
+    if (timed) seen = 1
+    else if (!seen && NR > 1) notimes = 1
+    if (logtime == "no") notimes = 1
+    if (notimes) t = ""
+    if (t != "") {
+      if (t > now + 300) t = ""   # in the future: not taken; the line counts as one without a time
+      else { if (last != "" && t < last) t = last; last = t; if (!wrote) { printf "%.0f\n", t > first; close(first); wrote = 1 } }
+    }
+    if (l !~ / FOUND$/) next
+    # Without its own time a detection takes the last time seen, if that is inside the window.
+    if (t == "" && last != "" && !notimes && last >= now - win) t = last
+    if (t == "" && recent != 1) next
+    sub(/ FOUND$/, "", l); if (index(l, ": ") == 0) next
+    n = l; while ((j = index(n, ": ")) > 0) n = substr(n, j + 2)
+    sub(/\([^()]*\)$/, "", n); gsub(/\t/, " ", n)
+    if (t == "") printf "\t%s\n", n; else printf "%.0f\t%s\n", t, n
+  }'
+# The journal's clamd entries -> "epoch<TAB>name" for each FOUND line. An entry
+# whose message holds a newline goes on in lines without a time: they keep the
+# entry's time (only an unindented line is a new entry: a continuation line that
+# starts with digits cannot set the time).
+PS_JAWK='$0 ~ /^[0-9]+(\.[0-9]+)? / { e = $1; sub(/\..*/, "", e); l = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", l) }
+$0 !~ /^[0-9]+(\.[0-9]+)? / { l = $0; sub(/^[ \t]+/, "", l) }
+e != "" && l ~ / FOUND$/ { sub(/ FOUND$/, "", l); if (index(l, ": ") == 0) next
+  n = l; while ((j = index(n, ": ")) > 0) n = substr(n, j + 2)
+  sub(/\([^()]*\)$/, "", n); gsub(/\t/, " ", n); print e "\t" n }'
+PS_XPR=/Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediator
+ps_mtime() {   # FILE: its modification time (seconds since 1970), or nothing
+  pm=$(stat -c %Y "$1" 2>/dev/null) || pm=$(stat -f %m "$1" 2>/dev/null) || pm=""
+  if valid '^[0-9]{1,12}$' "${pm:-x}"; then printf '%s\n' "$pm"; fi
+}
+ps_epoch() {   # utc|local TEXT BSD-FORMAT: TEXT as seconds since 1970 (GNU date -d, else BSD date -j -f)
+  if [ "$OS" = macos ]; then   # never "date -d" on a Mac (see lg_date)
+    if [ "$1" = utc ]; then env TZ=UTC date -j -f "$3" "$2" +%s 2>/dev/null; else date -j -f "$3" "$2" +%s 2>/dev/null; fi
+    return
+  fi
+  if [ "$1" = utc ]; then
+    env TZ=UTC date -d "$2" +%s 2>/dev/null || env TZ=UTC date -j -f "$3" "$2" +%s 2>/dev/null
+  else
+    date -d "$2" +%s 2>/dev/null || date -j -f "$3" "$2" +%s 2>/dev/null
+  fi
+}
+ps_hours() {   # KEY EPOCH: whole hours from EPOCH to now (0 if EPOCH is in the future)
+  valid '^[0-9]{1,12}$' "${2:-x}" || return 0
+  ph=$(( ($(now) - $2) / 3600 )); [ "$ph" -lt 0 ] && ph=0
+  inv_num "$1" "$ph"
+}
+ps_owner() {   # PATH: "uid gid mode" (mode in octal, e.g. 640)
+  stat -c '%u %g %a' "$1" 2>/dev/null || stat -f '%u %g %Lp' "$1" 2>/dev/null
+}
+# ps_trusted FILE: a readable regular file (not a link) owned by a trusted
+# account (PS_UIDS), that others cannot write and its group only if the group is
+# trusted (PS_GIDS); its folder owned by a trusted account, not writable by
+# others, and by its group only if that group is trusted (or syslog's, as for
+# Ubuntu's /var/log): so nobody else can replace or delete the file.
+ps_trusted() {
+  [ -f "$1" ] && [ -r "$1" ] && ! [ -L "$1" ] || return 1
+  po=$(ps_owner "$1") || return 1
+  set -- "$1" $po
+  case " $PS_UIDS " in *" $2 "*) ;; *) return 1 ;; esac
+  case $4 in *[2367]) return 1 ;; esac
+  case $4 in *[2367]?) case " $PS_GIDS " in *" $3 "*) ;; *) return 1 ;; esac ;; esac
+  po=$(ps_owner "$(dirname "$1")") || return 1
+  set -- $po
+  case " $PS_UIDS " in *" $1 "*) ;; *) return 1 ;; esac
+  case $3 in *[2367]) return 1 ;; esac
+  case $3 in *[2367]?) case " $PS_GIDS $PS_DIRGIDS " in *" $2 "*) ;; *) return 1 ;; esac ;; esac
+  return 0
+}
+# ps_threats SOURCE STATE FILE: FILE has "epoch<TAB>name" lines (epoch may be
+# empty: time unknown). Detections older than the window or in the future are
+# left out (5 minutes of clock skew allowed), repeats (same time and name, e.g. a
+# log file and the journal) count once; a name that is not a signature name
+# (allow-listed characters, nothing like a path) is counted as
+# "unrecognised-name", never sent and never dropped. Adds "threats" (at most 20,
+# newest first) and "threats_total".
+ps_threats() {
+  pt_out=$(awk -F '\t' -v src="$1" -v st="$2" -v now="$(now)" -v win="$((PS_WIN * 86400))" '
+    function ok(n) { return n ~ /^[A-Za-z0-9 ._:\/!()+-]+$/ && length(n) <= 96 && n !~ /^\// && n !~ /\/.*\// }
+    NF >= 2 {
+      e = $1; n = $2
+      if (!ok(n)) n = "unrecognised-name"
+      if (e != "" && (e !~ /^[0-9]+$/ || e + 0 < now - win || e + 0 > now + 300)) next
+      if (e != "" && ((e "|" n) in seen)) next
+      seen[e "|" n] = 1
+      if (!(n in c)) { k++; nm[k] = n; last[n] = "" }
+      c[n]++
+      if (e != "" && (last[n] == "" || e + 0 > last[n] + 0)) last[n] = e
+    }
+    END {
+      printf "%d\n", k
+      for (i = 1; i <= k && i <= 20; i++) {
+        b = 0
+        for (j = 1; j <= k; j++) if (!(j in used) && (b == 0 || last[nm[j]] + 0 > last[nm[b]] + 0)) b = j
+        used[b] = 1; n = nm[b]
+        o = "{\"source\":\"" src "\",\"name\":\"" n "\",\"state\":\"" st "\",\"count\":" (c[n] > 100000 ? 100000 : c[n])
+        if (last[n] != "") o = o ",\"last_unix\":" last[n]
+        printf "%s%s", (i > 1 ? "," : ""), o "}"
+      }
+      printf "\n"
+    }' "$3")
+  pt_n=$(printf '%s\n' "$pt_out" | head -n 1)
+  inv_num threats_total "$pt_n"
+  inv_raw threats "[$(printf '%s\n' "$pt_out" | sed -n 2p)]"
+  PS_NTHREATS=$pt_n
+}
+
+ps_mac() {
+  xpb="$PR/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist"
+  inv_str av_product XProtect 64
+  if [ -f "$xpb" ]; then inv_raw av_state '"on"'; else inv_raw av_state '"absent"'; fi
+  xv=""; xe=""
+  # macOS 15+: "Version: 5377 Installed: 2026-11-21 18:25:17 +0000"; earlier, the bundle's own version.
+  if [ -x "$XPROTECT" ]; then
+    if probe 15 xprotect "$XPROTECT" version && [ "$PRC" = 0 ]; then
+      xv=$(sed -n 's/.*Version: *\([A-Za-z0-9._-]\{1,32\}\).*/\1/p' "$PO" | head -n 1)
+      xi=$(sed -n 's/.*Installed: *\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\) +0000.*/\1/p' "$PO" | head -n 1)
+      [ -n "$xi" ] && xe=$(ps_epoch utc "$xi" '%Y-%m-%d %H:%M:%S')
+    else pfail xprotect; fi
+  fi
+  if [ -z "$xv" ] && [ -f "$xpb" ]; then
+    if probe 15 xprotect defaults read "${xpb%.plist}" CFBundleShortVersionString && [ "$PRC" = 0 ]; then
+      xv=$(head -n 1 "$PO" | tr -cd 'A-Za-z0-9._-' | cut -c 1-32)
+    else pfail xprotect; fi
+  fi
+  [ -z "$xe" ] && [ -f "$xpb" ] && xe=$(ps_mtime "$xpb")
+  inv_str xprotect_version "$xv" 32
+  ps_hours av_sig_age_hours "$xe"
+  # XProtect Remediator's last run: the newest unified-log entry whose process
+  # image is one of XProtect.app's XProtectRemediator* programs (the system sets
+  # that field; a sender cannot). Its detections are redacted in the log, so none
+  # are reported. Anyone can start such a program, so this is shown, never trusted.
+  LG_RAW="$D/work/ps.raw"; LG_MAX=5; LG_TIME=90; [ "$TEST" = 1 ] && LG_TIME=${RH_TEST_PROBE_TIMEOUT:-$LG_TIME}
+  lg_read "$LGLOG" show --last 7d --style compact --predicate "processImagePath BEGINSWITH \"$PS_XPR\""
+  if [ "$LG_TO" = 1 ]; then inv_err xpr_timeout
+  else
+    xl=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}' "$LG_RAW" | tail -n 1 | cut -c 1-19)
+    if [ -n "$xl" ]; then ps_hours xpr_last_run_hours "$(ps_epoch local "$xl" '%Y-%m-%d %H:%M:%S')"
+    elif [ "$LG_RC" != 0 ]; then inv_err xpr; fi
+  fi
+  rm -f "$LG_RAW"
+  if probe 15 gatekeeper spctl --status; then
+    if grep -q 'assessments enabled' "$PO"; then inv_onoff gatekeeper on
+    elif grep -q 'assessments disabled' "$PO"; then inv_onoff gatekeeper off
+    else pfail gatekeeper; fi
+  fi
+  if probe 15 sip csrutil status; then
+    # "unknown (Custom Configuration)": some protections are off.
+    if grep -q 'status: enabled' "$PO"; then inv_onoff sip on
+    elif grep -Eq 'status: (disabled|unknown)' "$PO"; then inv_onoff sip off
+    else pfail sip; fi
+  fi
+  enc_mac
+  fw_mac
+}
+
+ps_linux() {
+  cdb="$PR/var/lib/clamav"; cav=0; best=""; bf=""
+  for f in "$cdb/daily.cld" "$cdb/daily.cvd"; do
+    [ -f "$f" ] || continue
+    cav=1; m=$(ps_mtime "$f")
+    if [ -n "$m" ] && { [ -z "$best" ] || [ "$m" -gt "$best" ]; }; then best=$m; bf=$f; fi
+  done
+  if have clamscan || have clamd || have clamdscan; then cav=1; fi
+  if [ "$cav" = 1 ]; then
+    inv_str av_product ClamAV 64
+    ps_hours av_sig_age_hours "$best"
+    # The database header: "ClamAV-VDB:<date>:<version>:..."
+    [ -n "$bf" ] && inv_str av_sig_version "$(head -c 512 "$bf" | cut -d: -f3 | tr -cd '0-9' | cut -c 1-12)" 32
+    if have "$SYSTEMCTL"; then
+      # One line per unit; "active" for a running daemon (the exit status says nothing useful here).
+      if probe 15 clamd "$SYSTEMCTL" is-active clamav-daemon.service clamd@scan.service; then
+        if grep -qx active "$PO"; then inv_onoff clamd on; else inv_onoff clamd off; fi
+      fi
+    fi
+  fi
+  # Detections: FOUND lines of clamd's own log files, and of its journal.
+  # clamd's own config says whether its log lines carry times (LogTime; off by
+  # default): when it is off, no time in the log is taken, since only a file name
+  # could have written one. Without a readable config, the log itself decides.
+  PS_LOGTIME=""
+  for f in "$PR/etc/clamav/clamd.conf" "$PR/etc/clamd.d/scan.conf"; do
+    [ -e "$f" ] || continue
+    ps_trusted "$f" || continue
+    lt=$(awk 'tolower($1) == "logtime" { v = tolower($2) } END { print v }' "$f")
+    case $lt in yes|true|on|1) PS_LOGTIME=yes ;; *) [ "$PS_LOGTIME" = yes ] || PS_LOGTIME=no ;; esac
+  done
+  det="$D/work/ps.det"; : >"$det"; tab=$(printf '\t')
+  for f in "$PR/var/log/clamav/clamav.log" "$PR/var/log/clamav/clamd.log" "$PR/var/log/clamd.scan"; do
+    [ -e "$f" ] || continue
+    if ! ps_trusted "$f"; then inv_err clamd_log; continue; fi
+    cav=1
+    # A line without a time (LogTime off) counts only if the file changed within the window.
+    fm=$(ps_mtime "$f"); recent=0
+    [ -n "$fm" ] && [ $(( $(now) - fm )) -le $((PS_WIN * 86400)) ] && recent=1
+    # The last PS_TAIL bytes, NUL bytes (common after a crash) and CRs removed.
+    # clamd appends in time order, so a line's time never goes below the time
+    # before it: a file name that holds a newline and an old date cannot date its
+    # own detection out of the window. A time in the future is not taken, and a
+    # detection carrying one is left out.
+    rm -f "$D/work/ps.first"
+    tail -c "$PS_TAIL" "$f" 2>/dev/null | tr -d '\000\r' | awk -v now="$(now)" -v win="$((PS_WIN * 86400))" -v off="$PS_TZOFF" -v recent="$recent" -v logtime="$PS_LOGTIME" \
+        -v first="$D/work/ps.first" "$PS_LAWK" >>"$det"
+    # Cut short and still inside the window at the cut: older detections may be missing.
+    fs=$(wc -c <"$f" | tr -d ' '); ft=$(cat "$D/work/ps.first" 2>/dev/null)
+    if valid '^[0-9]{1,15}$' "${fs:-x}" && [ "$fs" -gt "$PS_TAIL" ]; then
+      if ! valid '^[0-9]{1,12}$' "${ft:-x}" || [ "$ft" -ge $(( $(now) - PS_WIN * 86400 )) ]; then inv_err clamd_log_capped; fi
+    fi
+    rm -f "$D/work/ps.first"
+  done
+  if have "$JCTL"; then
+    set --; for u in $PS_UIDS; do set -- "$@" "_UID=$u"; done
+    # The detections are picked out as the journal is read (before any cap), and
+    # a message that a newline split keeps its entry's time.
+    LG_RAW="$D/work/ps.raw"; LG_MAX=$PS_FOUND; LG_TIME=60; [ "$TEST" = 1 ] && LG_TIME=${RH_TEST_PROBE_TIMEOUT:-$LG_TIME}
+    lg_read /bin/sh -c 'p=$1; j=$2; shift 2; "$j" "$@" | LC_ALL=C awk "$p"' ps "$PS_JAWK" \
+      "$JCTL" -a -q -o short-unix --no-pager --since "-${PS_WIN}d" _SYSTEMD_UNIT=clamav-daemon.service _SYSTEMD_UNIT=clamd@scan.service "$@"
+    [ "$LG_TO" = 1 ] && inv_err clamd_journal
+    [ "$(wc -l <"$LG_RAW" | tr -d ' ')" -ge "$PS_FOUND" ] && inv_err clamd_journal_capped
+    cat "$LG_RAW" >>"$det"
+    rm -f "$LG_RAW"
+  fi
+  if [ "$cav" = 1 ] || [ -s "$det" ]; then
+    inv_num window_days "$PS_WIN"
+    ps_threats clamav unknown "$det"
+  fi
+  rm -f "$det"
+  f="$PR/var/log/rkhunter.log"
+  if [ -e "$f" ]; then
+    if ps_trusted "$f"; then
+      ps_hours rkhunter_age_hours "$(ps_mtime "$f")"; inv_num rkhunter_warnings "$(grep -c 'Warning:' "$f")"
+    else inv_err rkhunter; fi
+  fi
+  f="$PR/var/log/chkrootkit/log.today"
+  if [ -e "$f" ]; then
+    if ps_trusted "$f"; then
+      ps_hours chkrootkit_age_hours "$(ps_mtime "$f")"; inv_num chkrootkit_infected "$(grep -c 'INFECTED' "$f")"
+    else inv_err chkrootkit; fi
+  fi
+  if [ -s "$PR/etc/ld.so.preload" ] && grep -Eq '^[[:space:]]*[^#[:space:]]' "$PR/etc/ld.so.preload"; then
+    inv_onoff ld_preload on
+  else inv_onoff ld_preload off; fi
+  aa="$PR/sys/kernel/security/apparmor/profiles"
+  if have "$GETENFORCE"; then
+    if probe 15 mac_enforce "$GETENFORCE" && [ "$PRC" = 0 ]; then
+      case $(head -n 1 "$PO") in
+        Enforcing) inv_raw mac_enforce '"enforcing"' ;; Permissive) inv_raw mac_enforce '"permissive"' ;;
+        Disabled) inv_raw mac_enforce '"off"' ;; *) inv_err mac_enforce ;;
+      esac
+    else pfail mac_enforce; fi
+  elif [ -r "$aa" ]; then
+    if grep -q '(enforce)$' "$aa"; then inv_raw mac_enforce '"enforcing"'
+    elif grep -q '(complain)$' "$aa"; then inv_raw mac_enforce '"permissive"'
+    else inv_raw mac_enforce '"off"'; fi
+  elif [ "$(head -c 1 "$PR/sys/module/apparmor/parameters/enabled" 2>/dev/null)" = N ]; then
+    inv_raw mac_enforce '"off"'
+  fi
+  enc_linux
+  fw_linux
+}
+
+t_posture() {
+  RID=$1; PR=""; PS_NTHREATS=""
+  SFW=/usr/libexec/ApplicationFirewall/socketfilterfw; LGLOG=/usr/bin/log; JCTL=journalctl; XPROTECT=/usr/bin/xprotect
+  SYSTEMCTL=systemctl; GETENFORCE=getenforce; PS_UIDS=0
+  if [ "$TEST" = 1 ]; then
+    PR=${RH_TEST_POSTURE_ROOT:-$T/test-posture}; SFW=${RH_TEST_SOCKETFILTERFW:-socketfilterfw}; LGLOG=${RH_TEST_LOG_SHOW:-$LGLOG}
+    JCTL=${RH_TEST_JOURNALCTL:-$JCTL}; XPROTECT=${RH_TEST_XPROTECT:-$T/test-no-xprotect}
+    SYSTEMCTL=${RH_TEST_SYSTEMCTL:-$T/test-no-systemctl}; GETENFORCE=${RH_TEST_GETENFORCE:-$T/test-no-getenforce}
+    if valid '^[0-9]{1,10}$' "${RH_TEST_TRUSTED_UID:-x}"; then PS_UIDS="0 $RH_TEST_TRUSTED_UID"; fi
+    if valid '^[0-9]{1,9}$' "${RH_TEST_LOG_TAIL:-x}"; then PS_TAIL=$RH_TEST_LOG_TAIL; fi
+  fi
+  PS_GIDS=0
+  # The ClamAV accounts, from the local files only (a directory service could stall).
+  for iu in $(awk -F: '$1 == "clamav" || $1 == "clamscan" { print $3 }' /etc/passwd 2>/dev/null); do
+    valid '^[0-9]{1,10}$' "$iu" && PS_UIDS="$PS_UIDS $iu"
+  done
+  for iu in $(awk -F: '$1 == "clamav" || $1 == "clamscan" { print $3 }' /etc/group 2>/dev/null); do
+    valid '^[0-9]{1,10}$' "$iu" && PS_GIDS="$PS_GIDS $iu"
+  done
+  PS_DIRGIDS=""
+  for iu in $(awk -F: '$1 == "syslog" { print $3 }' /etc/group 2>/dev/null); do
+    valid '^[0-9]{1,10}$' "$iu" && PS_DIRGIDS="$PS_DIRGIDS $iu"
+  done
+  # Nothing read from a log outlives the run, not even one stopped at the task's time limit.
+  trap 'rm -f "$D/work/ps.raw" "$D/work/ps.det" "$D/work/ps.first" "$D/work/lg.fifo"' EXIT
+  trap 'rm -f "$D/work/ps.raw" "$D/work/ps.det" "$D/work/ps.first" "$D/work/lg.fifo"; exit 143' TERM INT HUP
+  # The local zone's offset from UTC in seconds ("+0100" -> 3600), for clamd's local times.
+  tz=$(date +%z 2>/dev/null); PS_TZOFF=0
+  if valid '^[+-][0-9]{4}$' "${tz:-x}"; then
+    hh=$(printf '%s' "$tz" | cut -c 2-3); mm=$(printf '%s' "$tz" | cut -c 4-5)
+    PS_TZOFF=$(( (1$hh - 100) * 3600 + (1$mm - 100) * 60 ))   # "1"-prefixed: never read as octal
+    case $tz in -*) PS_TZOFF=$(( -PS_TZOFF )) ;; esac
+  fi
+  if [ "$OS" = macos ]; then ps_mac; else ps_linux; fi
+  [ -n "$INV_ERR" ] && INV_J="$INV_J,\"errors\":\"$INV_ERR\""
+  line="{\"v\":1$INV_J}"
+  if [ "${#line}" -gt 8000 ]; then line='{"v":1,"errors":"too_large"}'; fi
+  echo "Security posture: what this computer's own protection reports. Nothing was scanned or changed."
+  if [ "$OS" = macos ]; then
+    echo "macOS: XProtect's version and the OS protections only; XProtect Remediator's detections cannot be read."
+  elif [ -n "$PS_NTHREATS" ]; then
+    echo "ClamAV detections in the last $PS_WIN days: $PS_NTHREATS"
+  else
+    echo "No ClamAV on this computer: no detections can be reported."
+  fi
+  [ -n "$INV_ERR" ] && echo "Some facts could not be read: $INV_ERR"
+  printf 'RH-POSTURE-V1 %s %s\n' "$RID" "$line"
+  rm -f "$D/work/probe.out"
+  return 0
+}
 exec_task() {
   valid "$RUN_RE" "$1" || exit 1
   load_conf || exit 1
@@ -3542,6 +3906,7 @@ exec_task() {
     system.restart) t_restart ;;
     system.inventory) t_inventory ;;
     logs.errors) t_logs_errors ;;
+    security.posture) t_posture "$1" ;;
     client.update|script) t_script ;;
     client.signed) t_client_signed "$1" ;;
     *) exit 1 ;;

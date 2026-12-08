@@ -300,4 +300,25 @@ Differences from the decision above, found while building the server part (the c
   an XProtect target" above is wrong; it just cannot be read.)
 - **Schedule:** a server schedule of a new kind, `every` (`every_hours`), kept by Settings like the health schedule
   (`system: "posture"`); users cannot create one.
-- **Not built yet:** the Azure gate stages and the client probes (client PR).
+- **Not built yet:** the Azure gate stages.
+
+## As built (client)
+Client version 10 (macOS, Linux) and Windows `bootstrap.ps1` v6; CLIENT_PROTOCOL §12.13 is the contract. Differences
+from the decision above:
+- **macOS** reports protection status only (XProtect version and install time, Remediator's last run from entries
+  whose process image is inside `XProtect.app`, Gatekeeper, SIP, FileVault, the firewall), as the server's "as built"
+  says; `csrutil`'s *Custom Configuration* counts as SIP off.
+- **Linux detections** come from clamd's own log files (regular files owned by root, `clamav` or `clamscan`, not
+  writable by others; others are skipped and named in `errors`) and its journal (matched on `_SYSTEMD_UNIT` and
+  `_UID`), deduplicated by time and name. All ClamAV detections have state `unknown`. A clamd log line without a time
+  counts only while its file changed within the 14-day window. Linux also reports encryption (`lsblk`) and the firewall.
+- **Windows** runs each cmdlet in a runspace of its own with a 30 s limit. A Defender threat is listed when it is
+  active, failed or allowed, or was detected within 14 days. Another antivirus product is reported only when Defender
+  is not on. BitLocker on the system drive is reported as `encryption`.
+- Threat names are checked on the device by the same rule as on the server, so a path never leaves the device; a
+  name that fails is counted as `unrecognised-name` rather than dropped.
+- Security review (tunnel-security-reviewer) findings fixed before merge: journal read with `-a` and filtered before
+  any cap, continuation lines keep their time (only an unindented line starts an entry); log-file times read in awk and never going backwards, so a file name cannot date its own detection out of the window; byte-bounded log tails with NUL bytes removed and caps named in
+  `errors`; future detections limited to 5 minutes; group-writable logs and writable parent folders refused; no
+  `date -d` on macOS (and `lg_date` made the same, as a precaution); Remediator's last run matched on its own programs; ClamAV accounts from
+  local files only.

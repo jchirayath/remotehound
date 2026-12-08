@@ -830,7 +830,79 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 5" ($bsText -cmatch "\`$ClientVersion = '5'")
+Check "bootstrap: ClientVersion is 6" ($bsText -cmatch "\`$ClientVersion = '6'")
+
+# ---- security.posture (protocol 12.13): Defender, Security Center, firewall, BitLocker, through a stub ----
+Check 'catalog: security.posture is in the Windows catalog, takes no parameters, is idempotent' ($TaskParams.ContainsKey('security.posture') -and @($TaskParams['security.posture']).Count -eq 0 -and (Test-Idempotent 'security.posture') -and (Params 'security.posture' @{}).Err -eq '')
+Check 'params: security.posture refuses any parameter' ((Params 'security.posture' @{ deep = 'true' }).Err -match "unknown parameter 'deep'")
+$realTimed = ${function:Invoke-RhTimed}
+$t0 = Get-Date; $tr = & $realTimed 'x' 1 'Start-Sleep -Seconds 20'; $took = ((Get-Date) - $t0).TotalSeconds
+Check 'posture: a query past its time limit is stopped, reported as timeout' ($tr.Err -eq 'timeout' -and -not $tr.Ok -and $took -lt 5) "took=$took err=$($tr.Err)"
+$tr = & $realTimed 'x' 5 'Get-RhNoSuchCmdlet -ErrorAction Stop'
+Check 'posture: a cmdlet this edition lacks is reported as notfound' ($tr.Err -eq 'notfound') $tr.Err
+$tr = & $realTimed 'x' 5 '1; 2'
+Check 'posture: a query that answers in time returns its output' ($tr.Ok -and @($tr.Out).Count -eq 2) ($tr | ConvertTo-Json -Compress)
+$now = Get-Date
+$script:PsAns = @{}
+function Invoke-RhTimed([string]$Name, [int]$Seconds, [string]$Command) {
+    $script:PsCalls += , $Command
+    $k = ($Command -split ' ')[0]
+    if ($script:PsAns.ContainsKey($k)) { return $script:PsAns[$k] }
+    return @{ Ok = $false; Out = @(); Err = 'notfound' }
+}
+function Ok($o) { return @{ Ok = $true; Out = @($o); Err = '' } }
+function PsRun([string]$Id) {
+    $script:OutT.Clear(); $script:PsCalls = @()
+    $rc = Invoke-Posture $Id
+    $all = $script:OutT -join "`n"
+    $lines = @($script:OutT | Where-Object { $_ -like 'RH-POSTURE-V1 *' })
+    $j = $null; if ($lines.Count -eq 1 -and $lines[0].StartsWith("RH-POSTURE-V1 $Id {")) { $j = $lines[0].Substring(("RH-POSTURE-V1 $Id ").Length) | ConvertFrom-Json }
+    return @{ Rc = $rc; All = $all; Lines = $lines.Count; J = $j; Raw = $(if ($lines.Count) { $lines[0] } else { '' }) }
+}
+$U = 'C:' + [char]92 + 'Users' + [char]92 + 'ada' + [char]92
+$script:PsAns['Get-MpComputerStatus'] = Ok ([pscustomobject]@{ AMRunningMode = 'Normal'; AntivirusEnabled = $true; AMServiceEnabled = $true; RealTimeProtectionEnabled = $true; IsTamperProtected = $false
+    AntivirusSignatureVersion = '1.421.1234.0'; AntivirusSignatureLastUpdated = $now.AddHours(-5).AddMinutes(-1); QuickScanEndTime = $now.AddHours(-30).AddMinutes(-1); FullScanEndTime = [datetime]'1601-01-01' })
+$script:PsAns['Get-CimInstance'] = Ok @([pscustomobject]@{ displayName = 'Windows Defender'; productState = 397568 })
+$script:PsAns['Get-MpThreat'] = Ok @(
+    [pscustomobject]@{ ThreatID = 2147519003; ThreatName = 'Virus:DOS/EICAR_Test_File'; IsActive = $false; DidThreatExecute = $false },
+    [pscustomobject]@{ ThreatID = 2147735505; ThreatName = 'Trojan:Win32/Wacatac.B!ml'; IsActive = $true; DidThreatExecute = $true },
+    [pscustomobject]@{ ThreatID = 2147700001; ThreatName = 'Trojan:Win32/Old.A'; IsActive = $false; DidThreatExecute = $true },
+    [pscustomobject]@{ ThreatID = 2147700002; ThreatName = ($U + 'evil.exe'); IsActive = $true; DidThreatExecute = $true },
+    [pscustomobject]@{ ThreatID = 2147700003; ThreatName = 'Backdoor:Win32/Fail.A'; IsActive = $false; DidThreatExecute = $true })
+$script:PsAns['Get-MpThreatDetection'] = Ok @(
+    [pscustomobject]@{ ThreatID = 2147519003; ThreatStatusID = 3; InitialDetectionTime = $now.AddDays(-3); LastThreatStatusChangeTime = $now.AddDays(-3); Resources = @('file:_' + $U + 'Downloads' + [char]92 + 'eicar.com') },
+    [pscustomobject]@{ ThreatID = 2147519003; ThreatStatusID = 3; InitialDetectionTime = $now.AddDays(-2); LastThreatStatusChangeTime = $now.AddDays(-2); Resources = @('file:_' + $U + 'Documents' + [char]92 + 'secret-plans.docx') },
+    [pscustomobject]@{ ThreatID = 2147735505; ThreatStatusID = 1; InitialDetectionTime = $now.AddHours(-1); LastThreatStatusChangeTime = $now.AddHours(-1); Resources = @('file:_' + $U + 'x.exe') },
+    [pscustomobject]@{ ThreatID = 2147700001; ThreatStatusID = 4; InitialDetectionTime = $now.AddDays(-40); LastThreatStatusChangeTime = $now.AddDays(-40) },
+    [pscustomobject]@{ ThreatID = 2147700003; ThreatStatusID = 103; InitialDetectionTime = $now.AddDays(-60); LastThreatStatusChangeTime = $now.AddDays(-60) })
+$script:PsAns['Get-NetFirewallProfile'] = Ok @([pscustomobject]@{ Name = 'Domain'; Enabled = 'True' }, [pscustomobject]@{ Name = 'Private'; Enabled = 'True' }, [pscustomobject]@{ Name = 'Public'; Enabled = 'False' })
+$script:PsAns['Get-BitLockerVolume'] = Ok ([pscustomobject]@{ MountPoint = 'C:'; ProtectionStatus = 'On' })
+$r = PsRun 'run_pswin01'
+$j = $r.J
+Check 'posture (Windows): done 0, exactly one line with the run ID, valid JSON within 8000 bytes' ($r.Rc -eq 0 -and $r.Lines -eq 1 -and $null -ne $j -and $j.v -eq 1 -and $Utf8.GetByteCount($r.Raw) -lt 8100) $r.All
+Check 'posture (Windows): Defender on, real-time on, tamper off, signature version and ages; a never-run full scan left out' ($j.av_product -eq 'Microsoft Defender' -and $j.av_state -eq 'on' -and $j.av_realtime -eq 'on' -and $j.av_tamper -eq 'off' -and $j.av_sig_version -eq '1.421.1234.0' -and $j.av_sig_age_hours -eq 5 -and $j.quick_scan_age_hours -eq 30 -and $null -eq $j.full_scan_age_hours) $r.Raw
+$names = @($j.threats | ForEach-Object { $_.name })
+Check 'posture (Windows): active and failed threats first (whatever their age), then recent ones; old remediated left out; a path-like name counted as unrecognised-name' ($j.threats_total -eq 4 -and ($names -join '|') -ceq 'Trojan:Win32/Wacatac.B!ml|Backdoor:Win32/Fail.A|unrecognised-name|Virus:DOS/EICAR_Test_File') $r.Raw
+$w = $j.threats[0]; $fl = $j.threats[1]; $e = $j.threats[3]
+Check 'posture (Windows): states, executed, counts and times from the detections' ($w.state -eq 'active' -and $w.executed -eq $true -and $w.count -eq 1 -and $fl.state -eq 'failed' -and $e.state -eq 'remediated' -and $e.executed -eq $false -and $e.count -eq 2 -and [Math]::Abs($e.last_unix - [DateTimeOffset]::new($now.AddDays(-2)).ToUnixTimeSeconds()) -le 1 -and $j.window_days -eq 14) $r.Raw
+Check 'posture (Windows): firewall on for some profiles -> partial; BitLocker on' ($j.firewall -eq 'partial' -and $j.encryption -eq 'on' -and $null -eq $j.errors) $r.Raw
+Check 'posture (Windows): no file path, user name or Resources leave the computer' (-not $r.All.Contains([string][char]92) -and $r.All -notmatch 'ada|Users|Downloads|secret|eicar\.com|Resources') $r.All
+Check 'posture (Windows): only read-only queries ran' (@($script:PsCalls | Where-Object { $_ -notmatch '^(Get-MpComputerStatus|Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct|Get-MpThreat|Get-MpThreatDetection|Get-NetFirewallProfile|Get-BitLockerVolume -MountPoint ''[A-Za-z]:'') -ErrorAction Stop$' }).Count -eq 0) ($script:PsCalls -join ' | ')
+# Defender passive, another product in charge: that product, no Defender details.
+$script:PsAns['Get-MpComputerStatus'] = Ok ([pscustomobject]@{ AMRunningMode = 'Passive Mode'; AntivirusEnabled = $true; AMServiceEnabled = $true; RealTimeProtectionEnabled = $false })
+$script:PsAns['Get-CimInstance'] = Ok @([pscustomobject]@{ displayName = 'Windows Defender'; productState = 393472 }, [pscustomobject]@{ displayName = 'Contoso AV <Pro>'; productState = 266240 })
+$r = PsRun 'run_pswin02'; $j = $r.J
+Check 'posture (Windows): Defender passive and another product on -> that product, on; no real-time or tamper facts' ($j.av_product -eq 'Contoso AV Pro' -and $j.av_state -eq 'on' -and $null -eq $j.av_realtime -and $null -eq $j.av_tamper) $r.Raw
+# No Defender, no Security Center (Windows Server without the feature), no BitLocker module.
+$script:PsAns.Remove('Get-MpComputerStatus'); $script:PsAns['Get-CimInstance'] = @{ Ok = $false; Out = @(); Err = 'Invalid namespace' }; $script:PsAns.Remove('Get-BitLockerVolume')
+$r = PsRun 'run_pswin03'; $j = $r.J
+Check 'posture (Windows Server, no Defender): av_state absent, no threats list (unknown, never clean), says so, no errors' ($r.Rc -eq 0 -and $j.av_state -eq 'absent' -and $null -eq $j.av_product -and $null -eq $j.threats -and $null -eq $j.errors -and $null -eq $j.encryption -and $r.All -match 'Microsoft Defender is not on this computer') $r.Raw
+# Queries that time out or fail are named; the rest is still reported.
+$script:PsAns['Get-MpComputerStatus'] = @{ Ok = $false; Out = @(); Err = 'timeout' }
+$script:PsAns['Get-NetFirewallProfile'] = @{ Ok = $false; Out = @(); Err = 'Access denied' }
+$r = PsRun 'run_pswin04'; $j = $r.J
+Check 'posture (Windows): a timed-out Defender query and a failed firewall query -> errors defender_timeout,firewall; done 0' ($r.Rc -eq 0 -and $j.errors -ceq 'defender_timeout,firewall' -and $null -eq $j.av_state -and $null -eq $j.firewall -and $r.All -match 'Some facts could not be read') $r.Raw
+${function:Invoke-RhTimed} = $realTimed
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------
 $pp = New-RedirectedProcess $pwsh ('-NoProfile -NonInteractive -File {0} status' -f (Quote $twRunnerPath)) $twWork

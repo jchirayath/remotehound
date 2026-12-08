@@ -135,8 +135,11 @@ func TestPackUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) > maxUpdateScript/2 {
-		t.Errorf("the packed update is %d bytes: more than half of what devices take (%d)", len(out), maxUpdateScript)
+	// An early warning, not the limit: devices refuse a client.update over maxUpdateScript, so
+	// growth past 60% of it (client v10 is about 52%) needs a plan before it becomes a wall.
+	// Raised from 50% for client v10 (security.posture), owner's decision 2026-12-07.
+	if len(out) > maxUpdateScript*6/10 {
+		t.Errorf("the packed update is %d bytes: more than 60%% of what devices take (%d)", len(out), maxUpdateScript)
 	}
 	head, data, ok := strings.Cut(string(out), "\n#DATA\n")
 	if !ok || head+"\n#DATA\n" != client.UpdateUnpackSH {
