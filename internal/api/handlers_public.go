@@ -231,7 +231,11 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.Auth.Resolve(r.Context(), id, linkTo, true)
 	if err != nil {
-		s.Audit.Record(r.Context(), "auth.login", audit.Denied, "", map[string]any{"provider": p.ID(), "email": id.Email})
+		attrs := map[string]any{"provider": p.ID(), "email": id.Email}
+		if e := apierr.As(err); e != nil && e.Code == apierr.CodeEmailInUse {
+			attrs["reason"] = "email_in_use"
+		}
+		s.Audit.Record(r.Context(), "auth.login", audit.Denied, "", attrs)
 		s.fail(w, r, err)
 		return
 	}

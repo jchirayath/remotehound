@@ -28,6 +28,8 @@ The Users screen controls who can sign in, what they can do and which devices th
 
 - You cannot change your own role, block yourself or delete yourself.
 - The last admin cannot be demoted or deleted. Make someone else an admin first.
+- Two users cannot have the same e-mail. Adding or editing a user with an e-mail someone already has is refused, and a sign-in that would create a second user with that e-mail is refused too: that person should sign in as the existing user and link the new sign-in method from their [Profile](/docs/profile).
+- A user marked **Same e-mail as another user** dates from before this rule. Delete the one that should not exist, or change its e-mail (possible until it has signed in).
 
 ## Sign-in methods
 

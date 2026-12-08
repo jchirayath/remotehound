@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/config"
 	"github.com/jchirayath/remotehound/internal/core/httpx"
 	"github.com/jchirayath/remotehound/internal/core/store"
@@ -281,6 +282,46 @@ func TestRolesMapJITAndDenyByDefault(t *testing.T) {
 	u, err := a.Resolve(context.Background(), Identity{Provider: "entra", Subject: "y", Groups: []string{"rh-ops"}}, "", true)
 	if err != nil || u.Role != model.RoleOperator {
 		t.Fatalf("%v %+v", err, u)
+	}
+}
+
+// Role mapping never creates a second user with an e-mail another user has:
+// an IdP can supply any preferred_username (unverified), and e-mails decide
+// who is matched and whose things are revoked. Without an e-mail, or with a
+// new one, it still creates the user.
+func TestRolesMapNeverDuplicatesAnEmail(t *testing.T) {
+	a := newAuth(t)
+	_ = a.Store.Update(func(s *model.State) error {
+		s.Settings.RolesMap = map[string]string{"rh-ops": model.RoleOperator}
+		s.Users["usr_real"] = &model.User{Meta: model.Meta{ID: "usr_real", Version: 1}, Email: "admin@corp.example", Role: model.RoleAdmin,
+			Identities: []model.UserIdentity{{Provider: "google", Subject: "g-admin"}}}
+		return nil
+	})
+	_, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-imp", Email: "Admin@Corp.example", Groups: []string{"rh-ops"}}, "", true)
+	if e := apierr.As(err); e == nil || e.Code != apierr.CodeEmailInUse || e.Status != 403 {
+		t.Fatalf("look-alike created or wrong refusal: %v", err)
+	}
+	n := 0
+	a.Store.View(func(s *model.State) { n = len(s.Users) })
+	if n != 1 {
+		t.Fatalf("users = %d, want 1", n)
+	}
+	if u, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-new", Email: "new@corp.example", Groups: []string{"rh-ops"}}, "", true); err != nil || u.Role != model.RoleOperator {
+		t.Fatalf("a new e-mail was refused: %v", err)
+	}
+	// The same refusal on the proxy path (resolved on every request).
+	if _, err := a.Resolve(context.Background(), Identity{Provider: "proxy", Subject: "admin@corp.example", Email: "admin@corp.example", Groups: []string{"rh-ops"}}, "", false); apierr.As(err) == nil {
+		t.Fatal("proxy identity duplicated an e-mail")
+	}
+	// Unverified look-alikes that case folding cannot catch: a zero-width
+	// space, a trailing space, a Cyrillic "а". A verified one is not ours to judge.
+	for _, e := range []string{"admin@corp.example​", "admin@corp.example ", "аdmin@corp.example"} {
+		if _, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-" + e, Email: e, Groups: []string{"rh-ops"}}, "", true); err == nil {
+			t.Errorf("unverified look-alike %q created a user", e)
+		}
+	}
+	if _, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-v", Email: "v@corp.example", EmailVerified: true, Groups: []string{"rh-ops"}}, "", true); err != nil {
+		t.Fatalf("verified e-mail refused: %v", err)
 	}
 }
 

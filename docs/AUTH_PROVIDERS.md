@@ -37,6 +37,16 @@ Everyone else sees "not authorised". An **unverified email never binds or bootst
 sign-in methods themselves on **Profile → Sign-in methods** (link while signed in); a provider account can
 belong to only one RemoteHound user, and the last method cannot be removed.
 
+**E-mails are unique.** No two users share an e-mail: adding or editing a user is refused with `USER_EXISTS`, and
+the bootstrap or role-mapping step (4 and 5) never creates a user with an e-mail another user already has — the
+sign-in is refused with `EMAIL_IN_USE` (audited as `auth.login` denied, reason `email_in_use`). An IdP can put
+any `preferred_username` in place of an e-mail, so without this a stranger in a mapped group could get an account
+that looks like an admin's. Someone who really is that user links the new provider from their Profile instead. An e-mail the provider did not
+verify must be a plain ASCII address to be stored on a new user, so invisible or look-alike characters cannot pass for
+someone else's. Residual risk: someone in a mapped group whose provider lets them pick an unverified e-mail can take a
+colleague's address before that colleague first signs in; the colleague's sign-in is then refused (audited, reason
+`email_in_use`) until an admin deletes the user that took it.
+
 ## Microsoft Entra ID
 
 1. Entra admin centre → App registrations → New: *Web* redirect `https://<domain>/auth/callback/entra`.
