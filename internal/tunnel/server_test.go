@@ -44,7 +44,10 @@ type fakeHooks struct {
 	// goneOnceOnline: Device answers nil once srv lists the device's tunnel
 	// as registered, as if it was deleted between auth and registration.
 	goneOnceOnline bool
-	srv            *Server
+	// statusOnceOnline: Device answers with this status once srv lists the
+	// device's tunnel as registered (disabled during the login).
+	statusOnceOnline string
+	srv              *Server
 	// goneAtHook: srv.GoneAt as the Disconnected hook saw it (srv set).
 	goneAtHook time.Time
 }
@@ -69,6 +72,9 @@ func (f *fakeHooks) Device(id string) *model.Device {
 		return nil
 	}
 	cp := *f.dev
+	if f.statusOnceOnline != "" && f.srv != nil && f.srv.Online(id) {
+		cp.Status = f.statusOnceOnline
+	}
 	return &cp
 }
 func (f *fakeHooks) AllocatePort(string, string, []int) (int, error) { return f.port, nil }
@@ -178,26 +184,36 @@ func TestDisabledDeviceIsRefused(t *testing.T) {
 // provisioning code replaced, ADR-0011) does not keep a tunnel: the server
 // looks the device up again right after registering it.
 func TestDeviceDeletedDuringLoginKeepsNoTunnel(t *testing.T) {
-	srv, signer, h := setup(t)
-	h.mu.Lock()
-	h.goneOnceOnline, h.srv = true, srv
-	h.mu.Unlock()
-	c, err := dial(t, srv, "dev_test01", signer)
-	if err == nil {
-		defer c.Close()
-		done := make(chan error, 1)
-		go func() { done <- c.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("the tunnel of a deleted device stayed open")
-		}
-	}
-	for i := 0; i < 100 && srv.Online("dev_test01"); i++ {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if srv.Online("dev_test01") {
-		t.Fatal("a device deleted during its login is online")
+	// Disabled in that window is the same: auth saw an active
+	// device, so only the re-check can close it.
+	for name, set := range map[string]func(h *fakeHooks){
+		"deleted":  func(h *fakeHooks) { h.goneOnceOnline = true },
+		"disabled": func(h *fakeHooks) { h.statusOnceOnline = model.DeviceDisabled },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, signer, h := setup(t)
+			h.mu.Lock()
+			set(h)
+			h.srv = srv
+			h.mu.Unlock()
+			c, err := dial(t, srv, "dev_test01", signer)
+			if err == nil {
+				defer c.Close()
+				done := make(chan error, 1)
+				go func() { done <- c.Wait() }()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Fatalf("the tunnel of a %s device stayed open", name)
+				}
+			}
+			for i := 0; i < 100 && srv.Online("dev_test01"); i++ {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if srv.Online("dev_test01") {
+				t.Fatalf("a device %s during its login is online", name)
+			}
+		})
 	}
 }
 

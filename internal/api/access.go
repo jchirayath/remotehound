@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -74,4 +75,128 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 	}
 	s.Audit.Record(ctx, "user.sessions_ended", audit.Success, "user:"+userID,
 		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked})
+}
+
+// EndDeviceAccessLost is EndUserAccess seen from the device: it is called
+// after a device moved from group oldGroup to another, when the people who
+// may reach it changed although no user did. Everyone who could connect to it
+// before and cannot now loses what they have, open or not:
+//   - a live session on it whose owner may no longer connect to it is
+//     terminated at the tunnel, and so is every unattributed one (whoever is
+//     behind it may be one of them; someone still allowed connects again);
+//   - a share on a session on it whose grantee no longer sees its group is
+//     removed (a share needs that, as when it is made);
+//   - the Guacamole sessions of everyone who lost access are revoked — also of
+//     those with nothing open on it now, since a token from an earlier
+//     session can pick the connection again in Guacamole, which the tunnel
+//     cannot tell from a new one — and their pending connect links for it are
+//     dropped, so a connection is never credited to them. (Guacamole sessions
+//     are revoked per person, so their desktops on other devices close too;
+//     they connect again from RemoteHound.)
+//
+// The Guacamole gate checks every new connect or join against the device's
+// group as it is now (device.BlobAllowed), so a link minted before the move
+// does not work either. One audit record per call, only when something ended.
+func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, reason string) {
+	var live, users []string
+	type grant struct{ session, user string }
+	var drop []grant
+	lost := map[string]bool{}
+	s.Store.View(func(st *model.State) {
+		d := st.Devices[deviceID]
+		if d == nil {
+			return
+		}
+		actor := func(id string) *authz.Actor {
+			u := st.Users[id]
+			if u == nil {
+				return nil
+			}
+			return &authz.Actor{UserID: u.ID, Role: u.Role, GroupIDs: u.GroupIDs}
+		}
+		now, was := authz.Resource{GroupID: d.GroupID}, authz.Resource{GroupID: oldGroup}
+		for id := range st.Users {
+			if a := actor(id); authz.Can(a, authz.DeviceConnect, was) && !authz.Can(a, authz.DeviceConnect, now) {
+				lost[id] = true
+			}
+		}
+		for _, ss := range st.Sessions {
+			if ss.DeviceID != deviceID || !ss.EndedAt.IsZero() {
+				continue
+			}
+			if ss.UserID == "" || !authz.Can(actor(ss.UserID), authz.DeviceConnect, now) {
+				live = append(live, ss.ID)
+				if ss.UserID != "" {
+					lost[ss.UserID] = true
+				}
+			}
+			for _, sh := range ss.Shares {
+				if a := actor(sh.UserID); a == nil || !authz.SeesGroup(a, d.GroupID) {
+					drop = append(drop, grant{ss.ID, sh.UserID})
+					lost[sh.UserID] = true
+				}
+			}
+		}
+		for u := range lost {
+			users = append(users, u)
+		}
+	})
+	sort.Strings(live)
+	sort.Strings(users)
+	links := 0
+	if s.Devices != nil {
+		links = s.Devices.ForgetLinks(deviceID, lost)
+	}
+	ended := []string{}
+	for _, id := range live {
+		if s.Tunnel.TerminateSession(id) {
+			ended = append(ended, id)
+		}
+	}
+	unshared := []string{}
+	if len(drop) > 0 {
+		gone := map[grant]bool{}
+		for _, g := range drop {
+			gone[g] = true
+		}
+		now := time.Now().UTC()
+		if err := s.Store.Update(func(st *model.State) error {
+			unshared = unshared[:0]
+			for _, ss := range st.Sessions {
+				if ss.DeviceID != deviceID {
+					continue
+				}
+				kept := ss.Shares[:0]
+				for _, sh := range ss.Shares {
+					if !gone[grant{ss.ID, sh.UserID}] {
+						kept = append(kept, sh)
+					}
+				}
+				if len(kept) != len(ss.Shares) {
+					ss.Shares = kept
+					ss.Touch(now)
+					unshared = append(unshared, ss.ID)
+				}
+			}
+			return nil
+		}); err != nil {
+			// The shares stay (the gate's join check still sees them): say so.
+			s.Audit.Record(ctx, "device.access_ended", audit.Failure, "device:"+deviceID,
+				map[string]any{"reason": reason, "error": "shares not removed", "users": users})
+			unshared = unshared[:0]
+		}
+		sort.Strings(unshared)
+	}
+	revoked := 0
+	if s.GuacSessions != nil {
+		for _, u := range users {
+			revoked += s.GuacSessions.Revoke(ctx, u)
+		}
+	}
+	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && links == 0 {
+		return
+	}
+	s.Audit.Record(ctx, "device.access_ended", audit.Success, "device:"+deviceID,
+		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "users": users,
+			"guacamole_sessions": revoked, "links_dropped": links})
 }

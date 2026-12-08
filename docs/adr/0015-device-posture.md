@@ -274,8 +274,11 @@ Differences from the decision above, found while building the server part (the c
   `device.connect` record; a non-admin's request is audited as denied.
 - **Enforced at the tunnel too:** the tunnel asks a new optional hook, `SessionGate.AdmitSession`, before it opens a
   channel for a listener connection, and RemoteHound refuses connections to a device at risk unless an admin's override
-  link for it is pending. Without it, a Guacamole token minted before the quarantine could open new connections (a
-  reconnect), since the gate sees each link only once. It narrows what reaches a device and widens nothing.
+  link for it was signed in to Guacamole at the gate in the last 30 seconds (armed by the gate after it redeemed the
+  link for that admin; a link merely pending admits nothing, so an old token that reconnects while the admin has not
+  opened the link yet cannot take its one admission). Without it, a Guacamole token minted before the quarantine could
+  open new connections (a reconnect), since the gate sees each link only once. It narrows what reaches a device and
+  widens nothing.
 - **Links minted before a quarantine:** the Guacamole gate also checks every connect link against the server's own
   record of the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses
   one for a device at risk unless it was an admin's override. A link this server run did not mint, or a join into an

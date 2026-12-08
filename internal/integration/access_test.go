@@ -7,10 +7,12 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/model"
 )
 
 // liveSessionAs opens a Connect as u and plays guacd: it dials the tunnel
@@ -59,8 +61,12 @@ type accessFixture struct {
 	op    *harness
 }
 
-func newAccessFixture(t *testing.T) accessFixture {
-	h := start(t)
+func newAccessFixture(t *testing.T) accessFixture { return newAccessFixtureWith(t, nil) }
+
+// newAccessFixtureWith is newAccessFixture with extra environment (e.g. a
+// fake Guacamole behind the gate).
+func newAccessFixtureWith(t *testing.T, env map[string]string) accessFixture {
+	h := startWith(t, env)
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
 	devID := enrolOnline(t, h, grp.Data.ID)
@@ -170,5 +176,91 @@ func TestShareRecipientMustBeInTheDevicesGroup(t *testing.T) {
 	f.op.do("POST", "/api/v1/sessions/"+sid+"/shares", map[string]any{"user_id": admin2.Data.ID, "mode": "view"}, 200, nil)
 	if !auditHas(t, f.h, "session.share", "failure") && !auditHas(t, f.h, "session.share", "denied") {
 		t.Error("refused share not audited")
+	}
+}
+
+// S1: moving a device to a group its session owner and share grantee are not
+// in ends what they have open on it: the owner's live session is terminated,
+// the grantee's share removed, both their Guacamole sessions revoked; a
+// grantee who is in the new group keeps their share. Someone with nothing open
+// on it but a Guacamole token from earlier (which could pick the connection
+// again in Guacamole) has that revoked too. A connect link minted before the
+// move is refused at the gate (404, as for a device they cannot see). One
+// device.access_ended record.
+func TestDeviceMovedOutOfGroupEndsAccess(t *testing.T) {
+	fg := newFakeGuac(t)
+	f := newAccessFixtureWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	var lab struct{ Data struct{ ID string } }
+	f.h.do("POST", "/api/v1/groups", map[string]any{"name": "Lab"}, 201, &lab)
+	var stays, goes struct{ Data struct{ ID string } }
+	f.h.do("POST", "/api/v1/users", map[string]any{"email": "stays@example.com", "role": "operator", "group_ids": []string{f.grp, lab.Data.ID}}, 201, &stays)
+	f.h.do("POST", "/api/v1/users", map[string]any{"email": "goes@example.com", "role": "operator", "group_ids": []string{f.grp}}, 201, &goes)
+	var earlier struct{ Data struct{ ID string } }
+	f.h.do("POST", "/api/v1/users", map[string]any{"email": "earlier@example.com", "role": "operator", "group_ids": []string{f.grp}}, 201, &earlier)
+
+	// A link the owner minted and has not opened yet.
+	var pending struct{ Data struct{ URL string } }
+	f.op.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh"}, 200, &pending)
+	pendingData, _ := url.Parse("http://x" + pending.Data.URL)
+
+	sid, g := liveSessionAs(t, f.op, f.devID)
+	for _, u := range []string{stays.Data.ID, goes.Data.ID} {
+		f.op.do("POST", "/api/v1/sessions/"+sid+"/shares", map[string]any{"user_id": u, "mode": "view"}, 200, nil)
+	}
+	// Signed in to Guacamole for the device (after the owner's session is live,
+	// so that one is attributed); no session of theirs is open on it.
+	var old struct{ Data struct{ URL string } }
+	earlierH := f.h.as(earlier.Data.ID)
+	earlierH.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh"}, 200, &old)
+	oldData, _ := url.Parse("http://x" + old.Data.URL)
+	code, earlierTok := redeem(t, earlierH, oldData.Query().Get("data"))
+	if code != 200 || earlierTok == "" {
+		t.Fatalf("earlier sign-in: %d %q", code, earlierTok)
+	}
+	// The grantee who will lose access has a Guacamole session open.
+	var join struct{ Data struct{ URL string } }
+	goer := f.h.as(goes.Data.ID)
+	goer.do("POST", "/api/v1/sessions/"+sid+"/join", nil, 200, &join)
+	joinData, _ := url.Parse("http://x" + join.Data.URL)
+	code, goerTok := redeem(t, goer, joinData.Query().Get("data"))
+	if code != 200 || goerTok == "" {
+		t.Fatalf("grantee join: %d %q", code, goerTok)
+	}
+
+	var dev struct{ Data struct{ ETag string } }
+	f.h.do("GET", "/api/v1/devices/"+f.devID, nil, 200, &dev)
+	f.h.do("PATCH", "/api/v1/devices/"+f.devID, map[string]any{"group_id": lab.Data.ID}, 200, nil, "If-Match", dev.Data.ETag)
+
+	if !closedSoon(g) {
+		t.Fatal("the owner's live session survived the device moving out of their group")
+	}
+	if !fg.waitRevoked(goerTok) {
+		t.Fatal("the grantee's Guacamole session was not revoked")
+	}
+	if !fg.waitRevoked(earlierTok) {
+		t.Fatal("the Guacamole session of someone who lost access with nothing open was not revoked")
+	}
+	var shares []string
+	f.h.app.Store.View(func(st *model.State) {
+		for _, sh := range st.Sessions[sid].Shares {
+			shares = append(shares, sh.UserID)
+		}
+	})
+	if len(shares) != 1 || shares[0] != stays.Data.ID {
+		t.Fatalf("shares after the move: %v (want only the grantee still in its group)", shares)
+	}
+	if code, _ := redeem(t, f.op, pendingData.Query().Get("data")); code != 404 {
+		t.Fatalf("a link minted before the move redeemed with %d, want 404", code)
+	}
+	if auditCount(f.h, "device.access_ended", "device:"+f.devID) != 1 {
+		t.Fatal("the move's ended access is not audited once")
+	}
+
+	// A move that takes nobody's access (back, with everyone left able to
+	// reach it) records nothing more.
+	f.h.do("GET", "/api/v1/devices/"+f.devID, nil, 200, &dev)
+	f.h.do("PATCH", "/api/v1/devices/"+f.devID, map[string]any{"group_id": f.grp}, 200, nil, "If-Match", dev.Data.ETag)
+	if auditCount(f.h, "device.access_ended", "device:"+f.devID) != 1 {
+		t.Fatal("a move that ended nothing was audited")
 	}
 }

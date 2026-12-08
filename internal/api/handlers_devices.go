@@ -152,10 +152,17 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	oldGroup := ""
+	if d := s.Devices.Device(r.PathValue("id")); d != nil {
+		oldGroup = d.GroupID
+	}
 	out, err := s.Devices.Update(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), etag, p)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if p.GroupID != nil && out.GroupID != oldGroup { // who may reach it changed
+		s.EndDeviceAccessLost(r.Context(), out.ID, oldGroup, "device_moved")
 	}
 	w.Header().Set("ETag", out.ETag)
 	writeJSON(w, http.StatusOK, out, nil)

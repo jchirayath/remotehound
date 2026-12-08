@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -295,9 +296,12 @@ func TestPostureDeniedPaths(t *testing.T) {
 // The tunnel refuses a connection to a device at risk before anything reaches
 // the device, whatever Guacamole token opened it: here a link minted before
 // the quarantine, dialled as guacd would (ADR-0015 §7). An admin's override,
-// with a settled passkey, gets through.
+// with a settled passkey, gets through once the admin has signed in with it at
+// the Guacamole gate, not before: until then an old token reconnecting while
+// the admin's link is pending cannot take its one admission.
 func TestPostureTunnelRefusesConnections(t *testing.T) {
-	f := newAccessFixture(t)
+	fg := newFakeGuac(t)
+	f := newAccessFixtureWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
 	h := f.h
 	var conn struct{ Data struct{ URL string } }
 	h.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh"}, 200, &conn)
@@ -344,6 +348,20 @@ func TestPostureTunnelRefusesConnections(t *testing.T) {
 	h.do("POST", "/api/v1/devices/"+f.devID+"/connect", map[string]any{"service": "ssh", "posture_override": true}, 200, &conn)
 	for _, c := range openBlob(t, h, conn.Data.URL).Connections {
 		params = c.Parameters
+	}
+	// Not signed in with the override yet: the old token's reconnect is refused.
+	g1, err := net.Dial("tcp", net.JoinHostPort(params["hostname"], params["port"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1.SetReadDeadline(time.Now().Add(3 * time.Second)) //nolint:errcheck
+	if b, _ := io.ReadAll(g1); len(b) != 0 {
+		t.Fatalf("a connection rode on an override nobody had signed in with: %q", b)
+	}
+	g1.Close()
+	u, _ := url.Parse("http://x" + conn.Data.URL)
+	if code, tok := redeem(t, h, u.Query().Get("data")); code != 200 || tok == "" {
+		t.Fatalf("signing in with the override: %d %q", code, tok)
 	}
 	g2, err := net.Dial("tcp", net.JoinHostPort(params["hostname"], params["port"]))
 	if err != nil {

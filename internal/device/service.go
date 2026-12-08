@@ -77,8 +77,9 @@ type LogLine struct {
 type pendingConnect struct {
 	deviceID, kind, userID, connID string
 	until                          time.Time
-	postureOverride                bool // an admin connecting to a device at risk (ADR-0015)
-	admitted                       bool // AdmitSession let one connection in on this override; claimPending takes it first
+	postureOverride                bool      // an admin connecting to a device at risk (ADR-0015)
+	admitted                       bool      // AdmitSession let one connection in on this override; claimPending takes it first
+	armedUntil                     time.Time // OverrideRedeemed: the gate redeemed this override link; AdmitSession may use it until then
 }
 
 // RDPSecurityModes are guacd's RDP "security" values, exactly as it spells them.
