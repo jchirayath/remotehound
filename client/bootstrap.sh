@@ -3611,7 +3611,9 @@ ps_mtime() {   # FILE: its modification time (seconds since 1970), or nothing
   if valid '^[0-9]{1,12}$' "${pm:-x}"; then printf '%s\n' "$pm"; fi
 }
 ps_epoch() {   # utc|local TEXT BSD-FORMAT: TEXT as seconds since 1970 (GNU date -d, else BSD date -j -f)
-  if [ "$OS" = macos ]; then   # never "date -d" on a Mac (see lg_date)
+  # Never "date -d" on a Mac's BSD date (see lg_date); only a GNU date (one that
+  # answers --version) takes the -d path there.
+  if [ "$OS" = macos ] && ! date --version >/dev/null 2>&1; then
     if [ "$1" = utc ]; then env TZ=UTC date -j -f "$3" "$2" +%s 2>/dev/null; else date -j -f "$3" "$2" +%s 2>/dev/null; fi
     return
   fi
@@ -3766,7 +3768,7 @@ ps_linux() {
     lt=$(awk 'tolower($1) == "logtime" { v = tolower($2) } END { print v }' "$f")
     case $lt in yes|true|on|1) PS_LOGTIME=yes ;; *) [ "$PS_LOGTIME" = yes ] || PS_LOGTIME=no ;; esac
   done
-  det="$D/work/ps.det"; : >"$det"; tab=$(printf '\t')
+  det="$D/work/ps.det"; : >"$det"
   for f in "$PR/var/log/clamav/clamav.log" "$PR/var/log/clamav/clamd.log" "$PR/var/log/clamd.scan"; do
     [ -e "$f" ] || continue
     if ! ps_trusted "$f"; then inv_err clamd_log; continue; fi
