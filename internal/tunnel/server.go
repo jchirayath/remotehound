@@ -1007,11 +1007,11 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 			dc.manual = true
 		}
 		s.replace(dc)
-		// Re-check after registering: a device deleted between this login's
-		// auth and its registration (a delete kicks only the tunnels
-		// registered at that moment — e.g. an entry a provisioning code
-		// replaced, ADR-0011) must not keep a tunnel.
-		if s.cfg.Hooks.Device(dc.id) == nil {
+		// Re-check after registering: a device deleted or disabled between
+		// this login's auth and its registration (those kick only
+		// the tunnels registered at that moment — e.g. an entry a
+		// provisioning code replaced, ADR-0011) must not keep a tunnel.
+		if d := s.cfg.Hooks.Device(dc.id); d == nil || d.Status != model.DeviceActive {
 			dc.close("revoked")
 			return
 		}
@@ -1368,9 +1368,11 @@ type deviceConn struct {
 	taskLevel string // the level an agent v2 line reported (ADR-0007)
 	// taskWrites counts in-flight `task` control-line writes (NotifyTask).
 	taskWrites atomic.Int32
-	lastAlive  time.Time
-	closed     bool
-	done       chan struct{}
+	// pingWrite is set while a keepalive `ping` control-line write is in flight.
+	pingWrite atomic.Bool
+	lastAlive time.Time
+	closed    bool
+	done      chan struct{}
 
 	// Script-free tunnels (ADR-0005). id is written once, under mu, when a
 	// code login becomes a device; read it with devID() where that can race.
@@ -1519,9 +1521,24 @@ func (dc *deviceConn) keepalive(ctx context.Context) {
 		}
 		pings++
 		if pings%2 == 0 {
-			go dc.control("ping") // never let a non-reading client stall keepalive
+			dc.ping()
 		}
 	}
+}
+
+// ping writes the watchdog's `ping` control line without letting a
+// non-reading client stall keepalive, and without stacking writers behind
+// one: while a ping is still blocked (zero window) the next is skipped. It
+// reports whether a write was started.
+func (dc *deviceConn) ping() bool {
+	if !dc.pingWrite.CompareAndSwap(false, true) {
+		return false
+	}
+	go func() {
+		defer dc.pingWrite.Store(false)
+		dc.control("ping")
+	}()
+	return true
 }
 
 func (dc *deviceConn) control(line string) {

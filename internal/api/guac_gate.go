@@ -69,14 +69,23 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			// stale one (Guacamole's app always sends it). The gate removes it
 			// itself, from header, query and body, so only the blob counts.
 			dropTokens(r, form, func(string) bool { return true })
-			// A link minted before its device was quarantined (ADR-0015).
-			if blob, err := guac.Open(s.GuacSessions.Key, data); err == nil && s.Devices != nil {
-				if err := s.Devices.BlobAllowed(blob); err != nil {
+			// Checked against the device as it is now: a link minted before the
+			// device was quarantined (ADR-0015), or before it moved out of the
+			// person's groups.
+			blob, berr := guac.Open(s.GuacSessions.Key, data)
+			checked := berr == nil && s.Devices != nil
+			if checked {
+				if err := s.Devices.BlobAllowed(blob, a); err != nil {
 					if errors.Is(err, guac.ErrBadBlob) { // not minted by this server run: cannot be checked
 						s.guacDenied(w, r, err)
 						return
 					}
-					s.Audit.Record(r.Context(), "session.guacamole_denied", audit.Denied, "", map[string]any{"reason": apierr.CodeDeviceAtRisk})
+					reason := "refused"
+					var ae *apierr.Error
+					if errors.As(err, &ae) {
+						reason = ae.Code
+					}
+					s.Audit.Record(r.Context(), "session.guacamole_denied", audit.Denied, "", map[string]any{"reason": reason})
 					s.fail(w, r, err)
 					return
 				}
@@ -93,11 +102,17 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 				return
 			}
 			c := captureFrom(r, next)
-			if tok := authToken(c.status, c.buf.Bytes()); tok != "" && !s.GuacSessions.Redeemed(r.Context(), owner, data, tok, c.buf.Bytes(), now) {
+			tok := authToken(c.status, c.buf.Bytes())
+			if tok != "" && !s.GuacSessions.Redeemed(r.Context(), owner, data, tok, c.buf.Bytes(), now) {
 				s.guacDenied(w, r, guac.ErrBlobUsed) // revoked while in flight: the new session was ended
 				return
-			} else if tok == "" {
+			}
+			if tok == "" {
 				s.GuacSessions.Redeemed(r.Context(), owner, data, "", nil, now)
+			} else if checked {
+				// Signed in: an admin's "connect anyway" in it may now admit its
+				// one connection at the tunnel (ADR-0015).
+				s.Devices.OverrideRedeemed(blob)
 			}
 			c.writeTo(w)
 			return

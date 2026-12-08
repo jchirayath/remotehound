@@ -145,6 +145,37 @@ func TestParseAgentV2TaskLevel(t *testing.T) {
 	}
 }
 
+// Keepalive's `ping` control line has the same bound: while one ping write is
+// in flight (a client that stopped reading), no other is started, so a stuck
+// tunnel holds at most one ping goroutine however long it stays up.
+func TestKeepalivePingBoundsInFlightWrites(t *testing.T) {
+	srv, signer, _, _ := taskSetup(t)
+	agentTunnel(t, srv, signer, "agent v2 os=linux ver=1 host=box tasks=catalog services=ssh:22")
+	srv.mu.RLock()
+	dc := srv.conns["dev_test01"]
+	srv.mu.RUnlock()
+	if dc == nil {
+		t.Fatal("no live connection")
+	}
+	dc.pingWrite.Store(true) // as if a ping were stuck
+	for range 5 {
+		if dc.ping() {
+			t.Fatal("a ping was started while one was in flight")
+		}
+	}
+	dc.pingWrite.Store(false)
+	if !dc.ping() {
+		t.Fatal("ping refused with none in flight")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for dc.pingWrite.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("a finished ping write kept its slot")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // A device that stops reading its tunnel cannot make the server pile up
 // goroutines: at most maxTaskWrites `task` writes may be in flight; beyond
 // that NotifyTask refuses (the run stays pending for the next tick).
