@@ -110,12 +110,22 @@ func freePort(t *testing.T) int {
 // setup starts a tunnel server and returns it, the device signer and the hooks.
 func setup(t *testing.T) (*Server, ssh.Signer, *fakeHooks) {
 	t.Helper()
+	return setupWith(t, nil)
+}
+
+// setupWith is setup with config hooks set before the server starts.
+func setupWith(t *testing.T, opt func(*Config)) (*Server, ssh.Signer, *fakeHooks) {
+	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)
 	sshPub, _ := ssh.NewPublicKey(pub)
 	h := &fakeHooks{port: freePort(t), dev: &model.Device{Meta: model.Meta{ID: "dev_test01"}, Status: model.DeviceActive,
 		PublicKey: string(ssh.MarshalAuthorizedKey(sshPub)), Services: []model.Service{{Kind: "ssh", RemotePort: 22}}}}
-	srv, err := New(Config{ListenAddr: "127.0.0.1:0", BindHost: "127.0.0.1", HostKeyPath: filepath.Join(t.TempDir(), "hk"), Hooks: h, Keepalive: time.Hour})
+	cfg := Config{ListenAddr: "127.0.0.1:0", BindHost: "127.0.0.1", HostKeyPath: filepath.Join(t.TempDir(), "hk"), Hooks: h, Keepalive: time.Hour}
+	if opt != nil {
+		opt(&cfg)
+	}
+	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

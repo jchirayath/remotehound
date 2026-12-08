@@ -62,6 +62,7 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	if authz.ActorFrom(r.Context()).IsAdmin() { // serial numbers: admins only
 		v.Serial = d.Serial
 	}
+	s.Store.View(func(st *model.State) { v.GeoCountry = s.geoDeviceWarning(d, st) })
 	if s.Enroll != nil {
 		v.InstallCommand = s.Enroll.InstallCommand(d)
 	}

@@ -14,8 +14,10 @@ import (
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
+	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
+	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
@@ -56,6 +58,7 @@ type Server struct {
 	Health            *health.Service   // device health (ADR-0010); nil answers 503
 	ClientFiles       *store.Blobs      // uploaded signed client versions (ADR-0013)
 	Geo               *geo.Service      // IP location; nil: Settings show it as unavailable
+	GeoGate           *geoblock.Gate    // country rules (ADR-0014); nil: none
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -76,8 +79,10 @@ func (s *Server) Routes() http.Handler {
 	if s.GuacPath != "" {
 		guacPrefix = s.GuacPath + "/"
 	}
-	public := newLimiter(30, 10) // script fetch / redeem / status poll per IP
-	login := newLimiter(20, 10)  // login starts and callbacks per IP
+	// Per IP, tunable in Settings (ADR-0014): script fetch / redeem, and
+	// login starts and callbacks.
+	public := newTunableLimiter(func() int { return s.settingInt(func(x *model.Settings) int { return x.RateLimitPublicPerMinute }, 30) })
+	login := newTunableLimiter(func() int { return s.settingInt(func(x *model.Settings) int { return x.RateLimitLoginPerMinute }, 20) })
 	perUser := s.UserRatePerMinute
 	if perUser <= 0 {
 		perUser = 600
@@ -236,6 +241,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/v1/firewall/openings/{id}", priv(s.closeOpening))
 	mux.Handle("GET /api/v1/firewall/bans", priv(s.listBans))
 	mux.Handle("DELETE /api/v1/firewall/bans/{id}", priv(s.unban))
+	mux.Handle("GET /api/v1/geo/status", priv(s.geoStatus))
+	mux.Handle("GET /api/v1/geo/blocked", priv(s.geoBlocked))
+	mux.Handle("GET /api/v1/geo/lookup", priv(s.geoLookup))
 
 	mux.Handle("GET /api/v1/audit", priv(s.listAudit))
 	mux.Handle("GET /api/v1/logs", priv(s.queryLogs))
@@ -260,5 +268,15 @@ func (s *Server) Routes() http.Handler {
 	if s.Static != nil {
 		mux.Handle("/", s.Static)
 	}
-	return s.observe(securityHeaders(s.authenticate(mux)))
+	return s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
+}
+
+// settingInt reads one integer setting (def when unset).
+func (s *Server) settingInt(get func(*model.Settings) int, def int) int {
+	v := 0
+	s.Store.View(func(st *model.State) { v = get(&st.Settings) })
+	if v <= 0 {
+		return def
+	}
+	return v
 }

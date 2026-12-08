@@ -45,3 +45,17 @@ func TestMailsCarryLocationAndCredit(t *testing.T) {
 		t.Errorf("an e-mail without a location credits DB-IP:\n%s", m.msgs[2].body)
 	}
 }
+
+// A knock let in from a blocked country (ADR-0014 knock bypass) says so.
+func TestKnockMailFromABlockedCountry(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "firewall.knock_open", Outcome: audit.Success, Resource: "knock:kn_ada",
+		Attrs: map[string]any{"addr": "198.51.100.5", "country": "CN", "geo_blocked": true}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].body, "from a blocked country (CN)") {
+		t.Fatalf("e-mail: %+v", m.msgs)
+	}
+}

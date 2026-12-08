@@ -263,6 +263,44 @@ func (s *Service) Lookup(addr string) (loc Location, ok bool) {
 	return loc, loc != Location{}
 }
 
+// Country is the ISO 3166-1 alpha-2 code of addr's country (country blocking,
+// ADR-0014). ok is false when no database is loaded or the address is not
+// public or not known: an unknown address is never blocked.
+func (s *Service) Country(addr string) (code string, ok bool) {
+	if s == nil {
+		return "", false
+	}
+	a, err := netip.ParseAddr(strings.TrimSpace(addr))
+	if err != nil || !httpx.PublicAddr(a.Unmap()) {
+		return "", false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.loc == nil {
+		return "", false
+	}
+	v, err := s.loc.db.lookup(a)
+	if err != nil {
+		return "", false
+	}
+	m, _ := v.(map[string]any)
+	code = str(m, "country", "iso_code")
+	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return "", false
+	}
+	return code, true
+}
+
+// Ready reports whether a country (or city) database is loaded.
+func (s *Service) Ready() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loc != nil
+}
+
 // Describe is Lookup as one line ("" when nothing is known).
 func (s *Service) Describe(addr string) string {
 	l, _ := s.Lookup(addr)

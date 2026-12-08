@@ -196,6 +196,23 @@ network namespace after `compose down`. Remove it with
 (`firewall.apply` errors mean nft refused a change; `firewall.table_created` at runtime means someone
 flushed or replaced the table and the helper rebuilt it).
 
+## Locked out by a country rule (ADR-0014)
+
+Settings → Location and rate limits refuses to save Enforce when it would block the admin saving it, but data
+can be wrong and admins travel. In order:
+
+1. **Use an exempt address.** Addresses on `RH_FIREWALL_ALWAYS_ALLOW`, with a live allowlist entry, or opened by
+   your knock command are never blocked. Knock first (Firewall → your knock command), then open the console.
+2. **Turn country rules off on the host.** Through the host's admin SSH (port 22 is not a RemoteHound profile and
+   is never country-blocked) or the cloud provider's serial console / run-command: add `RH_GEO_DISABLE=true` to
+   RemoteHound's environment (on betty, through the PodcastHost repo like every change), restart the `remotehound`
+   container, sign in, fix the list or switch to Monitor, then remove the variable and restart again. Settings shows
+   *Switched off on the server* while it is set. `geo.disabled` is logged at start.
+3. **Add your address to the break-glass list** (`RH_FIREWALL_ALWAYS_ALLOW`, set the same value for `remotehound`
+   and `rh-firewall`) if you need a permanent way in.
+
+Nothing here touches open tunnels: devices that were connected stay connected throughout.
+
 ## Passkey step-up recovery
 
 Step-up (ADR-0009) can lock an admin out of dangerous actions when they lose their only passkey. In

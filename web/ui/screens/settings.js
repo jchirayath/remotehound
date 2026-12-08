@@ -10,7 +10,8 @@
  * member lists admins without a passkey (shown before switching to required) and any recovery.
  * Saving auth-related fields may ask for a passkey; lib/api.js runs that prompt and retries.
  * Notification channels (ntfy, webhooks): channel-form.js. Keys and versions of signed client updates
- * (ADR-0013): client-updates-form.js.
+ * (ADR-0013): client-updates-form.js. Country rules (ADR-0014): the plain fields are below; the state,
+ * country picker (geo_countries, an array: compared by value) and blocked list are geo-rules.js.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -23,6 +24,7 @@ import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
 import { geoStatus as geoStatusOf, CREDIT, LICENCE } from '../lib/geo-data.js'
+import { geoRulesPanel } from './geo-rules.js'
 
 /** IP location: where the databases stand, with DB-IP's credit and licence. */
 function geoStatus(geo) {
@@ -36,7 +38,7 @@ function geoStatus(geo) {
 }
 
 /** Form layout: section title → field specs. `k` is the Settings property. */
-export const SECTIONS = [
+export const SECTIONS = (writable = false, ctx = {}) => [
   ['Public address', 'How devices and browsers reach this server.', [
     { k: 'public_url', label: 'Public URL', type: 'url', mono: true, placeholder: 'https://rh.example.com' },
     { k: 'ssh_public_host', label: 'SSH tunnel host', mono: true, placeholder: 'rh.example.com' },
@@ -98,6 +100,13 @@ export const SECTIONS = [
     { k: 'health_security_crit_days', label: 'Critical when security updates wait longer than', type: 'number', min: 1, max: 365, suffix: 'days' },
     { k: 'health_inventory_stale_days', label: 'Warn when health facts are older than', type: 'number', min: 1, max: 90, suffix: 'days' },
   ]],
+  ['Location and rate limits', 'Refuse or monitor connections from countries you choose, on the device tunnel and (optionally) the console, and set how many requests one address may make. Your allowlist entries, knock openings and the server\'s break-glass addresses are never blocked. Start with Monitor.', [
+    { k: 'geo_mode', label: 'Country rule', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: list who would be blocked' }, { value: 'enforce', label: 'Enforce: block the listed countries' }] },
+    { k: 'geo_web', label: 'Also apply it to the console, API and enrolment', type: 'checkbox' },
+    { k: 'geo_knock_bypass', label: 'A correct knock from a blocked country still opens its address', type: 'checkbox' },
+    { k: 'rate_limit_public_per_minute', label: 'Enrolment requests per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
+    { k: 'rate_limit_login_per_minute', label: 'Sign-in attempts per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
+  ], (cur, fields, onChange) => geoRulesPanel({ current: cur, fields, writable, signal: ctx.signal, onChange })],
   ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address e-mails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
     { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 licence)', type: 'checkbox' },
     { k: 'geo_city', label: 'Include the city (a larger download: about 130 MB on disk instead of 20 MB)', type: 'checkbox' },
@@ -164,8 +173,9 @@ export default function render(ctx) {
     const patch = {}
     for (const [k, f] of Object.entries(fields)) {
       const v = f.get()
-      const was = current[k] ?? (f.input.type === 'checkbox' ? false : f.input.type === 'number' ? null : '')
-      if (v !== was && !(v === '' && was === null)) patch[k] = v
+      const was = current[k] ?? (Array.isArray(v) ? [] : f.input.type === 'checkbox' ? false : f.input.type === 'number' ? null : '')
+      const same = Array.isArray(v) ? JSON.stringify(v) === JSON.stringify(was) : v === was
+      if (!same && !(v === '' && was === null)) patch[k] = v
     }
     const map = roles.get()
     const before = current.roles_map || {}
@@ -185,7 +195,7 @@ export default function render(ctx) {
   function paint() {
     fields = {}
     const msg = h('div', { class: 'form__msg' })
-    const sections = SECTIONS.map(([title, desc, specs, extra]) => h('section', { class: 'card settings__section', 'aria-labelledby': `s-${specs[0].k}` },
+    const sections = SECTIONS(writable, ctx).map(([title, desc, specs, extra]) => h('section', { class: 'card settings__section', 'aria-labelledby': `s-${specs[0].k}` },
       h('div', { class: 'settings__intro' }, h('h2', { id: `s-${specs[0].k}`, class: 'card__title' }, title), h('p', { class: 'muted' }, desc)),
       h('div', { class: 'settings__fields' }, specs.map(s => {
         const f = field({
@@ -199,7 +209,7 @@ export default function render(ctx) {
         }
         fields[s.k] = f
         return f.el
-      }), extra ? extra(current) : null)))
+      }), extra ? extra(current, fields, sync) : null)))
     const rf = field({ id: 'settings.roles_claim', label: 'Role claim', value: current.roles_claim || '', mono: true, placeholder: 'groups', disabled: !writable, onInput: sync })
     fields.roles_claim = rf
     roles = rolesEditor(current.roles_map)

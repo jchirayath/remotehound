@@ -917,6 +917,9 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .stepup-policy__text { display: flex; flex-direction: column; }
 .stepup-policy__detail { font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .stepup-admins { margin: var(--space-xs) 0 0; padding-left: var(--space-lg); }
+.geo-rules { display: flex; flex-direction: column; gap: var(--space-md); }
+.geo-countries { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.geo-countries__item { display: inline-flex; align-items: center; gap: var(--space-xxs); }
 .nudge { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; padding: var(--space-sm) var(--space-xl); background: var(--color-status-info-subtle); color: var(--color-status-on-info-subtle); font-size: var(--font-size-sm); border-bottom: var(--hairline); }
 .nudge .btn-row { margin-left: auto; }
 .disclosure summary { cursor: pointer; min-height: var(--touch); display: flex; align-items: center; color: var(--color-text-muted); }

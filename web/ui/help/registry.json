@@ -399,8 +399,18 @@
         "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
         "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
         "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it.",
-        "Under **Client updates**, choose whether devices at task level catalog get signed client versions. With your own key, add its public key (and a spare) under **Client updates: keys and versions** first, then choose **Me, with my own key** and upload each signed version."
+        "Under **Client updates**, choose whether devices at task level catalog get signed client versions. With your own key, add its public key (and a spare) under **Client updates: keys and versions** first, then choose **Me, with my own key** and upload each signed version.",
+        "Under **Location and rate limits**, add the countries to block, choose **Monitor** and save. Check the list of blocked and would-be-blocked addresses for a few days, make yourself a knock credential or allowlist entry, then choose **Enforce**."
       ],
+      "columns": {
+        "addr": "The source address the rule refused, or would have in Monitor.",
+        "country": "The address's country in DB-IP's database. It is sometimes wrong; an allowlist entry fixes a single address.",
+        "surface": "Console: a web or API request. Tunnel: a device connection to the SSH port. Knock: a correct knock that was not allowed to open its address.",
+        "state": "Blocked (Enforce) or Would block (Monitor), the last time this address came.",
+        "count": "How many requests or connections from this address the rule counted since RemoteHound started.",
+        "device": "The device this address last belonged to, when it is one of yours.",
+        "last": "When the address last came."
+      },
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
         "Listeners, secrets and the identity provider are set with environment variables and need a restart; they are not shown here.",
@@ -408,12 +418,16 @@
       ],
       "troubleshooting": [
         {
+          "problem": "Saving the country rule says it would block me",
+          "fix": "Your own address is in a listed country. Add an allowlist entry or a knock credential for yourself on the Firewall screen, then save again. Locked out already? Set RH_GEO_DISABLE=true on the server and restart, or use an address on RH_FIREWALL_ALWAYS_ALLOW."
+        },
+        {
           "problem": "Saving says settings were changed by someone else",
           "fix": "Select **Reload** to load the latest values, then make your change again."
         },
         {
           "problem": "Saving asks me to confirm with a passkey",
-          "fix": "Changes to the public URL, sign-in roles, session lifetimes, recording, retention, client updates and the step-up policy are dangerous actions. Confirm in the dialog; it covers 5 minutes."
+          "fix": "Changes to the public URL, sign-in roles, session lifetimes, recording, retention, client updates, country rules and rate limits, and the step-up policy are dangerous actions. Confirm in the dialog; it covers 5 minutes."
         },
         {
           "problem": "A device does not get signed client updates",
@@ -950,6 +964,12 @@
     "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
     "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
     "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address e-mails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 licence, so e-mails with a location credit DB-IP. Off by default.",
+    "settings.geo_mode": "Off: no country is blocked. Monitor: nothing is blocked; addresses from the listed countries are counted and listed below, so you can see who would be. Enforce: new tunnel connections, knocks (unless knock bypass is on) and, with the console option, console and API requests from those countries are refused. Open tunnels and sessions are never cut. Unknown addresses are never blocked. Changing it asks for your passkey.",
+    "settings.geo_countries": "The countries to block, by their two-letter code. The list starts empty and RemoteHound never picks countries for you. A country rule removes background scanning; VPNs and cloud hosts in other countries walk straight past it, so it is not a replacement for keys and passkeys.",
+    "settings.geo_web": "Also apply the rule to the web console, the API, enrolment and remote sessions in the browser. Off: only the device tunnel and knocks are covered. Health checks (/healthz, /readyz) are never blocked.",
+    "settings.geo_knock_bypass": "On: a correct knock from a blocked country still opens its address, so a device that moves into a blocked country heals itself, and the knock e-mail says the country was blocked. Off: such knocks are refused and the device stays out until an admin adds an allowlist entry.",
+    "settings.rate_limit_public_per_minute": "Requests per minute one address may make to the public routes (enrolment script and redeem). An IPv6 address counts per /64. Short bursts of a third of this (at least 10) are allowed. 5 to 1000; 30 by default.",
+    "settings.rate_limit_login_per_minute": "Sign-in starts and callbacks per minute from one address (IPv6: per /64). 5 to 1000; 20 by default.",
     "settings.geo_city": "Uses DB-IP's city database instead of the country one, so locations name a city and region too. It is a 60 MB monthly download, about 130 MB on disk. City-level results are often wrong by tens of kilometres.",
     "settings.health_collect":"Runs the read-only Collect health facts task every day (04:00 UTC; a device that is off then gets it when it reconnects within 20 hours) on every device whose task level is catalog or custom. It reads facts and changes nothing. Off by default.",
     "settings.health_offline_warn_days": "A device not seen for longer than this is marked Needs attention.",
@@ -1228,6 +1248,11 @@
     "firewall.bans": {
       "title": "Nobody is banned",
       "body": "Sources that keep failing are listed here while their ban lasts (when automatic bans are on in Settings).",
+      "icon": "object.lock"
+    },
+    "settings.geo_blocked": {
+      "title": "Nobody blocked yet",
+      "body": "Addresses from the listed countries appear here as they arrive: blocked in Enforce, or would-be-blocked in Monitor. The list is kept in memory and starts again when RemoteHound restarts.",
       "icon": "object.lock"
     },
     "settings.channels": {
@@ -1540,6 +1565,21 @@
       "title": "The passkey request expired",
       "fix": "It lasts two minutes and works once. Try the action again to get a new one.",
       "doc": "/docs/passkeys"
+    },
+    "GEO_BLOCKED": {
+      "title": "Access from your location is blocked",
+      "fix": "This server's administrator blocks connections from your country. If you should have access, ask an admin to add an allowlist entry for your address, or use your knock command first.",
+      "doc": "/docs/settings"
+    },
+    "GEO_NO_DATA": {
+      "title": "No location data yet",
+      "fix": "Country rules cannot enforce before the country database is downloaded. Choose Monitor, wait until IP location shows the data, then switch to Enforce.",
+      "doc": "/docs/settings"
+    },
+    "GEO_SELF_BLOCK": {
+      "title": "This would block you",
+      "fix": "Your own address is in a country on the list. Add an allowlist entry or a knock credential for yourself on the Firewall screen first, or take that country off the list.",
+      "doc": "/docs/settings"
     },
     "STEPUP_PUBLIC_URL_LOCKED": {
       "title": "Passkeys are tied to the current address",

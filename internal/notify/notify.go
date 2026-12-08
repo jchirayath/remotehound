@@ -392,6 +392,10 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		if auto {
 			how = []fact{{"Knock", "automatic (the device's own credential)"}}
 		}
+		if blocked, _ := e.Attrs["geo_blocked"].(bool); blocked {
+			c, _ := e.Attrs["country"].(string)
+			how = append(how, fact{"Country rule", "from a blocked country (" + c + "); let in by its knock"})
+		}
 		prev, _ := e.Attrs["previous_addr"].(string)
 		if prev == addr {
 			prev = ""

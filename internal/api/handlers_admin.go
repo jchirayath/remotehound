@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
+	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
@@ -799,6 +801,13 @@ type settingsPatch struct {
 	// IP location (internal/geo).
 	GeoEnabled *bool `json:"geo_enabled"`
 	GeoCity    *bool `json:"geo_city"`
+	// Country rules and per-address limits (ADR-0014, internal/geoblock).
+	GeoMode                  *string   `json:"geo_mode"`
+	GeoCountries             *[]string `json:"geo_countries"`
+	GeoWeb                   *bool     `json:"geo_web"`
+	GeoKnockBypass           *bool     `json:"geo_knock_bypass"`
+	RateLimitPublicPerMinute *int      `json:"rate_limit_public_per_minute"`
+	RateLimitLoginPerMinute  *int      `json:"rate_limit_login_per_minute"`
 	// Device online/offline alerts (internal/presence).
 	AlertOnlineAfterMinutes  *int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes *int `json:"alert_offline_after_minutes"`
@@ -855,6 +864,21 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/health_inventory_stale_days", p.HealthInventoryStaleDays, 1, 90)
 	rng("/alert_online_after_minutes", p.AlertOnlineAfterMinutes, 1, 1440)
 	rng("/alert_offline_after_minutes", p.AlertOfflineAfterMinutes, 1, 1440)
+	rng("/rate_limit_public_per_minute", p.RateLimitPublicPerMinute, 5, 1000)
+	rng("/rate_limit_login_per_minute", p.RateLimitLoginPerMinute, 5, 1000)
+	if p.GeoMode != nil {
+		v.OneOf("/geo_mode", *p.GeoMode, model.GeoOff, model.GeoMonitor, model.GeoEnforce)
+	}
+	if p.GeoCountries != nil {
+		if len(*p.GeoCountries) > geoblock.MaxCountries {
+			v.Add("/geo_countries", "TOO_MANY", "List at most 250 countries.")
+		}
+		for i, c := range *p.GeoCountries {
+			if !geoblock.Known(c) {
+				v.Add("/geo_countries/"+strconv.Itoa(i), "UNKNOWN_COUNTRY", "Use two-letter ISO 3166-1 country codes, e.g. CN.")
+			}
+		}
+	}
 	if p.LogLevel != nil {
 		v.OneOf("/log_level", *p.LogLevel, "DEBUG", "INFO", "WARN", "ERROR")
 	}
@@ -922,6 +946,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var changed []string
 	collectWas, updatesWere := false, ""
 	var geoWas [2]bool
+	var ruleWas string
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
 		updatesWere = clientUpdateChoices(x)
@@ -1053,12 +1078,38 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.TasksOperatorsRun != nil {
 			set("tasks_operators_run", func() { x.TasksOperatorsRun = *p.TasksOperatorsRun })
 		}
-		geoWas = [2]bool{x.GeoEnabled, x.GeoCity}
+		geoWas = [2]bool{x.GeoEnabled || x.GeoMode != model.GeoOff, x.GeoCity}
+		ruleWas = geoRule(x)
 		if p.GeoEnabled != nil {
 			set("geo_enabled", func() { x.GeoEnabled = *p.GeoEnabled })
 		}
 		if p.GeoCity != nil {
 			set("geo_city", func() { x.GeoCity = *p.GeoCity })
+		}
+		if p.GeoMode != nil {
+			set("geo_mode", func() { x.GeoMode = *p.GeoMode })
+		}
+		if p.GeoCountries != nil {
+			set("geo_countries", func() {
+				cs := slices.Clone(*p.GeoCountries)
+				slices.Sort(cs)
+				x.GeoCountries = slices.Compact(cs)
+			})
+		}
+		if p.GeoWeb != nil {
+			set("geo_web", func() { x.GeoWeb = *p.GeoWeb })
+		}
+		if p.GeoKnockBypass != nil {
+			set("geo_knock_bypass", func() { x.GeoKnockBypass = *p.GeoKnockBypass })
+		}
+		if p.RateLimitPublicPerMinute != nil {
+			set("rate_limit_public_per_minute", func() { x.RateLimitPublicPerMinute = *p.RateLimitPublicPerMinute })
+		}
+		if p.RateLimitLoginPerMinute != nil {
+			set("rate_limit_login_per_minute", func() { x.RateLimitLoginPerMinute = *p.RateLimitLoginPerMinute })
+		}
+		if err := s.geoLockout(r, ruleWas, x, st); err != nil {
+			return err
 		}
 		collectWas = x.HealthCollect
 		if p.HealthCollect != nil {
@@ -1106,6 +1157,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if is := clientUpdateChoices(&out); is != updatesWere { // these decide what devices trust and get
 		attrs["client_updates_before"], attrs["client_updates_after"] = updatesWere, is
 	}
+	if is := geoRule(&out); is != ruleWas { // who may reach the server
+		attrs["geo_before"], attrs["geo_after"] = ruleWas, is
+	}
 	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
 	if out.HealthCollect != collectWas && s.Health != nil {
 		// Device health collection (ADR-0010): create or stop the daily
@@ -1114,7 +1168,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			logx.L().ErrorContext(r.Context(), "Health collection schedule not updated", logx.Event("health.collect"), logx.Err(err))
 		}
 	}
-	if [2]bool{out.GeoEnabled, out.GeoCity} != geoWas && s.Jobs != nil {
+	if [2]bool{out.GeoEnabled || out.GeoMode != model.GeoOff, out.GeoCity} != geoWas && s.Jobs != nil {
 		_ = s.Jobs.RunNow(geo.JobName) // fetch (or let go of) the databases now, not in 6 hours
 	}
 	w.Header().Set("ETag", out.ETag())
@@ -1184,6 +1238,31 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 		(p.ClientUpdatesSigner != nil && *p.ClientUpdatesSigner != cur.ClientSigner()) {
 		auth = true
 	}
+	// Who may reach the server at all (ADR-0014).
+	next := cur
+	if p.GeoMode != nil {
+		next.GeoMode = *p.GeoMode
+	}
+	if p.GeoCountries != nil {
+		cs := slices.Clone(*p.GeoCountries)
+		slices.Sort(cs)
+		next.GeoCountries = slices.Compact(cs)
+	}
+	if p.GeoWeb != nil {
+		next.GeoWeb = *p.GeoWeb
+	}
+	if p.GeoKnockBypass != nil {
+		next.GeoKnockBypass = *p.GeoKnockBypass
+	}
+	if p.RateLimitPublicPerMinute != nil {
+		next.RateLimitPublicPerMinute = *p.RateLimitPublicPerMinute
+	}
+	if p.RateLimitLoginPerMinute != nil {
+		next.RateLimitLoginPerMinute = *p.RateLimitLoginPerMinute
+	}
+	if geoRule(&next) != geoRule(&cur) {
+		auth = true
+	}
 	toRequired := false
 	if p.StepUpPolicy != nil && *p.StepUpPolicy != cur.StepUp() {
 		auth = true
@@ -1236,4 +1315,31 @@ func sameSet(a, b []string) bool {
 		seen[x] = true
 	}
 	return len(seen) == len(in)
+}
+
+// geoRule summarises the country rule and per-address limits, for the audit
+// record's before/after and for "did it change" (step-up, lockout checks).
+func geoRule(x *model.Settings) string {
+	return "mode=" + x.GeoMode + " countries=" + strings.Join(x.GeoCountries, ",") +
+		" web=" + strconv.FormatBool(x.GeoWeb) + " knock_bypass=" + strconv.FormatBool(x.GeoKnockBypass) +
+		" public_per_minute=" + strconv.Itoa(x.RateLimitPublicPerMinute) + " login_per_minute=" + strconv.Itoa(x.RateLimitLoginPerMinute)
+}
+
+// geoLockout refuses a change that leaves the country rule enforcing when
+// there is no data to enforce it with, or that would block the admin making
+// it (ADR-0014 "Lockout and recovery"). Only checked when the rule changes,
+// so an admin who is already exempt can still edit other settings.
+func (s *Server) geoLockout(r *http.Request, was string, x *model.Settings, st *model.State) error {
+	if x.GeoMode != model.GeoEnforce || geoRule(x) == was || len(x.GeoCountries) == 0 {
+		return nil
+	}
+	if s.GeoGate == nil || s.GeoGate.StateOf(*x) == geoblock.StateNoData {
+		return apierr.Conflict(apierr.CodeGeoNoData, "Country rules cannot enforce yet: no location data is loaded. Turn on Monitor, wait for the download (Settings → IP location shows it), then switch to Enforce.")
+	}
+	ip := clientIP(r, s.TrustedProxies)
+	if d := s.GeoGate.Evaluate(geoblock.SurfaceWeb, ip, *x, st); d.Block {
+		return apierr.Conflict(apierr.CodeGeoSelfBlock, "This would block you: your address ("+ip+") is in "+d.Country+
+			", which is on the list. Add an allowlist entry or a knock credential for yourself first, or take "+d.Country+" off the list.")
+	}
+	return nil
 }

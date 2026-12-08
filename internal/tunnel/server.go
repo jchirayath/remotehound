@@ -204,6 +204,11 @@ type Config struct {
 	// count repeats of it once; every other failure has retryKey "" and must
 	// always count.
 	OnAuthFailure func(ip, retryKey string)
+	// Admit, when set, is asked about every accepted connection's source
+	// address before anything else (country rules, ADR-0014); false closes
+	// the connection before the SSH handshake. It can only refuse: an
+	// admitted connection meets every check that follows unchanged.
+	Admit func(ip string) bool
 }
 
 // Server is the tunnel endpoint.
@@ -915,6 +920,10 @@ func (p *pending) count() int {
 
 func (s *Server) handshake(ctx context.Context, c net.Conn) {
 	ip := hostOnly(c.RemoteAddr())
+	if s.cfg.Admit != nil && !s.cfg.Admit(ip) {
+		c.Close()
+		return
+	}
 	pc, ok := s.pending.admit(ip, c)
 	if !ok {
 		c.Close()

@@ -26,6 +26,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
+	"github.com/jchirayath/remotehound/internal/geoblock"
 )
 
 type ctxSession struct{}
@@ -277,6 +278,27 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// ---- country rules (ADR-0014) --------------------------------------------------
+
+// geoGate refuses requests from a blocked country (Settings → Location and
+// rate limits, with "apply to the console" on) with 403 GEO_BLOCKED. Health
+// probes are never blocked; the break-glass list, the allowlist and knock
+// openings are exempt (internal/geoblock). Monitor mode only counts.
+func (s *Server) geoGate(next http.Handler) http.Handler {
+	if s.GeoGate == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+			if d := s.GeoGate.Check(geoblock.SurfaceWeb, clientIP(r, s.TrustedProxies)); d.Block {
+				s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodeGeoBlocked, "Access from your location is blocked by this server's administrator."))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ---- rate limiting (API-4) ---------------------------------------------------
 
 // limiter is a per-key token bucket.
@@ -285,6 +307,9 @@ type limiter struct {
 	rate    float64 // tokens per second
 	burst   float64
 	buckets map[string]*bucket
+	// perMinute, when set, is read on every request (Settings-tunable limits);
+	// the burst follows it (see burstFor).
+	perMinute func() int
 }
 
 type bucket struct {
@@ -296,9 +321,29 @@ func newLimiter(perMinute, burst int) *limiter {
 	return &limiter{rate: float64(perMinute) / 60, burst: float64(burst), buckets: map[string]*bucket{}}
 }
 
+// newTunableLimiter is a limiter whose rate Settings can change at runtime.
+func newTunableLimiter(perMinute func() int) *limiter {
+	l := newLimiter(1, 1)
+	l.perMinute = perMinute
+	return l
+}
+
+// burstFor: a third of a minute's allowance, at least 10 (or the whole
+// allowance when that is smaller). 30/min → 10, 20/min → 10, 300/min → 100.
+func burstFor(perMinute int) int {
+	return max(min(perMinute, 10), perMinute/3)
+}
+
 func (l *limiter) allow(key string) bool {
+	var pm int
+	if l.perMinute != nil {
+		pm = max(1, l.perMinute())
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if pm > 0 {
+		l.rate, l.burst = float64(pm)/60, float64(burstFor(pm))
+	}
 	now := time.Now()
 	b, ok := l.buckets[key]
 	if !ok {

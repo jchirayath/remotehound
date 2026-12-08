@@ -284,6 +284,15 @@ func (s *Service) exempt(a netip.Addr, p BanPolicy, st *model.State, alwaysAllow
 	if p.Allowlisted {
 		return ""
 	}
+	return Opened(a, st, now)
+}
+
+// Opened reports why the firewall lets a in whatever else applies ("" =
+// nothing does): a live allowlist entry (of an active device, when it has
+// one) or a knock opening. Bans (unless Settings say otherwise) and country
+// rules (ADR-0014) skip such addresses.
+func Opened(a netip.Addr, st *model.State, now time.Time) string {
+	a = a.Unmap()
 	for _, e := range st.FirewallEntries {
 		if e.Expired(now) {
 			continue

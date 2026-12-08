@@ -3,72 +3,16 @@ package geo
 
 import (
 	"bytes"
-	"encoding/binary"
 	"math/rand/v2"
 	"net/netip"
-	"sort"
 	"testing"
+
+	"github.com/jchirayath/remotehound/internal/geo/geotest"
 )
 
-// ---- a small MaxMind DB writer, for tests only ----
-
-func encSize(typ int, size int) []byte {
-	var ctrl []byte
-	var ext []byte
-	t := typ
-	if typ > 7 {
-		t, ext = 0, []byte{byte(typ - 7)}
-	}
-	var extra []byte
-	switch {
-	case size < 29:
-	case size < 285:
-		extra, size = []byte{byte(size - 29)}, 29
-	case size < 65821:
-		v := size - 285
-		extra, size = []byte{byte(v >> 8), byte(v)}, 30
-	default:
-		v := size - 65821
-		extra, size = []byte{byte(v >> 16), byte(v >> 8), byte(v)}, 31
-	}
-	ctrl = []byte{byte(t<<5 | size)}
-	return append(append(ctrl, ext...), extra...)
-}
-
-func enc(v any) []byte {
-	switch x := v.(type) {
-	case string:
-		return append(encSize(2, len(x)), x...)
-	case int:
-		b := binary.BigEndian.AppendUint32(nil, uint32(x))
-		b = bytes.TrimLeft(b, "\x00")
-		return append(encSize(6, len(b)), b...)
-	case bool:
-		n := 0
-		if x {
-			n = 1
-		}
-		return encSize(14, n)
-	case []any:
-		out := encSize(11, len(x))
-		for _, e := range x {
-			out = append(out, enc(e)...)
-		}
-		return out
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := encSize(7, len(x))
-		for _, k := range keys {
-			out = append(append(out, enc(k)...), enc(x[k])...)
-		}
-		return out
-	}
-	panic("enc: unsupported type")
-}
+// The writer lives in geotest (integration tests use it too).
+func encSize(typ, size int) []byte { return geotest.EncSize(typ, size) }
+func enc(v any) []byte             { return geotest.Enc(v) }
 
 // testEpoch is the build_epoch buildMMDB writes (2025-12-01 unless a test
 // changes it).
@@ -80,83 +24,17 @@ type entry struct {
 }
 
 // buildMMDB writes a database (IPv6 tree unless ipv4) with the given record
-// size. IPv4 prefixes in an IPv6 tree go under ::/96, as MaxMind's do.
+// size and testEpoch.
 func buildMMDB(t *testing.T, ipVersion, recordSize int, dbType string, entries []entry) []byte {
 	t.Helper()
-	type ref struct{ kind, idx int } // kind 0 empty, 1 node, 2 data offset
-	nodes := [][2]ref{{}}
-	var data []byte
-	for _, e := range entries {
-		p := netip.MustParsePrefix(e.prefix)
-		var ip []byte
-		bits := p.Bits()
-		if ipVersion == 6 {
-			a := p.Addr().As16()
-			if p.Addr().Is4() { // ::a.b.c.d
-				v4 := p.Addr().As4()
-				a = [16]byte{}
-				copy(a[12:], v4[:])
-				bits += 96
-			}
-			ip = a[:]
-		} else {
-			a := p.Addr().As4()
-			ip = a[:]
-		}
-		off := len(data)
-		data = append(data, enc(e.rec)...)
-		n := 0
-		for i := 0; i < bits; i++ {
-			bit := int(ip[i/8] >> (7 - uint(i%8)) & 1)
-			if i == bits-1 {
-				nodes[n][bit] = ref{2, off}
-				break
-			}
-			if nodes[n][bit].kind != 1 {
-				nodes = append(nodes, [2]ref{})
-				nodes[n][bit] = ref{1, len(nodes) - 1}
-			}
-			n = nodes[n][bit].idx
-		}
+	es := make([]geotest.Entry, len(entries))
+	for i, e := range entries {
+		es[i] = geotest.Entry{Prefix: e.prefix, Rec: e.rec}
 	}
-	nc := len(nodes)
-	val := func(r ref) uint32 {
-		switch r.kind {
-		case 1:
-			return uint32(r.idx)
-		case 2:
-			return uint32(nc + 16 + r.idx)
-		}
-		return uint32(nc)
-	}
-	var tree []byte
-	for _, nd := range nodes {
-		l, r := val(nd[0]), val(nd[1])
-		switch recordSize {
-		case 24:
-			tree = append(tree, byte(l>>16), byte(l>>8), byte(l), byte(r>>16), byte(r>>8), byte(r))
-		case 28:
-			tree = append(tree, byte(l>>16), byte(l>>8), byte(l), byte((l>>24)<<4|(r>>24)&0x0f), byte(r>>16), byte(r>>8), byte(r))
-		case 32:
-			tree = binary.BigEndian.AppendUint32(tree, l)
-			tree = binary.BigEndian.AppendUint32(tree, r)
-		}
-	}
-	out := append(tree, make([]byte, 16)...)
-	out = append(out, data...)
-	out = append(out, metaMarker...)
-	out = append(out, enc(map[string]any{
-		"binary_format_major_version": 2, "binary_format_minor_version": 0,
-		"node_count": nc, "record_size": recordSize, "ip_version": ipVersion,
-		"database_type": dbType, "build_epoch": testEpoch,
-		"languages": []any{"en"}, "description": map[string]any{"en": "test"},
-	})...)
-	return out
+	return geotest.Build(ipVersion, recordSize, dbType, testEpoch, es)
 }
 
-func country(code, name string) map[string]any {
-	return map[string]any{"country": map[string]any{"iso_code": code, "names": map[string]any{"en": name}}}
-}
+func country(code, name string) map[string]any { return geotest.Country(code, name) }
 
 var testEntries = []entry{
 	{"203.0.113.0/24", country("DE", "Germany")},

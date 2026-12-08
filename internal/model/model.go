@@ -830,6 +830,20 @@ type Settings struct {
 	// GeoCity takes the city edition instead of the country one. Off by default.
 	GeoEnabled bool `json:"geo_enabled"`
 	GeoCity    bool `json:"geo_city"`
+	// Country blocking (ADR-0014, internal/geoblock). GeoMode: off | monitor
+	// (count what would be blocked) | enforce. GeoCountries: ISO 3166-1
+	// alpha-2 codes, sorted, empty by default. GeoWeb applies the rule to the
+	// console, API and enrolment as well as the tunnel. GeoKnockBypass lets a
+	// correct knock from a blocked country open its address. "" GeoMode means
+	// the fields predate this release (FillDefaults sets all three).
+	GeoMode        string   `json:"geo_mode"`
+	GeoCountries   []string `json:"geo_countries"`
+	GeoWeb         bool     `json:"geo_web"`
+	GeoKnockBypass bool     `json:"geo_knock_bypass"`
+	// Per-address request limits on the public routes (enrolment script,
+	// redeem) and on sign-in, per minute (ADR-0014; were fixed at 30 and 20).
+	RateLimitPublicPerMinute int `json:"rate_limit_public_per_minute"`
+	RateLimitLoginPerMinute  int `json:"rate_limit_login_per_minute"`
 
 	// Signed client updates (ADR-0013, internal/clientupdate). "" reads as the
 	// default (ClientKinds, ClientSigner). ClientUpdateKeys are the admin's own
@@ -952,13 +966,27 @@ func (s *Settings) FillDefaults() bool {
 		p *int
 		v int
 	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440},
-		{&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10}} {
+		{&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10},
+		{&s.RateLimitPublicPerMinute, 30}, {&s.RateLimitLoginPerMinute, 20}} {
 		if *f.p == 0 {
 			*f.p, changed = f.v, true
 		}
 	}
+	if s.GeoMode == "" {
+		s.GeoMode, s.GeoWeb, s.GeoKnockBypass, changed = GeoOff, true, true, true
+	}
+	if s.GeoCountries == nil {
+		s.GeoCountries, changed = []string{}, true
+	}
 	return changed
 }
+
+// Country blocking modes (Settings.GeoMode).
+const (
+	GeoOff     = "off"
+	GeoMonitor = "monitor"
+	GeoEnforce = "enforce"
+)
 
 // DefaultSettings are applied on first boot; every value is editable in the UI.
 func DefaultSettings(publicURL, sshHost string, sshPort int) Settings {
