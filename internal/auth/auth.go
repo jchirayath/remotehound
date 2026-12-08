@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/store"
+	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -175,6 +176,10 @@ func itoa(n int) string {
 //  4. the bootstrap admin (verified email) while no admin exists;
 //  5. just-in-time creation when roles_map grants a role for the identity's groups.
 //
+// Steps 4 and 5 never create a second user with an e-mail another user already
+// has (EMAIL_IN_USE): e-mails pre-authorise, match and attribute people, and an
+// IdP can supply any preferred_username.
+//
 // Otherwise access is denied (no silent self-registration). A role granted by
 // roles_map is re-applied at every login so IdP group changes take effect.
 func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string, interactive bool) (*model.User, error) {
@@ -253,6 +258,18 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 					who = "your " + id.Provider + " account"
 				}
 				return apierr.Forbidden("Your account is not authorised for RemoteHound. Ask an admin to add " + who + ".")
+			}
+			if id.Email != "" && !id.EmailVerified && !plainEmail(id.Email) {
+				return apierr.Forbidden("Your " + id.Provider + " account did not send a usable e-mail address. Ask an admin to add you.")
+			}
+			if id.Email != "" {
+				for _, c := range s.Users {
+					if strings.EqualFold(c.Email, id.Email) {
+						return apierr.New(http.StatusForbidden, apierr.CodeEmailInUse,
+							"Another RemoteHound user already has the e-mail "+id.Email+", and this "+id.Provider+
+								" account is not linked to it. Sign in as that user and link it from your profile, or ask an admin.")
+					}
+				}
 			}
 			u = &model.User{Meta: model.Meta{ID: ids.New("usr"), CreatedAt: now, UpdatedAt: now, Version: 1},
 				Email: id.Email, DisplayName: personName(id.Name), Role: role, GroupIDs: []string{}, Theme: "system"}
@@ -369,4 +386,17 @@ func personName(name string) string {
 		return ""
 	}
 	return truncateStr(n, 128)
+}
+
+// plainEmail reports whether an e-mail the provider did not verify may be
+// stored on a new user: a plain ASCII address, so invisible characters,
+// spaces or look-alike letters cannot make it pass for another user's.
+func plainEmail(e string) bool {
+	for i := 0; i < len(e); i++ {
+		if e[i] <= ' ' || e[i] >= 0x7f {
+			return false
+		}
+	}
+	var c validate.Collector
+	return c.Email("/email", e)
 }

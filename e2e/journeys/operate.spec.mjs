@@ -475,3 +475,23 @@ test('@feature:enroll edit an open code, clear used and expired codes, revoke th
   await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click()
   await expect(page.getByText('Code revoked')).toBeVisible()
 })
+
+test('@feature:users e-mails are unique: a duplicate is refused, and an old one is marked on the list', async ({ page, request }) => {
+  const email = `e2e-dup-${Date.now().toString(36)}@example.com`
+  const made = await api(request, ADMIN, 'POST', '/api/v1/users', { email, role: 'viewer' })
+  expect(made.status).toBe(201)
+  expect((await api(request, ADMIN, 'POST', '/api/v1/users', { email: email.toUpperCase(), role: 'viewer' })).status).toBe(409)
+  // A duplicate from before the rule (forced answer: the server no longer makes one).
+  await page.route(url => url.pathname === '/api/v1/users', async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const res = await route.fetch()
+    const body = await res.json()
+    for (const u of body.data) if (u.email === email) u.email_shared = true
+    await route.fulfill({ response: res, body: JSON.stringify(body) })
+  })
+  await open(page, '/users')
+  const row = page.getByRole('row', { name: new RegExp(email) })
+  await expect(row.getByText('Same e-mail as another user')).toBeVisible()
+  await expect(page.getByRole('row', { name: /admin@example\.com/ }).getByText('Same e-mail as another user')).toHaveCount(0)
+  await api(request, ADMIN, 'DELETE', `/api/v1/users/${made.body.data.id}`)
+})

@@ -418,6 +418,9 @@ type userView struct {
 	// Owns: what the user made that keeps working without them (GET one user
 	// only), so whoever deletes them can revoke it too.
 	Owns *ownedCounts `json:"owns,omitempty"`
+	// EmailShared: another user has the same e-mail (left from before e-mails
+	// were kept unique). Shown on the Users screen to clean up; omitted when false.
+	EmailShared bool `json:"email_shared,omitempty"`
 }
 
 // ownedCounts: notification channels, provisioning codes and knock commands
@@ -532,7 +535,13 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	q := qparam(r, "q")
 	var all []*model.User
+	emails := map[string]int{}
 	s.Store.View(func(st *model.State) {
+		for _, u := range st.Users {
+			if u.Email != "" {
+				emails[strings.ToLower(u.Email)]++
+			}
+		}
 		for _, u := range st.Users {
 			if store.Contains(q, u.Email, u.DisplayName) {
 				cp := *u
@@ -551,6 +560,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	out := make([]userView, len(page))
 	for i, id := range page {
 		out[i] = toUserView(byID[id])
+		out[i].EmailShared = emails[strings.ToLower(out[i].Email)] > 1
 	}
 	writeJSON(w, http.StatusOK, out, &meta{NextPageToken: next, Total: len(all)})
 }
@@ -674,6 +684,11 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		if in.Email != nil && !strings.EqualFold(*in.Email, u.Email) {
 			if len(u.Identities) > 0 {
 				return apierr.Validation([]apierr.FieldError{{Pointer: "/email", Code: "IMMUTABLE", Detail: "Email is fixed once the user has signed in."}})
+			}
+			for _, o := range st.Users {
+				if o.ID != u.ID && strings.EqualFold(o.Email, *in.Email) {
+					return apierr.Conflict(apierr.CodeUserExists, "A user with this email already exists.")
+				}
 			}
 			u.Email = strings.ToLower(*in.Email)
 		}

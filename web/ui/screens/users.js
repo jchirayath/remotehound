@@ -125,7 +125,7 @@ export default function render(ctx) {
       return api.get('/api/v1/users', { ...query, page_size: 50, page_token: pageToken }, { signal })
     },
     columns: [
-      { id: 'name', label: 'Name', primary: true, value: (u) => u.display_name || u.email, render: (u) => h('span', { class: 'cell-stack' }, h('span', { class: 'cell-title' }, u.display_name || u.email, u.id === session.me?.id ? h('span', { class: 'muted' }, ' (you)') : null), u.display_name ? h('span', { class: 'cell-sub' }, u.email) : null) },
+      { id: 'name', label: 'Name', primary: true, value: (u) => u.display_name || u.email, render: (u) => h('span', { class: 'cell-stack' }, h('span', { class: 'cell-title' }, u.display_name || u.email, u.id === session.me?.id ? h('span', { class: 'muted' }, ' (you)') : null), u.display_name ? h('span', { class: 'cell-sub' }, u.email) : null, u.email_shared ? h('span', { title: 'Another user has this e-mail. Delete or change the one that should not have it.' }, badge('Same e-mail as another user', 'warning')) : null) },
       { id: 'role', label: 'Role', render: (u) => badge(u.role, ROLE_TONE[u.role] || 'neutral') },
       { id: 'groups', label: 'Groups', sortable: false, value: (u) => (u.group_ids || []).map(id => gmap.get(id)?.name || id).join(', '),
         render: (u) => (u.role === 'admin' ? h('span', { class: 'muted' }, 'All groups') : (u.group_ids || []).length ? h('span', { class: 'chips' }, u.group_ids.map(id => groupPill(gmap.get(id) || { name: id, color: 'slate' }))) : h('span', { class: 'muted' }, 'None')) },
