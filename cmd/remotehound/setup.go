@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/jchirayath/remotehound/internal/app"
 	"github.com/jchirayath/remotehound/internal/setup"
@@ -27,6 +30,7 @@ func runSetup(args []string, in io.Reader, out io.Writer) error {
 	fs.StringVar(&a.Provider, "provider", "", "google | entra | github | oidc")
 	fs.StringVar(&a.ClientID, "client-id", "", "OAuth client ID")
 	fs.StringVar(&a.Tenant, "tenant", "", "Entra directory (tenant) ID")
+	fs.StringVar(&a.TrustEmail, "entra-trust-email", "", "Entra, one tenant: yes = treat its directory e-mails as verified (only if no guest or outsider can set one), no = match people by role mapping")
 	fs.StringVar(&a.Issuer, "issuer", "", "OIDC issuer URL")
 	fs.StringVar(&a.IssuerName, "issuer-name", "", "name on the OIDC sign-in button")
 	fs.StringVar(&a.SSHPort, "ssh-port", "", "port devices connect to (default 2222)")
@@ -44,9 +48,38 @@ func runSetup(args []string, in io.Reader, out io.Writer) error {
 		a.SSHPort = "2222"
 	}
 	err := setup.Run(context.Background(), setup.Options{Dir: *dir, In: in, Out: out, Answers: a,
-		NonInteractive: *yes, Force: *force, Version: app.Version, HideInput: hideInput})
+		NonInteractive: *yes, Force: *force, Version: app.Version, HideInput: hideInputRestoringOnSignal})
 	if err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
 	return nil
+}
+
+// hideInputRestoringOnSignal turns echo off for a secret and puts it back on
+// even when Ctrl-C (or SIGTERM/SIGHUP) ends setup at that prompt, so the
+// terminal is never left hiding what is typed.
+func hideInputRestoringOnSignal() (func(), error) {
+	restore, err := hideInput()
+	if err != nil {
+		return nil, err
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			restore()
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			signal.Stop(sig)
+			close(done)
+			restore()
+		})
+	}, nil
 }

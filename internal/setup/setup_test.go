@@ -117,14 +117,15 @@ func mustRead(t *testing.T, p string) []byte {
 func TestProvidersAndEmailAlerts(t *testing.T) {
 	t.Run("entra", func(t *testing.T) {
 		dir := t.TempDir()
-		input := "rh.example.org\nit@example.org\n2\n72f988bf-86f1-41af-91ab-2d7cd011db47\napp-id\nsecret\n2200\nmail.example.org\n465\nrh@example.org\nmailpass\n\n"
+		input := "rh.example.org\nit@example.org\n2\n72f988bf-86f1-41af-91ab-2d7cd011db47\nmaybe\nyes\napp-id\nsecret\n2200\nmail.example.org\n465\nrh@example.org\np@ss$word #1\n\n"
 		if out, err := runWith(t, dir, input, Options{}); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		env := readEnv(t, dir)
 		if env["RH_AUTH_ENTRA_TENANT"] != "72f988bf-86f1-41af-91ab-2d7cd011db47" || env["RH_AUTH_ENTRA_TRUST_EMAIL"] != "true" ||
 			env["RH_SSH_PUBLISH"] != "2200" || env["RH_SMTP_HOST"] != "mail.example.org" || env["RH_SMTP_PORT"] != "465" ||
-			env["RH_SMTP_FROM"] != "RemoteHound <rh@example.org>" || env["REMOTEHOUND_VERSION"] != "latest" {
+			env["RH_SMTP_FROM"] != "RemoteHound <rh@example.org>" || env["REMOTEHOUND_VERSION"] != "latest" ||
+			env["RH_SMTP_PASSWORD"] != "p@ss$word #1" {
 			t.Fatalf("env: %v", env)
 		}
 	})
@@ -234,5 +235,71 @@ func TestComposeEnvComesFromTheBundle(t *testing.T) {
 	}
 	if err := Validate("RH_DOMAIN=x.example\n"); err == nil {
 		t.Fatal("an .env without secrets passed validation")
+	}
+}
+
+// compose expands $ and cuts at " #" in bare values and reads a leading quote
+// as quoting: such values are single-quoted, a single quote is refused, and
+// what Validate reads is what compose will.
+func TestValuesReachComposeUnchanged(t *testing.T) {
+	for _, v := range []string{"plain-Value.1", "pa$word", "a #b", `"lead`, "sp ace", "RemoteHound <rh@example.org>"} {
+		got := ParseEnv(Render("# K=x\n", map[string]string{"K": v}))["K"]
+		if got != v {
+			t.Errorf("%q came back as %q", v, got)
+		}
+	}
+	if Render("K=\n", map[string]string{"K": "pa$word"}) != "K='pa$word'\n" {
+		t.Error("a value with $ is not single-quoted")
+	}
+	if Render("K=\n", map[string]string{"K": "plain"}) != "K=plain\n" {
+		t.Error("a plain value was quoted")
+	}
+	if _, err := required("it's"); err == nil {
+		t.Error("a single quote was accepted")
+	}
+	a := Answers{Domain: "rh.example.org", Admin: "it@example.org", Provider: "github", ClientID: "id", ClientSecret: "se'cret"}
+	dir := t.TempDir()
+	if _, err := runWith(t, dir, "", Options{NonInteractive: true, Answers: a}); err == nil {
+		t.Fatal("a secret with a single quote was accepted")
+	}
+}
+
+// Entra: trusting the tenant's e-mails is a decision, never assumed; without
+// an answer, an unattended run refuses.
+func TestEntraTrustIsAsked(t *testing.T) {
+	a := Answers{Domain: "rh.example.org", Admin: "it@example.org", Provider: "entra", Tenant: "72f988bf-86f1-41af-91ab-2d7cd011db47", ClientID: "id", ClientSecret: "s"}
+	if _, err := runWith(t, t.TempDir(), "", Options{NonInteractive: true, Answers: a}); err == nil {
+		t.Fatal("unattended Entra setup without a trust answer was accepted")
+	}
+	a.TrustEmail = "no"
+	dir := t.TempDir()
+	if out, err := runWith(t, dir, "", Options{NonInteractive: true, Answers: a}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, set := readEnv(t, dir)["RH_AUTH_ENTRA_TRUST_EMAIL"]; set {
+		t.Fatal("trust set although the answer was no")
+	}
+}
+
+// A bundle directory, .env or compose.yml that another user can change would
+// hand them the configuration and, through compose, the host: refused.
+func TestBundleDirectoryMustBeTheCallers(t *testing.T) {
+	a := Answers{Domain: "rh.example.org", Admin: "it@example.org", Provider: "github", ClientID: "id", ClientSecret: "s"}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runWith(t, dir, "", Options{NonInteractive: true, Answers: a}); err == nil || !strings.Contains(err.Error(), "other users") {
+		t.Fatalf("a world-writable directory was accepted: %v", err)
+	}
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("RH_DOMAIN=x\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, ".env"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runWith(t, dir, "", Options{}); err == nil {
+		t.Fatal("a writable-by-others .env was reused")
 	}
 }

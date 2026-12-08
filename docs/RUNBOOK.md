@@ -14,8 +14,12 @@
    docker compose up -d --wait
    ```
    Unattended: `setup --yes --domain … --admin … --provider google|entra|github|oidc --client-id … --client-secret-file …`
-   (plus `--tenant` for Entra, `--issuer`/`--issuer-name` for OIDC). Nothing is written unless the answers
-   pass the server's own configuration check.
+   (plus `--tenant` and `--entra-trust-email yes|no` for Entra, `--issuer`/`--issuer-name` for OIDC). Nothing is
+   written unless the answers pass the server's own configuration check. The installer with `RH_INSTALL_INPUT`
+   (answers from a file) installs Docker only with `RH_INSTALL_DOCKER=1`. The bundle directory must be yours and
+   not writable by others; both refuse it otherwise. To check the image first:
+   `gh attestation verify oci://ghcr.io/jchirayath/remotehound:<version> --repo jchirayath/remotehound`, then
+   install that version with `REMOTEHOUND_VERSION=<version>`.
 4. Sign in → **Integration**: every check green → **Settings**: confirm SSH public host/port. The Overview's
    checklist covers the rest (first device, passkey, e-mail alerts, inviting the team).
 

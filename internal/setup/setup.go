@@ -45,6 +45,7 @@ type Answers struct {
 	ClientID     string
 	ClientSecret string
 	Tenant       string // entra
+	TrustEmail   string // entra, one tenant: "yes" | "no" (asked; required with NonInteractive)
 	Issuer       string // oidc
 	IssuerName   string // oidc
 	SSHPort      string
@@ -84,6 +85,7 @@ var (
 	hostRE   = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 	emailRE  = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 	semver   = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+	plainRE  = regexp.MustCompile(`^[A-Za-z0-9._@:/,+=-]*$`)
 	tenantRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|^(organizations|common|consumers)$`)
 	envRef   = regexp.MustCompile(`\$\{([A-Z0-9_]+)(:-([^}]*))?\}`)
 )
@@ -104,8 +106,15 @@ func Run(ctx context.Context, o Options) error {
 	}
 	r := &run{Options: o, br: bufio.NewReader(o.In)}
 	envPath := filepath.Join(o.Dir, ".env")
+	// A directory or file someone else can change would hand them the
+	// configuration (and, through compose, the host): refuse it.
+	for _, p := range []string{o.Dir, envPath, filepath.Join(o.Dir, "compose.yml")} {
+		if err := ownedByCaller(p); err != nil {
+			return err
+		}
+	}
 	if _, err := os.Stat(envPath); err == nil && !o.Force {
-		r.say("Keeping the existing .env (run with --force to start over). Refreshing the bundle files.")
+		r.say("Reusing the existing .env in this directory as it is (run with --force to start over). Refreshing the bundle files.")
 		if err := r.writeBundle(); err != nil {
 			return err
 		}
@@ -191,10 +200,21 @@ func (r *run) until(field *string, prompt, def string, hide bool, check func(str
 }
 
 func required(v string) (string, error) {
-	if v == "" || strings.ContainsAny(v, "\r\n") {
-		return "", errors.New("is needed.")
+	if v == "" || strings.ContainsAny(v, "\r\n'") {
+		return "", errors.New("is needed, and cannot contain a single quote (') — use the *_FILE setting in .env for such a value.")
 	}
 	return v, nil
+}
+
+// envValue writes v so compose reads it back unchanged: bare when it is plain,
+// else single-quoted (compose expands $ and ends a value at " #" in bare
+// values, and reads a leading quote as quoting). required refuses a single
+// quote, so a quoted value cannot be closed early.
+func envValue(v string) string {
+	if plainRE.MatchString(v) {
+		return v
+	}
+	return "'" + v + "'"
 }
 
 func (r *run) ask(ctx context.Context) (map[string]string, error) {
@@ -258,12 +278,35 @@ func (r *run) ask(ctx context.Context) (map[string]string, error) {
 			return nil, err
 		}
 		env[pfx+"TENANT"] = a.Tenant
-		if strings.Contains(a.Tenant, "-") { // one tenant you control: its directory e-mails are verified
-			env[pfx+"TRUST_EMAIL"] = "true"
+		if strings.Contains(a.Tenant, "-") { // one tenant: are its directory e-mails verified?
+			if !r.NonInteractive && a.TrustEmail == "" {
+				r.say("\nRemoteHound matches people by a verified e-mail (you, as first admin, included). Entra does not")
+				r.say("mark e-mails verified, so for a tenant only your organisation controls, RemoteHound can trust them.")
+				r.say("Say no if guests or others can set an e-mail in this directory; then add people by role mapping.")
+			}
+			def := "yes"
+			if r.NonInteractive {
+				def = "" // a decision: --entra-trust-email yes|no, never assumed
+			}
+			if err := r.until(&a.TrustEmail, "Trust this tenant's e-mail addresses?", def, false, func(v string) (string, error) {
+				switch strings.ToLower(v) {
+				case "y", "yes", "true":
+					return "yes", nil
+				case "n", "no", "false":
+					return "no", nil
+				}
+				return "", errors.New("answer yes or no.")
+			}); err != nil {
+				return nil, err
+			}
+			if a.TrustEmail == "yes" {
+				env[pfx+"TRUST_EMAIL"] = "true"
+				r.say("  Set RH_AUTH_ENTRA_TRUST_EMAIL=true.")
+			}
 		}
 	case "oidc":
 		if err := r.until(&a.Issuer, "Issuer URL (serves /.well-known/openid-configuration)?", "", false, func(v string) (string, error) {
-			if !strings.HasPrefix(v, "https://") || strings.ContainsAny(v, " \t?#") {
+			if !strings.HasPrefix(v, "https://") || strings.ContainsAny(v, " \t?#'\r\n") {
 				return "", errors.New("must be an https:// URL.")
 			}
 			return strings.TrimRight(v, "/"), nil
@@ -403,13 +446,13 @@ func Render(tmpl string, env map[string]string) string {
 		if j := strings.Index(rest, "  #"); j >= 0 {
 			comment = "   " + strings.TrimSpace(rest[j:])
 		}
-		lines[i] = k + "=" + v + comment
+		lines[i] = k + "=" + envValue(v) + comment
 	}
 	out := strings.Join(lines, "\n")
 	var extra []string
 	for k, v := range env {
 		if !done[k] {
-			extra = append(extra, k+"="+v)
+			extra = append(extra, k+"="+envValue(v))
 		}
 	}
 	if len(extra) > 0 {
@@ -420,7 +463,8 @@ func Render(tmpl string, env map[string]string) string {
 }
 
 // ParseEnv reads KEY=value lines the way compose's env_file does for the values
-// setup writes (no quoting); comments and blank lines are skipped.
+// setup writes: bare (an inline " #" comment dropped) or single-quoted
+// (literal); comments and blank lines are skipped.
 func ParseEnv(text string) map[string]string {
 	m := map[string]string{}
 	for _, l := range strings.Split(text, "\n") {
@@ -431,6 +475,12 @@ func ParseEnv(text string) map[string]string {
 		k, v, ok := strings.Cut(l, "=")
 		if !ok {
 			continue
+		}
+		if strings.HasPrefix(v, "'") {
+			if j := strings.Index(v[1:], "'"); j >= 0 {
+				m[strings.TrimSpace(k)] = v[1 : 1+j]
+				continue
+			}
 		}
 		if j := strings.Index(v, " #"); j >= 0 {
 			v = v[:j]
