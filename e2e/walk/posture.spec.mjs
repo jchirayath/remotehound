@@ -63,7 +63,7 @@ test('@feature:posture Security posture card: at risk with findings, report, his
     await expect(page.getByText('Disk encryption (LUKS)')).toBeVisible()
     await expect(page.getByRole('list', { name: 'Posture reports, newest first' }).getByRole('listitem')).toHaveCount(2)
     await a11y(page)
-    expect(await small(page, '.health')).toEqual([])
+    expect(await small(page, '.posture')).toEqual([])
     await page.screenshot({ path: info.outputPath(`device-posture-${scheme}.png`), fullPage: true })
   }
 })

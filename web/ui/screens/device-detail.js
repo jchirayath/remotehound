@@ -741,7 +741,7 @@ export default function render(ctx) {
   /* ── health tab (ADR-0010): rules, fixes, inventory facts, history ── */
 
   function healthTab(panel) {
-    const posture = h('div', { class: 'health' })
+    const posture = h('div', { class: 'posture' })
     const region = h('div', { class: 'health' })
     append(panel, posture, region)
     load(posture, {

@@ -81,6 +81,7 @@ test('@feature:posture @feature:devices admin marks a device at risk: banner, ba
   await c.getByRole('button', { name: 'Clear (passkey)' }).click()
   await expect(c).toContainText('Say why this is safe to clear.') // the note is checked first
   await c.getByLabel('Note (required)').fill('e2e: checked')
+  page.allowedErrors = [/403/] // STEPUP_NO_PASSKEY, expected
   await c.getByRole('button', { name: 'Clear (passkey)' }).click()
   await expect(c.getByRole('alert')).toContainText(/passkey/i)
   expect((await api(request, ADMIN, 'GET', `/api/v1/devices/${id}/posture`)).body.data.at_risk).toBe(true)

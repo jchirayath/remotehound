@@ -34,9 +34,9 @@ type fakeHooks struct {
 	sessions int
 	// refuseSessions: AdmitSession says no (a device at risk, ADR-0015).
 	refuseSessions bool
-	closed   int
-	logs     []string
-	facts    Facts
+	closed         int
+	logs           []string
+	facts          Facts
 
 	installFetched bool // set by fakeEnroller.InstallScript
 	rekeyed        bool // set by fakeEnroller.RekeyInstall
