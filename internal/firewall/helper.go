@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,9 +28,11 @@ import (
 type NFT interface {
 	// Apply runs a script atomically (`nft -f -`).
 	Apply(ctx context.Context, script string) error
-	// ListJSON returns `nft -j list table inet remotehound` ("" error-free
-	// with ok=false when the table does not exist).
-	ListJSON(ctx context.Context) (out []byte, ok bool, err error)
+	// List returns `nft -j list <kind> inet remotehound <name>` for one chain
+	// or set (ok=false, no error, when it does not exist). The helper never
+	// lists the whole table: that makes nft read every set, and the country
+	// sets hold up to 250,000 elements each.
+	List(ctx context.Context, kind, name string) (out []byte, ok bool, err error)
 }
 
 // ExecNFT is the real nft runner.
@@ -46,9 +50,14 @@ func (e ExecNFT) Apply(ctx context.Context, script string) error {
 	return nil
 }
 
-// ListJSON implements NFT.
-func (e ExecNFT) ListJSON(ctx context.Context) ([]byte, bool, error) {
-	cmd := exec.CommandContext(ctx, e.Path, "-j", "list", "table", TableFamily, TableName) // #nosec G204 -- fixed arguments
+var nftNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// List implements NFT.
+func (e ExecNFT) List(ctx context.Context, kind, name string) ([]byte, bool, error) {
+	if (kind != "chain" && kind != "set") || !nftNameRe.MatchString(name) {
+		return nil, false, fmt.Errorf("nft list: bad object %s %q", kind, name)
+	}
+	cmd := exec.CommandContext(ctx, e.Path, "-j", "list", kind, TableFamily, TableName, name) // #nosec G204 -- fixed binary, checked name
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -71,7 +80,7 @@ func firstLines(s string, n int) string {
 // Helper is rh-firewall: it owns the table and applies RemoteHound's desired
 // state. All methods are safe for concurrent use.
 type Helper struct {
-	Spec  TableSpec
+	Spec  TableSpec // static configuration (Policy is ignored: see policy)
 	NFT   NFT
 	Token []byte
 	Now   func() time.Time
@@ -87,6 +96,17 @@ type Helper struct {
 	desired *DesiredState // last accepted state, re-applied after a table rebuild
 	last    ApplyResult
 	lastGen int64 // newest generation accepted: older pushes are refused
+
+	// Pushed policy and country sets (ADR-0014), kept in memory only: after
+	// a restart the helper keeps a matching live table (adopted: the hash of
+	// the policy that built it) until RemoteHound pushes them again.
+	policy      *Policy
+	adopted     string
+	policyGen   int64
+	policyApply ApplyResult
+	geo         *compiledGeo
+	geoGen      int64
+	geoApply    ApplyResult
 
 	healthMu sync.Mutex
 	healthAt time.Time
@@ -116,16 +136,46 @@ func (h *Helper) now() time.Time {
 	return time.Now()
 }
 
-// liveState reads the live table: present, current (our signature and every
-// rule in place — a flushed chain keeps the comment but loses its rules),
-// and the carried-over set contents.
-func (h *Helper) liveState(ctx context.Context) (present, current bool, live liveTable, err error) {
-	out, ok, err := h.NFT.ListJSON(ctx)
-	if err != nil || !ok {
-		return false, false, liveTable{}, err
+// spec is the table as it should be: the static configuration plus the
+// pushed policy.
+func (h *Helper) spec() TableSpec {
+	s := h.Spec
+	s.Policy = h.policy
+	return s
+}
+
+// readChains reads the table's chains (comment, rules, counters). present is
+// false when the table, or its prerouting chain, does not exist.
+func (h *Helper) readChains(ctx context.Context, spec TableSpec) (present bool, live liveTable, err error) {
+	live = newLiveTable()
+	for i, ch := range spec.chains() {
+		out, ok, err := h.NFT.List(ctx, "chain", ch)
+		if err != nil {
+			return false, live, err
+		}
+		if !ok {
+			if i == 0 {
+				return false, live, nil
+			}
+			continue
+		}
+		live.parse(out)
 	}
-	live = parseTable(out)
-	return true, live.comment == h.Spec.Signature() && live.rules == h.Spec.RuleCount(), live, nil
+	return true, live, nil
+}
+
+// readSets adds the named sets' elements to live (missing sets are skipped).
+func (h *Helper) readSets(ctx context.Context, live *liveTable, names []string) error {
+	for _, n := range names {
+		out, ok, err := h.NFT.List(ctx, "set", n)
+		if err != nil {
+			return err
+		}
+		if ok {
+			live.parse(out)
+		}
+	}
+	return nil
 }
 
 // Ensure creates (or recreates) the table when it is missing or differs
@@ -138,34 +188,96 @@ func (h *Helper) Ensure(ctx context.Context) error {
 }
 
 func (h *Helper) ensureLocked(ctx context.Context) error {
-	present, current, live, err := h.liveState(ctx)
+	spec := h.spec()
+	present, live, err := h.readChains(ctx, spec)
 	if err != nil {
 		return err
 	}
-	if current {
-		return nil
+	if present {
+		if current, adopted := spec.matches(live); current {
+			if spec.Policy == nil {
+				h.adopted = adopted
+			}
+			return nil
+		}
 	}
-	// Carry the old table's allowlist and knocks into the new one in the
-	// same transaction (a mode change or a boot template must not drop every
-	// allowed address until RemoteHound pushes again).
+	// Carry the old table's allowlist, knocks and bans into the new one in
+	// the same transaction (a mode or policy change, or a boot template, must
+	// not drop every allowed address until RemoteHound pushes again), and the
+	// country sets: from memory, or once after a restart from the live table.
 	carry := map[string][]string{}
 	if present {
-		keep := h.Spec.carrySets()
-		for name, elems := range live.raw {
-			if keep[name] {
+		if err := h.readSets(ctx, &live, spec.carrySets()); err != nil {
+			return err
+		}
+		for _, name := range spec.carrySets() {
+			if elems := live.raw[name]; len(elems) > 0 {
 				carry[name] = elems
 			}
 		}
+		if h.geo == nil {
+			h.geo = h.liveGeo(ctx)
+		}
 	}
-	if err := h.NFT.Apply(ctx, h.Spec.CreateScript(carry)); err != nil {
+	if h.geo != nil {
+		v4, v6 := h.geo.strings()
+		carry["geo_v4"], carry["geo_v6"] = v4, v6
+	}
+	if err := h.NFT.Apply(ctx, spec.CreateScript(carry)); err != nil {
 		return err
 	}
-	logx.L().Warn("Firewall table created", logx.Event("firewall.table_created"), slog.String("app.mode", h.Spec.Mode),
-		slog.String("app.signature", h.Spec.Signature()), slog.Bool("app.replaced", present), slog.Int("app.carried_sets", len(carry)))
+	if spec.Policy == nil {
+		h.adopted = ""
+	}
+	logx.L().Warn("Firewall table created", logx.Event("firewall.table_created"), slog.String("app.mode", spec.Mode),
+		slog.String("app.signature", spec.Signature()), slog.Bool("app.replaced", present), slog.Int("app.carried_sets", len(carry)))
 	if h.desired != nil {
 		return h.applyLocked(ctx, *h.desired, true)
 	}
 	return nil
+}
+
+// liveGeo reads the country sets of a live table the helper did not fill
+// itself (it restarted), so a rebuild keeps them; nil when they are empty or
+// unreadable (RemoteHound pushes them again within a minute).
+func (h *Helper) liveGeo(ctx context.Context) *compiledGeo {
+	lt := newLiveTable()
+	if err := h.readSets(ctx, &lt, []string{"geo_v4", "geo_v6"}); err != nil {
+		return nil
+	}
+	// Straight to ranges: splitting a misaligned range into prefixes first
+	// could multiply a full set many times over.
+	conv := func(elems []string) []string {
+		rs := make([]geoRange, 0, len(elems))
+		for _, e := range elems {
+			var r geoRange
+			if lo, hi, ok := strings.Cut(e, "-"); ok {
+				l, err1 := netip.ParseAddr(lo)
+				h, err2 := netip.ParseAddr(hi)
+				if err1 != nil || err2 != nil || h.Less(l) || l.Is4() != h.Is4() {
+					continue
+				}
+				r = geoRange{l, h}
+			} else if p, err := netip.ParsePrefix(e); err == nil {
+				r = geoRange{p.Masked().Addr(), lastAddr(p)}
+			} else if a, err := netip.ParseAddr(e); err == nil {
+				r = geoRange{a, a}
+			} else {
+				continue
+			}
+			rs = append(rs, r)
+		}
+		return joinRanges(rs)
+	}
+	v4, v6 := conv(lt.raw["geo_v4"]), conv(lt.raw["geo_v6"])
+	if len(v4) == 0 && len(v6) == 0 {
+		return nil
+	}
+	c, err := compileGeo(GeoSet{V4: v4, V6: v6})
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // Apply validates and applies a desired state.
@@ -183,11 +295,12 @@ func (h *Helper) Apply(ctx context.Context, d DesiredState) error {
 }
 
 func (h *Helper) applyLocked(ctx context.Context, d DesiredState, rebuilt bool) error {
-	c, err := h.Spec.Compile(d, h.now())
+	spec := h.spec()
+	c, err := spec.Compile(d, h.now())
 	if err != nil {
 		err = compileError{err}
 	} else {
-		err = h.NFT.Apply(ctx, h.Spec.ApplyScript(c))
+		err = h.NFT.Apply(ctx, spec.ApplyScript(c))
 	}
 	h.last = ApplyResult{At: h.now(), Generation: d.Generation, Rebuilt: rebuilt}
 	if err != nil {
@@ -207,6 +320,64 @@ func (h *Helper) applyLocked(ctx context.Context, d DesiredState, rebuilt bool) 
 	return nil
 }
 
+// ApplyPolicy validates a policy and rebuilds the table for it (carrying
+// every set across). The same policy again changes nothing.
+func (h *Helper) ApplyPolicy(ctx context.Context, p Policy) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p.Generation < h.policyGen {
+		return staleError{p.Generation, h.policyGen}
+	}
+	if err := h.Spec.checkPolicy(p); err != nil {
+		h.policyApply = ApplyResult{At: h.now(), Generation: p.Generation, Error: err.Error()}
+		return compileError{err}
+	}
+	p.Profiles = append([]string{}, p.Profiles...)
+	sort.Strings(p.Profiles)
+	old, oldAdopted := h.policy, h.adopted
+	h.policy, h.adopted = &p, ""
+	if err := h.ensureLocked(ctx); err != nil {
+		h.policy, h.adopted = old, oldAdopted
+		h.policyApply = ApplyResult{At: h.now(), Generation: p.Generation, Error: err.Error()}
+		logx.L().Error("Firewall policy not applied", logx.Event("firewall.policy_apply"), logx.Err(err))
+		return err
+	}
+	h.policyGen = max(h.policyGen, p.Generation)
+	h.policyApply = ApplyResult{At: h.now(), Generation: p.Generation}
+	logx.L().Info("Firewall policy applied", logx.Event("firewall.policy_apply"), slog.String("app.geo_mode", p.GeoMode),
+		slog.String("app.knock_geo_mode", p.KnockGeoMode), slog.String("app.rate_mode", p.RateMode), slog.Any("app.profiles", p.Profiles))
+	return nil
+}
+
+// ApplyGeo validates and loads the country sets (one transaction).
+func (h *Helper) ApplyGeo(ctx context.Context, g GeoSet) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if g.Generation < h.geoGen {
+		return staleError{g.Generation, h.geoGen}
+	}
+	start := time.Now()
+	c, err := compileGeo(g)
+	if err != nil {
+		h.geoApply = ApplyResult{At: h.now(), Generation: g.Generation, Error: err.Error()}
+		logx.L().Error("Country sets refused", logx.Event("firewall.geo_apply"), logx.Err(err))
+		return compileError{err}
+	}
+	if err = h.ensureLocked(ctx); err == nil {
+		err = h.NFT.Apply(ctx, c.script())
+	}
+	h.geoApply = ApplyResult{At: h.now(), Generation: g.Generation}
+	if err != nil {
+		h.geoApply.Error = err.Error()
+		logx.L().Error("Country sets not applied", logx.Event("firewall.geo_apply"), logx.Err(err))
+		return err
+	}
+	h.geo, h.geoGen = c, max(h.geoGen, g.Generation)
+	logx.L().Info("Country sets applied", logx.Event("firewall.geo_apply"), slog.Int("app.v4", len(c.v4)), slog.Int("app.v6", len(c.v6)),
+		slog.String("app.hash", c.hash), slog.Int64("app.duration_ms", time.Since(start).Milliseconds()))
+	return nil
+}
+
 // ProfileStatus is one profile's live view.
 type ProfileStatus struct {
 	Name       string   `json:"name"`
@@ -217,6 +388,29 @@ type ProfileStatus struct {
 	BlockedFor []string `json:"blocked_sources"` // addresses seen in the last day, not allowed
 	Banned     []string `json:"banned"`          // banned addresses (with time left)
 	BannedPkts int64    `json:"banned_packets"`  // packets dropped by bans
+	// Country rule and rate limits (ADR-0014): packets caught (dropped in
+	// enforce, counted in monitor) and the sources the country sets caught
+	// in the last 7 days.
+	GeoPackets   int64    `json:"geo_packets"`
+	GeoSources   []string `json:"geo_sources"`
+	RateNewPkts  int64    `json:"rate_new_packets"`
+	RateConnPkts int64    `json:"rate_conns_packets"`
+}
+
+// PolicyStatus is the policy the table was built with.
+type PolicyStatus struct {
+	// Hash of the policy in force ("" = none: no country rule, no limits).
+	Hash      string      `json:"hash"`
+	Policy    *Policy     `json:"policy,omitempty"` // nil when adopted after a restart
+	LastApply ApplyResult `json:"last_apply"`
+}
+
+// GeoStatus is the country sets the helper holds.
+type GeoStatus struct {
+	Hash      string      `json:"hash"` // "" = none held
+	V4        int         `json:"v4"`
+	V6        int         `json:"v6"`
+	LastApply ApplyResult `json:"last_apply"`
 }
 
 // Status is what GET /v1/status returns.
@@ -229,32 +423,59 @@ type Status struct {
 	LastApply    ApplyResult     `json:"last_apply"`
 	KnockBase    int             `json:"knock_base,omitempty"` // 0 = knocking off
 	KnockRange   int             `json:"knock_range,omitempty"`
+	// Policy and Geo are set by helpers that take them (ADR-0014); an older
+	// helper omits both and is never sent either.
+	Policy *PolicyStatus `json:"policy,omitempty"`
+	Geo    *GeoStatus    `json:"geo,omitempty"`
+	// Knock datagrams caught by the country sets and by the rate limits.
+	KnockGeoPkts   int64 `json:"knock_geo_packets"`
+	KnockLimitPkts int64 `json:"knock_limited_packets"`
 }
 
 // Status reads the live table.
 func (h *Helper) Status(ctx context.Context) (Status, error) {
 	h.mu.Lock()
 	last := h.last
+	spec := h.spec()
+	ps := &PolicyStatus{Hash: h.policyHashLocked(), LastApply: h.policyApply}
+	if h.policy != nil {
+		cp := *h.policy
+		ps.Policy = &cp
+	}
+	gs := &GeoStatus{LastApply: h.geoApply}
+	if h.geo != nil {
+		gs.Hash, gs.V4, gs.V6 = h.geo.hash, len(h.geo.v4), len(h.geo.v6)
+	}
 	h.mu.Unlock()
-	st := Status{Mode: h.Spec.Mode, LastApply: last}
+	st := Status{Mode: h.Spec.Mode, LastApply: last, Policy: ps, Geo: gs}
 	if h.Knocks != nil {
 		st.KnockBase, st.KnockRange = h.Knocks.Base, h.Knocks.Range
 	}
 	for _, p := range h.Spec.AlwaysAllow {
 		st.AlwaysAllow = append(st.AlwaysAllow, p.String())
 	}
-	out, ok, err := h.NFT.ListJSON(ctx)
+	present, live, err := h.readChains(ctx, spec)
 	if err != nil {
 		return st, err
 	}
-	st.TablePresent = ok
-	var live liveTable
-	if ok {
-		live = parseTable(out)
-		st.TableCurrent = live.comment == h.Spec.Signature() && live.rules == h.Spec.RuleCount()
+	st.TablePresent = present
+	var sets []string
+	if present {
+		st.TableCurrent, _ = spec.matches(live)
+		for _, p := range spec.Profiles {
+			for _, fam := range []string{"v4", "v6"} {
+				sets = append(sets, staticSet(p.Name, fam), knockSet(p.Name, fam), seenSet(p.Name, fam), banSet(p.Name, fam))
+				if spec.Policy.applies(p.Name) && spec.Policy.GeoMode != RuleOff {
+					sets = append(sets, geoSeenSet(p.Name, fam))
+				}
+			}
+		}
+		if err := h.readSets(ctx, &live, sets); err != nil {
+			return st, err
+		}
 	}
-	for _, p := range h.Spec.Profiles {
-		ps := ProfileStatus{Name: p.Name, Static: []string{}, Temporary: []string{}, BlockedFor: []string{}, Banned: []string{}}
+	for _, p := range spec.Profiles {
+		ps := ProfileStatus{Name: p.Name, Static: []string{}, Temporary: []string{}, BlockedFor: []string{}, Banned: []string{}, GeoSources: []string{}}
 		for _, pt := range p.Ports {
 			ps.Ports = append(ps.Ports, pt.String())
 		}
@@ -263,12 +484,29 @@ func (h *Helper) Status(ctx context.Context) (Status, error) {
 			ps.Temporary = append(ps.Temporary, live.sets[knockSet(p.Name, fam)]...)
 			ps.BlockedFor = append(ps.BlockedFor, live.sets[seenSet(p.Name, fam)]...)
 			ps.Banned = append(ps.Banned, live.sets[banSet(p.Name, fam)]...)
+			ps.GeoSources = append(ps.GeoSources, live.sets[geoSeenSet(p.Name, fam)]...)
 		}
 		ps.Blocked = live.counters[dropCounter(p.Name)]
 		ps.BannedPkts = live.counters[banCounter(p.Name)]
+		ps.GeoPackets = live.counters[geoCounter(p.Name)]
+		ps.RateNewPkts = live.counters[rateCounter(p.Name)]
+		ps.RateConnPkts = live.counters[connCounter(p.Name)]
 		st.Profiles = append(st.Profiles, ps)
 	}
+	st.KnockGeoPkts = live.counters[knockGeoCounter]
+	st.KnockLimitPkts = live.counters[knockSrcCounter] + live.counters[knockAllCounter]
 	return st, nil
+}
+
+// policyHashLocked is the hash of the policy in force ("" = none).
+func (h *Helper) policyHashLocked() string {
+	switch {
+	case h.policy != nil:
+		return h.policy.Hash()
+	case h.adopted != "" && h.adopted != "none":
+		return h.adopted
+	}
+	return ""
 }
 
 // ---- nft JSON ---------------------------------------------------------------
@@ -278,29 +516,31 @@ type liveTable struct {
 	rules    int
 	sets     map[string][]string // display strings
 	raw      map[string][]string // validated nft element syntax, for carrying into a rebuilt table
-	counters map[string]int64
+	counters map[string]int64    // rule counters by rule comment
 }
 
-func tableComment(b []byte) string { return parseTable(b).comment }
+func newLiveTable() liveTable {
+	return liveTable{sets: map[string][]string{}, raw: map[string][]string{}, counters: map[string]int64{}}
+}
 
-// parseTable reads `nft -j list table` output. Element shapes vary by nft
+// parse adds one `nft -j list chain|set` answer. Element shapes vary by nft
 // version and set flags (plain string, prefix, range, elem with timeout), so
-// each is rendered to a display string and, re-validated, to nft syntax.
-func parseTable(b []byte) liveTable {
-	lt := liveTable{sets: map[string][]string{}, raw: map[string][]string{}, counters: map[string]int64{}}
+// each is rendered to a display string and, re-validated, to nft syntax. The
+// table's signature is the prerouting chain's comment.
+func (lt *liveTable) parse(b []byte) {
 	var doc struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
-		return lt
+		return
 	}
 	for _, obj := range doc.Nftables {
-		if raw, ok := obj["table"]; ok {
-			var t struct {
-				Family, Name, Comment string
+		if raw, ok := obj["chain"]; ok {
+			var c struct {
+				Family, Table, Name, Comment string
 			}
-			if json.Unmarshal(raw, &t) == nil && t.Family == TableFamily && t.Name == TableName {
-				lt.comment = t.Comment
+			if json.Unmarshal(raw, &c) == nil && c.Family == TableFamily && c.Table == TableName && c.Name == "prerouting" {
+				lt.comment = c.Comment
 			}
 		}
 		if raw, ok := obj["set"]; ok {
@@ -323,20 +563,23 @@ func parseTable(b []byte) liveTable {
 				lt.raw[s.Name] = raws
 			}
 		}
-		if _, ok := obj["rule"]; ok {
+		if raw, ok := obj["rule"]; ok {
 			lt.rules++
-		}
-		if raw, ok := obj["counter"]; ok {
-			var c struct {
-				Name    string `json:"name"`
-				Packets int64  `json:"packets"`
+			var r struct {
+				Comment string           `json:"comment"`
+				Expr    []map[string]any `json:"expr"`
 			}
-			if json.Unmarshal(raw, &c) == nil {
-				lt.counters[c.Name] = c.Packets
+			if json.Unmarshal(raw, &r) == nil && r.Comment != "" {
+				for _, e := range r.Expr {
+					if c, ok := e["counter"].(map[string]any); ok {
+						if n, ok := c["packets"].(float64); ok {
+							lt.counters[r.Comment] += int64(n)
+						}
+					}
+				}
 			}
 		}
 	}
-	return lt
 }
 
 func elemString(raw json.RawMessage) string {
@@ -449,6 +692,8 @@ func elemNFT(raw json.RawMessage) (string, bool) {
 //	GET  /healthz     liveness + whether nft answers (no auth)
 //	GET  /v1/status   mode, profiles, live sets, counters, last apply
 //	PUT  /v1/state    replace every profile's address sets (DesiredState)
+//	PUT  /v1/policy   country rule and rate limits: modes, profiles, limits (Policy)
+//	PUT  /v1/geo      the country sets (GeoSet; up to 16 MiB)
 
 // Handler builds the helper's routes.
 func (h *Helper) Handler() http.Handler {
@@ -459,6 +704,8 @@ func (h *Helper) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.Handle("GET /v1/status", h.fromAllowed(h.auth(http.HandlerFunc(h.status))))
 	mux.Handle("PUT /v1/state", h.fromAllowed(h.auth(http.HandlerFunc(h.putState))))
+	mux.Handle("PUT /v1/policy", h.fromAllowed(h.auth(http.HandlerFunc(h.putPolicy))))
+	mux.Handle("PUT /v1/geo", h.fromAllowed(h.auth(http.HandlerFunc(h.putGeo))))
 	mux.Handle("GET /v1/knocks", h.fromAllowed(h.auth(http.HandlerFunc(h.knocks))))
 	return mux
 }
@@ -519,8 +766,13 @@ func (h *Helper) healthz(w http.ResponseWriter, r *http.Request) {
 	h.healthMu.Lock()
 	if time.Since(h.healthAt) > 5*time.Second {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		_, current, _, err := h.liveState(ctx)
+		h.mu.Lock()
+		spec := h.spec()
+		h.mu.Unlock()
+		present, live, err := h.readChains(ctx, spec)
 		cancel()
+		current, _ := spec.matches(live)
+		current = current && present
 		h.healthAt, h.healthOK = time.Now(), err == nil && current
 	}
 	ok := h.healthOK
@@ -569,6 +821,88 @@ func (h *Helper) putState(w http.ResponseWriter, r *http.Request) {
 	res := h.last
 	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, res)
+}
+
+// Body limits: the policy is small; the country sets are up to
+// 2 × MaxGeoElements ranges of at most ~80 bytes each in JSON.
+const (
+	policyBodyMax = 64 << 10
+	geoBodyMax    = 16 << 20
+)
+
+func (h *Helper) putPolicy(w http.ResponseWriter, r *http.Request) {
+	var p Policy
+	if !decodeBody(w, r, policyBodyMax, &p) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+	defer cancel()
+	if err := h.ApplyPolicy(ctx, p); err != nil {
+		writeApplyErr(w, err)
+		return
+	}
+	st, _ := h.applyStatus()
+	writeJSON(w, http.StatusOK, st.Policy)
+}
+
+func (h *Helper) putGeo(w http.ResponseWriter, r *http.Request) {
+	var g GeoSet
+	if !decodeBody(w, r, geoBodyMax, &g) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+	defer cancel()
+	if err := h.ApplyGeo(ctx, g); err != nil {
+		writeApplyErr(w, err)
+		return
+	}
+	st, _ := h.applyStatus()
+	writeJSON(w, http.StatusOK, st.Geo)
+}
+
+// applyStatus is the policy and country-set part of the status (no nft).
+func (h *Helper) applyStatus() (Status, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := Status{Policy: &PolicyStatus{Hash: h.policyHashLocked(), LastApply: h.policyApply},
+		Geo: &GeoStatus{LastApply: h.geoApply}}
+	if h.policy != nil {
+		cp := *h.policy
+		st.Policy.Policy = &cp
+	}
+	if h.geo != nil {
+		st.Geo.Hash, st.Geo.V4, st.Geo.V6 = h.geo.hash, len(h.geo.v4), len(h.geo.v6)
+	}
+	return st, nil
+}
+
+// decodeBody reads a JSON body of at most limit bytes, unknown fields
+// refused; false (answered 400 or 413) when it cannot.
+func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Body is larger than %d bytes.", limit))
+			return false
+		}
+		writeErr(w, http.StatusBadRequest, "bad_body", "Body is not valid: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func writeApplyErr(w http.ResponseWriter, err error) {
+	code, status := "nft", http.StatusBadGateway
+	var ce compileError
+	var se staleError
+	if errors.As(err, &ce) {
+		code, status = "invalid_state", http.StatusUnprocessableEntity
+	} else if errors.As(err, &se) {
+		code, status = "stale", http.StatusConflict
+	}
+	writeErr(w, status, code, err.Error())
 }
 
 // compileError marks a desired state the helper refused as invalid (vs an

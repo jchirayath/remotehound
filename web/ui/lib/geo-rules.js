@@ -70,15 +70,48 @@ export function selfWarning(st, form) {
 
 const SURFACES = { web: 'Console', tunnel: 'Tunnel', knock: 'Knock' }
 
-/** A would-block row for the table. */
+/** A would-block row for the table. Rows from the host firewall have no count. */
 export function hitRow(hit, locale) {
+  const fw = hit.source === 'firewall'
   return {
     addr: hit.addr,
     country: countryName(hit.country, locale),
     surface: SURFACES[hit.surface] || hit.surface,
-    count: hit.count,
+    source: fw ? `Host firewall${hit.profile ? ` (${hit.profile})` : ''}` : 'RemoteHound',
+    count: fw ? null : hit.count,
     state: hit.blocked ? 'Blocked' : 'Would block',
     device: hit.device_id ? { id: hit.device_id, name: hit.device_name || hit.device_id } : null,
     last: hit.last_seen,
   }
+}
+
+function plural(n, one, many) { return `${n} ${n === 1 ? one : many}` }
+
+/**
+ * What the host firewall (rh-firewall) holds of the country rule and the kernel limits:
+ * { tone: neutral|info|danger|warning, title, text, counts } or null without a helper.
+ * `fw` is status.firewall.
+ */
+export function firewallSummary(fw) {
+  if (!fw) return null
+  if (!fw.supported) {
+    return { tone: 'warning', title: 'Host firewall: update needed', text: 'This server\'s rh-firewall is older and takes no country sets or kernel limits. RemoteHound\'s own checks still apply. Update the rh-firewall image to add them.', counts: '' }
+  }
+  const where = fw.profiles?.length ? `profile ${fw.profiles.join(', ')}` : 'no profile (none holds only the tunnel port; choose one below)'
+  const sets = fw.v4 || fw.v6 ? `${plural(fw.v4, 'IPv4 range', 'IPv4 ranges')} and ${plural(fw.v6, 'IPv6 range', 'IPv6 ranges')} loaded` : 'no country ranges loaded'
+  const counts = `Since the table was last rebuilt: ${plural(fw.geo_packets || 0, 'packet', 'packets')} from listed countries, ` +
+    `${fw.rate_new_packets || 0} over the new-connection limit, ${fw.rate_conns_packets || 0} over the open-connection limit, ` +
+    `${fw.knock_geo_packets || 0} knocks from listed countries, ${fw.knock_limited_packets || 0} knocks over the limit.`
+  if (fw.push_error || fw.geo_error) {
+    return { tone: 'danger', title: 'Host firewall: not up to date', text: [fw.geo_error, fw.push_error].filter(Boolean).join(' '), counts }
+  }
+  if (!fw.in_sync) {
+    return { tone: 'info', title: 'Host firewall: updating', text: `Applies to ${where}; ${sets}. The latest change reaches it within a minute.`, counts }
+  }
+  return { tone: 'neutral', title: 'Host firewall', text: `Applies to ${where}; ${sets}.`, counts }
+}
+
+/** Profiles chosen for the kernel rules, in canonical form (sorted, unique). */
+export function normaliseProfiles(list) {
+  return [...new Set((list || []).map(p => String(p).trim()).filter(Boolean))].sort()
 }

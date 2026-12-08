@@ -155,6 +155,16 @@ allowed keeps its current tunnel and goes dark at its next reconnect, possibly d
 enforcing, compare the online devices' "last connected from" addresses with the allowlist, and after
 enforcing, use Debug → Tunnels → reconnect on a device to prove it gets back in.
 
+**Country sets and kernel limits (ADR-0014):** need an rh-firewall image from this release; an older
+helper is sent nothing and Settings → Location and rate limits says it needs an update. Set
+`RH_FIREWALL_ALWAYS_ALLOW` on `remotehound` too (same value as the helper). Under **Host firewall**:
+check the profiles (default: the one holding only the tunnel port — keep the host's admin SSH profile out),
+then turn **Host firewall limits** to Monitor and watch the counters for a few days before Enforce. Pushes
+take a few seconds (the `firewall-rules` job, every minute; `geo.apply` in the log). Changing the
+profiles or a mode rebuilds the table, which resets the counters but keeps established connections.
+Undo: country mode Off and limits Off (empty sets, no limit rules), or `RH_GEO_DISABLE=true` on
+remotehound; break-glass as below.
+
 **Undo / break-glass:** `RH_FIREWALL_MODE=monitor` + recreate the helper; or stop it and run
 `nft delete table inet remotehound` (the protected ports are then open to everyone again). Nothing else on
 the host is touched by either.

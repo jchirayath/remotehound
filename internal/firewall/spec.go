@@ -181,37 +181,31 @@ func ParseCIDRList(s string) ([]netip.Prefix, error) {
 
 // Aggregate splits prefixes by family, drops duplicates and any prefix inside
 // another one (nftables interval sets refuse overlapping elements), and sorts.
+// Sorted by start address (shorter first on a tie), a prefix is inside an
+// earlier one exactly when it is inside the last one kept (CIDR prefixes are
+// nested or disjoint), so one pass suffices: country sets have hundreds of
+// thousands of networks.
 func Aggregate(ps []netip.Prefix) (v4, v6 []netip.Prefix) {
-	cp := append([]netip.Prefix(nil), ps...)
-	sort.Slice(cp, func(i, j int) bool {
-		if cp[i].Addr().Is4() != cp[j].Addr().Is4() {
-			return cp[i].Addr().Is4()
-		}
-		if cp[i].Bits() != cp[j].Bits() {
-			return cp[i].Bits() < cp[j].Bits()
-		}
-		return cp[i].Addr().Less(cp[j].Addr())
-	})
-	var kept []netip.Prefix
-	for _, p := range cp {
-		p = p.Masked()
-		inside := false
-		for _, k := range kept {
-			if k.Addr().Is4() == p.Addr().Is4() && k.Bits() <= p.Bits() && k.Contains(p.Addr()) {
-				inside = true
-				break
-			}
-		}
-		if !inside {
-			kept = append(kept, p)
-		}
+	cp := make([]netip.Prefix, 0, len(ps))
+	for _, p := range ps {
+		cp = append(cp, p.Masked())
 	}
-	sort.Slice(kept, func(i, j int) bool { return kept[i].Addr().Less(kept[j].Addr()) })
-	for _, k := range kept {
-		if k.Addr().Is4() {
-			v4 = append(v4, k)
+	sort.Slice(cp, func(i, j int) bool {
+		if a, b := cp[i].Addr(), cp[j].Addr(); a != b {
+			return a.Less(b) // IPv4 sorts before IPv6
+		}
+		return cp[i].Bits() < cp[j].Bits()
+	})
+	var last netip.Prefix
+	for _, p := range cp {
+		if last.IsValid() && last.Addr().Is4() == p.Addr().Is4() && last.Bits() <= p.Bits() && last.Contains(p.Addr()) {
+			continue
+		}
+		last = p
+		if p.Addr().Is4() {
+			v4 = append(v4, p)
 		} else {
-			v6 = append(v6, k)
+			v6 = append(v6, p)
 		}
 	}
 	return v4, v6

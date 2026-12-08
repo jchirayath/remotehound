@@ -106,6 +106,10 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'geo_knock_bypass', label: 'A correct knock from a blocked country still opens its address', type: 'checkbox' },
     { k: 'rate_limit_public_per_minute', label: 'Enrolment requests per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
     { k: 'rate_limit_login_per_minute', label: 'Sign-in attempts per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
+    { k: 'rate_limit_mode', label: 'Host firewall limits (per address, before the tunnel)', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: count what they would drop' }, { value: 'enforce', label: 'Enforce: drop the excess' }] },
+    { k: 'rate_limit_tunnel_new_per_minute', label: 'New tunnel connections per address', type: 'number', min: 10, max: 100000, suffix: 'per minute' },
+    { k: 'rate_limit_tunnel_conns_per_source', label: 'Open tunnel connections per address', type: 'number', min: 1, max: 10000, suffix: 'at once' },
+    { k: 'rate_limit_knock_per_second', label: 'Knock datagrams per address', type: 'number', min: 1, max: 10000, suffix: 'per second' },
   ], (cur, fields, onChange) => geoRulesPanel({ current: cur, fields, writable, signal: ctx.signal, onChange })],
   ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address e-mails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
     { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 licence)', type: 'checkbox' },

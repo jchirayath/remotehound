@@ -256,6 +256,20 @@ Admin only (`settings.write`); any change to a field below needs a step-up (adde
   browser stages still pass; a burst of connects from one client VM is counted and dropped while another device stays
   online; the break-glass address (the suite's own) is never affected.
 
+## As built (part 2, rh-firewall)
+Differences from the decision above, found while building it:
+- **One profile list** (`geo_profiles`) holds both the country sets and the per-source limits; empty means the
+  profile holding only the tunnel port. Profile names the helper does not have are ignored.
+- **Counters are rule comments** (anonymous counters named by the rule) rather than named counter objects, and the
+  helper reads one chain or set at a time, never the whole table (a table with 250k ranges lists slowly).
+- **Two pushes:** the policy (`PUT /v1/policy`, 64 KiB) and the sets (`PUT /v1/geo`, 16 MiB, ranges not only
+  prefixes: the helper parses "a" and "a-b" and re-renders them). A policy change rebuilds the table, carrying the
+  allowlist, knock, ban and country sets.
+- **Measured** (Docker, real kernel): 250,000 IPv4 + 50,000 IPv6 ranges apply in 4.5–5.6 s, a rebuild carrying them
+  in 6.3 s, about 40 MiB of kernel memory. Ten countries from the real DB-IP file are about 33k IPv4 + 29k IPv6 ranges.
+- **No new metrics yet:** the packet counters come from the helper's status and show in Settings.
+- **The Azure gate stages are not built yet;** covered by the Docker nft test and the in-process integration tests.
+
 ## Decisions (maintainer, 2026-12-07)
 1. **Country list ships empty.** An admin picks the countries; nothing is blocked after the upgrade.
 2. **Knock bypass on by default.** A device's own knock gets it past a country block; the knock e-mail says the

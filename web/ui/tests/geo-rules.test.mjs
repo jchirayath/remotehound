@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow } from '../lib/geo-rules.js'
+import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow, firewallSummary, normaliseProfiles } from '../lib/geo-rules.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -65,14 +65,40 @@ test('@feature:settings blocked-list rows', () => {
 
 test('@feature:settings the section lists the fields, ships empty and defaults to Monitor-first copy', () => {
   const src = readFileSync(join(here, '..', 'screens', 'settings.js'), 'utf8')
-  for (const k of ['geo_mode', 'geo_web', 'geo_knock_bypass', 'rate_limit_public_per_minute', 'rate_limit_login_per_minute']) {
+  for (const k of ['geo_mode', 'geo_web', 'geo_knock_bypass', 'rate_limit_public_per_minute', 'rate_limit_login_per_minute',
+    'rate_limit_mode', 'rate_limit_tunnel_new_per_minute', 'rate_limit_tunnel_conns_per_source', 'rate_limit_knock_per_second']) {
     assert.match(src, new RegExp(`k: '${k}'`), k)
   }
   assert.match(src, /Start with Monitor/)
   assert.match(src, /Array\.isArray\(v\)/, 'array fields are compared by value')
   const panel = readFileSync(join(here, '..', 'screens', 'geo-rules.js'), 'utf8')
   assert.match(panel, /fields\.geo_countries = /)
+  assert.match(panel, /fields\.geo_profiles = /)
   assert.match(panel, /emptyKey: 'settings\.geo_blocked'/)
   assert.match(panel, /errorState\(/)
   assert.doesNotMatch(panel, /fetch\(/, 'only lib/api.js calls fetch')
+})
+
+test('@feature:settings host firewall rows have no count and say where they came from', () => {
+  const fw = hitRow({ surface: 'tunnel', addr: '81.2.69.77', country: 'CN', source: 'firewall', profile: 'tunnel', blocked: true }, 'en')
+  assert.equal(fw.source, 'Host firewall (tunnel)')
+  assert.equal(fw.count, null)
+  assert.equal(hitRow({ surface: 'web', source: 'app', count: 2 }).source, 'RemoteHound')
+})
+
+test('@feature:settings host firewall summary', () => {
+  assert.equal(firewallSummary(undefined), null, 'no helper: nothing shown')
+  const old = firewallSummary({ supported: false })
+  assert.equal(old.tone, 'warning')
+  assert.match(old.text, /older/)
+  const ok = firewallSummary({ supported: true, in_sync: true, profiles: ['tunnel'], v4: 5258, v6: 1, geo_packets: 1, rate_new_packets: 2 })
+  assert.equal(ok.tone, 'neutral')
+  assert.match(ok.text, /profile tunnel; 5258 IPv4 ranges and 1 IPv6 range loaded/)
+  assert.match(ok.counts, /1 packet from listed countries, 2 over the new-connection limit/)
+  assert.equal(firewallSummary({ supported: true, in_sync: false, profiles: [] }).tone, 'info')
+  assert.match(firewallSummary({ supported: true, in_sync: true, profiles: [] }).text, /no profile/)
+  const bad = firewallSummary({ supported: true, in_sync: false, profiles: ['tunnel'], geo_error: 'too many ranges', push_error: 'policy: nft failed' })
+  assert.equal(bad.tone, 'danger')
+  assert.equal(bad.text, 'too many ranges policy: nft failed')
+  assert.deepEqual(normaliseProfiles([' tunnel', 'admin-ssh', 'tunnel', '']), ['admin-ssh', 'tunnel'])
 })

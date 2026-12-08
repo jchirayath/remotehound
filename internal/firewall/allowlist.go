@@ -37,11 +37,18 @@ type Service struct {
 	// knock's source (ADR-0014): the country when it is listed, and refuse
 	// when the rule enforces with knock bypass off (no opening is made).
 	KnockGeo func(addr string) (country string, refuse bool)
+	// Geo builds the helper's country sets; GeoDisabled is RH_GEO_DISABLE
+	// (every country rule off, the helper's sets emptied).
+	Geo         GeoSource
+	GeoDisabled bool
 
 	knock knockState
 	bans  banState
 
-	syncMu sync.Mutex // one Sync at a time: read-the-store and push are one step
+	syncMu  sync.Mutex // one Sync at a time: read-the-store and push are one step
+	rulesMu sync.Mutex // one SyncRules at a time (guards geoCache)
+
+	geoCache geoBuild
 
 	mu         sync.Mutex
 	status     Status
@@ -53,6 +60,7 @@ type Service struct {
 	// planStatusAt: when PlanAutoKnock last asked the helper for a status it
 	// had not cached (rate limit for enrolments while the helper is down).
 	planStatusAt time.Time
+	rules        RulesState
 }
 
 func (s *Service) now() time.Time {
@@ -182,15 +190,7 @@ func (s *Service) Sync(ctx context.Context) error {
 	for _, p := range st.Profiles {
 		known[p.Name] = true
 	}
-	// Wall-clock nanoseconds (monotonic per process): a RemoteHound restart
-	// cannot reset the counter below what the helper has already applied.
-	s.mu.Lock()
-	gen := s.now().UnixNano()
-	if gen <= s.generation {
-		gen = s.generation + 1
-	}
-	s.generation = gen
-	s.mu.Unlock()
+	gen := s.nextGen()
 	d := s.Desired(known)
 	d.Generation = gen
 	res, err := s.Client.Push(ctx, d)

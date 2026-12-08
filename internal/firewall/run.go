@@ -27,7 +27,11 @@ func SpecFromConfig(cfg *config.FirewallConfig) (TableSpec, error) {
 	if err != nil {
 		return TableSpec{}, errors.New("RH_FIREWALL_ALWAYS_ALLOW: " + err.Error())
 	}
-	return TableSpec{Profiles: ps, AlwaysAllow: aa, Mode: cfg.Mode}, nil
+	base, rng, err := ParsePortRange(cfg.KnockPorts)
+	if err != nil {
+		return TableSpec{}, errors.New("RH_FIREWALL_KNOCK_PORTS: " + err.Error())
+	}
+	return TableSpec{Profiles: ps, AlwaysAllow: aa, Mode: cfg.Mode, KnockBase: base, KnockRange: rng}, nil
 }
 
 // Run serves the helper until ctx ends (`remotehound firewall`).
@@ -47,10 +51,8 @@ func Run(ctx context.Context, cfg *config.FirewallConfig, version string) error 
 		return err
 	}
 	h := &Helper{Spec: spec, NFT: ExecNFT{Path: cfg.NFT}, Token: tok.Bytes(), AllowFrom: allowFrom(cfg.AllowFrom)}
-	if base, rng, err := ParsePortRange(cfg.KnockPorts); err != nil {
-		return errors.New("RH_FIREWALL_KNOCK_PORTS: " + err.Error())
-	} else if rng > 0 {
-		h.Knocks = &KnockLog{Base: base, Range: rng}
+	if spec.KnockRange > 0 {
+		h.Knocks = &KnockLog{Base: spec.KnockBase, Range: spec.KnockRange}
 		go func() {
 			if err := h.Knocks.Listen(ctx); err != nil {
 				logx.L().Error("Knock listener failed: knocking is off", logx.Event("firewall.knock_listen"), logx.Err(err))
@@ -68,8 +70,10 @@ func Run(ctx context.Context, cfg *config.FirewallConfig, version string) error 
 	logx.L().Info("rh-firewall ready", logx.Event("firewall.ready"), slog.String("app.mode", spec.Mode),
 		slog.Int("app.profiles", len(spec.Profiles)), slog.Int("app.always_allow", len(spec.AlwaysAllow)))
 
+	// Read and write timeouts leave room for PUT /v1/geo: up to 16 MiB in,
+	// and up to a minute of nft for 2 × 250,000 country ranges.
 	srv := &http.Server{Addr: cfg.Listen, Handler: h.Handler(), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+		ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	errc := make(chan error, 1)
 	go func() {
 		logx.L().Info("rh-firewall listening", logx.Event("firewall.listen"), slog.String("server.address", cfg.Listen))

@@ -46,6 +46,11 @@ func (a *App) registerJobs() {
 			Run: a.Firewall.Sync,
 		})
 		a.Jobs.Register(jobs.Job{
+			Name: firewall.RulesJobName, Description: "Pushes the country sets and the kernel rate limits (Settings → Country rules) to rh-firewall when they change: a new location file, another country list or mode (does nothing for an older helper).",
+			Interval: time.Minute, Timeout: 3 * time.Minute, Quiet: true,
+			Run: a.Firewall.SyncRules,
+		})
+		a.Jobs.Register(jobs.Job{
 			Name: firewall.KnockJobName, Description: "Fetches knock datagrams from rh-firewall, verifies them and opens the knocking device's address (does nothing when knocking is off on the helper).",
 			Interval: 2 * time.Second, Timeout: 15 * time.Second, Quiet: true,
 			Run: a.Firewall.PollKnocks,
