@@ -10,7 +10,7 @@ const STEPS = [
 test('checklistDone reads each step from the overview and the signed-in person', () => {
   assert.deepEqual(checklistDone({}, {}), { integration: false, group: false, enroll: false, connect: false, passkey: false, email: false, team: false })
   const d = checklistDone({ guacamole: 'ok', devices_total: 0, enrollments_open: 1, sessions_24h: 2, users_total: 2, groups_total: 1 },
-    { step_up: { passkeys: 1 }, notifications: { configured: true } })
+    { stepup: { passkeys: 1 }, notifications: { configured: true } })
   assert.deepEqual(d, { integration: true, group: true, enroll: true, connect: true, passkey: true, email: true, team: true })
   assert.equal(checklistDone({ users_total: 1 }, {}).team, false)
 })

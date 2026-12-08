@@ -12,7 +12,7 @@ export function checklistDone(o, me) {
     group: (o?.groups_total || 0) > 0,
     enroll: (o?.devices_total || 0) > 0 || (o?.enrollments_open || 0) > 0,
     connect: (o?.sessions_24h || 0) > 0,
-    passkey: (me?.step_up?.passkeys || 0) > 0,
+    passkey: (me?.stepup?.passkeys || 0) > 0,
     email: !!me?.notifications?.configured,
     team: (o?.users_total || 0) > 1,
   }

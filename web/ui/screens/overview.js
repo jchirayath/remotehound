@@ -168,7 +168,7 @@ export default function render(ctx) {
 
   function checklist(o) {
     const e = emptyHelp('overview.getting_started') || { title: 'Get started', steps: [] }
-    const me = session() || {}
+    const me = session.me || {}
     const steps = checklistSteps(e.steps, o, me)
     const done = checklistDone(o, me)
     if (!showChecklist(steps, done, checklistHidden())) return null
