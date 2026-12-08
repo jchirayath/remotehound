@@ -121,14 +121,18 @@ func TestDeletingALookAlikeKeepsTheRealOwnersThings(t *testing.T) {
 			Owns struct {
 				NotifyChannels int `json:"notify_channels"`
 				KnockCommands  int `json:"knock_commands"`
+				SharedEmail    int `json:"shared_email"`
 			}
 		}
 	}
 	h.do("GET", "/api/v1/users/usr_lookalike1", nil, 200, &got)
-	if o := got.Data.Owns; o.NotifyChannels != 0 || o.KnockCommands != 0 {
-		t.Fatalf("the look-alike owns %+v", o)
+	if o := got.Data.Owns; o.NotifyChannels != 0 || o.KnockCommands != 0 || o.SharedEmail != 2 {
+		t.Fatalf("the look-alike owns %+v (want nothing, 2 kept for a shared e-mail)", o)
 	}
 	h.do("DELETE", "/api/v1/users/usr_lookalike1?revoke_owned=true", nil, 204, nil)
+	if n, _ := lastAudit(t, h, "user.delete")["owned_kept_shared_email"].(float64); n != 2 {
+		t.Errorf("user.delete does not record the 2 kept for a shared e-mail: %v", lastAudit(t, h, "user.delete"))
+	}
 	var ch, kn int
 	h.app.Store.View(func(st *model.State) {
 		for _, c := range st.NotifyChannels {

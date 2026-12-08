@@ -8,7 +8,7 @@
  */
 import { h, replace, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
-import { ownedSummary } from '../lib/users-data.js'
+import { ownedSummary, sharedEmailNote } from '../lib/users-data.js'
 import { log } from '../lib/log.js'
 import { session, can, groups, groupMap } from '../lib/session.js'
 import { page, grid, button, iconButton, field, checkList, drawer, confirmDialog, toast, toastError, applyFieldErrors, formError, badge, groupPill, relTime, banner } from '../lib/ui.js'
@@ -91,9 +91,11 @@ export default function render(ctx) {
     try { owns = (await api.get(`/api/v1/users/${encodeURIComponent(user.id)}`)).data.owns } catch (err) { log.warn('users.owns_unavailable', { status: err?.status, request_id: err?.requestId }) /* the list's answer is enough to delete */ }
     const made = ownedSummary(owns)
     const revoke = made ? checkList({ id: 'users.revoke_owned', label: 'What they created', options: [{ value: 'yes', label: `Also delete ${made}` }], value: ['yes'] }) : null
+    const shared = sharedEmailNote(owns)
     const body = h('div', null,
       h('p', null, 'They are signed out and cannot sign in again unless you add them back. Their audit history is kept.'),
-      revoke ? revoke.el : null)
+      revoke ? revoke.el : null,
+      shared ? h('p', { class: 'muted' }, shared) : null)
     const ok = await confirmDialog({ title: `Delete ${user.display_name || user.email}?`, body, confirmLabel: 'Delete user', tone: 'danger' })
     if (!ok) return
     try {

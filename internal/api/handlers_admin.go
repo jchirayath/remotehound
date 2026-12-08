@@ -428,13 +428,17 @@ type ownedCounts struct {
 	NotifyChannels    int `json:"notify_channels"`
 	ProvisioningCodes int `json:"provisioning_codes"`
 	KnockCommands     int `json:"knock_commands"`
+	// SharedEmail: channels and knock commands recorded under this user's
+	// e-mail while another user has the same e-mail. They are not counted (or
+	// revoked) as this user's; the console says so, to review them by hand.
+	SharedEmail int `json:"shared_email"`
 }
 
 // owned lists the IDs of what u created (knock credentials made for a
 // device's own watchdog at enrolment are the device's, not the user's).
 // Channels and knock credentials record the creator's email, provisioning
 // codes their ID.
-func owned(st *model.State, u *model.User) (channels, codes, knocks []string) {
+func owned(st *model.State, u *model.User) (channels, codes, knocks []string, shared int) {
 	// Channels and knock commands record the creator's e-mail, and nothing keeps
 	// e-mails unique (an IdP can supply any preferred_username). The e-mail
 	// counts only while no other user has it, so deleting a look-alike never
@@ -445,7 +449,21 @@ func owned(st *model.State, u *model.User) (channels, codes, knocks []string) {
 			byEmail = false
 		}
 	}
-	by := func(s string) bool { return s != "" && (s == u.ID || (byEmail && strings.EqualFold(s, u.Email))) }
+	by := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		if s == u.ID {
+			return true
+		}
+		if u.Email != "" && strings.EqualFold(s, u.Email) {
+			if !byEmail {
+				shared++
+			}
+			return byEmail
+		}
+		return false
+	}
 	for id, c := range st.NotifyChannels {
 		if by(c.CreatedBy) {
 			channels = append(channels, id)
@@ -457,14 +475,14 @@ func owned(st *model.State, u *model.User) (channels, codes, knocks []string) {
 		}
 	}
 	for id, k := range st.KnockCreds {
-		if by(k.CreatedBy) && !k.Auto {
+		if !k.Auto && by(k.CreatedBy) {
 			knocks = append(knocks, id)
 		}
 	}
 	sort.Strings(channels)
 	sort.Strings(codes)
 	sort.Strings(knocks)
-	return channels, codes, knocks
+	return channels, codes, knocks, shared
 }
 
 func toUserView(u *model.User) userView {
@@ -545,8 +563,8 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 	s.Store.View(func(st *model.State) {
 		if u, ok := st.Users[r.PathValue("id")]; ok {
 			v := toUserView(u)
-			ch, codes, kn := owned(st, u)
-			v.Owns = &ownedCounts{NotifyChannels: len(ch), ProvisioningCodes: len(codes), KnockCommands: len(kn)}
+			ch, codes, kn, shared := owned(st, u)
+			v.Owns = &ownedCounts{NotifyChannels: len(ch), ProvisioningCodes: len(codes), KnockCommands: len(kn), SharedEmail: shared}
 			out = &v
 		}
 	})
@@ -740,6 +758,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	removedKeys := 0
 	var channels, codes, knocks []string
 	var closed map[string]int // knock openings closed, per knock command
+	keptShared := 0           // left in place: recorded under an e-mail another user shares
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[id]
 		if !ok {
@@ -764,9 +783,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 				removedKeys++
 			}
 		}
-		channels, codes, knocks, closed = nil, nil, nil, map[string]int{}
+		channels, codes, knocks, closed, keptShared = nil, nil, nil, map[string]int{}, 0
 		if revokeOwned {
-			channels, codes, knocks = owned(st, u)
+			channels, codes, knocks, keptShared = owned(st, u)
 			for _, c := range channels {
 				delete(st.NotifyChannels, c)
 			}
@@ -789,7 +808,11 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.Audit.Record(r.Context(), "user.delete", audit.Success, "user:"+id, nil)
+	var delAttrs map[string]any
+	if keptShared > 0 {
+		delAttrs = map[string]any{"owned_kept_shared_email": keptShared}
+	}
+	s.Audit.Record(r.Context(), "user.delete", audit.Success, "user:"+id, delAttrs)
 	if removedKeys > 0 {
 		s.Audit.Record(r.Context(), "passkey.delete", audit.Success, "user:"+id, map[string]any{"all": true, "count": removedKeys, "reason": "user_deleted"})
 	}
