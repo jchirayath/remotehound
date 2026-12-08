@@ -72,6 +72,10 @@ test('@feature:firewall create a knock command for a device, see it once, then d
   await expect(shown.getByText(/openssl dgst -sha256 -binary/)).toBeVisible()
   await expect(shown.getByText(/-hmac/)).toHaveCount(0)
   await expect(shown.getByText(/HMACSHA256/)).toBeVisible()
+  // The Windows command asks for the key (kept out of PowerShell's history and logs); the key is shown apart.
+  await expect(shown.getByText(/Read-Host 'Knock key' -AsSecureString/)).toBeVisible()
+  await expect(shown.getByRole('button', { name: 'Copy knock key' })).toBeVisible()
+  await expect(shown.locator('code').filter({ hasText: /^[0-9a-f]{64}$/ })).toBeVisible()
   await shown.getByRole('button', { name: 'Done' }).click()
 
   const list = (await api(request, ADMIN, 'GET', '/api/v1/firewall/knocks')).body
