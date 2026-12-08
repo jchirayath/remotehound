@@ -128,11 +128,13 @@ These are never blocked by a country rule:
 
 The rule needs the country database (the same download as **IP location** below; choosing Monitor or Enforce downloads it even when IP location is off). Until it is in, nothing is blocked and Enforce cannot be chosen. If the downloads stop, the last good data keeps being used.
 
-**Do not lock yourself out.** Before choosing Enforce, make yourself a knock credential or an allowlist entry on the Firewall screen, so you can get in from anywhere. RemoteHound refuses to save Enforce when your own address would be blocked, and the section warns you while you edit. Changing any of these settings asks for your passkey.
+**Do not lock yourself out.** Before choosing Enforce, make yourself a knock credential or an allowlist entry on the Firewall screen, so you can get in from anywhere. RemoteHound refuses to save Enforce when your own address would be blocked, and also when it is let in only by something that runs out: an allowlist entry with an expiry or one tied to a device, or a knock opening while knock bypass is off. The section warns you while you edit. An allowlist entry without an expiry, the break-glass list, or knocking with knock bypass on all count. Changing any of these settings asks for your passkey.
 
 If you are locked out anyway: from an address on the break-glass list you can still get in. Or, on the server, set `RH_GEO_DISABLE=true` in RemoteHound's environment and restart it. Every country rule is off until you remove it (see the runbook).
 
 The list under the settings shows the addresses refused (Enforce) or that would have been (Monitor): where (console, tunnel or knock), how often, when last, and the device when the address is one of yours. It is kept in memory, at most 4,096 addresses, and starts again when RemoteHound restarts. A device that connects from a listed country anyway (through an exemption, or in Monitor) shows a warning on its page.
+
+Enrolment over SSH (the one-liner without a script) arrives on the tunnel port, so the tunnel rule covers it whether or not the console option is on. An allowlist entry or knock opening exempts an address on every surface, whichever port profile it was made for. A knock opening of a disabled device no longer counts.
 
 This release applies the rule inside RemoteHound: it checks the console and API, and closes a tunnel connection before the SSH handshake. Blocking in the host's packet filter (rh-firewall), and per-address connection limits there, come in a later release.
 

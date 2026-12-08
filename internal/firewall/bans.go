@@ -307,9 +307,16 @@ func Opened(a netip.Addr, st *model.State, now time.Time) string {
 		}
 	}
 	for _, o := range st.KnockOpenings {
-		if _, ok := st.KnockCreds[o.CredID]; ok && now.Before(o.ExpiresAt) && o.Addr == a.String() {
-			return "opened by a knock"
+		kc, ok := st.KnockCreds[o.CredID]
+		if !ok || !now.Before(o.ExpiresAt) || o.Addr != a.String() {
+			continue
 		}
+		if kc.DeviceID != "" { // a device's credential counts only while the device is active, like its entries
+			if d, ok := st.Devices[kc.DeviceID]; !ok || d.Status != model.DeviceActive {
+				continue
+			}
+		}
+		return "opened by a knock"
 	}
 	return ""
 }

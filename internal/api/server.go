@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/auth"
@@ -49,16 +50,17 @@ type Server struct {
 	GuacPath          string         // e.g. /guacamole
 	GuacSessions      *guac.Sessions // binds Guacamole tokens and connect blobs to users (nil: no binding)
 	OnLogLevel        func(level string)
-	Services          *services.Sources // the Services screen's report builder
-	Control           *control.Client   // nil when rh-control is not configured
-	Firewall          *firewall.Service // never nil; Configured() is false without rh-firewall
-	Notifier          *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
-	StepUp            *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
-	Tasks             *tasks.Service    // device tasks (ADR-0007); nil answers 503
-	Health            *health.Service   // device health (ADR-0010); nil answers 503
-	ClientFiles       *store.Blobs      // uploaded signed client versions (ADR-0013)
-	Geo               *geo.Service      // IP location; nil: Settings show it as unavailable
-	GeoGate           *geoblock.Gate    // country rules (ADR-0014); nil: none
+	Services          *services.Sources      // the Services screen's report builder
+	Control           *control.Client        // nil when rh-control is not configured
+	Firewall          *firewall.Service      // never nil; Configured() is false without rh-firewall
+	Notifier          *notify.Notifier       // never nil; Configured() is false without RH_SMTP_HOST
+	StepUp            *stepup.Service        // passkeys and step-up confirmation (ADR-0009); never nil
+	Tasks             *tasks.Service         // device tasks (ADR-0007); nil answers 503
+	Health            *health.Service        // device health (ADR-0010); nil answers 503
+	ClientFiles       *store.Blobs           // uploaded signed client versions (ADR-0013)
+	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
+	GeoGate           *geoblock.Gate         // country rules (ADR-0014); nil: none
+	limits            atomic.Pointer[[2]int] // per-address public / sign-in limits per minute (refreshLimits)
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -81,8 +83,9 @@ func (s *Server) Routes() http.Handler {
 	}
 	// Per IP, tunable in Settings (ADR-0014): script fetch / redeem, and
 	// login starts and callbacks.
-	public := newTunableLimiter(func() int { return s.settingInt(func(x *model.Settings) int { return x.RateLimitPublicPerMinute }, 30) })
-	login := newTunableLimiter(func() int { return s.settingInt(func(x *model.Settings) int { return x.RateLimitLoginPerMinute }, 20) })
+	s.refreshLimits()
+	public := newTunableLimiter(func() int { return s.limitsNow()[0] })
+	login := newTunableLimiter(func() int { return s.limitsNow()[1] })
 	perUser := s.UserRatePerMinute
 	if perUser <= 0 {
 		perUser = 600
@@ -271,12 +274,24 @@ func (s *Server) Routes() http.Handler {
 	return s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
 }
 
-// settingInt reads one integer setting (def when unset).
-func (s *Server) settingInt(get func(*model.Settings) int, def int) int {
-	v := 0
-	s.Store.View(func(st *model.State) { v = get(&st.Settings) })
-	if v <= 0 {
-		return def
+// refreshLimits caches the per-address limits from Settings (at start and
+// after a change), so a request reads them without the store lock.
+func (s *Server) refreshLimits() {
+	var l [2]int
+	s.Store.View(func(st *model.State) {
+		l = [2]int{st.Settings.RateLimitPublicPerMinute, st.Settings.RateLimitLoginPerMinute}
+	})
+	for i, def := range [2]int{30, 20} {
+		if l[i] <= 0 {
+			l[i] = def
+		}
 	}
-	return v
+	s.limits.Store(&l)
+}
+
+func (s *Server) limitsNow() [2]int {
+	if l := s.limits.Load(); l != nil {
+		return *l
+	}
+	return [2]int{30, 20}
 }

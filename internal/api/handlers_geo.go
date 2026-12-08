@@ -35,6 +35,9 @@ type geoLookupView struct {
 	Listed  bool   `json:"listed"`
 	Exempt  string `json:"exempt,omitempty"`
 	Blocked bool   `json:"blocked"` // refused now (enforce) or would be (monitor)
+	// Lasting: the exemption does not run out (break-glass, an allowlist entry
+	// with no expiry or device, or a knock opening while knock bypass is on).
+	Lasting bool `json:"lasting"`
 }
 
 type geoHitView struct {
@@ -51,6 +54,7 @@ func (s *Server) lookupView(ip string, set model.Settings, st *model.State) geoL
 	// Ask as the tunnel would: the console may be left out of the rule.
 	d := s.GeoGate.Evaluate(geoblock.SurfaceTunnel, ip, set, st)
 	v.Listed, v.Exempt, v.Blocked = d.Listed(), d.Exempt, d.Counts()
+	v.Lasting = d.Exempt != "" && s.GeoGate.Lasting(ip, set, st)
 	return v
 }
 
@@ -71,7 +75,7 @@ func (s *Server) geoStatus(w http.ResponseWriter, r *http.Request) {
 	if out.Countries == nil {
 		out.Countries = []string{}
 	}
-	out.Hits = len(s.GeoGate.Hits(""))
+	out.Hits = s.GeoGate.Len()
 	writeJSON(w, http.StatusOK, out, nil)
 }
 

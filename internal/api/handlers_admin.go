@@ -1168,6 +1168,10 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			logx.L().ErrorContext(r.Context(), "Health collection schedule not updated", logx.Event("health.collect"), logx.Err(err))
 		}
 	}
+	if geoRule(&out) != ruleWas {
+		s.GeoGate.Refresh()
+		s.refreshLimits()
+	}
 	if [2]bool{out.GeoEnabled || out.GeoMode != model.GeoOff, out.GeoCity} != geoWas && s.Jobs != nil {
 		_ = s.Jobs.RunNow(geo.JobName) // fetch (or let go of) the databases now, not in 6 hours
 	}
@@ -1337,9 +1341,17 @@ func (s *Server) geoLockout(r *http.Request, was string, x *model.Settings, st *
 		return apierr.Conflict(apierr.CodeGeoNoData, "Country rules cannot enforce yet: no location data is loaded. Turn on Monitor, wait for the download (Settings → IP location shows it), then switch to Enforce.")
 	}
 	ip := clientIP(r, s.TrustedProxies)
-	if d := s.GeoGate.Evaluate(geoblock.SurfaceWeb, ip, *x, st); d.Block {
+	d := s.GeoGate.Evaluate(geoblock.SurfaceWeb, ip, *x, st)
+	if d.Block {
 		return apierr.Conflict(apierr.CodeGeoSelfBlock, "This would block you: your address ("+ip+") is in "+d.Country+
-			", which is on the list. Add an allowlist entry or a knock credential for yourself first, or take "+d.Country+" off the list.")
+			", which is on the list. Add an allowlist entry without an expiry for yourself first (or keep knock bypass on and use a knock credential), or take "+d.Country+" off the list.")
+	}
+	// Exempt only until an allowlist entry or knock opening expires (or, with
+	// knock bypass off, until the next knock is refused): that is a lockout
+	// later, so it is refused now too.
+	if d.Listed() && !s.GeoGate.Lasting(ip, *x, st) {
+		return apierr.Conflict(apierr.CodeGeoSelfBlock, "This would block you once your current exemption ("+d.Exempt+") ends: your address ("+ip+") is in "+d.Country+
+			", which is on the list. Add an allowlist entry without an expiry for yourself, keep knock bypass on, or take "+d.Country+" off the list.")
 	}
 	return nil
 }

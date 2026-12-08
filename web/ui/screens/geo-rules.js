@@ -51,12 +51,12 @@ export function geoRulesPanel(o) {
     o.onChange()
   }
   function paintWarn() {
-    const form = { mode: o.fields.geo_mode?.get(), web: o.fields.geo_web?.get(), countries: chosen }
+    const form = { mode: o.fields.geo_mode?.get(), web: o.fields.geo_web?.get(), bypass: o.fields.geo_knock_bypass?.get(), countries: chosen }
     const w = selfWarning(status, form)
     replace(warnBox, w ? banner(w.tone, w.tone === 'danger' ? 'This would block you' : 'Your address is on the list', w.text,
       linkButton({ href: '/firewall', label: 'Open the firewall', icon: 'domain.action.open', variant: 'secondary', size: 'sm' })) : null)
   }
-  for (const k of ['geo_mode', 'geo_web']) o.fields[k]?.input.addEventListener('change', paintWarn)
+  for (const k of ['geo_mode', 'geo_web', 'geo_knock_bypass']) o.fields[k]?.input.addEventListener('change', paintWarn)
 
   async function loadStatus() {
     replace(stateBox, skeleton('rows', 1))

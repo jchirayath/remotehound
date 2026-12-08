@@ -32,7 +32,9 @@ func rig(t *testing.T, mode string, countries ...string) (*Gate, *store.FileStor
 		t.Fatal(err)
 	}
 	g := &fakeGeo{ready: true, m: map[string]string{"203.0.113.1": "CN", "203.0.113.2": "RU", "198.51.100.1": "US", "2001:db8::1": "CN"}}
-	return &Gate{Geo: g, Store: st, Now: func() time.Time { return now }}, st, g
+	gate := &Gate{Geo: g, Store: st, Now: func() time.Time { return now }}
+	gate.Refresh()
+	return gate, st, g
 }
 
 func TestDefaultsBlockNothing(t *testing.T) {
@@ -137,11 +139,13 @@ func TestExemptions(t *testing.T) {
 		t.Fatalf("knock bypass: %+v", d)
 	}
 	_ = st.Update(func(s *model.State) error { s.Settings.GeoKnockBypass = false; return nil })
+	g.Refresh()
 	if d := g.Check(SurfaceKnock, "203.0.113.2"); !d.Block {
 		t.Fatalf("knock without bypass: %+v", d)
 	}
 	// Web off: the console is not covered, the tunnel still is.
 	_ = st.Update(func(s *model.State) error { s.Settings.GeoWeb = false; return nil })
+	g.Refresh()
 	if g.Check(SurfaceWeb, "203.0.113.2").Listed() || !g.Check(SurfaceTunnel, "203.0.113.2").Block {
 		t.Fatal("geo_web off")
 	}
@@ -152,7 +156,7 @@ func TestHitsAreBoundedAndSampled(t *testing.T) {
 	clock := now
 	g.Now = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 	for i := 0; i < MaxHits+50; i++ {
-		a := "100.64." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250)
+		a := "100." + strconv.Itoa(64+i/62500) + "." + strconv.Itoa(i/250%250) + "." + strconv.Itoa(i%250)
 		geo.m[a] = "CN"
 		g.Check(SurfaceWeb, a)
 	}
@@ -176,5 +180,78 @@ func TestCountryList(t *testing.T) {
 	}
 	if i := slices.Compact(slices.Clone(Countries)); len(i) != len(Countries) {
 		t.Fatal("duplicates")
+	}
+}
+
+// The cached rule: a settings change is not seen until Refresh (the settings
+// handler refreshes after every change), and a gate never refreshed allows all.
+func TestRuleIsCachedUntilRefresh(t *testing.T) {
+	g, st, _ := rig(t, model.GeoEnforce, "CN")
+	_ = st.Update(func(s *model.State) error { s.Settings.GeoMode = model.GeoOff; return nil })
+	if !g.Check(SurfaceWeb, "203.0.113.1").Block {
+		t.Fatal("saw the change before Refresh")
+	}
+	g.Refresh()
+	if g.Check(SurfaceWeb, "203.0.113.1").Listed() {
+		t.Fatal("did not see the change after Refresh")
+	}
+	fresh := &Gate{Geo: g.Geo, Store: st}
+	if fresh.Check(SurfaceWeb, "203.0.113.1").Block {
+		t.Fatal("a gate never refreshed blocked")
+	}
+}
+
+// IPv6 addresses inside one /64 share one entry.
+func TestHitsPerClient(t *testing.T) {
+	g, _, geo := rig(t, model.GeoEnforce, "CN")
+	for i := 1; i <= 300; i++ {
+		a := "2001:db8::" + strconv.FormatInt(int64(i), 16)
+		geo.m[a] = "CN"
+		g.Check(SurfaceTunnel, a)
+	}
+	if h := g.Hits(SurfaceTunnel); len(h) != 1 || h[0].Count != 300 || g.Len() != 1 {
+		t.Fatalf("one /64: %+v", h)
+	}
+}
+
+func TestLastingExemptions(t *testing.T) {
+	g, st, _ := rig(t, model.GeoEnforce, "CN")
+	g.AlwaysAllow = []netip.Prefix{netip.MustParsePrefix("203.0.113.1/32")}
+	exp := now.Add(time.Hour)
+	_ = st.Update(func(s *model.State) error {
+		s.FirewallEntries["temp"] = &model.FirewallEntry{CIDR: "203.0.113.2/32", ExpiresAt: &exp}
+		s.FirewallEntries["dev"] = &model.FirewallEntry{CIDR: "203.0.113.3/32", DeviceID: "dev_1"}
+		s.FirewallEntries["named"] = &model.FirewallEntry{CIDR: "203.0.113.4/32"}
+		s.Devices["dev_1"] = &model.Device{Meta: model.Meta{ID: "dev_1"}, Status: model.DeviceActive}
+		s.KnockCreds["k1"] = &model.KnockCredential{Label: "me"}
+		s.KnockOpenings["o1"] = &model.KnockOpening{ID: "o1", CredID: "k1", Addr: "203.0.113.5", ExpiresAt: exp}
+		return nil
+	})
+	var set model.Settings
+	var x *model.State
+	st.View(func(s *model.State) { set = s.Settings; c := *s; x = &c })
+	for addr, want := range map[string]bool{"203.0.113.1": true, "203.0.113.2": false, "203.0.113.3": false, "203.0.113.4": true, "203.0.113.5": true, "203.0.113.9": false} {
+		if got := g.Lasting(addr, set, x); got != want {
+			t.Errorf("%s: lasting=%v, want %v", addr, got, want)
+		}
+	}
+	set.GeoKnockBypass = false
+	if g.Lasting("203.0.113.5", set, x) {
+		t.Fatal("a knock opening lasts with bypass off")
+	}
+}
+
+// A knock opening of a disabled device no longer exempts it.
+func TestKnockOpeningOfADisabledDevice(t *testing.T) {
+	g, st, _ := rig(t, model.GeoEnforce, "CN")
+	exp := now.Add(time.Hour)
+	_ = st.Update(func(s *model.State) error {
+		s.Devices["dev_1"] = &model.Device{Meta: model.Meta{ID: "dev_1"}, Status: model.DeviceDisabled}
+		s.KnockCreds["k1"] = &model.KnockCredential{Label: "auto", DeviceID: "dev_1"}
+		s.KnockOpenings["o1"] = &model.KnockOpening{ID: "o1", CredID: "k1", Addr: "203.0.113.1", ExpiresAt: exp}
+		return nil
+	})
+	if !g.Check(SurfaceWeb, "203.0.113.1").Block {
+		t.Fatal("a disabled device's knock opening exempted it")
 	}
 }

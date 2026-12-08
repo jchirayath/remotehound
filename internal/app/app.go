@@ -134,7 +134,11 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	fw.KnockGeo = func(addr string) (string, bool) {
 		d := gate.Check(geoblock.SurfaceKnock, addr)
-		return d.Country, d.Block
+		country := ""
+		if d.Mode == model.GeoEnforce && d.Exempt == "knock bypass" { // let in only because of bypass: say so
+			country = d.Country
+		}
+		return country, d.Block
 	}
 	devs := &device.Service{Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
@@ -226,6 +230,7 @@ func New(cfg *config.Config) (*App, error) {
 	}}
 	gs.Load()
 	gate.Geo = gs
+	gate.Refresh()
 	nt.Locate = func(addr string) string { // locations in e-mails only when IP location is on
 		on := false
 		st.View(func(x *model.State) { on = x.Settings.GeoEnabled })

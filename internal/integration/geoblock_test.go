@@ -241,3 +241,24 @@ func TestTunableRateLimit(t *testing.T) {
 		t.Fatal("never limited at 5 per minute")
 	}
 }
+
+// An admin exempt only until an allowlist entry expires cannot switch to
+// enforce: that is a lockout later. An entry without an expiry is fine.
+func TestGeoLockoutCountsOnlyLastingExemptions(t *testing.T) {
+	h := geoHarness(t)
+	patchFrom(h, usAddr, map[string]any{"geo_mode": "monitor", "geo_countries": []string{"CN"}}, 200)
+	loadGeo(t, h)
+	exp := time.Now().Add(time.Hour)
+	_ = h.app.Store.Update(func(st *model.State) error {
+		st.FirewallEntries["fwe_temp"] = &model.FirewallEntry{CIDR: cnAllowed + "/32", Profiles: []string{"tunnel"}, Label: "hotel", ExpiresAt: &exp}
+		return nil
+	})
+	out := patchFrom(h, cnAllowed, map[string]any{"geo_mode": "enforce"}, 409)
+	if code(out) != "GEO_SELF_BLOCK" || !strings.Contains(out["detail"].(string), "on the allowlist") {
+		t.Fatalf("expiring exemption: %v", out)
+	}
+	_ = h.app.Store.Update(func(st *model.State) error { st.FirewallEntries["fwe_temp"].ExpiresAt = nil; return nil })
+	patchFrom(h, cnAllowed, map[string]any{"geo_mode": "enforce"}, 200)
+	h.do("GET", "/api/v1/overview", nil, 200, nil, "X-Forwarded-For", cnAllowed)
+	h.do("GET", "/api/v1/overview", nil, 403, nil, "X-Forwarded-For", cnAddr)
+}

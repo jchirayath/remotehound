@@ -1578,7 +1578,7 @@
     },
     "GEO_SELF_BLOCK": {
       "title": "This would block you",
-      "fix": "Your own address is in a country on the list. Add an allowlist entry or a knock credential for yourself on the Firewall screen first, or take that country off the list.",
+      "fix": "Your own address is in a country on the list, or is let in only until an allowlist entry or knock opening expires. Add an allowlist entry without an expiry for yourself on the Firewall screen (or keep knock bypass on and use a knock credential), or take that country off the list.",
       "doc": "/docs/settings"
     },
     "STEPUP_PUBLIC_URL_LOCKED": {

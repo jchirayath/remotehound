@@ -13,8 +13,10 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/core/store"
@@ -33,7 +35,9 @@ const (
 const (
 	MaxCountries = 250
 	MaxHits      = 4096             // remembered would-block/blocked addresses
-	logEvery     = 10 * time.Minute // one log line per address and surface
+	logEvery     = 10 * time.Minute // one log line per client and surface
+	logPerSecond = 1.0              // and at most this many in all (burst logBurst)
+	logBurst     = 10.0
 )
 
 // Locator answers "which country is this address in?" (internal/geo).
@@ -50,11 +54,37 @@ type Gate struct {
 	Disabled    bool           // RH_GEO_DISABLE
 	Now         func() time.Time
 
+	// rule: the country-rule fields of Settings, refreshed (Refresh) at start
+	// and after every settings change, so a connection or request takes no
+	// store lock unless its address's country is on the list.
+	rule atomic.Pointer[model.Settings]
+
 	mu   sync.Mutex
 	hits map[hitKey]*Hit
+	// log lines across all addresses: a token bucket, so a flood of distinct
+	// addresses cannot flood the log; suppressed lines are counted.
+	logTokens  float64
+	logLast    time.Time
+	suppressed int64
 }
 
-type hitKey struct{ surface, addr string }
+// hitKey: one entry per surface and client (IPv4 address, IPv6 /64), so
+// rotating addresses inside a /64 do not fill the table.
+type hitKey struct{ surface, client string }
+
+// Refresh reloads the rule from the store. Call it at start and after every
+// change to the geo_* settings.
+func (g *Gate) Refresh() {
+	if g == nil || g.Store == nil {
+		return
+	}
+	var r model.Settings
+	g.Store.View(func(st *model.State) {
+		x := st.Settings
+		r = model.Settings{GeoMode: x.GeoMode, GeoCountries: slices.Clone(x.GeoCountries), GeoWeb: x.GeoWeb, GeoKnockBypass: x.GeoKnockBypass}
+	})
+	g.rule.Store(&r)
+}
 
 // Hit is an address the rule blocked (enforce) or would have (monitor).
 type Hit struct {
@@ -143,14 +173,49 @@ func (g *Gate) Evaluate(surface, addr string, set model.Settings, st *model.Stat
 	return d
 }
 
+// Lasting reports whether addr's exemption under set survives on its own:
+// the break-glass list, an allowlist entry with no expiry and no device, or
+// (with knock bypass on, so the admin can knock again) a knock opening. The
+// settings handler refuses an enforcing rule that would leave the admin
+// exempt only until an opening or entry expires.
+func (g *Gate) Lasting(addr string, set model.Settings, st *model.State) bool {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range g.AlwaysAllow {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	for _, e := range st.FirewallEntries {
+		if e.ExpiresAt != nil || e.DeviceID != "" {
+			continue
+		}
+		if pf, err := netip.ParsePrefix(e.CIDR); err == nil && pf.Contains(a) {
+			return true
+		}
+	}
+	return set.GeoKnockBypass && firewall.Opened(a, st, g.now()) == "opened by a knock"
+}
+
 // Check decides for addr on surface now, and remembers, counts and logs
-// (sampled) an address the rule refuses or would refuse.
+// (sampled) an address the rule refuses or would refuse. Lock-free unless
+// the rule is active and the address's country is on the list.
 func (g *Gate) Check(surface, addr string) Decision {
 	if g == nil || g.Store == nil {
 		return Decision{}
 	}
+	set := g.rule.Load()
+	if set == nil || g.StateOf(*set) != StateActive || (surface == SurfaceWeb && !set.GeoWeb) {
+		return Decision{}
+	}
+	if code, ok := g.Geo.Country(addr); !ok || !slices.Contains(set.GeoCountries, code) {
+		return Decision{}
+	}
 	var d Decision
-	g.Store.View(func(st *model.State) { d = g.Evaluate(surface, addr, st.Settings, st) })
+	g.Store.View(func(st *model.State) { d = g.Evaluate(surface, addr, *set, st) })
 	if d.Counts() {
 		g.record(surface, addr, d)
 	}
@@ -165,26 +230,32 @@ func (g *Gate) record(surface, addr string, d Decision) {
 	if g.hits == nil {
 		g.hits = map[hitKey]*Hit{}
 	}
-	k := hitKey{surface, addr}
+	k := hitKey{surface, ids.ClientKey(addr)}
 	h, ok := g.hits[k]
 	if !ok {
-		if len(g.hits) >= MaxHits { // forget the address seen longest ago
-			var old hitKey
-			var oldest time.Time
-			for hk, x := range g.hits {
-				if oldest.IsZero() || x.Last.Before(oldest) {
-					old, oldest = hk, x.Last
-				}
+		if len(g.hits) >= MaxHits { // full: forget one entry (map order is random), O(1)
+			for hk := range g.hits {
+				delete(g.hits, hk)
+				break
 			}
-			delete(g.hits, old)
 		}
-		h = &Hit{Surface: surface, Addr: addr, First: now}
+		h = &Hit{Surface: surface, First: now}
 		g.hits[k] = h
 	}
-	h.Country, h.Count, h.Blocked, h.Last = d.Country, h.Count+1, d.Block, now
+	h.Addr, h.Country, h.Count, h.Blocked, h.Last = addr, d.Country, h.Count+1, d.Block, now
 	log := now.Sub(h.logged) >= logEvery
+	var suppressed int64
 	if log {
-		h.logged = now
+		g.logTokens = min(logBurst, g.logTokens+now.Sub(g.logLast).Seconds()*logPerSecond)
+		g.logLast = now
+		if g.logTokens >= 1 {
+			g.logTokens--
+			h.logged = now
+			suppressed, g.suppressed = g.suppressed, 0
+		} else {
+			log = false
+			g.suppressed++
+		}
 	}
 	g.mu.Unlock()
 	if log {
@@ -193,8 +264,18 @@ func (g *Gate) record(surface, addr string, d Decision) {
 			msg = "Country rule blocked an address"
 		}
 		logx.L().Warn(msg, logx.Event("geo."+surface+"_blocked"), slog.String("client.address", addr),
-			slog.String("client.geo.country_iso_code", d.Country), slog.String("app.mode", d.Mode))
+			slog.String("client.geo.country_iso_code", d.Country), slog.String("app.mode", d.Mode), slog.Int64("app.suppressed", suppressed))
 	}
+}
+
+// Len is how many addresses are remembered.
+func (g *Gate) Len() int {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.hits)
 }
 
 // Hits lists the remembered addresses, most recent first; surface "" = all.

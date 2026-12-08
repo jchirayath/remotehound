@@ -53,13 +53,19 @@ function countList(cs) {
  */
 export function selfWarning(st, form) {
   const you = st?.you
-  if (!you?.country || you.exempt || !form) return null
+  if (!you?.country || !form) return null
+  // A knock opening lasts only while knock bypass stays on.
+  const lasting = you.exempt && (you.lasting && !(you.exempt === 'opened by a knock' && form.bypass === false))
+  if (lasting) return null
   const listed = normalise(form.countries).includes(you.country)
   if (!listed || form.mode === 'off' || !form.web) return null
+  const fix = 'Add an allowlist entry without an expiry for yourself on the Firewall screen, or keep knock bypass on and use a knock credential'
   if (form.mode === 'enforce') {
-    return { tone: 'danger', text: `Your address (${you.addr}) is in ${you.country}, which is on the list: saving would block you, so it is refused. Add an allowlist entry or a knock credential for yourself first, or take ${you.country} off the list.` }
+    return you.exempt
+      ? { tone: 'danger', text: `Your address (${you.addr}) is in ${you.country}, which is on the list, and is let in only until your current exemption (${you.exempt}) ends: saving would lock you out later, so it is refused. ${fix}.` }
+      : { tone: 'danger', text: `Your address (${you.addr}) is in ${you.country}, which is on the list: saving would block you, so it is refused. ${fix}, or take ${you.country} off the list.` }
   }
-  return { tone: 'warning', text: `Your address (${you.addr}) is in ${you.country}. Monitor only lists it; before switching to Enforce, add an allowlist entry or a knock credential for yourself.` }
+  return { tone: 'warning', text: `Your address (${you.addr}) is in ${you.country}. Monitor only lists it; before switching to Enforce: ${fix.charAt(0).toLowerCase() + fix.slice(1)}.` }
 }
 
 const SURFACES = { web: 'Console', tunnel: 'Tunnel', knock: 'Knock' }
