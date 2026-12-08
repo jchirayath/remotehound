@@ -812,7 +812,8 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	var dev *model.Device
 	var wrongOS bool
 	var warnings []string
-	var hit bool // the code exists: refund the reserved miss
+	var inherited *model.Device // a quarantined machine this re-enrols (ADR-0015)
+	var hit bool                // the code exists: refund the reserved miss
 	var replaced []string
 	knocked := false
 	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrolment
@@ -896,6 +897,9 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		d.InstallScope, d.InstallUser = req.InstallScope, req.InstallUser
 		device.NoteAddress(d, ip, now, true) // the enrolment address: never a "new address" alert
 		x.Devices[d.ID] = d
+		// Before replace removes the old entry: a re-enrolled quarantined
+		// machine starts at risk.
+		inherited = device.InheritPosture(x, d, now)
 		if p != nil {
 			// The code's task limit becomes the console's limit on the device:
 			// it can lower what the device's root chose, never raise it.
@@ -992,6 +996,9 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 			"keep_newest": pc.KeepNewest, "name": g.Name, "provisioning_code": pc.ID})
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
+	if inherited != nil {
+		device.AuditInherited(ctx, s.Audit, dev.ID, inherited)
+	}
 	if knocked {
 		knock.Record(ctx, s.Audit, dev.ID, replaced)
 	}

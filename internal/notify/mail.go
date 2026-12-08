@@ -37,6 +37,7 @@ const (
 	kindHealth       = "health"        // devices newly critical
 	kindOnline       = "online"        // a watched device came online
 	kindOffline      = "offline"       // a watched device went offline
+	kindPosture      = "posture"       // a device was quarantined (ADR-0015)
 	kindNotice       = "notice"        // tests and anything else
 )
 
@@ -61,6 +62,7 @@ var kinds = map[string]kind{
 	kindHealth:       withLabel(danger, "Device health", "🩺"),
 	kindOnline:       withLabel(success, "Online", "🟢"),
 	kindOffline:      withLabel(danger, "Offline", "🔴"),
+	kindPosture:      withLabel(danger, "At risk", "⚠️"),
 	kindNotice:       withLabel(info, "Notice", "ℹ️"),
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/posture"
 )
 
 // SessionView is a session as the caller may see it. The can_* flags are
@@ -179,6 +180,10 @@ func (s *Service) Share(ctx context.Context, a *authz.Actor, sessionID, userID, 
 		if mode == model.ShareControl && u.Role == model.RoleViewer {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/mode", Code: "ROLE", Detail: "Viewers can only be given view access."}})
 		}
+		// No new shares into a device at risk (ADR-0015).
+		if d := st.Devices[ss.DeviceID]; d != nil && posture.AtRisk(st, d.ID) {
+			return apierr.Conflict(apierr.CodeDeviceAtRisk, atRiskDetail(d.Name))
+		}
 		kept := ss.Shares[:0]
 		for _, sh := range ss.Shares {
 			if sh.UserID != userID && now.Before(sh.ExpiresAt) {
@@ -235,13 +240,13 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 	var ss model.Session
 	var devName, devGroup string
 	var ttlSec int
-	found := false
+	found, atRisk := false, false
 	s.Store.View(func(st *model.State) {
 		if x, ok := st.Sessions[sessionID]; ok && authz.CanSeeSession(a, x, now) {
 			ss, found = *x, true
 			ss.Shares = append([]model.Share{}, x.Shares...)
 			if d := st.Devices[x.DeviceID]; d != nil {
-				devName, devGroup = d.Name, d.GroupID
+				devName, devGroup, atRisk = d.Name, d.GroupID, posture.AtRisk(st, d.ID)
 			}
 		}
 		ttlSec = st.Settings.ConnectTokenTTLSeconds
@@ -261,6 +266,12 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 	if !authz.CanJoinSession(a, &ss, devGroup, now) {
 		s.Audit.Record(ctx, "session.join", audit.Denied, "session:"+sessionID, nil)
 		return ConnectResult{}, apierr.Forbidden("Only the session owner, or someone they shared it with, can join it.")
+	}
+	// A device at risk takes no new viewers or controllers, the owner's
+	// rejoin included (ADR-0015); the open session itself is not ended.
+	if atRisk {
+		s.Audit.Record(ctx, "session.join", audit.Denied, "session:"+sessionID, map[string]any{"reason": apierr.CodeDeviceAtRisk})
+		return ConnectResult{}, apierr.Conflict(apierr.CodeDeviceAtRisk, atRiskDetail(devName))
 	}
 	if ss.GuacConnID == "" {
 		return ConnectResult{}, apierr.Conflict(apierr.CodeSessionNotFound, "This session cannot be joined (it was opened before sharing was available).")

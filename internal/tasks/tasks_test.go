@@ -186,6 +186,25 @@ func TestNextOccurrence(t *testing.T) {
 	if !same.After(after) {
 		t.Fatal("an occurrence equal to now must move to the next day")
 	}
+	// "every" (the posture schedule, ADR-0015): a fixed interval from the last run.
+	if e := nextOccurrence(model.TaskWhen{Kind: "every", EveryHours: 6}, after); e == nil || !e.Equal(after.Add(6*time.Hour)) {
+		t.Fatalf("every %v", e)
+	}
+	if e := nextOccurrence(model.TaskWhen{Kind: "every"}, after); e != nil {
+		t.Fatalf("every 0 hours %v", e)
+	}
+}
+
+// Users cannot make an "every" schedule; it is for server schedules only.
+func TestValidWhenRefusesEvery(t *testing.T) {
+	w := model.TaskWhen{Kind: "every", EveryHours: 1}
+	if fe := validWhen(&w, time.Now(), &Def{Title: "x", Recurring: true}); len(fe) == 0 || fe[0].Pointer != "/when/kind" {
+		t.Fatalf("every accepted: %+v", fe)
+	}
+	d := model.TaskWhen{Kind: "daily", TimeOfDay: "03:30", EveryHours: 1}
+	if fe := validWhen(&d, time.Now(), &Def{Title: "x", Recurring: true}); len(fe) != 0 || d.EveryHours != 0 {
+		t.Fatalf("daily with every_hours: %+v %+v", fe, d)
+	}
 }
 
 func TestRetryableStatuses(t *testing.T) {

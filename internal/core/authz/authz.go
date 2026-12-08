@@ -64,6 +64,10 @@ const (
 // reusable enrolment codes for build scripts (ADR-0011). Admins only.
 const ProvisioningManage = "provisioning.manage"
 
+// DevicePosture: clear a device's quarantine, mark it at risk, and connect to
+// it anyway while it is at risk (ADR-0015). Admins only.
+const DevicePosture = "device.posture"
+
 // grants per role. Group scoping is applied on top for non-admins.
 var grants = map[string][]string{
 	model.RoleViewer: {
@@ -80,13 +84,13 @@ var grants = map[string][]string{
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
 		FirewallRead, FirewallWrite, TasksRead, TasksRun, TasksManageScripts,
-		ProvisioningManage,
+		ProvisioningManage, DevicePosture,
 	},
 }
 
 // groupScoped actions are limited to the actor's groups unless admin.
 var groupScoped = map[string]bool{
-	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true,
+	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true, DevicePosture: true,
 	EnrollmentCreate: true, EnrollmentRead: true, EnrollmentDelete: true,
 	TasksRead: true, TasksRun: true,
 }

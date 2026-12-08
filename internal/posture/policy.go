@@ -1,0 +1,161 @@
+package posture
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/model"
+)
+
+// RanWindow: a removed threat that ran quarantines only when its last
+// detection is this recent (ADR-0015 decision 1).
+const RanWindow = 14 * 24 * time.Hour
+
+// Finding reasons.
+const (
+	ReasonThreat     = "threat"
+	ReasonManual     = "manual"
+	ReasonReenrolled = "reenrolled"
+)
+
+const (
+	maxFindings = 50
+	maxAcked    = 200
+)
+
+// Quarantines is the server's policy for one detection (ADR-0015 §4 and the
+// maintainer's decisions): active, failed or allowed threats; removed ones
+// that ran in the last 14 days; a ClamAV detection whose fate is unknown.
+// A name on the ignore list never quarantines.
+func Quarantines(t model.PostureThreat, set model.Settings, now time.Time) bool {
+	if slices.Contains(set.PostureIgnore, t.Name) {
+		return false
+	}
+	switch t.State {
+	case "active", "failed", "allowed":
+		return true
+	case "remediated":
+		return t.Executed != nil && *t.Executed && (t.LastAt == nil || now.Sub(*t.LastAt) <= RanWindow)
+	case "unknown":
+		return t.Source == "clamav"
+	}
+	return false
+}
+
+// Key identifies one detection for acknowledgement: the same threat in the
+// same state with the same last detection is the same finding; a later
+// detection of it is a new one.
+func Key(t model.PostureThreat) string {
+	last := ""
+	if t.LastAt != nil {
+		last = strconv.FormatInt(t.LastAt.Unix(), 10)
+	}
+	return strings.Join([]string{t.Source, t.Name, t.State, last}, "|")
+}
+
+// Record adds rep to p (newest first, at most model.PostureHistoryMax) and
+// applies the policy: every detection that quarantines and is neither
+// acknowledged nor already listed becomes a finding. It returns the new
+// findings and whether p entered at_risk now. A clean report changes no
+// state.
+func Record(p *model.DevicePosture, rep model.PostureReport, set model.Settings, now time.Time) (added []model.PostureFinding, entered bool) {
+	p.History = append([]model.PostureReport{rep}, p.History...)
+	if len(p.History) > model.PostureHistoryMax {
+		p.History = p.History[:model.PostureHistoryMax]
+	}
+	latest := p.History[0]
+	p.Latest = &latest
+	for _, t := range rep.Threats {
+		if !Quarantines(t, set, now) {
+			continue
+		}
+		k := Key(t)
+		if slices.Contains(p.Acked, k) || slices.ContainsFunc(p.Findings, func(f model.PostureFinding) bool { return f.Key == k }) {
+			continue
+		}
+		t := t
+		added = append(added, model.PostureFinding{Key: k, Reason: ReasonThreat, Threat: &t})
+	}
+	if len(added) == 0 {
+		return nil, false
+	}
+	entered = mark(p, added, now)
+	return added, entered
+}
+
+// Mark puts p at risk for a reason that is not a detection (an admin's mark,
+// a re-enrolled quarantined machine). It returns whether p entered at_risk.
+func Mark(p *model.DevicePosture, reason, note string, now time.Time) bool {
+	return mark(p, []model.PostureFinding{{Key: reason + "|" + strconv.FormatInt(now.UnixNano(), 10), Reason: reason, Note: note}}, now)
+}
+
+func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool {
+	p.Findings = append(p.Findings, fs...)
+	if len(p.Findings) > maxFindings {
+		p.Findings = p.Findings[len(p.Findings)-maxFindings:]
+	}
+	if p.State == model.PostureAtRisk {
+		return false
+	}
+	p.State = model.PostureAtRisk
+	t := now.UTC()
+	p.Since = &t
+	return true
+}
+
+// Clear lifts the quarantine and acknowledges every listed detection, so the
+// same detection in a later report does not quarantine again. It returns
+// the findings it acknowledged.
+func Clear(p *model.DevicePosture, by string, now time.Time) []model.PostureFinding {
+	acked := p.Findings
+	for _, f := range acked {
+		if f.Threat != nil && !slices.Contains(p.Acked, f.Key) {
+			p.Acked = append(p.Acked, f.Key)
+		}
+	}
+	if len(p.Acked) > maxAcked {
+		p.Acked = p.Acked[len(p.Acked)-maxAcked:]
+	}
+	p.State, p.Since, p.Findings = model.PostureClear, nil, nil
+	t := now.UTC()
+	p.ClearedAt, p.ClearedBy = &t, by
+	return acked
+}
+
+// AtRisk reports whether the device is quarantined.
+func AtRisk(st *model.State, deviceID string) bool {
+	p := st.DevicePosture[deviceID]
+	return p != nil && p.State == model.PostureAtRisk
+}
+
+// Inherit puts d at risk when another quarantined device is the same
+// machine: same serial number, or same (per same) hostname and OS
+// (ADR-0015 decision 9), so re-enrolling cannot clear a quarantine. It
+// returns the quarantined device it matched, or nil.
+//
+// Only a device enrolled after the quarantine began inherits it, and never
+// one an admin has cleared (so clearing the new entry while the old one is
+// still at risk sticks).
+func Inherit(st *model.State, d *model.Device, same func(a, b *model.Device) bool, now time.Time) *model.Device {
+	if own := st.DevicePosture[d.ID]; own != nil && (own.State == model.PostureAtRisk || own.ClearedAt != nil) {
+		return nil
+	}
+	for id, p := range st.DevicePosture {
+		o := st.Devices[id]
+		if id == d.ID || o == nil || p.State != model.PostureAtRisk || p.Since == nil || d.CreatedAt.Before(*p.Since) {
+			continue
+		}
+		if (d.Serial != "" && d.Serial == o.Serial) || same(d, o) {
+			np := st.DevicePosture[d.ID]
+			if np == nil {
+				np = &model.DevicePosture{DeviceID: d.ID}
+				st.DevicePosture[d.ID] = np
+			}
+			Mark(np, ReasonReenrolled, "same machine as "+o.Name+" ("+o.ID+"), which is at risk", now)
+			return o
+		}
+	}
+	return nil
+}

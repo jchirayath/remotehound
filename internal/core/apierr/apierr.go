@@ -30,6 +30,8 @@ const (
 	CodeDeviceNotFound   = "DEVICE_NOT_FOUND"
 	CodeDeviceOffline    = "DEVICE_OFFLINE"
 	CodeDeviceDisabled   = "DEVICE_DISABLED"
+	CodeDeviceAtRisk     = "DEVICE_AT_RISK"     // quarantined by a posture finding (ADR-0015)
+	CodeNotAtRisk        = "DEVICE_NOT_AT_RISK" // clearing a device that is not quarantined
 	CodeServiceMissing   = "SERVICE_NOT_CONFIGURED"
 	CodeServiceNotFwd    = "SERVICE_NOT_FORWARDED"
 	CodeGuacUnavailable  = "GUAC_UNAVAILABLE"

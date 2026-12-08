@@ -69,6 +69,14 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			// stale one (Guacamole's app always sends it). The gate removes it
 			// itself, from header, query and body, so only the blob counts.
 			dropTokens(r, form, func(string) bool { return true })
+			// A link minted before its device was quarantined (ADR-0015).
+			if blob, err := guac.Open(s.GuacSessions.Key, data); err == nil && s.Devices != nil {
+				if err := s.Devices.BlobAllowed(blob); err != nil {
+					s.Audit.Record(r.Context(), "session.guacamole_denied", audit.Denied, "", map[string]any{"reason": apierr.CodeDeviceAtRisk})
+					s.fail(w, r, err)
+					return
+				}
+			}
 			cached, err := s.GuacSessions.Redeem(a.UserID, a.Email, data, now)
 			if err != nil {
 				s.guacDenied(w, r, err)

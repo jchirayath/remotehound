@@ -588,12 +588,13 @@ type TaskTarget struct {
 // TaskWhen is a schedule's timing: once (At, nil = now), or daily / weekly at
 // TimeOfDay ("15:04") in Timezone, within WindowMinutes.
 type TaskWhen struct {
-	Kind          string     `json:"kind"` // once | daily | weekly
+	Kind          string     `json:"kind"` // once | daily | weekly | every (server schedules only)
 	At            *time.Time `json:"at,omitempty"`
 	TimeOfDay     string     `json:"time_of_day,omitempty"`
 	Weekday       int        `json:"weekday"`
 	Timezone      string     `json:"timezone,omitempty"`
 	WindowMinutes int        `json:"window_minutes"`
+	EveryHours    int        `json:"every_hours,omitempty"` // Kind "every"
 }
 
 // TaskSchedule is a task definition (catalog task + parameters, or a custom
@@ -629,6 +630,9 @@ type TaskSchedule struct {
 
 // SystemHealth is TaskSchedule.System of the health collection schedule.
 const SystemHealth = "health"
+
+// SystemPosture is TaskSchedule.System of the posture check schedule (ADR-0015).
+const SystemPosture = "posture"
 
 // TaskEffective is the level the server may send to d: the lower of the
 // level the device reported and the console's cap, and off for devices that
@@ -755,6 +759,85 @@ type DeviceHealth struct {
 	Notified map[string]time.Time `json:"notified,omitempty"`
 }
 
+// PostureHistoryMax is how many posture reports a device keeps (the latest included).
+const PostureHistoryMax = 10
+
+// Posture states (ADR-0015). "" is clear.
+const (
+	PostureClear  = ""
+	PostureAtRisk = "at_risk"
+)
+
+// PostureThreat is one detection the machine's own protection reported
+// (CLIENT_PROTOCOL §12.13): a signature name, never a path.
+type PostureThreat struct {
+	Source   string     `json:"source"` // defender | xprotect | clamav
+	Name     string     `json:"name"`
+	State    string     `json:"state"` // active | failed | allowed | remediated | unknown
+	Executed *bool      `json:"executed,omitempty"`
+	Count    int        `json:"count,omitempty"`
+	LastAt   *time.Time `json:"last_at,omitempty"`
+}
+
+// PostureReport is one security.posture result as the server validated it:
+// every fact optional ("" / nil = the device could not tell).
+type PostureReport struct {
+	CollectedAt        time.Time       `json:"collected_at"`
+	RunID              string          `json:"run_id"`
+	WindowDays         *int            `json:"window_days,omitempty"`
+	AVProduct          string          `json:"av_product,omitempty"`
+	AVState            string          `json:"av_state,omitempty"` // on | off | passive | absent
+	AVRealtime         string          `json:"av_realtime,omitempty"`
+	AVTamper           string          `json:"av_tamper,omitempty"`
+	AVSigVersion       string          `json:"av_sig_version,omitempty"`
+	AVSigAgeHours      *int            `json:"av_sig_age_hours,omitempty"`
+	QuickScanAgeHours  *int            `json:"quick_scan_age_hours,omitempty"`
+	FullScanAgeHours   *int            `json:"full_scan_age_hours,omitempty"`
+	Firewall           string          `json:"firewall,omitempty"` // on | partial | off
+	Gatekeeper         string          `json:"gatekeeper,omitempty"`
+	SIP                string          `json:"sip,omitempty"`
+	Encryption         string          `json:"encryption,omitempty"`
+	MacEnforce         string          `json:"mac_enforce,omitempty"` // enforcing | permissive | off (SELinux / AppArmor)
+	XProtectVersion    string          `json:"xprotect_version,omitempty"`
+	XPRLastRunHours    *int            `json:"xpr_last_run_hours,omitempty"`
+	Clamd              string          `json:"clamd,omitempty"`
+	LDPreload          string          `json:"ld_preload,omitempty"`
+	RKHunterAgeHours   *int            `json:"rkhunter_age_hours,omitempty"`
+	RKHunterWarnings   *int            `json:"rkhunter_warnings,omitempty"`
+	ChkrootkitAgeHours *int            `json:"chkrootkit_age_hours,omitempty"`
+	ChkrootkitInfected *int            `json:"chkrootkit_infected,omitempty"`
+	ThreatsTotal       *int            `json:"threats_total,omitempty"`
+	Threats            []PostureThreat `json:"threats,omitempty"`
+	ProbeErrors        []string        `json:"probe_errors,omitempty"`
+	Dropped            []string        `json:"dropped,omitempty"`
+}
+
+// PostureFinding is a reason a device is at risk: a detection (Threat set,
+// Key identifies it for acknowledgement) or an admin's manual mark / a
+// re-enrolment of a quarantined machine (Reason, no Threat).
+type PostureFinding struct {
+	Key    string         `json:"key"`
+	Reason string         `json:"reason"` // threat | manual | reenrolled
+	Threat *PostureThreat `json:"threat,omitempty"`
+	Note   string         `json:"note,omitempty"`
+}
+
+// DevicePosture is a device's posture reports and quarantine state.
+type DevicePosture struct {
+	DeviceID string          `json:"device_id"`
+	Latest   *PostureReport  `json:"latest,omitempty"`
+	History  []PostureReport `json:"history,omitempty"` // newest first, at most PostureHistoryMax
+	State    string          `json:"state,omitempty"`   // "" (clear) | at_risk
+	Since    *time.Time      `json:"since,omitempty"`
+	// Findings: what put the device at risk (and anything found since).
+	Findings []PostureFinding `json:"findings,omitempty"`
+	// Acked: finding keys an admin's Clear acknowledged; the same detection in
+	// a later report does not quarantine again (at most 200, newest kept).
+	Acked     []string   `json:"acked,omitempty"`
+	ClearedAt *time.Time `json:"cleared_at,omitempty"`
+	ClearedBy string     `json:"cleared_by,omitempty"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -818,6 +901,13 @@ type Settings struct {
 	HealthUpdatesWarn        int  `json:"health_updates_warn"`
 	HealthSecurityCritDays   int  `json:"health_security_crit_days"`
 	HealthInventoryStaleDays int  `json:"health_inventory_stale_days"`
+	// Device posture (ADR-0015). PostureCollect keeps a security.posture
+	// schedule every PostureIntervalHours (1, 6 or 24) on every eligible
+	// device (off by default). PostureIgnore: exact threat names that never
+	// quarantine (shown as information instead).
+	PostureCollect       bool     `json:"posture_collect"`
+	PostureIntervalHours int      `json:"posture_interval_hours"`
+	PostureIgnore        []string `json:"posture_ignore"`
 	// Device online/offline alerts (internal/presence): "came online" only
 	// after the device was offline at least AlertOnlineAfterMinutes; "went
 	// offline" only once it stayed offline AlertOfflineAfterMinutes (also the
@@ -930,6 +1020,10 @@ func (s *Settings) HealthDefaults() {
 	def(&s.HealthUpdatesWarn, 20)
 	def(&s.HealthSecurityCritDays, 14)
 	def(&s.HealthInventoryStaleDays, 3)
+	def(&s.PostureIntervalHours, 6)
+	if s.PostureIgnore == nil {
+		s.PostureIgnore = []string{}
+	}
 }
 
 // Step-up policies (ADR-0009).
@@ -1084,6 +1178,8 @@ type State struct {
 	// DeviceHealth: per device, the latest system.inventory and its history
 	// (ADR-0010), keyed by device ID; added like the task maps (no schema bump).
 	DeviceHealth map[string]*DeviceHealth `json:"device_health"`
+	// DevicePosture: per device, posture reports and quarantine (ADR-0015).
+	DevicePosture map[string]*DevicePosture `json:"device_posture"`
 	// ProvisioningCodes (ADR-0011), keyed by ID; added like the task maps.
 	ProvisioningCodes map[string]*ProvisioningCode `json:"provisioning_codes"`
 	Settings          Settings                     `json:"settings"`
@@ -1113,6 +1209,7 @@ func NewState() *State {
 		TaskScripts:     map[string]*TaskScript{},
 		TaskSets:        map[string]*TaskSet{},
 		DeviceHealth:    map[string]*DeviceHealth{},
+		DevicePosture:   map[string]*DevicePosture{},
 
 		ProvisioningCodes: map[string]*ProvisioningCode{},
 	}

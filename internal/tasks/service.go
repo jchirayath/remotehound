@@ -75,7 +75,11 @@ type Service struct {
 	// OnInventory receives the raw output of a system.inventory run that
 	// finished done (ADR-0010: the health service parses and stores it).
 	OnInventory func(deviceID, runID string, output []byte)
-	Now         func() time.Time
+	// OnPosture receives the raw output of a security.posture run that
+	// finished done (ADR-0015); a posture line in any other task's output is
+	// never handed over.
+	OnPosture func(deviceID, runID string, output []byte)
+	Now       func() time.Time
 
 	tickMu sync.Mutex
 	denyMu sync.Mutex
@@ -357,6 +361,7 @@ func validWhen(w *model.TaskWhen, now time.Time, def *Def) []apierr.FieldError {
 	if w.Kind == "" {
 		w.Kind = "once"
 	}
+	w.EveryHours = 0 // "every" is for server schedules only (ADR-0015)
 	if w.Timezone == "" {
 		w.Timezone = "UTC"
 	}
@@ -400,6 +405,13 @@ func validWhen(w *model.TaskWhen, now time.Time, def *Def) []apierr.FieldError {
 
 // nextOccurrence is the first daily/weekly time strictly after `after`.
 func nextOccurrence(w model.TaskWhen, after time.Time) *time.Time {
+	if w.Kind == "every" { // server schedules only (ADR-0015)
+		if w.EveryHours < 1 {
+			return nil
+		}
+		t := after.Add(time.Duration(w.EveryHours) * time.Hour).UTC()
+		return &t
+	}
 	loc, err := time.LoadLocation(w.Timezone)
 	if err != nil {
 		loc = time.UTC
@@ -1073,6 +1085,12 @@ func creatorScope(st *model.State, sch *model.TaskSchedule) ([]string, bool, str
 		if sch.System == model.SystemHealth && sch.Task == InventoryTask && st.Settings.HealthCollect {
 			return nil, true, ""
 		}
+		if sch.System == model.SystemPosture && sch.Task == PostureTask && st.Settings.PostureCollect {
+			return nil, true, ""
+		}
+		if sch.System == model.SystemPosture {
+			return nil, false, "device posture checks are off (Settings)"
+		}
 		return nil, false, "device health collection is off (Settings)"
 	}
 	u, found := st.Users[sch.CreatedBy]
@@ -1111,14 +1129,25 @@ func creatorScope(st *model.State, sch *model.TaskSchedule) ([]string, bool, str
 	return scope, true, ""
 }
 
+// systemTask is the one task a server schedule may run.
+func systemTask(system string) string {
+	switch system {
+	case model.SystemHealth:
+		return InventoryTask
+	case model.SystemPosture:
+		return PostureTask
+	}
+	return ""
+}
+
 // runAllowed: the run's schedule may still reach the run's device now.
 func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
 	sch, ok := st.TaskSchedules[r.ScheduleID]
 	if !ok {
 		return false, "its task was deleted"
 	}
-	if sch.System != "" && (r.Task != InventoryTask || len(r.Params) != 0 || r.ScriptID != "") {
-		return false, "the health collection runs only the read-only inventory"
+	if sch.System != "" && (r.Task != systemTask(sch.System) || len(r.Params) != 0 || r.ScriptID != "") {
+		return false, "a server schedule runs only its own read-only task"
 	}
 	scope, ok, why := creatorScope(st, sch)
 	if !ok {
@@ -1591,6 +1620,9 @@ func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	if r0.Task == InventoryTask && res.Status == model.RunDone && s.OnInventory != nil {
 		s.OnInventory(deviceID, runID, res.Output)
 	}
+	if r0.Task == PostureTask && res.Status == model.RunDone && s.OnPosture != nil {
+		s.OnPosture(deviceID, runID, res.Output)
+	}
 	return nil
 }
 
@@ -1857,14 +1889,47 @@ const (
 // cancelled). byUserID is who changed the Setting (shown, not used for
 // authorization). Audited when it creates or stops one.
 func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) error {
+	return s.ensureSystemSchedule(ctx, byUserID, systemSpec{system: model.SystemHealth, task: InventoryTask,
+		name: "Collect device health (daily)", off: "device health collection was turned off",
+		want: func(set *model.Settings) (bool, model.TaskWhen) {
+			return set.HealthCollect, model.TaskWhen{Kind: "daily", TimeOfDay: healthTime, Timezone: "UTC", WindowMinutes: healthWindow}
+		}})
+}
+
+// EnsurePostureSchedule keeps the server's security.posture schedule
+// (ADR-0015) in line with Settings, like EnsureHealthSchedule: every
+// PostureIntervalHours (1, 6 or 24) while PostureCollect is on. A changed
+// interval updates the live schedule's timing.
+func (s *Service) EnsurePostureSchedule(ctx context.Context, byUserID string) error {
+	return s.ensureSystemSchedule(ctx, byUserID, systemSpec{system: model.SystemPosture, task: PostureTask,
+		name: "Check device security posture", off: "device posture checks were turned off",
+		want: func(set *model.Settings) (bool, model.TaskWhen) {
+			h := set.PostureIntervalHours
+			if h != 1 && h != 24 {
+				h = 6
+			}
+			// A device offline at an occurrence gets it when it reconnects
+			// before the next one.
+			return set.PostureCollect, model.TaskWhen{Kind: "every", EveryHours: h, Timezone: "UTC", WindowMinutes: h*60 - 10}
+		}})
+}
+
+type systemSpec struct {
+	system, task, name, off string
+	want                    func(*model.Settings) (bool, model.TaskWhen)
+}
+
+func (s *Service) ensureSystemSchedule(ctx context.Context, byUserID string, spec systemSpec) error {
 	now := s.now()
 	var created, stopped string
+	var when model.TaskWhen
 	cancelled := 0
 	err := s.Store.Update(func(st *model.State) error {
-		on := st.Settings.HealthCollect
+		on, w := spec.want(&st.Settings)
+		when = w
 		var live []*model.TaskSchedule
 		for _, sch := range st.TaskSchedules {
-			if sch.System == model.SystemHealth && !sch.Finished {
+			if sch.System == spec.system && !sch.Finished {
 				live = append(live, sch)
 			}
 		}
@@ -1873,12 +1938,20 @@ func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) err
 		if on {
 			keep = 1
 		}
+		changed := false
 		for i, sch := range live {
 			if i < keep {
 				if sch.Paused { // paused by an older rule check: the Setting is on again
 					sch.Paused, sch.PausedReason = false, ""
 					sch.NextRunAt = nextOccurrence(sch.When, now)
 					sch.Touch(now)
+					changed = true
+				}
+				if sch.When != w { // the interval changed
+					sch.When = w
+					sch.NextRunAt = nextOccurrence(w, now)
+					sch.Touch(now)
+					changed = true
 				}
 				continue
 			}
@@ -1887,7 +1960,7 @@ func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) err
 			stopped = sch.ID
 			for _, r := range st.TaskRuns {
 				if r.ScheduleID == sch.ID && (r.Status == model.RunPending || r.Status == model.RunSent) {
-					r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "device health collection was turned off", &now
+					r.Status, r.Reason, r.FinishedAt = model.RunCancelled, spec.off, &now
 					r.Touch(now)
 					cancelled++
 				}
@@ -1896,13 +1969,12 @@ func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) err
 		if on && len(live) == 0 {
 			first := now
 			sch := &model.TaskSchedule{Meta: model.Meta{ID: ids.New("tsk"), CreatedAt: now, UpdatedAt: now, Version: 1},
-				Name: "Collect device health (daily)", Task: InventoryTask, Params: map[string]string{}, Target: model.TaskTarget{All: true},
-				When:      model.TaskWhen{Kind: "daily", TimeOfDay: healthTime, Timezone: "UTC", WindowMinutes: healthWindow},
-				NextRunAt: &first, CreatedBy: byUserID, System: model.SystemHealth}
+				Name: spec.name, Task: spec.task, Params: map[string]string{}, Target: model.TaskTarget{All: true},
+				When: w, NextRunAt: &first, CreatedBy: byUserID, System: spec.system}
 			st.TaskSchedules[sch.ID] = sch
 			created = sch.ID
 		}
-		if created == "" && stopped == "" {
+		if created == "" && stopped == "" && !changed {
 			return errNoChange
 		}
 		return nil
@@ -1914,12 +1986,12 @@ func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) err
 		return err
 	}
 	if created != "" {
-		s.Audit.Record(ctx, "task.create", audit.Success, "task:"+created, map[string]any{"task": InventoryTask, "system": model.SystemHealth,
-			"target": map[string]any{"all": true}, "when": "daily"})
-		_ = s.Tick(ctx) // the first collection now, like a "now" schedule
+		s.Audit.Record(ctx, "task.create", audit.Success, "task:"+created, map[string]any{"task": spec.task, "system": spec.system,
+			"target": map[string]any{"all": true}, "when": when.Kind})
+		_ = s.Tick(ctx) // the first occurrence now, like a "now" schedule
 	}
 	if stopped != "" {
-		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+stopped, map[string]any{"system": model.SystemHealth, "cancelled_runs": cancelled})
+		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+stopped, map[string]any{"system": spec.system, "cancelled_runs": cancelled})
 	}
 	return nil
 }

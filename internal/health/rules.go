@@ -138,6 +138,8 @@ type Input struct {
 	Now      time.Time
 	// CollectSince: when the live health schedule was created (nil = collection off).
 	CollectSince *time.Time
+	// Posture: the device's posture reports and quarantine (ADR-0015); may be nil.
+	Posture *model.DevicePosture
 }
 
 // CollectSince returns when the live health collection schedule was created,
@@ -355,6 +357,9 @@ func Evaluate(in Input) Report {
 				Fix:    "Collect them now; if it keeps failing, look at the device's task history.", FixTask: fix(d, tasks.InventoryTask, map[string]string{}, &set)})
 		}
 	}
+
+	// Security posture (ADR-0015).
+	postureIssues(in, &set, now, add)
 
 	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
 	if len(rep.Issues) > 0 {

@@ -33,6 +33,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
 
@@ -71,6 +72,7 @@ type LogLine struct {
 type pendingConnect struct {
 	deviceID, kind, userID, connID string
 	until                          time.Time
+	postureOverride                bool // an admin connecting to a device at risk (ADR-0015)
 }
 
 // RDPSecurityModes are guacd's RDP "security" values, exactly as it spells them.
@@ -149,6 +151,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	var prevIP string
 	var prevSeen time.Time
 	var known int
+	var inherited *model.Device
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
@@ -209,12 +212,18 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 				d.Services = append(d.Services, model.Service{Kind: rs.Kind, RemotePort: rs.RemotePort})
 			}
 		}
+		// A re-enrolled quarantined machine starts at risk (ADR-0015): the
+		// serial arrives only with the first agent line.
+		inherited = InheritPosture(st, d, now)
 		return nil
 	})
 	if err != nil {
 		logx.L().Warn("Could not update presence", logx.Event("device.presence"), logx.Err(err))
 	}
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if err == nil && inherited != nil {
+		AuditInherited(ctx, s.Audit, deviceID, inherited)
+	}
 	if err == nil && newAddr {
 		// Once per device and address (it is in the history from now on); the
 		// notifier mails it under the hourly cap.
@@ -369,7 +378,7 @@ func (s *Service) ClientLogs(deviceID string) []LogLine {
 	return append([]LogLine{}, s.clientLogs[deviceID]...)
 }
 
-func (s *Service) addPending(deviceID, kind, userID, connID string, ttl time.Duration) {
+func (s *Service) addPending(deviceID, kind, userID, connID string, ttl time.Duration, override bool) {
 	s.pendMu.Lock()
 	defer s.pendMu.Unlock()
 	now := time.Now()
@@ -379,7 +388,8 @@ func (s *Service) addPending(deviceID, kind, userID, connID string, ttl time.Dur
 			kept = append(kept, p)
 		}
 	}
-	s.pending = append(kept, pendingConnect{deviceID: deviceID, kind: kind, userID: userID, connID: connID, until: now.Add(ttl + 30*time.Second)})
+	s.pending = append(kept, pendingConnect{deviceID: deviceID, kind: kind, userID: userID, connID: connID, until: now.Add(ttl + 30*time.Second),
+		postureOverride: override})
 }
 
 // claimPending attributes a new tunnel connection to the click that minted
@@ -478,6 +488,9 @@ type View struct {
 	// Health: the worst health level, issues at warning or worse, the worst
 	// issue's title (ADR-0010; the full report is GET /devices/{id}/health).
 	Health health.Brief `json:"health"`
+	// Posture: at_risk | ok | unknown, since, checked_at (ADR-0015; the full
+	// report is GET /devices/{id}/posture). Weaknesses are health issues.
+	Posture posture.Brief `json:"posture"`
 	// Online/offline alerts: the device's two switches (internal/presence).
 	NotifyOnline  bool `json:"notify_online"`
 	NotifyOffline bool `json:"notify_offline"`
@@ -542,6 +555,7 @@ func (s *Service) ToView(d *model.Device) View {
 	} else {
 		v.Health = health.Brief{Status: health.OK}
 	}
+	v.Posture = posture.BriefOf(hin.Posture)
 	return v
 }
 
@@ -554,7 +568,7 @@ func healthInput(st *model.State, d *model.Device, since **time.Time) health.Inp
 	} else {
 		cs = health.CollectSince(st)
 	}
-	return health.Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: time.Now().UTC(), CollectSince: cs}
+	return health.Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: time.Now().UTC(), CollectSince: cs, Posture: st.DevicePosture[d.ID]}
 }
 
 // groupPeers: devices in the same group. Duplicates are only looked for there,
@@ -622,7 +636,9 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 type Filter struct {
 	Q, Status, GroupID, OS, OrderBy string
 	// Health: ok | info | warning | critical, or "attention" (warning or worse).
-	Health    string
+	Health string
+	// Posture: at_risk | weak (a posture weakness at warning or worse) | ok | unknown.
+	Posture   string
 	Online    *bool
 	PageSize  int
 	PageToken string
@@ -650,11 +666,15 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 			v := s.toView(d, byGroup[d.GroupID], st.Settings.RDPCerts())
 			hin := healthInput(st, d, &since)
 			hin.Online = v.Online
-			v.Health = health.BriefOf(health.Evaluate(hin))
+			hrep := health.Evaluate(hin)
+			v.Health = health.BriefOf(hrep)
+			v.Posture = posture.BriefOf(hin.Posture)
 			switch {
 			case f.Health == "attention" && health.Rank(v.Health.Status) < health.Rank(health.Warning):
 				continue
 			case f.Health != "" && f.Health != "attention" && v.Health.Status != f.Health:
+				continue
+			case f.Posture != "" && postureFilter(v.Posture, hrep) != f.Posture:
 				continue
 			}
 			all = append(all, v)
@@ -1073,7 +1093,8 @@ func RemoveFromState(st *model.State, id string) {
 			delete(st.FirewallEntries, k)
 		}
 	}
-	delete(st.DeviceHealth, id) // its inventories (ADR-0010)
+	delete(st.DeviceHealth, id)  // its inventories (ADR-0010)
+	delete(st.DevicePosture, id) // its posture reports (ADR-0015)
 	for k, kc := range st.KnockCreds {
 		if kc.DeviceID == id {
 			delete(st.KnockCreds, k)
@@ -1198,22 +1219,37 @@ type connectTo struct {
 	service  *model.Service
 	settings model.Settings
 	port     int // the tunnel's internal port
+	// postureOverride: the device is at risk and an admin connects anyway.
+	postureOverride bool
 }
 
 // connectTarget makes every check a connection needs before its login is
 // chosen: the person's access, then the device, its service and its tunnel.
-func (s *Service) connectTarget(a *authz.Actor, id, kind string) (connectTo, error) {
+func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, kind string) (connectTo, error) {
 	d, err := s.Load(a, authz.DeviceConnect, id)
 	if err != nil {
 		return connectTo{}, err
 	}
 	var st model.Settings
-	s.Store.View(func(x *model.State) { st = x.Settings })
+	var atRisk bool
+	s.Store.View(func(x *model.State) { st, atRisk = x.Settings, posture.AtRisk(x, id) })
 	if kind == model.ServiceVNC && !st.VNCEnabled {
 		return connectTo{}, apierr.Forbidden("VNC is turned off in Settings.")
 	}
 	if d.Status != model.DeviceActive {
 		return connectTo{}, apierr.Conflict(apierr.CodeDeviceDisabled, "This device is disabled. Enable it first.")
+	}
+	// Quarantined (ADR-0015): no new sessions, except an admin who asked to
+	// connect anyway (and confirmed a passkey for it in the HTTP layer).
+	override := false
+	if atRisk {
+		if !postureOverride(ctx) {
+			return connectTo{}, apierr.Conflict(apierr.CodeDeviceAtRisk, atRiskDetail(d.Name))
+		}
+		if !authz.Can(a, authz.DevicePosture, authz.Resource{GroupID: d.GroupID}) {
+			return connectTo{}, apierr.Forbidden("Only admins can connect to a device that is at risk.")
+		}
+		override = true
 	}
 	svc := d.Service(kind)
 	if svc == nil {
@@ -1226,7 +1262,7 @@ func (s *Service) connectTarget(a *authz.Actor, id, kind string) (connectTo, err
 	if !ok {
 		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotFwd, "The device is online but is not forwarding "+strings.ToUpper(kind)+". Re-run the enrolment command or check the service on the device.")
 	}
-	return connectTo{device: d, service: svc, settings: st, port: internal}, nil
+	return connectTo{device: d, service: svc, settings: st, port: internal, postureOverride: override}, nil
 }
 
 // auditRefusedOpen records a refused connection: no access to the device, or
@@ -1246,12 +1282,12 @@ func (s *Service) auditRefusedOpen(ctx context.Context, id, kind string, err err
 // a certificate (ADR-0012). Everything is checked again here, and nothing
 // falls back to a password; without it no certificate is ever made.
 func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, passkeyConfirmed bool) (ConnectResult, error) {
-	t, err := s.connectTarget(a, id, kind)
+	t, err := s.connectTarget(ctx, a, id, kind)
 	if err == nil && passkeyConfirmed {
 		err = passkeyAllowed(a, t.device, kind)
 	}
 	if err != nil {
-		if e := apierr.As(err); passkeyConfirmed || e.Code == apierr.CodeDeviceNotFound || e.Status == 403 {
+		if e := apierr.As(err); passkeyConfirmed || e.Code == apierr.CodeDeviceNotFound || e.Status == 403 || e.Code == apierr.CodeDeviceAtRisk {
 			s.auditRefusedOpen(ctx, id, kind, err)
 		}
 		return ConnectResult{}, err
@@ -1262,6 +1298,9 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 
 	params := map[string]string{"hostname": s.TunnelHost, "port": fmt.Sprint(t.port)}
 	opened := map[string]any{"service": kind, "recording": st.RecordingEnabled}
+	if t.postureOverride {
+		opened["posture_override"] = true // an admin connected to a device at risk
+	}
 	// Credentials: the user's OWN saved login first (their own OS session);
 	// else the device's shared login if an admin set one. Without either,
 	// SSH asks in the terminal; RDP with NLA and macOS Screen Sharing are
@@ -1354,7 +1393,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 	if err != nil {
 		return ConnectResult{}, apierr.Internal(err)
 	}
-	s.addPending(id, kind, a.UserID, connID, ttl)
+	s.addPending(id, kind, a.UserID, connID, ttl, t.postureOverride)
 	opened["credentials"] = credSource
 	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, opened)
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: time.Now().Add(ttl).UTC(), ConnectionName: name}, nil

@@ -1,0 +1,113 @@
+package device
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/apierr"
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/health"
+	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/posture"
+)
+
+// InheritPosture puts d at risk when it is a re-enrolment of a quarantined
+// machine (same serial, or SameMachine), so re-enrolling cannot clear a
+// quarantine (ADR-0015 decision 9). It returns the quarantined device, or nil.
+// Called inside a store transaction: at redeem (before replace removes the
+// old entry) and at each agent login (the serial arrives then).
+func InheritPosture(st *model.State, d *model.Device, now time.Time) *model.Device {
+	return posture.Inherit(st, d, SameMachine, now)
+}
+
+// AuditInherited records that d started at risk because it matched the
+// quarantined device o.
+func AuditInherited(ctx context.Context, log *audit.Log, deviceID string, o *model.Device) {
+	log.Record(ctx, "device.posture_at_risk", audit.Success, "device:"+deviceID, map[string]any{"device_id": deviceID, "by": "system",
+		"findings": []string{posture.ReasonReenrolled}, "matched_device_id": o.ID, "matched_device_name": o.Name})
+}
+
+// atRisk is the session refusal for a quarantined device (ADR-0015 §7).
+func atRiskDetail(name string) string {
+	return name + " is at risk: its own malware protection reported a threat, so new sessions are refused until an admin checks it and clears it on the device's page. Tasks still run, so an admin can fix it."
+}
+
+type postureOverrideKey struct{}
+
+// WithPostureOverride marks a connect request as an admin's "connect anyway"
+// to a device at risk (ADR-0015 decision 2). The HTTP layer adds it only after
+// the admin confirmed a passkey; connectTarget still checks the permission.
+func WithPostureOverride(ctx context.Context) context.Context {
+	return context.WithValue(ctx, postureOverrideKey{}, true)
+}
+
+func postureOverride(ctx context.Context) bool {
+	v, _ := ctx.Value(postureOverrideKey{}).(bool)
+	return v
+}
+
+// BlobAllowed is the Guacamole gate's posture check (ADR-0015 §7): a connect
+// link minted before the device was quarantined (valid up to the connect
+// token lifetime) is refused, unless it was an admin's "connect anyway"; a
+// join link into a session on a device at risk is refused too. Connections
+// the server does not know (expired from the pending list) pass: the link's
+// own expiry has run out by then.
+func (s *Service) BlobAllowed(d guac.AuthData) error {
+	type want struct{ device, join string }
+	var ws []want
+	s.pendMu.Lock()
+	for _, c := range d.Connections {
+		switch {
+		case c.Join != "":
+			ws = append(ws, want{join: c.Join})
+		case c.ID != "":
+			for _, p := range s.pending {
+				if p.connID == c.ID && !p.postureOverride {
+					ws = append(ws, want{device: p.deviceID})
+				}
+			}
+		}
+	}
+	s.pendMu.Unlock()
+	if len(ws) == 0 {
+		return nil
+	}
+	var name string
+	s.Store.View(func(st *model.State) {
+		for _, w := range ws {
+			id := w.device
+			if w.join != "" {
+				for _, ss := range st.Sessions {
+					if ss.GuacConnID == w.join {
+						id = ss.DeviceID
+						break
+					}
+				}
+			}
+			if d := st.Devices[id]; d != nil && posture.AtRisk(st, id) {
+				name = d.Name
+				return
+			}
+		}
+	})
+	if name != "" {
+		return apierr.Conflict(apierr.CodeDeviceAtRisk, atRiskDetail(name))
+	}
+	return nil
+}
+
+// postureFilter is the device list's ?posture= value for a device: at_risk,
+// weak (reporting, with a posture weakness at warning or worse), ok or unknown.
+func postureFilter(b posture.Brief, rep health.Report) string {
+	if b.State != "ok" {
+		return b.State
+	}
+	for _, is := range rep.Issues {
+		if strings.HasPrefix(is.Rule, "posture_") && health.Rank(is.Level) >= health.Rank(health.Warning) {
+			return "weak"
+		}
+	}
+	return "ok"
+}

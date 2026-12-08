@@ -100,6 +100,15 @@ const (
 // add or remove a signed version (ADR-0013).
 const ActClientUpdates = "settings.client_updates"
 
+// Device posture (ADR-0015). Clearing a quarantine and connecting to a device
+// at risk are always confirmed, whatever the policy; marking a device at risk
+// follows the policy.
+const (
+	ActPostureClear    = "device.posture_clear"
+	ActPostureOverride = "device.posture_override"
+	ActPostureMark     = "device.posture_mark"
+)
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -134,6 +143,9 @@ var Actions = []Action{
 	{ActClientUpdates, "Change the keys for signed client updates, or add or remove a signed version"},
 	{ActPasskeyLogin, "Sign in to a machine over SSH with your passkey instead of its password (always confirmed)"},
 	{ActPasskeyLoginPolicy, "Change who may sign in to a device with a passkey"},
+	{ActPostureClear, "Clear a device that is at risk (always confirmed)"},
+	{ActPostureOverride, "Connect to a device that is at risk (always confirmed)"},
+	{ActPostureMark, "Mark a device at risk"},
 }
 
 // Known reports whether id is a step-up action.

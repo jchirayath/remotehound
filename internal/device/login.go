@@ -208,7 +208,7 @@ func (s *Service) SetPasskeyLogin(ctx context.Context, a *authz.Actor, id, who s
 func (s *Service) PlanConnect(ctx context.Context, a *authz.Actor, id, kind, login string, hasPasskey bool) (bool, error) {
 	switch {
 	case login == LoginPasskey:
-		t, err := s.connectTarget(a, id, kind)
+		t, err := s.connectTarget(ctx, a, id, kind)
 		if err == nil {
 			err = passkeyAllowed(a, t.device, kind)
 		}
@@ -220,7 +220,7 @@ func (s *Service) PlanConnect(ctx context.Context, a *authz.Actor, id, kind, log
 	case login != LoginAuto || kind != model.ServiceSSH || !hasPasskey || s.userCredential(a.UserID, id, kind) != nil:
 		return false, nil
 	}
-	t, err := s.connectTarget(a, id, kind)
+	t, err := s.connectTarget(ctx, a, id, kind)
 	return err == nil && passkeyAllowed(a, t.device, kind) == nil, nil
 }
 
