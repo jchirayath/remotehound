@@ -833,6 +833,7 @@
     "users.role": "Admin: full control. Operator: connect to and manage devices in their groups. Viewer: read-only.",
     "users.group_ids": "Which groups' devices the user can see and (as an operator) connect to.",
     "users.disabled": "Blocks sign-in and ends the user's sessions, while keeping their audit history.",
+    "users.revoke_owned": "Notification channels, provisioning codes and knock commands belong to your organisation, so they keep working after the person who made them is deleted. Leave this on to delete them too (each one is in the audit log); turn it off if others still use them.",
     "settings.public_url": "The https address people and devices use to reach RemoteHound, without a trailing slash. Used in enrolment commands.",
     "settings.ssh_public_host": "Host name devices use for their tunnel. Usually the same host as the public URL.",
     "settings.ssh_public_port": "Port devices connect their tunnel to. 2222 by default; must be reachable from the internet.",

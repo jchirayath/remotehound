@@ -136,6 +136,13 @@ type Session struct {
 // Read verifies the cookie and enforces timeouts. It slides the idle window
 // (re-issuing at most once a minute). Returns nil when there is no valid session.
 func (s *Sessions) Read(w http.ResponseWriter, r *http.Request, idle, absolute time.Duration) *Session {
+	return s.ReadLimits(w, r, func() (time.Duration, time.Duration) { return idle, absolute })
+}
+
+// ReadLimits is Read with the idle and absolute limits asked for only once
+// the cookie's signature is good: a request without a session cookie, or with
+// a forged one, costs no look at the store (limits takes its read lock).
+func (s *Sessions) ReadLimits(w http.ResponseWriter, r *http.Request, limits func() (idle, absolute time.Duration)) *Session {
 	ck, err := r.Cookie(s.cookieName())
 	if err != nil {
 		return nil
@@ -152,6 +159,7 @@ func (s *Sessions) Read(w http.ResponseWriter, r *http.Request, idle, absolute t
 	if json.Unmarshal(payload, &c) != nil || c.UserID == "" {
 		return nil
 	}
+	idle, absolute := limits()
 	now := s.now()
 	if now.Sub(time.Unix(c.IssuedAt, 0)) > absolute || now.Sub(time.Unix(c.LastSeen, 0)) > idle {
 		s.Clear(w)

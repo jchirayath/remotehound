@@ -415,6 +415,74 @@ type userView struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 	ETag        string     `json:"etag"`
+	// Owns: what the user made that keeps working without them (GET one user
+	// only), so whoever deletes them can revoke it too.
+	Owns *ownedCounts `json:"owns,omitempty"`
+}
+
+// ownedCounts: notification channels, provisioning codes and knock commands
+// a user created. They belong to the organisation (a team's chat webhook, a
+// code in a build system), so deleting the user does not end them unless
+// asked to (DELETE /users/{id}?revoke_owned=true).
+type ownedCounts struct {
+	NotifyChannels    int `json:"notify_channels"`
+	ProvisioningCodes int `json:"provisioning_codes"`
+	KnockCommands     int `json:"knock_commands"`
+	// SharedEmail: channels and knock commands recorded under this user's
+	// e-mail while another user has the same e-mail. They are not counted (or
+	// revoked) as this user's; the console says so, to review them by hand.
+	SharedEmail int `json:"shared_email"`
+}
+
+// owned lists the IDs of what u created (knock credentials made for a
+// device's own watchdog at enrolment are the device's, not the user's).
+// Channels and knock credentials record the creator's email, provisioning
+// codes their ID.
+func owned(st *model.State, u *model.User) (channels, codes, knocks []string, shared int) {
+	// Channels and knock commands record the creator's e-mail, and nothing keeps
+	// e-mails unique (an IdP can supply any preferred_username). The e-mail
+	// counts only while no other user has it, so deleting a look-alike never
+	// takes the real owner's channels or knock commands with it.
+	byEmail := u.Email != ""
+	for _, o := range st.Users {
+		if o.ID != u.ID && strings.EqualFold(o.Email, u.Email) {
+			byEmail = false
+		}
+	}
+	by := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		if s == u.ID {
+			return true
+		}
+		if u.Email != "" && strings.EqualFold(s, u.Email) {
+			if !byEmail {
+				shared++
+			}
+			return byEmail
+		}
+		return false
+	}
+	for id, c := range st.NotifyChannels {
+		if by(c.CreatedBy) {
+			channels = append(channels, id)
+		}
+	}
+	for id, p := range st.ProvisioningCodes {
+		if by(p.CreatedBy) {
+			codes = append(codes, id)
+		}
+	}
+	for id, k := range st.KnockCreds {
+		if !k.Auto && by(k.CreatedBy) {
+			knocks = append(knocks, id)
+		}
+	}
+	sort.Strings(channels)
+	sort.Strings(codes)
+	sort.Strings(knocks)
+	return channels, codes, knocks, shared
 }
 
 func toUserView(u *model.User) userView {
@@ -495,6 +563,8 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 	s.Store.View(func(st *model.State) {
 		if u, ok := st.Users[r.PathValue("id")]; ok {
 			v := toUserView(u)
+			ch, codes, kn, shared := owned(st, u)
+			v.Owns = &ownedCounts{NotifyChannels: len(ch), ProvisioningCodes: len(codes), KnockCommands: len(kn), SharedEmail: shared}
 			out = &v
 		}
 	})
@@ -684,7 +754,11 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		apierr.NotFound(apierr.CodeUserNotFound, "No user with that ID.")) || !s.stepUp(w, r, stepup.ActUserDelete) {
 		return
 	}
+	revokeOwned := r.URL.Query().Get("revoke_owned") == "true"
 	removedKeys := 0
+	var channels, codes, knocks []string
+	var closed map[string]int // knock openings closed, per knock command
+	keptShared := 0           // left in place: recorded under an e-mail another user shares
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[id]
 		if !ok {
@@ -709,15 +783,54 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 				removedKeys++
 			}
 		}
+		channels, codes, knocks, closed, keptShared = nil, nil, nil, map[string]int{}, 0
+		if revokeOwned {
+			channels, codes, knocks, keptShared = owned(st, u)
+			for _, c := range channels {
+				delete(st.NotifyChannels, c)
+			}
+			for _, c := range codes {
+				delete(st.ProvisioningCodes, c)
+			}
+			for _, k := range knocks {
+				delete(st.KnockCreds, k)
+				for o, op := range st.KnockOpenings {
+					if op.CredID == k {
+						delete(st.KnockOpenings, o)
+						closed[k]++
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.Audit.Record(r.Context(), "user.delete", audit.Success, "user:"+id, nil)
+	var delAttrs map[string]any
+	if keptShared > 0 {
+		delAttrs = map[string]any{"owned_kept_shared_email": keptShared}
+	}
+	s.Audit.Record(r.Context(), "user.delete", audit.Success, "user:"+id, delAttrs)
 	if removedKeys > 0 {
 		s.Audit.Record(r.Context(), "passkey.delete", audit.Success, "user:"+id, map[string]any{"all": true, "count": removedKeys, "reason": "user_deleted"})
+	}
+	// What they created, when asked: the same events as one by one, with the reason.
+	for _, c := range channels {
+		s.Audit.Record(r.Context(), "notify.channel_delete", audit.Success, "notify_channel:"+c, map[string]any{"reason": "user_deleted", "created_by": id})
+	}
+	for _, c := range codes {
+		s.Audit.Record(r.Context(), "provisioning.revoke", audit.Success, "provisioning:"+c, map[string]any{"reason": "user_deleted", "created_by": id})
+	}
+	for _, k := range knocks {
+		s.Audit.Record(r.Context(), "firewall.knock_delete", audit.Success, "knock:"+k, map[string]any{"reason": "user_deleted", "created_by": id, "openings_closed": closed[k]})
+	}
+	if len(channels) > 0 {
+		s.reloadChannels(r.Context())
+	}
+	if len(knocks) > 0 {
+		s.kickFirewall(r)
 	}
 	s.StepUp.RevokeUser(id)
 	s.EndUserAccess(r.Context(), id, "user_deleted")

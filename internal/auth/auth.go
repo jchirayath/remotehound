@@ -39,10 +39,15 @@ type Authenticator struct {
 	OnAccessChange func(ctx context.Context, userID, reason string)
 }
 
+// timeouts reads the two session limits: only those fields, not a copy of
+// all of Settings (its slices and maps included). It runs for every request
+// with a validly signed session cookie, never for one without (ReadLimits).
 func (a *Authenticator) timeouts() (idle, abs time.Duration) {
-	var st model.Settings
-	a.Store.View(func(s *model.State) { st = s.Settings })
-	return time.Duration(st.SessionIdleMinutes) * time.Minute, time.Duration(st.SessionAbsoluteHours) * time.Hour
+	a.Store.View(func(s *model.State) {
+		idle = time.Duration(s.Settings.SessionIdleMinutes) * time.Minute
+		abs = time.Duration(s.Settings.SessionAbsoluteHours) * time.Hour
+	})
+	return idle, abs
 }
 
 // Authenticate returns the actor and session for r, or (nil, nil).
@@ -50,8 +55,7 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 	if a.Mode == "proxy" {
 		return a.fromProxy(r)
 	}
-	idle, abs := a.timeouts()
-	sess := a.Sessions.Read(w, r, idle, abs)
+	sess := a.Sessions.ReadLimits(w, r, a.timeouts)
 	if sess == nil {
 		return nil, nil
 	}

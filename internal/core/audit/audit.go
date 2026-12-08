@@ -134,6 +134,7 @@ func (l *Log) Close() error {
 
 // Record is THE audit call. resource is "kind:id" (e.g. "device:dev_x").
 func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs map[string]any) {
+	resource = safeResource(resource)
 	a := authz.ActorFrom(ctx)
 	o, _ := ctx.Value(originKey{}).(Origin)
 	sc := logx.ScopeFrom(ctx)
@@ -192,6 +193,45 @@ func (l *Log) Subscribe(fn func(Event)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.subscriber = fn
+}
+
+// safeResource is the resource as the audit trail may record it: "<kind>:<id>"
+// with the ID kept only when it looks like one (at most 128 letters, digits,
+// '_', '-' or '.'), else "<kind>:invalid". A refused request often names its
+// target from the URL path or a query value, so this is where any text a
+// caller sent is kept out of the trail (no control characters, no forged
+// lines, nothing unbounded), whatever the producer passed.
+func safeResource(r string) string {
+	if r == "" {
+		return ""
+	}
+	kind, id, ok := strings.Cut(r, ":")
+	if !ok {
+		if idLike(r, 128, true) {
+			return r
+		}
+		return "invalid"
+	}
+	if !idLike(kind, 32, false) {
+		return "invalid"
+	}
+	if !idLike(id, 128, true) {
+		id = "invalid"
+	}
+	return kind + ":" + id
+}
+
+// idLike: 1..max letters, digits, '_' or '-' (and '.' when dots is set).
+func idLike(s string, max int, dots bool) bool {
+	if s == "" || len(s) > max {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || dots && c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitize(attrs map[string]any) map[string]any {
