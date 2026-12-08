@@ -64,8 +64,13 @@ func (s *Service) AdmitSession(deviceID, kind string) bool {
 	now := time.Now()
 	s.pendMu.Lock()
 	defer s.pendMu.Unlock()
-	for _, p := range s.pending {
+	for i, p := range s.pending {
 		if p.deviceID == deviceID && p.kind == kind && p.postureOverride && p.until.After(now) {
+			// One connection per override link: used up here, so another
+			// token cannot ride on the admin's link while it is pending.
+			// (The entry stays for session attribution.)
+			s.pending[i].postureOverride = false
+			s.pending[i].admitted = true
 			return true
 		}
 	}

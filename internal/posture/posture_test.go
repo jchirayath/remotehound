@@ -14,11 +14,13 @@ import (
 
 var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
-func line(s string) []byte { return []byte("probe output\n" + Marker + s + "\n") }
+func line(s string) []byte { return lineFor("r", s) }
+
+func lineFor(run, s string) []byte { return []byte("probe output\n" + Marker + run + " " + s + "\n") }
 
 func TestParseFullReport(t *testing.T) {
 	last := now.Add(-48 * time.Hour).Unix()
-	rep, err := Parse(line(fmt.Sprintf(`{"v":1,"window_days":14,"av_product":"Microsoft Defender","av_state":"on","av_realtime":"on",`+
+	rep, err := Parse(lineFor("run1", fmt.Sprintf(`{"v":1,"window_days":14,"av_product":"Microsoft Defender","av_state":"on","av_realtime":"on",`+
 		`"av_tamper":"on","av_sig_age_hours":5,"quick_scan_age_hours":30,"firewall":"partial","threats_total":1,"future_key":"x",`+
 		`"threats":[{"source":"defender","name":"Virus:DOS/EICAR_Test_File","state":"remediated","executed":false,"count":1,"last_unix":%d}],"errors":"av_scan,firewall"}`, last)), "run1", now)
 	if err != nil {
@@ -108,14 +110,19 @@ func TestParseRefusesWholeLine(t *testing.T) {
 	}
 }
 
-// Exactly one posture line: a second (a probe echoing what it read) could hide
-// the real report, so the output is refused.
-func TestParseOneLineOnly(t *testing.T) {
-	out := []byte("probe noise\n" + Marker + `{"v":1,"av_state":"on"}` + "\r\n")
+// Only a line with this run's ID counts, and exactly one: a planted line
+// cannot know a later run's ID; two with it are refused.
+func TestParseOneLineOfThisRun(t *testing.T) {
+	// A planted line (another run's ID, or none) is ignored, not counted.
+	out := []byte(Marker + `{"v":1,"av_state":"off"}` + "\n" + Marker + "run_other " + `{"v":1,"av_state":"off"}` + "\n" +
+		Marker + "r " + `{"v":1,"av_state":"on"}` + "\r\n")
 	if rep, err := Parse(out, "r", now); err != nil || rep.AVState != "on" {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	two := []byte(Marker + `{"v":1,"av_state":"off"}` + "\n" + Marker + `{"v":1,"av_state":"on"}` + "\r\n")
+	if _, err := Parse(out, "run_missing", now); err == nil {
+		t.Fatal("a line with another run's ID was accepted")
+	}
+	two := []byte(Marker + "r " + `{"v":1,"av_state":"off"}` + "\n" + Marker + "r " + `{"v":1,"av_state":"on"}` + "\r\n")
 	if _, err := Parse(two, "r", now); err == nil {
 		t.Fatal("two posture lines accepted")
 	}

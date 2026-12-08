@@ -280,8 +280,11 @@ Differences from the decision above, found while building the server part (the c
   record of the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses
   one for a device at risk unless it was an admin's override. A link this server run did not mint, or a join into an
   unknown session, is refused (fail closed).
-- **Parsing:** the output must hold exactly one marker line (not "the last one"): two are refused, so a probe that
-  echoes text an attacker wrote cannot replace the report. CLIENT_PROTOCOL §12.13 must say so (client PR).
+- **Parsing:** the line is `RH-POSTURE-V1 <run_id> <json>`, with the run's ID from `task-fetch`. Marker lines without
+  this run's ID are ignored, so a probe that echoes text an attacker wrote earlier cannot pass for the report; two
+  with it are refused. CLIENT_PROTOCOL §12.13 must say so (client PR).
+- **Override admits one connection:** the tunnel's check uses up the override when it admits a connection, and that
+  connection is attributed to the admin.
 - **Open sessions (decision 3):** the posture card lists them with **End** while the device is at risk; the e-mail
   says they were not ended and points to the device page, but does not list them.
 - **A clear goes to the security digest**, not an instant e-mail; entering at risk is instant (category `posture`).

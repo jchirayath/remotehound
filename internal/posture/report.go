@@ -22,8 +22,11 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// Marker starts the one output line that carries the report
-// (CLIENT_PROTOCOL §12.13); anything else in the run's output is ignored.
+// Marker starts the one output line that carries the report, followed by
+// the run's ID and a space: "RH-POSTURE-V1 <run_id> <json>" (CLIENT_PROTOCOL
+// §12.13). Anything else in the run's output is ignored, including marker
+// lines with another run ID: text a probe echoes (a log line someone wrote)
+// cannot know the ID of a run made later, so it cannot pass for the report.
 const Marker = "RH-POSTURE-V1 "
 
 const (
@@ -53,19 +56,23 @@ var (
 	probeRe   = regexp.MustCompile(`^[a-z_]{1,24}$`)
 )
 
-// Parse finds the last posture line in a run's output and validates every
+// Parse finds the posture line of run runID in its output and validates every
 // fact on its own: a missing fact stays unknown, a bad one is dropped (and
 // named in Dropped), unknown keys are ignored (a newer client), an invalid
 // threat is dropped alone. The whole line is refused only when it is
 // missing, too large, not one JSON object, has too many keys, nests anywhere
 // but threats, or is not version 1.
 func Parse(output []byte, runID string, now time.Time) (*model.PostureReport, error) {
+	if runID == "" || strings.ContainsAny(runID, " \t\r\n") {
+		return nil, errNoReport
+	}
+	prefix := []byte(Marker + runID + " ")
 	var line []byte
 	n := 0
 	for _, l := range bytes.Split(output, []byte("\n")) {
 		l = bytes.TrimRight(l, "\r")
-		if bytes.HasPrefix(l, []byte(Marker)) {
-			line = l[len(Marker):]
+		if bytes.HasPrefix(l, prefix) {
+			line = l[len(prefix):]
 			n++
 		}
 	}
@@ -73,8 +80,9 @@ func Parse(output []byte, runID string, now time.Time) (*model.PostureReport, er
 		return nil, errNoReport
 	}
 	if n > 1 {
-		// The client prints exactly one; a second can only come from a probe
-		// echoing something it read, which could hide the real report.
+		// The client prints exactly one. Two with this run's ID cannot be
+		// told apart, so the output is refused (audited device.posture
+		// failure; the device's state is unchanged).
 		return nil, errAmbiguous
 	}
 	if len(line) > MaxLine {

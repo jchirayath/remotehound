@@ -60,3 +60,43 @@ func TestBlobAllowedRefusesDevicesAtRisk(t *testing.T) {
 		t.Error("a claimed pending entry let the link through")
 	}
 }
+
+// AdmitSession (the tunnel's check): a device at risk admits one connection
+// per admin override link, and that connection is attributed to the admin.
+func TestAdmitSessionOncePerOverride(t *testing.T) {
+	fs, err := store.Open(t.TempDir(), func(s *model.State) { s.Settings = model.DefaultSettings("https://rh", "rh", 2222) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := fs.Update(func(st *model.State) error {
+		for _, id := range []string{"dev_risk", "dev_ok"} {
+			st.Devices[id] = &model.Device{Meta: model.Meta{ID: id, CreatedAt: now}, Name: id}
+		}
+		st.DevicePosture["dev_risk"] = &model.DevicePosture{DeviceID: "dev_risk", State: model.PostureAtRisk, Since: &now}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Store: fs}
+	if !s.AdmitSession("dev_ok", "ssh") {
+		t.Fatal("a device not at risk was refused")
+	}
+	s.addPending("dev_risk", "ssh", "usr_op", "gcn_old", time.Minute, false) // minted before the quarantine
+	if s.AdmitSession("dev_risk", "ssh") {
+		t.Fatal("a device at risk admitted a connection without an override")
+	}
+	s.addPending("dev_risk", "ssh", "usr_admin", "gcn_override", time.Minute, true)
+	if !s.AdmitSession("dev_risk", "ssh") {
+		t.Fatal("the admin's override was refused")
+	}
+	if s.AdmitSession("dev_risk", "ssh") {
+		t.Fatal("one override admitted a second connection")
+	}
+	if s.AdmitSession("dev_risk", "rdp") {
+		t.Fatal("an ssh override admitted rdp")
+	}
+	if _, conn := s.claimPending("dev_risk", "ssh"); conn != "gcn_override" {
+		t.Fatalf("the admitted connection was attributed to %q", conn)
+	}
+}

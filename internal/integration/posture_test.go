@@ -46,7 +46,7 @@ type postureRec struct {
 
 func postureLine(threats string) string {
 	return "probe av_scan failed\n" +
-		`RH-POSTURE-V1 {"v":1,"window_days":14,"av_product":"ClamAV","clamd":"on","av_sig_age_hours":5,"firewall":"on",` +
+		`RH-POSTURE-V1 {RUN} {"v":1,"window_days":14,"av_product":"ClamAV","clamd":"on","av_sig_age_hours":5,"firewall":"on",` +
 		`"threats":[` + threats + `],"errors":"av_scan"}` + "\n"
 }
 
@@ -71,7 +71,7 @@ func runPosture(t *testing.T, h *harness, d *taskDevice, output string) string {
 	if json.Unmarshal([]byte(out), &p) != nil || p.Task != "security.posture" || len(p.Params) != 0 || p.Timeout != 300 {
 		t.Fatalf("payload %q", out)
 	}
-	if out, _, err := d.taskCmd(h, "task-result v1 "+run+" done 0", output); err != nil || out != "ok\n" {
+	if out, _, err := d.taskCmd(h, "task-result v1 "+run+" done 0", strings.ReplaceAll(output, "{RUN}", run)); err != nil || out != "ok\n" {
 		t.Fatalf("result: %q %v", out, err)
 	}
 	return run
@@ -174,7 +174,7 @@ func TestPostureFindingQuarantinesUntilCleared(t *testing.T) {
 	if _, _, err := ada.taskCmd(h, "task-fetch v1 "+lrun, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ada.taskCmd(h, "task-result v1 "+lrun+" done 0", postureLine(mirai(now-60))); err != nil {
+	if _, _, err := ada.taskCmd(h, "task-result v1 "+lrun+" done 0", strings.ReplaceAll(postureLine(mirai(now-60)), "{RUN}", lrun)); err != nil {
 		t.Fatal(err)
 	}
 	if rec := postureOf(t, h, ada.id); len(rec.Data.History) != 2 || len(rec.Data.Findings) != 1 {

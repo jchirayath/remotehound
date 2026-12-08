@@ -78,6 +78,7 @@ type pendingConnect struct {
 	deviceID, kind, userID, connID string
 	until                          time.Time
 	postureOverride                bool // an admin connecting to a device at risk (ADR-0015)
+	admitted                       bool // AdmitSession let one connection in on this override; claimPending takes it first
 }
 
 // RDPSecurityModes are guacd's RDP "security" values, exactly as it spells them.
@@ -421,8 +422,8 @@ func (s *Service) claimPending(deviceID, kind string) (userID, connID string) {
 	for i, p := range s.pending {
 		if p.deviceID == deviceID && p.kind == kind && p.until.After(now) {
 			users[p.userID] = true
-			if idx < 0 {
-				idx = i
+			if idx < 0 || (p.admitted && !s.pending[idx].admitted) {
+				idx = i // the override AdmitSession just let in, else the oldest
 			}
 		}
 	}
@@ -431,7 +432,9 @@ func (s *Service) claimPending(deviceID, kind string) (userID, connID string) {
 	}
 	p := s.pending[idx]
 	s.pending = append(s.pending[:idx], s.pending[idx+1:]...)
-	if len(users) > 1 {
+	// On a device at risk only an admitted override gets through the tunnel,
+	// so this connection is the admin's whoever else has a link pending.
+	if len(users) > 1 && !p.admitted {
 		logx.L().Warn("Session attribution ambiguous; recording unattributed", logx.Event("session.unattributed"),
 			slog.String("app.device.id", deviceID), slog.String("app.service", kind))
 		return "", ""
