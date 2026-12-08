@@ -108,7 +108,11 @@ func Run(ctx context.Context, o Options) error {
 	envPath := filepath.Join(o.Dir, ".env")
 	// A directory or file someone else can change would hand them the
 	// configuration (and, through compose, the host): refuse it.
-	for _, p := range []string{o.Dir, envPath, filepath.Join(o.Dir, "compose.yml")} {
+	check := []string{o.Dir, envPath, filepath.Join(o.Dir, "guacamole"), filepath.Join(o.Dir, "guacamole", "clipboard")}
+	for _, f := range deploy.BundleFiles {
+		check = append(check, filepath.Join(o.Dir, filepath.FromSlash(f)))
+	}
+	for _, p := range check {
 		if err := ownedByCaller(p); err != nil {
 			return err
 		}

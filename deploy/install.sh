@@ -35,6 +35,19 @@ others_can_write() {
   [ -n "$(find "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \) 2>/dev/null)" ]
 }
 
+# safe_path <dir>: every directory from <dir> up to / is root's or ours, and not
+# writable by others unless sticky (/tmp), so nobody can swap a part of the path.
+safe_path() {
+  d=$1
+  while :; do
+    owner=$(ls -ldn "$d" 2>/dev/null | awk '{print $3}')
+    [ "$owner" = 0 ] || [ "$owner" = "$(id -u)" ] || return 1
+    if [ -n "$(find "$d" -maxdepth 0 \( -perm -020 -o -perm -002 \) ! -perm -1000 2>/dev/null)" ]; then return 1; fi
+    [ "$d" = / ] && return 0
+    d=$(dirname "$d")
+  done
+}
+
 install_docker() {
   [ "$(uname -s)" = Linux ] || die "Docker is not installed. Install Docker Desktop (https://docs.docker.com/get-docker/), then run this again."
   if [ -n "${RH_INSTALL_INPUT:-}" ]; then
@@ -84,14 +97,16 @@ main() {
     fi
   done
 
-  # The bundle directory decides what compose runs (as root, through Docker): it must be ours.
-  for f in "$dir" "$dir/.env" "$dir/compose.yml"; do
-    others_can_write "$f" && die "$f is not yours or others can change it; use a directory of your own (RH_DIR)."
-  done
-  mkdir -p "$dir"
+  # The bundle directory decides what compose runs (as root, through Docker): it, everything in it
+  # and every directory above it must be safe from other users. Checked on the real path, after cd.
+  others_can_write "$dir" && die "$dir is not yours or others can change it; use a directory of your own (RH_DIR)."
+  (umask 077; mkdir -p "$dir")
   cd "$dir"
-  here=$(pwd)
-  case $here in *,*) die "the bundle path must not contain a comma: $here" ;; esac
+  here=$(pwd -P)
+  case $here in *:*) die "the bundle path must not contain a colon (docker -v cannot mount it): $here" ;; esac
+  safe_path "$here" || die "a directory on the path to $here belongs to another user or others can change it; use a directory of your own (RH_DIR)."
+  bad=$(find "$here" -maxdepth 3 \( ! -user "$(id -u)" -o -perm -020 -o -perm -002 \) -print 2>/dev/null | head -n 1)
+  [ -z "$bad" ] || die "$bad is not yours or others can change it; fix it, or use a directory of your own (RH_DIR)."
   say "Installing into $here"
   say "Fetching $image:$version ..."
   if ! $DOCKER pull -q "$image:$version" >/dev/null 2>&1; then
@@ -101,7 +116,7 @@ main() {
   fi
   # setup writes into this directory as you, not as the image's user.
   # shellcheck disable=SC2086
-  $DOCKER run --rm -i $tflag --user "$(id -u):$(id -g)" --mount "type=bind,src=$here,dst=/bundle" -w /bundle \
+  $DOCKER run --rm -i $tflag --user "$(id -u):$(id -g)" -v "$here:/bundle" -w /bundle \
     "$image:$version" setup --dir /bundle <"$input" || die "setup did not finish; run this again to retry"
 
   if [ "${RH_NO_START:-}" = 1 ]; then

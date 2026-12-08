@@ -47,8 +47,8 @@ for sh in ${RH_TEST_SHELLS:-sh}; do
   out=$(cd "$t" && eval "$base '$shp' '$script'" 2>&1); rc=$?
   check "install: exit 0" '[ $rc -eq 0 ]'
   check "install: pulls the latest image by default" 'grep -qx "pull -q ghcr.io/jchirayath/remotehound:latest" "$t/log"'
-  check "install: runs setup as the caller, the bundle directory bind-mounted" \
-    'grep "^run --rm -i --user $(id -u):$(id -g) --mount type=bind,src=" "$t/log" | grep -qF "/bundle dir,dst=/bundle -w /bundle ghcr.io/jchirayath/remotehound:latest setup --dir /bundle"'
+  check "install: runs setup as the caller, the bundle directory mounted" \
+    'grep "^run --rm -i --user $(id -u):$(id -g) -v " "$t/log" | grep -qF "/bundle dir:/bundle -w /bundle ghcr.io/jchirayath/remotehound:latest setup --dir /bundle"'
   check "install: no -t when the answers come from a file" '! grep -q "^run .* -t " "$t/log"'
   check "install: starts and waits for health" 'grep -qx "compose up -d --wait" "$t/log"'
   check "install: prints the URL without the .env comment" 'printf "%s" "$out" | grep -qx "RemoteHound is running: https://rh.example.org"'
@@ -81,6 +81,18 @@ for sh in ${RH_TEST_SHELLS:-sh}; do
   : >"$t/log"
   out=$(cd "$t" && eval "PATH='$t/bin:/usr/bin:/bin' RH_INSTALL_INPUT='$t/answers' RH_DIR='$t/shared' '$shp' '$script'" 2>&1); rc=$?
   check "a directory others can write is refused before setup runs" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "others can change it" && ! grep -q "^run " "$t/log"'
+  mkdir -p "$t/parent"
+  chmod 777 "$t/parent"
+  : >"$t/log"
+  out=$(cd "$t" && eval "PATH='$t/bin:/usr/bin:/bin' RH_INSTALL_INPUT='$t/answers' RH_DIR='$t/parent/rh' '$shp' '$script'" 2>&1); rc=$?
+  check "a parent directory others can write (not sticky) is refused" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "on the path to" && ! grep -q "^run " "$t/log"'
+  mkdir -p "$t/own/guacamole"
+  chmod 755 "$t/own" "$t/own/guacamole"
+  : >"$t/own/guacamole/Dockerfile"
+  chmod 666 "$t/own/guacamole/Dockerfile"
+  : >"$t/log"
+  out=$(cd "$t" && eval "PATH='$t/bin:/usr/bin:/bin' RH_INSTALL_INPUT='$t/answers' RH_DIR='$t/own' '$shp' '$script'" 2>&1); rc=$?
+  check "a bundle file others can change (guacamole/Dockerfile) is refused" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "guacamole/Dockerfile" && ! grep -q "^run " "$t/log"'
 
   # No Docker on a Linux host, answers from a file: the answers never say yes to installing it.
   : >"$t/log"
