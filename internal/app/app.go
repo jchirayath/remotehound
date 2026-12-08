@@ -230,6 +230,7 @@ func New(cfg *config.Config) (*App, error) {
 	}}
 	gs.Load()
 	gate.Geo = gs
+	fw.Geo, fw.GeoDisabled = gs, cfg.GeoDisable // the helper's country sets (ADR-0014)
 	gate.Refresh()
 	nt.Locate = func(addr string) string { // locations in e-mails only when IP location is on
 		on := false

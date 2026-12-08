@@ -117,6 +117,7 @@ type Service struct {
 	asn     *opened
 	checked time.Time
 	lastErr string
+	gen     uint64 // bumped when the location file in use changes
 }
 
 type opened struct {
@@ -202,6 +203,9 @@ func (s *Service) swap(o *opened) {
 	}
 	old := *slot
 	*slot = o
+	if slot == &s.loc {
+		s.gen++
+	}
 	s.mu.Unlock()
 	if old != nil {
 		old.f.Close()
@@ -212,6 +216,9 @@ func (s *Service) closeAll() {
 	s.mu.Lock()
 	l, a := s.loc, s.asn
 	s.loc, s.asn = nil, nil
+	if l != nil {
+		s.gen++
+	}
 	s.mu.Unlock()
 	for _, o := range []*opened{l, a} {
 		if o != nil {
@@ -389,6 +396,7 @@ func (s *Service) Update(ctx context.Context) error {
 	s.mu.Lock()
 	if s.loc != nil && s.loc.edition != locEdition(city) {
 		switched, s.loc = s.loc, nil
+		s.gen++
 	}
 	s.mu.Unlock()
 	if switched != nil {
@@ -483,10 +491,16 @@ func (s *Service) download(ctx context.Context, ed string, month time.Time) erro
 	}
 	defer zr.Close()
 	var built time.Time
+	cur := s.current(ed)
 	err = s.Blobs.PutFrom("geo", ed, zr, sizes[ed], func(f *os.File) error {
 		db, err := openChecked(f, ed)
 		if err != nil {
 			return err
+		}
+		if ed != EditionASN && cur != nil {
+			if err := checkShrink(cur.db, db); err != nil {
+				return err
+			}
 		}
 		built = time.Unix(int64(db.buildEpoch), 0).UTC()
 		return nil

@@ -24,6 +24,15 @@ const (
 	MaxBanTTL = 7 * 24 * time.Hour
 	// seenTimeout is how long a would-be-dropped address is remembered.
 	seenTimeout = "1d"
+	// geoSeenTimeout: how long a source caught by the country sets is listed
+	// (the Settings screen shows the last 7 days before enforce, ADR-0014).
+	geoSeenTimeout = "7d"
+	// Per-source meters (rate limits): bounded; when full, new sources are
+	// not tracked and pass (the in-app limits still apply).
+	meterSize    = 65536
+	meterTimeout = "2m"
+	// v6Net keys IPv6 sources per /64, as the app's own limits do.
+	v6Net = "ip6 saddr & ffff:ffff:ffff:ffff::"
 )
 
 // setBase turns a profile name into an nft identifier ("admin-ssh" →
@@ -32,41 +41,122 @@ const (
 func setBase(profile string) string { return strings.ReplaceAll(profile, "-", "_") }
 
 // Object names for a profile. Each kind has its own prefix, so no profile
-// name can produce another kind's name or the break-glass sets (always_v4,
-// always_v6): a profile called "always" or "x-knock" is harmless.
-func staticSet(p, fam string) string { return "st_" + setBase(p) + "_" + fam }
-func knockSet(p, fam string) string  { return "kn_" + setBase(p) + "_" + fam }
-func seenSet(p, fam string) string   { return "sn_" + setBase(p) + "_" + fam }
-func banSet(p, fam string) string    { return "bn_" + setBase(p) + "_" + fam }
-func dropCounter(p string) string    { return "ct_" + setBase(p) }
-func banCounter(p string) string     { return "bc_" + setBase(p) }
-func profileChain(p string) string   { return "p_" + setBase(p) }
+// name can produce another kind's name or a table-wide set (always_v4,
+// geo_v4, kr_v4): a profile called "always" or "x-knock" is harmless.
+func staticSet(p, fam string) string  { return "st_" + setBase(p) + "_" + fam }
+func knockSet(p, fam string) string   { return "kn_" + setBase(p) + "_" + fam }
+func seenSet(p, fam string) string    { return "sn_" + setBase(p) + "_" + fam }
+func banSet(p, fam string) string     { return "bn_" + setBase(p) + "_" + fam }
+func geoSeenSet(p, fam string) string { return "gs_" + setBase(p) + "_" + fam }
+func rateSet(p, fam string) string    { return "rn_" + setBase(p) + "_" + fam }
+func connSet(p, fam string) string    { return "cn_" + setBase(p) + "_" + fam }
+func profileChain(p string) string    { return "p_" + setBase(p) }
 
-// TableSpec is the static part of the table: everything but the allowlist.
+// Counters are anonymous rule counters named by the rule's comment: listing a
+// chain is cheap, while listing named counters (or the table) makes nft read
+// every set, country sets included (seconds at 250,000 elements).
+func dropCounter(p string) string { return "ct_" + setBase(p) }
+func banCounter(p string) string  { return "bc_" + setBase(p) }
+func geoCounter(p string) string  { return "gc_" + setBase(p) }
+func rateCounter(p string) string { return "rc_" + setBase(p) }
+func connCounter(p string) string { return "cc_" + setBase(p) }
+
+const (
+	knockChain      = "knock"
+	knockGeoCounter = "kg"
+	knockSrcCounter = "kr"
+	knockAllCounter = "kt"
+)
+
+// TableSpec is the table's shape: the helper's static configuration plus
+// the policy RemoteHound pushed (nil until it does, or after a restart).
 type TableSpec struct {
 	Profiles    []Profile
 	AlwaysAllow []netip.Prefix
 	Mode        string
+	// KnockBase/KnockRange: the knock UDP range (0 = knocking off). Its
+	// chain holds the country and rate rules for knocks.
+	KnockBase, KnockRange int
+	Policy                *Policy
 }
 
-// renderBody renders the table body without its comment.
+func famType(fam string) string {
+	if fam == "v6" {
+		return "ipv6_addr"
+	}
+	return "ipv4_addr"
+}
+
+// saddr is the rule's source match for a family.
+func saddr(fam string) string {
+	if fam == "v6" {
+		return "ip6 saddr"
+	}
+	return "ip saddr"
+}
+
+// sourceKey is the meter key: the address (IPv4) or its /64 (IPv6).
+func sourceKey(fam string) string {
+	if fam == "v6" {
+		return v6Net
+	}
+	return "ip saddr"
+}
+
+// verdict is " drop" when mode enforces and "" (count, continue) otherwise.
+func verdict(mode string) string {
+	if mode == RuleEnforce {
+		return " drop"
+	}
+	return ""
+}
+
+// chains lists the table's chains (the order they are read in).
+func (t TableSpec) chains() []string {
+	out := []string{"prerouting"}
+	for _, p := range t.Profiles {
+		out = append(out, profileChain(p.Name))
+	}
+	if t.KnockRange > 0 {
+		out = append(out, knockChain)
+	}
+	return out
+}
+
+// renderBody renders the table body without its comments.
 func (t TableSpec) renderBody() string {
 	var b strings.Builder
+	pol := t.Policy
 	v4, v6 := Aggregate(t.AlwaysAllow)
 	b.WriteString("\tset always_v4 { type ipv4_addr; flags interval; auto-merge;" + elements(v4) + " }\n")
 	b.WriteString("\tset always_v6 { type ipv6_addr; flags interval; auto-merge;" + elements(v6) + " }\n")
+	// Country sets: always declared, so RemoteHound can fill them before or
+	// after a policy; no auto-merge (they arrive merged, and auto-merge is
+	// slow on large sets).
+	for _, fam := range []string{"v4", "v6"} {
+		fmt.Fprintf(&b, "\tset geo_%s { type %s; flags interval; size %d; }\n", fam, famType(fam), MaxGeoElements)
+	}
+	rate := pol != nil && pol.RateMode != RuleOff
+	geoOn := pol != nil && pol.GeoMode != RuleOff
 	for _, p := range t.Profiles {
-		fmt.Fprintf(&b, "\tcounter %s { }\n", dropCounter(p.Name))
-		fmt.Fprintf(&b, "\tcounter %s { }\n", banCounter(p.Name))
 		for _, fam := range []string{"v4", "v6"} {
-			typ := "ipv4_addr"
-			if fam == "v6" {
-				typ = "ipv6_addr"
-			}
+			typ := famType(fam)
 			fmt.Fprintf(&b, "\tset %s { type %s; flags interval; auto-merge; }\n", staticSet(p.Name, fam), typ)
 			fmt.Fprintf(&b, "\tset %s { type %s; flags timeout; }\n", knockSet(p.Name, fam), typ)
 			fmt.Fprintf(&b, "\tset %s { type %s; size %d; flags dynamic,timeout; timeout %s; }\n", seenSet(p.Name, fam), typ, MaxSetElements, seenTimeout)
 			fmt.Fprintf(&b, "\tset %s { type %s; flags timeout; }\n", banSet(p.Name, fam), typ)
+			if geoOn && pol.applies(p.Name) {
+				fmt.Fprintf(&b, "\tset %s { type %s; size %d; flags dynamic,timeout; timeout %s; }\n", geoSeenSet(p.Name, fam), typ, MaxSetElements, geoSeenTimeout)
+			}
+			if rate && pol.applies(p.Name) {
+				fmt.Fprintf(&b, "\tset %s { type %s; size %d; flags dynamic,timeout; timeout %s; }\n", rateSet(p.Name, fam), typ, meterSize, meterTimeout)
+				fmt.Fprintf(&b, "\tset %s { type %s; size %d; flags dynamic; }\n", connSet(p.Name, fam), typ, meterSize)
+			}
+		}
+	}
+	if rate && t.KnockRange > 0 {
+		for _, fam := range []string{"v4", "v6"} {
+			fmt.Fprintf(&b, "\tset kr_%s { type %s; size %d; flags dynamic,timeout; timeout %s; }\n", fam, famType(fam), meterSize, meterTimeout)
 		}
 	}
 	b.WriteString("\tchain prerouting {\n")
@@ -94,10 +184,13 @@ func (t TableSpec) renderBody() string {
 			}
 		}
 	}
+	if t.KnockRange > 0 {
+		fmt.Fprintf(&b, "\t\tfib daddr type local udp dport %d-%d jump %s\n", t.KnockBase, t.KnockBase+t.KnockRange-1, knockChain)
+	}
 	b.WriteString("\t}\n")
-	verdict := "drop"
+	final := "drop"
 	if t.Mode == ModeMonitor {
-		verdict = "accept"
+		final = "accept"
 	}
 	for _, p := range t.Profiles {
 		fmt.Fprintf(&b, "\tchain %s {\n", profileChain(p.Name))
@@ -105,25 +198,106 @@ func (t TableSpec) renderBody() string {
 		// is an explicit decision. The break-glass list was accepted in
 		// prerouting before this chain is reached, so a ban can never lock
 		// out an always-allowed (admin) address.
-		fmt.Fprintf(&b, "\t\tip saddr @%s counter name \"%s\" drop\n", banSet(p.Name, "v4"), banCounter(p.Name))
-		fmt.Fprintf(&b, "\t\tip6 saddr @%s counter name \"%s\" drop\n", banSet(p.Name, "v6"), banCounter(p.Name))
-		fmt.Fprintf(&b, "\t\tip saddr @%s accept\n", staticSet(p.Name, "v4"))
-		fmt.Fprintf(&b, "\t\tip saddr @%s accept\n", knockSet(p.Name, "v4"))
-		fmt.Fprintf(&b, "\t\tip6 saddr @%s accept\n", staticSet(p.Name, "v6"))
-		fmt.Fprintf(&b, "\t\tip6 saddr @%s accept\n", knockSet(p.Name, "v6"))
-		fmt.Fprintf(&b, "\t\tupdate @%s { ip saddr }\n", seenSet(p.Name, "v4"))
-		fmt.Fprintf(&b, "\t\tupdate @%s { ip6 saddr }\n", seenSet(p.Name, "v6"))
-		fmt.Fprintf(&b, "\t\tcounter name \"%s\" %s\n", dropCounter(p.Name), verdict)
+		for _, fam := range []string{"v4", "v6"} {
+			fmt.Fprintf(&b, "\t\t%s @%s counter drop comment \"%s\"\n", saddr(fam), banSet(p.Name, fam), banCounter(p.Name))
+		}
+		// The allowlist and knock openings beat the country rule and the
+		// limits (a NAT full of devices reconnecting after an outage must
+		// not be throttled by the backstop).
+		for _, fam := range []string{"v4", "v6"} {
+			fmt.Fprintf(&b, "\t\t%s @%s accept\n", saddr(fam), staticSet(p.Name, fam))
+			fmt.Fprintf(&b, "\t\t%s @%s accept\n", saddr(fam), knockSet(p.Name, fam))
+		}
+		if geoOn && pol.applies(p.Name) {
+			// Two rules: when the seen set is full the kernel abandons the
+			// rule holding the update, so the verdict must not share it.
+			// IPv6 sources are remembered per /64.
+			for _, fam := range []string{"v4", "v6"} {
+				fmt.Fprintf(&b, "\t\t%s @geo_%s update @%s { %s }\n", saddr(fam), fam, geoSeenSet(p.Name, fam), sourceKey(fam))
+				fmt.Fprintf(&b, "\t\t%s @geo_%s counter%s comment \"%s\"\n", saddr(fam), fam, verdict(pol.GeoMode), geoCounter(p.Name))
+			}
+		}
+		if rate && pol.applies(p.Name) {
+			burst := max(pol.NewPerMinute/2, 1)
+			for _, fam := range []string{"v4", "v6"} {
+				fmt.Fprintf(&b, "\t\tct state new add @%s { %s limit rate over %d/minute burst %d packets } counter%s comment \"%s\"\n",
+					rateSet(p.Name, fam), sourceKey(fam), pol.NewPerMinute, burst, verdict(pol.RateMode), rateCounter(p.Name))
+			}
+			for _, fam := range []string{"v4", "v6"} {
+				fmt.Fprintf(&b, "\t\tct state new add @%s { %s ct count over %d } counter%s comment \"%s\"\n",
+					connSet(p.Name, fam), sourceKey(fam), pol.ConnsPerSource, verdict(pol.RateMode), connCounter(p.Name))
+			}
+		}
+		for _, fam := range []string{"v4", "v6"} {
+			fmt.Fprintf(&b, "\t\tupdate @%s { %s }\n", seenSet(p.Name, fam), saddr(fam))
+		}
+		fmt.Fprintf(&b, "\t\tcounter %s comment \"%s\"\n", final, dropCounter(p.Name))
+		b.WriteString("\t}\n")
+	}
+	if t.KnockRange > 0 {
+		fmt.Fprintf(&b, "\tchain %s {\n", knockChain)
+		if pol != nil && pol.KnockGeoMode != RuleOff {
+			for _, fam := range []string{"v4", "v6"} {
+				fmt.Fprintf(&b, "\t\t%s @geo_%s counter%s comment \"%s\"\n", saddr(fam), fam, verdict(pol.KnockGeoMode), knockGeoCounter)
+			}
+		}
+		if rate {
+			for _, fam := range []string{"v4", "v6"} {
+				fmt.Fprintf(&b, "\t\tadd @kr_%s { %s limit rate over %d/second burst %d packets } counter%s comment \"%s\"\n",
+					fam, sourceKey(fam), pol.KnockPerSecond, pol.KnockPerSecond*3, verdict(pol.RateMode), knockSrcCounter)
+			}
+			fmt.Fprintf(&b, "\t\tlimit rate over %d/second burst %d packets counter%s comment \"%s\"\n",
+				KnockTotalPerSecond, KnockTotalPerSecond, verdict(pol.RateMode), knockAllCounter)
+		}
 		b.WriteString("\t}\n")
 	}
 	return b.String()
 }
 
-// Signature identifies the static table; stored as the table's comment so a
-// restarted helper keeps a matching live table (and its address sets).
+// Signature identifies the table; stored as the comment of the table and of
+// its prerouting chain (which is cheap to read), so a restarted helper keeps
+// a matching live table. Three parts: the static shape, the policy's hash
+// ("none" without one) and the rule count, so a helper that restarts before
+// RemoteHound pushes its policy again can still recognise (and keep) a table
+// built with one.
 func (t TableSpec) Signature() string {
-	sum := sha256.Sum256([]byte(t.renderBody()))
-	return "rh-firewall:" + hex.EncodeToString(sum[:8])
+	st := t
+	st.Policy = nil
+	sum := sha256.Sum256([]byte(st.renderBody()))
+	ph := "none"
+	if t.Policy != nil {
+		ph = t.Policy.Hash()
+	}
+	return fmt.Sprintf("rh-firewall:%s policy:%s rules:%d", hex.EncodeToString(sum[:8]), ph, t.RuleCount())
+}
+
+// parseSignature splits a Signature.
+func parseSignature(s string) (static, policy string, rules int, ok bool) {
+	f := strings.Fields(s)
+	if len(f) != 3 || !strings.HasPrefix(f[0], "rh-firewall:") || !strings.HasPrefix(f[1], "policy:") || !strings.HasPrefix(f[2], "rules:") {
+		return "", "", 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(f[2], "rules:"))
+	if err != nil {
+		return "", "", 0, false
+	}
+	return strings.TrimPrefix(f[0], "rh-firewall:"), strings.TrimPrefix(f[1], "policy:"), n, true
+}
+
+// matches reports whether a live table is this spec. Without a policy
+// (unknown: the helper restarted) a live table with the same static shape
+// and its full rule count is accepted whatever policy built it; adopted is
+// that policy's hash, reported until RemoteHound pushes again.
+func (t TableSpec) matches(live liveTable) (current bool, adopted string) {
+	if t.Policy != nil {
+		return live.comment == t.Signature() && live.rules == t.RuleCount(), ""
+	}
+	ls, lp, ln, ok := parseSignature(live.comment)
+	ws, _, _, _ := parseSignature(t.Signature())
+	if !ok || ls != ws || ln != live.rules {
+		return false, ""
+	}
+	return true, lp
 }
 
 // RuleCount is how many rules the live table must hold. Compared with the
@@ -139,36 +313,38 @@ func (t TableSpec) RuleCount() int {
 }
 
 // CreateScript replaces the table atomically (one nft transaction). carry
-// holds address-set elements to load into the new table in the same
-// transaction (the old table's allowlist and knocks, so a rebuild — a mode
-// change, a restart after a reboot template — never opens a window where only
-// the break-glass list gets in).
+// holds set elements to load into the new table in the same transaction (the
+// old table's allowlist, knocks and bans, and the country sets, so a rebuild
+// — a mode or policy change, a restart after a reboot template — never opens
+// a window where only the break-glass list gets in, or where countries pass).
 func (t TableSpec) CreateScript(carry map[string][]string) string {
+	sig := t.Signature()
+	body := strings.Replace(t.renderBody(), "\tchain prerouting {\n", "\tchain prerouting {\n\t\tcomment \""+sig+"\"\n", 1)
 	var b strings.Builder
 	b.WriteString("add table " + tableRef + "\n" +
 		"delete table " + tableRef + "\n" +
-		"table " + tableRef + " {\n\tcomment \"" + t.Signature() + "\"\n" + t.renderBody() + "}\n")
+		"table " + tableRef + " {\n\tcomment \"" + sig + "\"\n" + body + "}\n")
 	names := make([]string, 0, len(carry))
 	for n := range carry {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if len(carry[n]) > 0 {
-			fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, n, strings.Join(carry[n], ", "))
+		for i := 0; i < len(carry[n]); i += geoChunk {
+			end := min(i+geoChunk, len(carry[n]))
+			fmt.Fprintf(&b, "add element %s %s { %s }\n", tableRef, n, strings.Join(carry[n][i:end], ", "))
 		}
 	}
 	return b.String()
 }
 
-// carrySets lists the sets whose contents survive a rebuild.
-func (t TableSpec) carrySets() map[string]bool {
-	out := map[string]bool{}
+// carrySets lists the small sets whose contents survive a rebuild (read
+// back from the live table; the country sets come from the helper's memory).
+func (t TableSpec) carrySets() []string {
+	var out []string
 	for _, p := range t.Profiles {
 		for _, fam := range []string{"v4", "v6"} {
-			out[staticSet(p.Name, fam)] = true
-			out[knockSet(p.Name, fam)] = true
-			out[banSet(p.Name, fam)] = true
+			out = append(out, staticSet(p.Name, fam), knockSet(p.Name, fam), banSet(p.Name, fam))
 		}
 	}
 	return out

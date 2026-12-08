@@ -5,6 +5,7 @@ package firewall
 // @feature:firewall
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 // dropsOtherThanBans reports whether a script drops anything but banned sources.
 func dropsOtherThanBans(script string) bool {
 	for _, l := range strings.Split(script, "\n") {
-		if strings.HasSuffix(l, " drop") && !strings.Contains(l, "@bn_") {
+		if (strings.HasSuffix(l, " drop") || strings.Contains(l, " drop comment ")) && !strings.Contains(l, "@bn_") {
 			return true
 		}
 	}
@@ -73,7 +74,7 @@ func TestCompileBans(t *testing.T) {
 }
 
 func TestBansSurviveARebuild(t *testing.T) {
-	if !spec(ModeEnforce).carrySets()["bn_tunnel_v4"] || !spec(ModeEnforce).carrySets()["bn_admin_ssh_v6"] {
+	if cs := spec(ModeEnforce).carrySets(); !slices.Contains(cs, "bn_tunnel_v4") || !slices.Contains(cs, "bn_admin_ssh_v6") {
 		t.Fatal("ban sets are not carried into a rebuilt table")
 	}
 }

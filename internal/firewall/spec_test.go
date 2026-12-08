@@ -87,7 +87,7 @@ func TestCreateScriptShape(t *testing.T) {
 		"fib daddr type local udp dport { 60001 } jump p_admin_ssh",
 		"set kn_admin_ssh_v4 { type ipv4_addr; flags timeout; }",
 		"update @sn_tunnel_v4 { ip saddr }",
-		"counter name \"ct_tunnel\" drop",
+		"counter drop comment \"ct_tunnel\"",
 		"comment \"rh-firewall:",
 	} {
 		if !strings.Contains(s, want) {
@@ -96,12 +96,12 @@ func TestCreateScriptShape(t *testing.T) {
 	}
 	// Monitor mode counts and accepts; the only drops are bans (an explicit
 	// decision, applied in both modes).
-	if m := spec(ModeMonitor).CreateScript(nil); !strings.Contains(m, "counter name \"ct_tunnel\" accept") || dropsOtherThanBans(m) {
+	if m := spec(ModeMonitor).CreateScript(nil); !strings.Contains(m, "counter accept comment \"ct_tunnel\"") || dropsOtherThanBans(m) {
 		t.Errorf("monitor mode must count and accept, never drop (except bans):\n%s", m)
 	}
 	for _, want := range []string{
 		"set bn_tunnel_v4 { type ipv4_addr; flags timeout; }",
-		"chain p_tunnel {\n\t\tip saddr @bn_tunnel_v4 counter name \"bc_tunnel\" drop\n\t\tip6 saddr @bn_tunnel_v6 counter name \"bc_tunnel\" drop\n\t\tip saddr @st_tunnel_v4 accept",
+		"chain p_tunnel {\n\t\tip saddr @bn_tunnel_v4 counter drop comment \"bc_tunnel\"\n\t\tip6 saddr @bn_tunnel_v6 counter drop comment \"bc_tunnel\"\n\t\tip saddr @st_tunnel_v4 accept",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("bans must come first in the profile chain: lacks %q", want)
@@ -182,7 +182,7 @@ func TestProfileNamesCannotCollide(t *testing.T) {
 	seen := map[string]bool{}
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Fields(line)
-		if len(f) >= 2 && f[1] != "name" && (f[0] == "set" || f[0] == "counter" || f[0] == "chain") {
+		if len(f) >= 2 && strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "\t\t") && (f[0] == "set" || f[0] == "chain") {
 			if seen[f[1]] {
 				t.Fatalf("object %s declared twice:\n%s", f[1], s)
 			}

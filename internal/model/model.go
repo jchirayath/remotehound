@@ -844,6 +844,18 @@ type Settings struct {
 	// redeem) and on sign-in, per minute (ADR-0014; were fixed at 30 and 20).
 	RateLimitPublicPerMinute int `json:"rate_limit_public_per_minute"`
 	RateLimitLoginPerMinute  int `json:"rate_limit_login_per_minute"`
+	// Kernel rules in rh-firewall (ADR-0014). GeoProfiles: the helper
+	// profiles the country sets and the per-source limits apply to (empty =
+	// the profile holding only the tunnel port). RateLimitMode: off | monitor
+	// | enforce for the kernel limits (the web limits above always apply):
+	// new tunnel connections per source per minute, open connections per
+	// source, knock datagrams per source per second. "" RateLimitMode means
+	// the fields predate this release (FillDefaults sets them).
+	GeoProfiles                   []string `json:"geo_profiles"`
+	RateLimitMode                 string   `json:"rate_limit_mode"`
+	RateLimitTunnelNewPerMinute   int      `json:"rate_limit_tunnel_new_per_minute"`
+	RateLimitTunnelConnsPerSource int      `json:"rate_limit_tunnel_conns_per_source"`
+	RateLimitKnockPerSecond       int      `json:"rate_limit_knock_per_second"`
 
 	// Signed client updates (ADR-0013, internal/clientupdate). "" reads as the
 	// default (ClientKinds, ClientSigner). ClientUpdateKeys are the admin's own
@@ -967,7 +979,8 @@ func (s *Settings) FillDefaults() bool {
 		v int
 	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440},
 		{&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10},
-		{&s.RateLimitPublicPerMinute, 30}, {&s.RateLimitLoginPerMinute, 20}} {
+		{&s.RateLimitPublicPerMinute, 30}, {&s.RateLimitLoginPerMinute, 20},
+		{&s.RateLimitTunnelNewPerMinute, 120}, {&s.RateLimitTunnelConnsPerSource, 64}, {&s.RateLimitKnockPerSecond, 10}} {
 		if *f.p == 0 {
 			*f.p, changed = f.v, true
 		}
@@ -977,6 +990,12 @@ func (s *Settings) FillDefaults() bool {
 	}
 	if s.GeoCountries == nil {
 		s.GeoCountries, changed = []string{}, true
+	}
+	if s.GeoProfiles == nil {
+		s.GeoProfiles, changed = []string{}, true
+	}
+	if s.RateLimitMode == "" {
+		s.RateLimitMode, changed = GeoOff, true
 	}
 	return changed
 }

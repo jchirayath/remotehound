@@ -41,8 +41,8 @@ func (d dockerNFT) Apply(ctx context.Context, script string) error {
 	return nil
 }
 
-func (d dockerNFT) ListJSON(ctx context.Context) ([]byte, bool, error) {
-	out, err := exec.CommandContext(ctx, "docker", "exec", d.container, "nft", "-j", "list", "table", "inet", "remotehound").CombinedOutput()
+func (d dockerNFT) List(ctx context.Context, kind, name string) ([]byte, bool, error) {
+	out, err := exec.CommandContext(ctx, "docker", "exec", d.container, "nft", "-j", "list", kind, "inet", "remotehound", name).CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(out), "No such file") || strings.Contains(string(out), "does not exist") {
 			return nil, false, nil

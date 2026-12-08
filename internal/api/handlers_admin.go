@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -808,6 +809,12 @@ type settingsPatch struct {
 	GeoKnockBypass           *bool     `json:"geo_knock_bypass"`
 	RateLimitPublicPerMinute *int      `json:"rate_limit_public_per_minute"`
 	RateLimitLoginPerMinute  *int      `json:"rate_limit_login_per_minute"`
+	// Kernel rules in rh-firewall (ADR-0014).
+	GeoProfiles                   *[]string `json:"geo_profiles"`
+	RateLimitMode                 *string   `json:"rate_limit_mode"`
+	RateLimitTunnelNewPerMinute   *int      `json:"rate_limit_tunnel_new_per_minute"`
+	RateLimitTunnelConnsPerSource *int      `json:"rate_limit_tunnel_conns_per_source"`
+	RateLimitKnockPerSecond       *int      `json:"rate_limit_knock_per_second"`
 	// Device online/offline alerts (internal/presence).
 	AlertOnlineAfterMinutes  *int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes *int `json:"alert_offline_after_minutes"`
@@ -866,6 +873,22 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/alert_offline_after_minutes", p.AlertOfflineAfterMinutes, 1, 1440)
 	rng("/rate_limit_public_per_minute", p.RateLimitPublicPerMinute, 5, 1000)
 	rng("/rate_limit_login_per_minute", p.RateLimitLoginPerMinute, 5, 1000)
+	rng("/rate_limit_tunnel_new_per_minute", p.RateLimitTunnelNewPerMinute, firewall.MinNewPerMinute, firewall.MaxNewPerMinute)
+	rng("/rate_limit_tunnel_conns_per_source", p.RateLimitTunnelConnsPerSource, firewall.MinConnsPerSource, firewall.MaxConnsPerSource)
+	rng("/rate_limit_knock_per_second", p.RateLimitKnockPerSecond, firewall.MinKnockPerSecond, firewall.MaxKnockPerSecond)
+	if p.RateLimitMode != nil {
+		v.OneOf("/rate_limit_mode", *p.RateLimitMode, model.GeoOff, model.GeoMonitor, model.GeoEnforce)
+	}
+	if p.GeoProfiles != nil {
+		if len(*p.GeoProfiles) > 16 {
+			v.Add("/geo_profiles", "TOO_MANY", "List at most 16 profiles.")
+		}
+		for i, name := range *p.GeoProfiles {
+			if !firewall.ValidProfileName(name) {
+				v.Add("/geo_profiles/"+strconv.Itoa(i), "INVALID", "A profile name as the firewall helper reports it, e.g. tunnel.")
+			}
+		}
+	}
 	if p.GeoMode != nil {
 		v.OneOf("/geo_mode", *p.GeoMode, model.GeoOff, model.GeoMonitor, model.GeoEnforce)
 	}
@@ -1108,7 +1131,25 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.RateLimitLoginPerMinute != nil {
 			set("rate_limit_login_per_minute", func() { x.RateLimitLoginPerMinute = *p.RateLimitLoginPerMinute })
 		}
+		if p.GeoProfiles != nil {
+			set("geo_profiles", func() { x.GeoProfiles = sortedUnique(*p.GeoProfiles) })
+		}
+		if p.RateLimitMode != nil {
+			set("rate_limit_mode", func() { x.RateLimitMode = *p.RateLimitMode })
+		}
+		if p.RateLimitTunnelNewPerMinute != nil {
+			set("rate_limit_tunnel_new_per_minute", func() { x.RateLimitTunnelNewPerMinute = *p.RateLimitTunnelNewPerMinute })
+		}
+		if p.RateLimitTunnelConnsPerSource != nil {
+			set("rate_limit_tunnel_conns_per_source", func() { x.RateLimitTunnelConnsPerSource = *p.RateLimitTunnelConnsPerSource })
+		}
+		if p.RateLimitKnockPerSecond != nil {
+			set("rate_limit_knock_per_second", func() { x.RateLimitKnockPerSecond = *p.RateLimitKnockPerSecond })
+		}
 		if err := s.geoLockout(r, ruleWas, x, st); err != nil {
+			return err
+		}
+		if err := s.kernelLockout(r, ruleWas, x, st); err != nil {
 			return err
 		}
 		collectWas = x.HealthCollect
@@ -1171,6 +1212,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if geoRule(&out) != ruleWas {
 		s.GeoGate.Refresh()
 		s.refreshLimits()
+		if s.Firewall.Configured() && s.Jobs != nil {
+			_ = s.Jobs.RunNow(firewall.RulesJobName) // the helper's country sets and limits, now
+		}
 	}
 	if [2]bool{out.GeoEnabled || out.GeoMode != model.GeoOff, out.GeoCity} != geoWas && s.Jobs != nil {
 		_ = s.Jobs.RunNow(geo.JobName) // fetch (or let go of) the databases now, not in 6 hours
@@ -1264,6 +1308,21 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	if p.RateLimitLoginPerMinute != nil {
 		next.RateLimitLoginPerMinute = *p.RateLimitLoginPerMinute
 	}
+	if p.GeoProfiles != nil {
+		next.GeoProfiles = sortedUnique(*p.GeoProfiles)
+	}
+	if p.RateLimitMode != nil {
+		next.RateLimitMode = *p.RateLimitMode
+	}
+	if p.RateLimitTunnelNewPerMinute != nil {
+		next.RateLimitTunnelNewPerMinute = *p.RateLimitTunnelNewPerMinute
+	}
+	if p.RateLimitTunnelConnsPerSource != nil {
+		next.RateLimitTunnelConnsPerSource = *p.RateLimitTunnelConnsPerSource
+	}
+	if p.RateLimitKnockPerSecond != nil {
+		next.RateLimitKnockPerSecond = *p.RateLimitKnockPerSecond
+	}
 	if geoRule(&next) != geoRule(&cur) {
 		auth = true
 	}
@@ -1326,7 +1385,10 @@ func sameSet(a, b []string) bool {
 func geoRule(x *model.Settings) string {
 	return "mode=" + x.GeoMode + " countries=" + strings.Join(x.GeoCountries, ",") +
 		" web=" + strconv.FormatBool(x.GeoWeb) + " knock_bypass=" + strconv.FormatBool(x.GeoKnockBypass) +
-		" public_per_minute=" + strconv.Itoa(x.RateLimitPublicPerMinute) + " login_per_minute=" + strconv.Itoa(x.RateLimitLoginPerMinute)
+		" public_per_minute=" + strconv.Itoa(x.RateLimitPublicPerMinute) + " login_per_minute=" + strconv.Itoa(x.RateLimitLoginPerMinute) +
+		" profiles=" + strings.Join(x.GeoProfiles, ",") + " kernel_limits=" + x.RateLimitMode +
+		" new_per_minute=" + strconv.Itoa(x.RateLimitTunnelNewPerMinute) + " conns_per_source=" + strconv.Itoa(x.RateLimitTunnelConnsPerSource) +
+		" knock_per_second=" + strconv.Itoa(x.RateLimitKnockPerSecond)
 }
 
 // geoLockout refuses a change that leaves the country rule enforcing when
@@ -1354,4 +1416,73 @@ func (s *Server) geoLockout(r *http.Request, was string, x *model.Settings, st *
 			", which is on the list. Add an allowlist entry without an expiry for yourself, keep knock bypass on, or take "+d.Country+" off the list.")
 	}
 	return nil
+}
+
+// kernelLockout refuses kernel rules (rh-firewall country sets or per-source
+// limits) that enforce on a profile other than the tunnel's when they could
+// drop the admin making the change: RemoteHound's own exemptions (knock
+// bypass, device entries) do not reach the kernel there, only the break-glass
+// list and a lasting allowlist entry for that profile do. The country sets
+// matter only when the caller's country is listed; the limits apply to
+// everyone.
+func (s *Server) kernelLockout(r *http.Request, was string, x *model.Settings, st *model.State) error {
+	if geoRule(x) == was || !s.Firewall.Configured() {
+		return nil
+	}
+	ip := clientIP(r, s.TrustedProxies)
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return nil
+	}
+	a = a.Unmap()
+	geoHits := false
+	if x.GeoMode == model.GeoEnforce && s.Geo != nil {
+		c, _ := s.Geo.Country(a.String())
+		geoHits = c != "" && slices.Contains(x.GeoCountries, c)
+	}
+	rateHits := x.RateLimitMode == firewall.RuleEnforce
+	if !geoHits && !rateHits {
+		return nil
+	}
+	if s.GeoGate != nil {
+		for _, p := range s.GeoGate.AlwaysAllow {
+			if p.Contains(a) {
+				return nil
+			}
+		}
+	}
+	status := s.Firewall.Snapshot().Status
+	tunnel := firewall.TunnelProfiles(status, x.SSHPublicPort)
+	for _, prof := range firewall.PolicyFrom(*x, status, s.Firewall.GeoDisabled).Profiles {
+		if !slices.Contains(tunnel, prof) && !lastingEntryFor(a, prof, st) {
+			why := "the host firewall limits"
+			if geoHits {
+				why = "the host firewall's country sets"
+			}
+			return apierr.Conflict(apierr.CodeGeoSelfBlock, "This could block you: "+why+" would enforce on profile "+prof+
+				", which is not the tunnel's, and your address ("+ip+") has no allowlist entry without an expiry for it. Add one first, or leave "+prof+" out of the host firewall profiles.")
+		}
+	}
+	return nil
+}
+
+// lastingEntryFor: a non-expiring, non-device allowlist entry for profile
+// covers a.
+func lastingEntryFor(a netip.Addr, profile string, st *model.State) bool {
+	for _, e := range st.FirewallEntries {
+		if e.ExpiresAt != nil || e.DeviceID != "" || !slices.Contains(e.Profiles, profile) {
+			continue
+		}
+		if pf, err := netip.ParsePrefix(e.CIDR); err == nil && pf.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// sortedUnique sorts and de-duplicates a list of names.
+func sortedUnique(xs []string) []string {
+	out := slices.Clone(xs)
+	slices.Sort(out)
+	return slices.Compact(out)
 }

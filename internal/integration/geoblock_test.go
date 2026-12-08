@@ -87,10 +87,14 @@ func TestGeoRulesDeniedPathsAndValidation(t *testing.T) {
 	o.do("GET", "/api/v1/geo/lookup?ip=8.8.8.8", nil, 403, nil)
 	o.do("PATCH", "/api/v1/settings", map[string]any{"geo_mode": "monitor"}, 403, nil, "If-Match", settingsETag(h))
 	o.do("PATCH", "/api/v1/settings", map[string]any{"rate_limit_public_per_minute": 500}, 403, nil, "If-Match", settingsETag(h))
+	o.do("PATCH", "/api/v1/settings", map[string]any{"rate_limit_mode": "enforce"}, 403, nil, "If-Match", settingsETag(h))
+	o.do("PATCH", "/api/v1/settings", map[string]any{"geo_profiles": []string{"admin-ssh"}}, 403, nil, "If-Match", settingsETag(h))
 
 	for _, bad := range []map[string]any{
 		{"geo_mode": "block"}, {"geo_countries": []string{"UK"}}, {"geo_countries": []string{"cn"}},
 		{"rate_limit_public_per_minute": 4}, {"rate_limit_login_per_minute": 1001},
+		{"rate_limit_mode": "on"}, {"geo_profiles": []string{"Bad Name"}}, {"rate_limit_tunnel_new_per_minute": 9},
+		{"rate_limit_tunnel_conns_per_source": 0}, {"rate_limit_knock_per_second": 10001},
 	} {
 		patchFrom(h, usAddr, bad, 400)
 	}
@@ -99,7 +103,9 @@ func TestGeoRulesDeniedPathsAndValidation(t *testing.T) {
 
 	var set struct{ Data model.Settings }
 	h.do("GET", "/api/v1/settings", nil, 200, &set)
-	if set.Data.GeoMode != model.GeoOff || len(set.Data.GeoCountries) != 0 || !set.Data.GeoWeb || !set.Data.GeoKnockBypass {
+	if set.Data.GeoMode != model.GeoOff || len(set.Data.GeoCountries) != 0 || !set.Data.GeoWeb || !set.Data.GeoKnockBypass ||
+		set.Data.RateLimitMode != model.GeoOff || len(set.Data.GeoProfiles) != 0 || set.Data.RateLimitTunnelNewPerMinute != 120 ||
+		set.Data.RateLimitTunnelConnsPerSource != 64 || set.Data.RateLimitKnockPerSecond != 10 {
 		t.Fatalf("defaults changed by refused requests: %+v", set.Data)
 	}
 	if n := auditAny(h, "settings.update"); n != 0 {
@@ -109,7 +115,8 @@ func TestGeoRulesDeniedPathsAndValidation(t *testing.T) {
 	a := wt.New(wt.ES256)
 	registerPasskey(t, h, a, "Ada key")
 	for _, body := range []map[string]any{{"geo_mode": "monitor"}, {"geo_countries": []string{"CN"}}, {"geo_web": false},
-		{"geo_knock_bypass": false}, {"rate_limit_login_per_minute": 50}} {
+		{"geo_knock_bypass": false}, {"rate_limit_login_per_minute": 50}, {"rate_limit_mode": "monitor"},
+		{"geo_profiles": []string{"tunnel"}}, {"rate_limit_tunnel_new_per_minute": 300}, {"rate_limit_tunnel_conns_per_source": 32}, {"rate_limit_knock_per_second": 20}} {
 		st, out := h.call("PATCH", "/api/v1/settings", body, "If-Match", settingsETag(h))
 		if _, _, action := stepUpChallenge(t, st, out); action != "settings.security" {
 			t.Fatalf("%v: action %q", body, action)

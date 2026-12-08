@@ -407,9 +407,10 @@
         "country": "The address's country in DB-IP's database. It is sometimes wrong; an allowlist entry fixes a single address.",
         "surface": "Console: a web or API request. Tunnel: a device connection to the SSH port. Knock: a correct knock that was not allowed to open its address.",
         "state": "Blocked (Enforce) or Would block (Monitor), the last time this address came.",
-        "count": "How many requests or connections from this address the rule counted since RemoteHound started.",
+        "count": "How many requests or connections from this address RemoteHound's own check counted since it started. Rows from the host firewall show a dash: the kernel keeps one packet counter for all sources (shown above the list).",
         "device": "The device this address last belonged to, when it is one of yours.",
-        "last": "When the address last came."
+        "last": "When the address last came.",
+        "source": "RemoteHound: its own check (the console, or the tunnel when the host firewall did not stop the address first). Host firewall: rh-firewall's country sets caught it in the kernel, before it reached RemoteHound; the profile is in brackets, and such rows have no count."
       },
       "roles": "Admins can see and change settings. Every change is recorded in the audit log.",
       "tips": [
@@ -971,7 +972,7 @@
     "settings.rate_limit_public_per_minute": "Requests per minute one address may make to the public routes (enrolment script and redeem). An IPv6 address counts per /64. Short bursts of a third of this (at least 10) are allowed. 5 to 1000; 30 by default.",
     "settings.rate_limit_login_per_minute": "Sign-in starts and callbacks per minute from one address (IPv6: per /64). 5 to 1000; 20 by default.",
     "settings.geo_city": "Uses DB-IP's city database instead of the country one, so locations name a city and region too. It is a 60 MB monthly download, about 130 MB on disk. City-level results are often wrong by tens of kilometres.",
-    "settings.health_collect":"Runs the read-only Collect health facts task every day (04:00 UTC; a device that is off then gets it when it reconnects within 20 hours) on every device whose task level is catalog or custom. It reads facts and changes nothing. Off by default.",
+    "settings.health_collect": "Runs the read-only Collect health facts task every day (04:00 UTC; a device that is off then gets it when it reconnects within 20 hours) on every device whose task level is catalog or custom. It reads facts and changes nothing. Off by default.",
     "settings.health_offline_warn_days": "A device not seen for longer than this is marked Needs attention.",
     "settings.health_offline_crit_days": "A device not seen for longer than this is Critical. Must be more than the warning days.",
     "settings.health_disk_warn_pct": "Free space on / below this percentage is a warning.",
@@ -1001,7 +1002,12 @@
     "provisioning.keep_newest": "Optional, for machines that get a new name on every rebuild (such as AVD session hosts). After a machine enrols with this code, older machines this code enrolled into the same group and machine type beyond the newest N are deleted — only those that are offline, not disabled and were not connected or enrolled in the last 15 minutes. Leave it empty to keep every machine. Each rebuild still uses one enrolment, so allow enough (up to 100).",
     "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows). On Windows, do not pass the code as a run-command parameter, not even a protected one: Windows logs it.",
     "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history, and Windows may log the whole command.",
-    "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll."
+    "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll.",
+    "settings.geo_profiles": "The host firewall profiles (rh-firewall ports) the country sets and the per-address limits apply to. None ticked: the profile that holds only the tunnel port. The host's admin SSH profile is best left out, so a mistaken country list can never lock you out of the server itself.",
+    "settings.rate_limit_mode": "Per-address limits in the host firewall's kernel, before any connection reaches RemoteHound: new tunnel connections, open tunnel connections, knock datagrams (and 5000 knocks a second in total). Monitor counts what they would drop; Enforce drops it. Allowlisted and knocked addresses are never limited. They stop floods from one address; they cannot stop a flood that fills the server's network link.",
+    "settings.rate_limit_tunnel_new_per_minute": "New tunnel connections one address (IPv6: one /64) may open per minute before the host firewall drops more; bursts of half this are allowed. 10 to 100000; 120 by default. The tunnel's own handshake limit still applies underneath.",
+    "settings.rate_limit_tunnel_conns_per_source": "Tunnel connections one address (IPv6: one /64) may hold open at once. A device holds one; the margin is for offices where many devices share one address. 1 to 10000; 64 by default.",
+    "settings.rate_limit_knock_per_second": "Knock datagrams one address (IPv6: one /64) may send per second before the host firewall drops more; bursts of three times this are allowed. 1 to 10000; 10 by default. A device knocks a few times when it connects."
   },
   "empty": {
     "filtered": {

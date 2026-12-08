@@ -10,8 +10,9 @@ import { h, replace, uid } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { fieldHelp } from '../lib/help.js'
 import { banner, button, iconButton, grid, relTime, skeleton, errorState, deviceLink, linkButton } from '../lib/ui.js'
-import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow } from '../lib/geo-rules.js'
+import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow, firewallSummary, normaliseProfiles } from '../lib/geo-rules.js'
 import { CREDIT } from '../lib/geo-data.js'
+import { icon } from '../lib/icons.js'
 
 /**
  * @param {{current:any, fields:Record<string,any>, writable:boolean, signal:AbortSignal, onChange:()=>void}} o
@@ -22,6 +23,26 @@ export function geoRulesPanel(o) {
   let chosen = normalise(o.current.geo_countries)
   const stateBox = h('div', { 'aria-live': 'polite' }, skeleton('rows', 1))
   const warnBox = h('div', { 'aria-live': 'polite' })
+  const fwBox = h('div', { 'aria-live': 'polite' })
+
+  // Host firewall profiles the country sets and kernel limits apply to
+  // (Settings.geo_profiles; empty = the profile holding only the tunnel port).
+  let profiles = normaliseProfiles(o.current.geo_profiles)
+  const profHelpId = uid('geo-profiles-help')
+  const profBox = h('div', { class: 'geo-profiles' })
+  const profErr = h('p', { class: 'field__error', 'aria-live': 'polite' })
+  o.fields.geo_profiles = { get: () => profiles, input: profBox, setError: (m) => { profErr.textContent = m || '' }, el: null }
+  function paintProfiles(available) {
+    if (!available?.length) { replace(profBox, h('p', { class: 'muted' }, 'The host firewall has not reported its profiles yet.')); return }
+    replace(profBox, available.map(name => {
+      const id = uid('geo-prof')
+      return h('label', { class: 'check', for: id },
+        h('input', { type: 'checkbox', id, class: 'check__input', checked: profiles.includes(name), disabled: !o.writable, 'aria-describedby': profHelpId,
+          onChange: (e) => { profiles = normaliseProfiles(e.target.checked ? [...profiles, name] : profiles.filter(p => p !== name)); o.onChange() } }),
+        h('span', { class: 'check__box', 'aria-hidden': 'true' }, icon('state.check', { size: 'sm' })),
+        h('span', null, name))
+    }))
+  }
 
   // Country picker: the chosen ones as removable chips, and a select to add one.
   const helpId = uid('geo-countries-help')
@@ -68,6 +89,16 @@ export function geoRulesPanel(o) {
           `Countries come from the IP location data (${CREDIT.label}, credited under IP location below), looked up on this server.`))
       paintAdd()
       paintWarn()
+      const fw = firewallSummary(status.firewall)
+      replace(fwBox, fw ? [
+        fw.tone === 'neutral' ? h('p', {}, h('strong', {}, `${fw.title}. `), fw.text) : banner(fw.tone, fw.title, fw.text),
+        fw.counts ? h('p', { class: 'field__help' }, fw.counts) : null,
+        status.firewall.supported ? h('fieldset', { class: 'field', 'aria-describedby': profHelpId },
+          h('legend', { class: 'field__label' }, 'Host firewall profiles'),
+          h('p', { class: 'field__help', id: profHelpId }, fieldHelp('settings.geo_profiles')),
+          profBox, profErr) : null,
+      ] : null)
+      if (status.firewall?.supported) paintProfiles(status.firewall.available)
     } catch (e) {
       if (e?.name !== 'AbortError') replace(stateBox, errorState(e, loadStatus))
     }
@@ -78,7 +109,7 @@ export function geoRulesPanel(o) {
     helpScreen: 'settings',
     emptyKey: 'settings.geo_blocked',
     initialSort: { id: 'last', dir: 'desc' },
-    rowKey: (r) => `${r.surface}|${r.addr}`,
+    rowKey: (r) => `${r.surface}|${r.source}|${r.addr}`,
     searchable: false,
     load: async ({ signal }) => ({ data: (await api.get('/api/v1/geo/blocked', null, { signal })).data.map(x => hitRow(x)) }),
     columns: [
@@ -86,7 +117,8 @@ export function geoRulesPanel(o) {
       { id: 'country', label: 'Country' },
       { id: 'surface', label: 'Where' },
       { id: 'state', label: 'Result' },
-      { id: 'count', label: 'Times', align: 'end' },
+      { id: 'source', label: 'Seen by' },
+      { id: 'count', label: 'Times', align: 'end', render: (r) => r.count == null ? '—' : String(r.count) },
       { id: 'device', label: 'Device', value: (r) => r.device?.name || '', render: (r) => r.device ? deviceLink({ device_id: r.device.id, device_name: r.device.name }) : '' },
       { id: 'last', label: 'Last seen', render: (r) => relTime(r.last) },
     ],
@@ -103,6 +135,7 @@ export function geoRulesPanel(o) {
       o.writable ? h('div', { class: 'field' }, h('label', { class: 'field__label', for: addSel.id }, 'Add a country'), addSel) : null,
       err),
     warnBox,
+    fwBox,
     h('h3', { class: 'card__title' }, 'Blocked and would-be-blocked addresses'),
     hits.el,
     h('div', { class: 'btn-row' }, button({ label: 'Refresh', icon: 'action.refresh', variant: 'ghost', size: 'sm', onClick: () => { hits.reload(); loadStatus() } })))

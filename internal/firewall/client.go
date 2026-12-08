@@ -21,13 +21,15 @@ type Client struct {
 	base  *url.URL
 	token []byte
 	http  *httpx.Client
+	slow  *httpx.Client // PUT /v1/policy and /v1/geo: a rebuild with large sets takes seconds
 }
 
 // NewClient builds a client for base (e.g. http://172.29.0.1:9092). The SSRF
 // guard is opened for that one host only.
 func NewClient(base *url.URL, token []byte) *Client {
 	return &Client{base: base, token: token,
-		http: httpx.New(httpx.Options{Timeout: 25 * time.Second, Retries: 1, AllowPrivate: []string{base.Hostname()}})}
+		http: httpx.New(httpx.Options{Timeout: 25 * time.Second, Retries: 1, AllowPrivate: []string{base.Hostname()}}),
+		slow: httpx.New(httpx.Options{Timeout: 90 * time.Second, AllowPrivate: []string{base.Hostname()}})}
 }
 
 // Configured reports whether a helper URL is set.
@@ -42,6 +44,10 @@ func (c *Client) Address() string {
 }
 
 func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	return c.callWith(ctx, c.http, method, path, in, out)
+}
+
+func (c *Client) callWith(ctx context.Context, hc *httpx.Client, method, path string, in, out any) error {
 	if !c.Configured() {
 		return fmt.Errorf("rh-firewall is not configured (RH_FIREWALL_URL is empty)")
 	}
@@ -63,7 +69,7 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("rh-firewall unreachable at %s: %w", c.base.Host, err)
 	}
@@ -100,5 +106,19 @@ func (c *Client) Knocks(ctx context.Context, after int64) (KnocksPage, error) {
 func (c *Client) Push(ctx context.Context, d DesiredState) (ApplyResult, error) {
 	var res ApplyResult
 	err := c.call(ctx, http.MethodPut, "/v1/state", d, &res)
+	return res, err
+}
+
+// PushPolicy replaces the helper's policy (ADR-0014).
+func (c *Client) PushPolicy(ctx context.Context, p Policy) (PolicyStatus, error) {
+	var res PolicyStatus
+	err := c.callWith(ctx, c.slow, http.MethodPut, "/v1/policy", p, &res)
+	return res, err
+}
+
+// PushGeo replaces the helper's country sets (ADR-0014).
+func (c *Client) PushGeo(ctx context.Context, g GeoSet) (GeoStatus, error) {
+	var res GeoStatus
+	err := c.callWith(ctx, c.slow, http.MethodPut, "/v1/geo", g, &res)
 	return res, err
 }

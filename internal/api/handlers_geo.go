@@ -3,9 +3,13 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -27,6 +31,62 @@ type geoStatusView struct {
 	Known     []string      `json:"known"` // every code a list may hold
 	Credit    string        `json:"credit"`
 	CreditURL string        `json:"credit_url"`
+	// Firewall: the host firewall's side (country sets and kernel limits in
+	// rh-firewall); nil when no helper is configured.
+	Firewall *geoFirewallView `json:"firewall,omitempty"`
+}
+
+// geoFirewallView is what rh-firewall holds of the country rule and the
+// kernel limits, against what Settings want.
+type geoFirewallView struct {
+	// Supported: the helper takes country sets and limits (an older one does
+	// not: only RemoteHound's own checks apply).
+	Supported bool `json:"supported"`
+	// InSync: the helper holds the policy and the sets Settings want.
+	InSync    bool     `json:"in_sync"`
+	Profiles  []string `json:"profiles"`  // the profiles the rules apply to
+	Available []string `json:"available"` // every profile the helper has (for the picker)
+	RateMode  string   `json:"rate_mode"`
+	V4        int      `json:"v4"` // ranges in the country sets the helper holds
+	V6        int      `json:"v6"`
+	GeoError  string   `json:"geo_error,omitempty"`
+	PushError string   `json:"push_error,omitempty"`
+	// Packets caught since the table was last rebuilt: by the country sets
+	// (dropped in enforce, counted in monitor), by the per-source new
+	// connection and open connection limits, and on the knock range.
+	GeoPackets     int64     `json:"geo_packets"`
+	RateNewPackets int64     `json:"rate_new_packets"`
+	ConnPackets    int64     `json:"rate_conns_packets"`
+	KnockGeo       int64     `json:"knock_geo_packets"`
+	KnockLimited   int64     `json:"knock_limited_packets"`
+	CheckedAt      time.Time `json:"checked_at,omitzero"`
+}
+
+func (s *Server) geoFirewall(set model.Settings) *geoFirewallView {
+	if !s.Firewall.Configured() {
+		return nil
+	}
+	snap, rules := s.Firewall.Snapshot(), s.Firewall.Rules()
+	st := snap.Status
+	v := &geoFirewallView{Supported: st.Policy != nil && st.Geo != nil, RateMode: set.RateLimitMode, Profiles: []string{},
+		Available: []string{}, GeoError: rules.GeoError, PushError: rules.PushError, CheckedAt: snap.StatusAt}
+	for _, p := range st.Profiles {
+		v.Available = append(v.Available, p.Name)
+	}
+	if !v.Supported {
+		return v
+	}
+	pol := firewall.PolicyFrom(set, st, s.Firewall.GeoDisabled)
+	v.Profiles = pol.Profiles
+	v.V4, v.V6 = st.Geo.V4, st.Geo.V6
+	v.InSync = st.Policy.Hash == pol.Hash() && (rules.GeoHash == "" || rules.GeoHash == st.Geo.Hash)
+	for _, p := range st.Profiles {
+		v.GeoPackets += p.GeoPackets
+		v.RateNewPackets += p.RateNewPkts
+		v.ConnPackets += p.RateConnPkts
+	}
+	v.KnockGeo, v.KnockLimited = st.KnockGeoPkts, st.KnockLimitPkts
+	return v
 }
 
 type geoLookupView struct {
@@ -42,6 +102,10 @@ type geoLookupView struct {
 
 type geoHitView struct {
 	geoblock.Hit
+	// Source: "app" (RemoteHound's own check) or "firewall" (rh-firewall's
+	// country sets; no count, last seen from the set's timeout).
+	Source     string `json:"source"`
+	Profile    string `json:"profile,omitempty"`
 	DeviceID   string `json:"device_id,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
 }
@@ -71,6 +135,7 @@ func (s *Server) geoStatus(w http.ResponseWriter, r *http.Request) {
 		set := st.Settings
 		out.State, out.Mode, out.Countries, out.Web = s.GeoGate.StateOf(set), set.GeoMode, set.GeoCountries, set.GeoWeb
 		out.You = s.lookupView(ip, set, st)
+		out.Firewall = s.geoFirewall(set)
 	})
 	if out.Countries == nil {
 		out.Countries = []string{}
@@ -94,6 +159,10 @@ func (s *Server) geoBlocked(w http.ResponseWriter, r *http.Request) {
 	}
 	hits := s.GeoGate.Hits(surface)
 	out := make([]geoHitView, 0, len(hits))
+	var fwHits []geoHitView
+	if surface == "" || surface == geoblock.SurfaceTunnel {
+		fwHits = s.firewallGeoHits()
+	}
 	s.Store.View(func(st *model.State) {
 		owner := map[string]*model.Device{} // address → the device last seen there
 		for _, d := range st.Devices {
@@ -110,14 +179,54 @@ func (s *Server) geoBlocked(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, h := range hits {
-			hv := geoHitView{Hit: h}
+			hv := geoHitView{Hit: h, Source: "app"}
 			if d := owner[h.Addr]; d != nil {
+				hv.DeviceID, hv.DeviceName = d.ID, d.Name
+			}
+			out = append(out, hv)
+		}
+		for _, hv := range fwHits {
+			if d := owner[hv.Addr]; d != nil {
 				hv.DeviceID, hv.DeviceName = d.ID, d.Name
 			}
 			out = append(out, hv)
 		}
 	})
 	writeJSON(w, http.StatusOK, out, nil)
+}
+
+// firewallGeoHits lists the sources rh-firewall's country sets caught in the
+// last 7 days (from the helper's last status). Each element reads
+// "addr (Ns left)": the timeout restarts on every packet, so the last packet
+// was 7 days minus what is left ago.
+func (s *Server) firewallGeoHits() []geoHitView {
+	if !s.Firewall.Configured() {
+		return nil
+	}
+	snap := s.Firewall.Snapshot()
+	blocked := false
+	s.Store.View(func(st *model.State) { blocked = st.Settings.GeoMode == model.GeoEnforce })
+	var out []geoHitView
+	for _, p := range snap.Status.Profiles {
+		for _, e := range p.GeoSources {
+			addr, rest, _ := strings.Cut(e, " (")
+			a, err := netip.ParseAddr(addr)
+			if err != nil {
+				continue
+			}
+			last := snap.StatusAt
+			if left, err := strconv.Atoi(strings.TrimSuffix(rest, "s left)")); err == nil && left >= 0 && left <= 7*86400 {
+				last = snap.StatusAt.Add(-(7*24*time.Hour - time.Duration(left)*time.Second))
+			}
+			h := geoHitView{Source: "firewall", Profile: p.Name,
+				Hit: geoblock.Hit{Surface: geoblock.SurfaceTunnel, Addr: a.String(), Blocked: blocked, First: last, Last: last}}
+			if s.Geo != nil {
+				h.Country, _ = s.Geo.Country(h.Addr)
+			}
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func (s *Server) geoLookup(w http.ResponseWriter, r *http.Request) {
