@@ -33,6 +33,10 @@ type Service struct {
 	// NeverBan: addresses automatic bans never touch besides the break-glass
 	// list (RH_TRUSTED_PROXIES: a misattributed failure must not ban the proxy).
 	NeverBan []netip.Prefix
+	// KnockGeo, when set, gives the country rule's answer for a correct
+	// knock's source (ADR-0014): the country when it is listed, and refuse
+	// when the rule enforces with knock bypass off (no opening is made).
+	KnockGeo func(addr string) (country string, refuse bool)
 
 	knock knockState
 	bans  banState

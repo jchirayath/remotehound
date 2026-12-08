@@ -283,3 +283,28 @@ func TestLocationStringAndClean(t *testing.T) {
 		t.Fatalf("clean: %q", got)
 	}
 }
+
+func TestCountry(t *testing.T) {
+	r := newRig(t)
+	if _, ok := r.svc.Country("8.8.8.8"); ok || r.svc.Ready() {
+		t.Fatal("answered with nothing loaded")
+	}
+	r.on = true
+	r.publish(t, EditionCountry, 2026, 12, pubUS, entry{"81.2.69.0/24", country("DE", "Germany")}, entry{"9.9.9.0/24", country("zz", "Bad code")})
+	r.publish(t, EditionASN, 2026, 12, asnRec)
+	if err := r.svc.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !r.svc.Ready() {
+		t.Fatal("not ready after a download")
+	}
+	for addr, want := range map[string]string{
+		"8.8.8.8": "US", "::ffff:8.8.8.8": "US", "81.2.69.1": "DE",
+		"9.9.9.9": "", "1.1.1.1": "", "10.0.0.1": "", "127.0.0.1": "", "not an address": "",
+	} {
+		got, ok := r.svc.Country(addr)
+		if got != want || ok != (want != "") {
+			t.Errorf("%s: %q %v, want %q", addr, got, ok, want)
+		}
+	}
+}

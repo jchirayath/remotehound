@@ -35,6 +35,7 @@ import { stateTone } from '../lib/firewall-data.js'
 import { seenRows, seenNote, CERT_MODES, normalizeFingerprint, certSummary } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
 import { alertsCard } from './device-alerts.js'
+import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
@@ -274,6 +275,11 @@ export default function render(ctx) {
         device.provisioning_label ? ['Enrolled with', `Enrolled with provisioning code “${device.provisioning_label}”`, fieldHelp('device.provisioning')] : null,
         ['Updated', relTime(device.updated_at)],
       ]))
+    // Country rules (ADR-0014): it got in from a blocked country (an exemption, or monitor mode).
+    if (device.geo_country) {
+      append(panel, banner('warning', 'Connected from a blocked country',
+        `This device last connected from ${countryName(device.geo_country)}, which is on the blocked list. It got in through an allowlist entry, a knock or Monitor mode. Travel is common; check it if the place is unexpected.`))
+    }
     append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device),
       passkeyCard(device, { passkeys: myPasskeys, onSaved: async (d) => { device = d; await loadMyPasskeys(); paint() } }), installCard(), seenCard(), dangerZone())
   }

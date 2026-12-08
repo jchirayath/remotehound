@@ -61,6 +61,9 @@ const (
 	CodePasskeyLoginUnavailable = "PASSKEY_LOGIN_UNAVAILABLE"
 	CodePublicURLInvalid        = "SETTINGS_PUBLIC_URL_INVALID"
 	CodeFirewallOff             = "FIREWALL_UNAVAILABLE"
+	CodeGeoBlocked              = "GEO_BLOCKED"    // the client's country is blocked (ADR-0014)
+	CodeGeoNoData               = "GEO_NO_DATA"    // enforce needs a loaded country database
+	CodeGeoSelfBlock            = "GEO_SELF_BLOCK" // the change would block the admin's own address
 	CodeFirewallEntry           = "FIREWALL_ENTRY_NOT_FOUND"
 	CodeNotifyOff               = "NOTIFICATIONS_UNAVAILABLE"
 	// Passkey step-up (ADR-0009).

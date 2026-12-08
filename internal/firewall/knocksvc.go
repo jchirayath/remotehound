@@ -110,11 +110,18 @@ func (s *Service) PollKnocks(ctx context.Context) error {
 	}
 	opened := false
 	for _, r := range results {
+		var country string
+		if r.OK && s.KnockGeo != nil {
+			var refuse bool
+			if country, refuse = s.KnockGeo(r.Src.String()); refuse {
+				r.OK, r.Reason = false, "country_blocked"
+			}
+		}
 		if !r.OK {
 			// Only known credentials reach here (a replayed sequence, or two
 			// right ports and a wrong third). At most one audit record per
 			// credential per minute, so forged traffic cannot flood the log.
-			if s.Audit != nil && (r.Reason == "replay" || r.Reason == "bad_port") {
+			if s.Audit != nil && (r.Reason == "replay" || r.Reason == "bad_port" || r.Reason == "country_blocked") {
 				s.knock.mu.Lock()
 				last, ok := s.knock.refused[r.CredID]
 				if !ok || now.Sub(last) >= time.Minute {
@@ -129,7 +136,7 @@ func (s *Service) PollKnocks(ctx context.Context) error {
 			}
 			continue
 		}
-		if s.open(ctx, r, now) {
+		if s.open(ctx, r, now, country) {
 			opened = true
 		}
 	}
@@ -178,7 +185,7 @@ func (s *Service) lookupKnock(id string) (KnockCred, bool) {
 }
 
 // open records (or extends) an opening for a successful knock.
-func (s *Service) open(ctx context.Context, r KnockResult, now time.Time) bool {
+func (s *Service) open(ctx context.Context, r KnockResult, now time.Time, country string) bool {
 	var op model.KnockOpening
 	var deviceID, label, prevAddr string
 	var auto bool
@@ -221,9 +228,12 @@ func (s *Service) open(ctx context.Context, r KnockResult, now time.Time) bool {
 		return false
 	}
 	if s.Audit != nil {
-		s.Audit.Record(ctx, "firewall.knock_open", audit.Success, "knock:"+r.CredID,
-			map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt,
-				"device_id": deviceID, "label": label, "auto": auto, "previous_addr": prevAddr})
+		attrs := map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt,
+			"device_id": deviceID, "label": label, "auto": auto, "previous_addr": prevAddr}
+		if country != "" { // from a blocked country, let in by knock bypass (ADR-0014)
+			attrs["country"], attrs["geo_blocked"] = country, true
+		}
+		s.Audit.Record(ctx, "firewall.knock_open", audit.Success, "knock:"+r.CredID, attrs)
 	}
 	logx.L().Info("Knock opened an address", logx.Event("firewall.knock"), slog.String("app.credential", r.CredID),
 		slog.String("client.address", op.Addr), slog.Time("app.expires_at", op.ExpiresAt))

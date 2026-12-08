@@ -74,7 +74,8 @@ var Keys = []Key{
 	{Name: "RH_FIREWALL_ALLOW_FROM", Default: "172.29.0.10", Help: "rh-firewall only: comma-separated client addresses its API answers (RemoteHound's own address; the bundle pins 172.29.0.10). Every other container on the host is refused, token or not."},
 	{Name: "RH_FIREWALL_KNOCK_PORTS", Default: "", Help: "rh-firewall only: UDP port range for knocking, e.g. 40000-41023 (64 to 4096 ports). The helper listens there and never replies; the cloud firewall and the host firewall (ufw) must let this range in. Empty = knocking off."},
 	{Name: "RH_FIREWALL_PROFILES", Default: "tunnel=tcp/2222", Help: "rh-firewall only: protected ports, as name=proto/port[,proto/port];… e.g. tunnel=tcp/2222;admin-ssh=tcp/22. Only these ports are filtered; inbound mail (tcp/25) is refused."},
-	{Name: "RH_FIREWALL_ALWAYS_ALLOW", Default: "", Help: "rh-firewall only: comma-separated addresses/CIDRs always allowed on every protected port (break-glass, e.g. your admin address). The console cannot remove them."},
+	{Name: "RH_FIREWALL_ALWAYS_ALLOW", Default: "", Help: "rh-firewall and remotehound: comma-separated addresses/CIDRs always allowed on every protected port (break-glass, e.g. your admin address), and never blocked by country rules (ADR-0014) on the tunnel or the console. Set the same value on both. The console cannot remove them."},
+	{Name: "RH_GEO_DISABLE", Default: "false", Help: "Set true to turn every country rule (Settings → Location and rate limits, ADR-0014) off at the next start, whatever Settings say: the way back in for someone who can reach the host but is locked out of the console."},
 	{Name: "RH_FIREWALL_MODE", Default: "monitor", Help: "rh-firewall only: monitor (count and list would-be-blocked addresses, block nothing) | enforce (drop protected-port traffic from addresses not allowed). Start in monitor."},
 	{Name: "RH_FIREWALL_NFT", Default: "/usr/sbin/nft", Help: "rh-firewall only: path of the nft binary in the helper image."},
 	{Name: "RH_SMTP_HOST", Default: "", Help: "Optional: SMTP submission server for admin e-mail notifications (new devices, firewall changes, security digest; ADR-0008). TLS is always required: STARTTLS, or implicit TLS on port 465. Empty = notifications off."},
@@ -192,6 +193,8 @@ type Config struct {
 	FirewallURL         string
 	FirewallToken       string
 	FirewallTokenFile   string
+	AlwaysAllow         string // RH_FIREWALL_ALWAYS_ALLOW, parsed by internal/firewall at start
+	GeoDisable          bool
 	SMTPHost            string
 	SMTPPort            int
 	SMTPUser            string
@@ -269,6 +272,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		FirewallURL:         get("RH_FIREWALL_URL"),
 		FirewallToken:       get("RH_FIREWALL_TOKEN"),
 		FirewallTokenFile:   get("RH_FIREWALL_TOKEN_FILE"),
+		AlwaysAllow:         get("RH_FIREWALL_ALWAYS_ALLOW"),
 		SMTPHost:            get("RH_SMTP_HOST"),
 		SMTPUser:            get("RH_SMTP_USER"),
 		SMTPPassword:        get("RH_SMTP_PASSWORD"),
@@ -298,6 +302,13 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	case "false", "0", "":
 	default:
 		bad("RH_DEBUG_PPROF", "must be true or false")
+	}
+	switch get("RH_GEO_DISABLE") {
+	case "true", "1":
+		c.GeoDisable = true
+	case "false", "0", "":
+	default:
+		bad("RH_GEO_DISABLE", "must be true or false")
 	}
 
 	if c.Env != "production" && c.Env != "development" {

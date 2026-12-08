@@ -34,6 +34,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
+	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -121,11 +122,30 @@ func New(cfg *config.Config) (*App, error) {
 	// The firewall service exists (unconfigured) before the tunnel, which
 	// reports refused logins to its automatic bans.
 	fw := &firewall.Service{Store: st, Secrets: sec, Audit: aud, NeverBan: cfg.TrustedProxies}
+	// Country rules (ADR-0014). The gate is complete before Serve starts; the
+	// tunnel and the knock service ask it through these closures.
+	alwaysAllow, err := firewall.ParseCIDRList(cfg.AlwaysAllow)
+	if err != nil {
+		return nil, fmt.Errorf("RH_FIREWALL_ALWAYS_ALLOW: %w", err)
+	}
+	gate := &geoblock.Gate{Store: st, AlwaysAllow: alwaysAllow, Disabled: cfg.GeoDisable}
+	if cfg.GeoDisable {
+		logx.L().Warn("Country rules are off on this host (RH_GEO_DISABLE), whatever Settings say", logx.Event("geo.disabled"))
+	}
+	fw.KnockGeo = func(addr string) (string, bool) {
+		d := gate.Check(geoblock.SurfaceKnock, addr)
+		country := ""
+		if d.Mode == model.GeoEnforce && d.Exempt == "knock bypass" { // let in only because of bypass: say so
+			country = d.Country
+		}
+		return country, d.Block
+	}
 	devs := &device.Service{Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
 		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,
-		OnAuthFailure: func(ip, retryKey string) { fw.SignalTunnelFailure(ip, retryKey) }})
+		OnAuthFailure: func(ip, retryKey string) { fw.SignalTunnelFailure(ip, retryKey) },
+		Admit:         func(ip string) bool { return !gate.Check(geoblock.SurfaceTunnel, ip).Block }})
 	if err != nil {
 		return nil, fmt.Errorf("tunnel: %w", err)
 	}
@@ -177,7 +197,10 @@ func New(cfg *config.Config) (*App, error) {
 	tks := &tasks.Service{Store: st, Audit: aud, Secrets: sec, Blobs: blobs, Tunnel: tun,
 		UpdateScript: enr.UpdateScript, Kick: func() { _ = reg.RunNow(tasks.SchedulerJob) }}
 	tun.SetTasks(tks)
-	devs.OnConnected = func(string) { tks.Wake() }
+	devs.OnConnected = func(id string) {
+		tks.Wake()
+		geoDeviceLocation(st, gate, id)
+	}
 	// Device health (ADR-0010): system.inventory results are parsed and stored.
 	hl := &health.Service{Store: st, Audit: aud, Tunnel: tun, Tasks: tks}
 	tks.OnInventory = hl.Ingest
@@ -198,17 +221,29 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 	// IP location (internal/geo): off until an admin turns it on in Settings.
+	// Country rules need the data too: it downloads while either is on.
 	gs := &geo.Service{Blobs: blobs, Audit: aud, HTTP: geo.NewHTTP(), Wanted: func() (on, city bool) {
-		st.View(func(x *model.State) { on, city = x.Settings.GeoEnabled, x.Settings.GeoCity })
+		st.View(func(x *model.State) {
+			on, city = x.Settings.GeoEnabled || (x.Settings.GeoMode != model.GeoOff && x.Settings.GeoMode != ""), x.Settings.GeoCity
+		})
 		return on, city
 	}}
 	gs.Load()
-	nt.Locate = gs.Describe
+	gate.Geo = gs
+	gate.Refresh()
+	nt.Locate = func(addr string) string { // locations in e-mails only when IP location is on
+		on := false
+		st.View(func(x *model.State) { on = x.Settings.GeoEnabled })
+		if !on {
+			return ""
+		}
+		return gs.Describe(addr)
+	}
 	aud.Subscribe(nt.OnAudit)
 	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Presence: pres}
 	a.registerJobs()
 
-	srv := &api.Server{ClientFiles: blobs, Geo: gs, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
+	srv := &api.Server{ClientFiles: blobs, Geo: gs, GeoGate: gate, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
 		TrustedProxies: cfg.TrustedProxies, UserRatePerMinute: cfg.UserRatePerMinute, RecordingsDir: cfg.RecordingsDir, Version: version, Commit: Commit,
 		StartedAt: time.Now(), SSHListen: cfg.SSHAddr, Static: web.SPA(uiweb.UI()), Docs: web.Docs(docs.User),
 		GuacProxy: web.GuacProxy(cfg.GuacURL, cfg.ProxyEmailHeader, cfg.ProxyNameHeader, cfg.ProxyGroupsHeader, cfg.ProxySubjectHeader), GuacPath: cfg.GuacPublicPath,
@@ -358,4 +393,24 @@ func Healthcheck(addr string) error {
 		return fmt.Errorf("healthz returned %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// geoDeviceLocation logs a device whose tunnel login came from a listed
+// country (it got in through an exemption, or the rule only monitors):
+// geo.device_location, no e-mail — travel is not an incident (ADR-0014).
+func geoDeviceLocation(st store.Store, gate *geoblock.Gate, deviceID string) {
+	var country, addr, exempt, mode string
+	st.View(func(x *model.State) {
+		d, ok := x.Devices[deviceID]
+		if !ok || d.LastIP == "" {
+			return
+		}
+		dec := gate.Evaluate(geoblock.SurfaceTunnel, d.LastIP, x.Settings, x)
+		country, addr, exempt, mode = dec.Country, d.LastIP, dec.Exempt, dec.Mode
+	})
+	if country == "" {
+		return
+	}
+	logx.L().Warn("A device connected from a blocked country", logx.Event("geo.device_location"), slog.String("app.device.id", deviceID),
+		slog.String("client.address", addr), slog.String("client.geo.country_iso_code", country), slog.String("app.exempt", exempt), slog.String("app.mode", mode))
 }

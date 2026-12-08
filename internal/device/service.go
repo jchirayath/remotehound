@@ -443,6 +443,10 @@ type View struct {
 	// only.
 	Product string `json:"product,omitempty"`
 	Serial  string `json:"serial,omitempty"`
+	// GeoCountry: the blocked country (ADR-0014) this device last connected
+	// from, when it got in anyway (an exemption, or monitor mode). Set by the
+	// single-device GET only.
+	GeoCountry string `json:"geo_country,omitempty"`
 	// InstallCommand makes a typed macOS/Linux device permanent over SSH. Set
 	// by the single-device GET only (it needs the server's SSH address).
 	InstallCommand string     `json:"install_command,omitempty"`

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/auth"
@@ -14,8 +15,10 @@ import (
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
+	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
+	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
@@ -47,15 +50,17 @@ type Server struct {
 	GuacPath          string         // e.g. /guacamole
 	GuacSessions      *guac.Sessions // binds Guacamole tokens and connect blobs to users (nil: no binding)
 	OnLogLevel        func(level string)
-	Services          *services.Sources // the Services screen's report builder
-	Control           *control.Client   // nil when rh-control is not configured
-	Firewall          *firewall.Service // never nil; Configured() is false without rh-firewall
-	Notifier          *notify.Notifier  // never nil; Configured() is false without RH_SMTP_HOST
-	StepUp            *stepup.Service   // passkeys and step-up confirmation (ADR-0009); never nil
-	Tasks             *tasks.Service    // device tasks (ADR-0007); nil answers 503
-	Health            *health.Service   // device health (ADR-0010); nil answers 503
-	ClientFiles       *store.Blobs      // uploaded signed client versions (ADR-0013)
-	Geo               *geo.Service      // IP location; nil: Settings show it as unavailable
+	Services          *services.Sources      // the Services screen's report builder
+	Control           *control.Client        // nil when rh-control is not configured
+	Firewall          *firewall.Service      // never nil; Configured() is false without rh-firewall
+	Notifier          *notify.Notifier       // never nil; Configured() is false without RH_SMTP_HOST
+	StepUp            *stepup.Service        // passkeys and step-up confirmation (ADR-0009); never nil
+	Tasks             *tasks.Service         // device tasks (ADR-0007); nil answers 503
+	Health            *health.Service        // device health (ADR-0010); nil answers 503
+	ClientFiles       *store.Blobs           // uploaded signed client versions (ADR-0013)
+	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
+	GeoGate           *geoblock.Gate         // country rules (ADR-0014); nil: none
+	limits            atomic.Pointer[[2]int] // per-address public / sign-in limits per minute (refreshLimits)
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string
@@ -76,8 +81,11 @@ func (s *Server) Routes() http.Handler {
 	if s.GuacPath != "" {
 		guacPrefix = s.GuacPath + "/"
 	}
-	public := newLimiter(30, 10) // script fetch / redeem / status poll per IP
-	login := newLimiter(20, 10)  // login starts and callbacks per IP
+	// Per IP, tunable in Settings (ADR-0014): script fetch / redeem, and
+	// login starts and callbacks.
+	s.refreshLimits()
+	public := newTunableLimiter(func() int { return s.limitsNow()[0] })
+	login := newTunableLimiter(func() int { return s.limitsNow()[1] })
 	perUser := s.UserRatePerMinute
 	if perUser <= 0 {
 		perUser = 600
@@ -236,6 +244,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /api/v1/firewall/openings/{id}", priv(s.closeOpening))
 	mux.Handle("GET /api/v1/firewall/bans", priv(s.listBans))
 	mux.Handle("DELETE /api/v1/firewall/bans/{id}", priv(s.unban))
+	mux.Handle("GET /api/v1/geo/status", priv(s.geoStatus))
+	mux.Handle("GET /api/v1/geo/blocked", priv(s.geoBlocked))
+	mux.Handle("GET /api/v1/geo/lookup", priv(s.geoLookup))
 
 	mux.Handle("GET /api/v1/audit", priv(s.listAudit))
 	mux.Handle("GET /api/v1/logs", priv(s.queryLogs))
@@ -260,5 +271,27 @@ func (s *Server) Routes() http.Handler {
 	if s.Static != nil {
 		mux.Handle("/", s.Static)
 	}
-	return s.observe(securityHeaders(s.authenticate(mux)))
+	return s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
+}
+
+// refreshLimits caches the per-address limits from Settings (at start and
+// after a change), so a request reads them without the store lock.
+func (s *Server) refreshLimits() {
+	var l [2]int
+	s.Store.View(func(st *model.State) {
+		l = [2]int{st.Settings.RateLimitPublicPerMinute, st.Settings.RateLimitLoginPerMinute}
+	})
+	for i, def := range [2]int{30, 20} {
+		if l[i] <= 0 {
+			l[i] = def
+		}
+	}
+	s.limits.Store(&l)
+}
+
+func (s *Server) limitsNow() [2]int {
+	if l := s.limits.Load(); l != nil {
+		return *l
+	}
+	return [2]int{30, 20}
 }

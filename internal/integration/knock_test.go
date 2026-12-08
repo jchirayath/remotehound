@@ -193,6 +193,53 @@ func TestKnockWithAWrongSecretOpensNothing(t *testing.T) {
 	}
 }
 
+// Country rules on knocks (ADR-0014). The knock comes from 127.0.0.1, which
+// has no country, so the rule's answer is stubbed here (internal/geoblock
+// tests the answer itself): refused, a correct knock opens nothing and is
+// recorded as knock_refused; let in by knock bypass, the opening's record
+// carries the country.
+func TestKnockFromABlockedCountry(t *testing.T) {
+	h, nft, _ := startWithKnocks(t)
+	var refused, bypassed knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada laptop", "profiles": []string{"tunnel"}}, 201, &refused)
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada phone", "profiles": []string{"tunnel"}}, 201, &bypassed)
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil { // seed the cursor
+		t.Fatal(err)
+	}
+	knock := func(kc knockCreated) {
+		t.Helper()
+		if out, err := exec.Command("sh", "-c", kc.Data.Commands.Unix).CombinedOutput(); err != nil { // nosemgrep: std.go.shell-exec -- the generated one-liner is what is under test
+			t.Fatalf("one-liner: %v %s", err, out)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.app.Firewall.KnockGeo = func(string) (string, bool) { return "CN", true }
+	knock(refused)
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 0 {
+		t.Fatalf("a refused knock opened %v", got)
+	}
+	var aud struct {
+		Data []struct{ Attrs map[string]any }
+	}
+	h.do("GET", "/api/v1/audit?page_size=5&event=firewall.knock_refused", nil, 200, &aud)
+	if len(aud.Data) != 1 || aud.Data[0].Attrs["reason"] != "country_blocked" {
+		t.Fatalf("refusal records: %+v", aud.Data)
+	}
+
+	h.app.Firewall.KnockGeo = func(string) (string, bool) { return "CN", false }
+	knock(bypassed)
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 1 {
+		t.Fatalf("bypass: knocked set = %v", got)
+	}
+	h.do("GET", "/api/v1/audit?page_size=5&event=firewall.knock_open", nil, 200, &aud)
+	if len(aud.Data) != 1 || aud.Data[0].Attrs["country"] != "CN" || aud.Data[0].Attrs["geo_blocked"] != true {
+		t.Fatalf("open record: %+v", aud.Data)
+	}
+}
+
 func TestKnockDeniedPaths(t *testing.T) {
 	h, _, _ := startWithKnocks(t)
 	var grp struct{ Data struct{ ID string } }
