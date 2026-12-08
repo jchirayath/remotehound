@@ -5,6 +5,8 @@
  *
  * Data: GET /api/v1/settings; PATCH (JSON Merge Patch, If-Match: etag) with only the changed fields.
  * Turning health_collect on or off makes or ends the daily system.inventory schedule (server side).
+ * Security posture (ADR-0015): posture_collect / posture_interval_hours (an int select) / posture_ignore
+ * (one name per line, sent as an array); changing them may ask for a passkey (settings.security).
  * Removed roles_map rows are sent as null (merge-patch delete). 412 → conflict banner + reload.
  * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
  * member lists admins without a passkey (shown before switching to required) and any recovery.
@@ -25,6 +27,7 @@ import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
 import { geoStatus as geoStatusOf, CREDIT, LICENCE } from '../lib/geo-data.js'
 import { geoRulesPanel } from './geo-rules.js'
+import { POSTURE_INTERVALS, parseIgnore } from '../lib/posture-data.js'
 
 /** IP location: where the databases stand, with DB-IP's credit and licence. */
 function geoStatus(geo) {
@@ -99,6 +102,11 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'health_updates_warn', label: 'Warn when more updates are pending than', type: 'number', min: 1, max: 10000, suffix: 'updates' },
     { k: 'health_security_crit_days', label: 'Critical when security updates wait longer than', type: 'number', min: 1, max: 365, suffix: 'days' },
     { k: 'health_inventory_stale_days', label: 'Warn when health facts are older than', type: 'number', min: 1, max: 90, suffix: 'days' },
+  ]],
+  ['Security posture', 'A read-only check of each device\'s own malware protection (Defender, XProtect, ClamAV) and OS protections (ADR-0015). A device whose protection reports a threat is put at risk: new sessions to it are refused until an admin clears it. Open sessions are not ended and tasks still run. Changing these asks for your passkey when step-up is on.', [
+    { k: 'posture_collect', label: 'Check device security posture', type: 'checkbox' },
+    { k: 'posture_interval_hours', label: 'How often', type: 'select', int: true, options: POSTURE_INTERVALS.map(o => ({ value: String(o.value), label: o.label })) },
+    { k: 'posture_ignore', label: 'Threat names that never put a device at risk', type: 'lines', mono: true, placeholder: 'PUA:Win32/Presenoker' },
   ]],
   ['Location and rate limits', 'Refuse or monitor connections from countries you choose, on the device tunnel and (optionally) the console, and set how many requests one address may make. Your allowlist entries, knock openings and the server\'s break-glass addresses are never blocked. Start with Monitor.', [
     { k: 'geo_mode', label: 'Country rule', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: list who would be blocked' }, { value: 'enforce', label: 'Enforce: block the listed countries' }] },
@@ -203,7 +211,8 @@ export default function render(ctx) {
       h('div', { class: 'settings__intro' }, h('h2', { id: `s-${specs[0].k}`, class: 'card__title' }, title), h('p', { class: 'muted' }, desc)),
       h('div', { class: 'settings__fields' }, specs.map(s => {
         const f = field({
-          id: `settings.${s.k}`, label: s.label, type: s.type === 'group' ? 'select' : s.type || 'text', value: current[s.k], min: s.min, max: s.max,
+          id: `settings.${s.k}`, label: s.label, type: s.type === 'group' ? 'select' : s.type === 'lines' ? 'textarea' : s.type || 'text',
+          value: s.type === 'lines' ? (current[s.k] || []).join('\n') : s.int ? String(current[s.k] ?? '') : current[s.k], min: s.min, max: s.max,
           mono: s.mono, placeholder: s.placeholder, suffix: s.suffix, disabled: !writable, onInput: sync,
           options: s.type === 'select' ? s.options.map(o => typeof o === 'string' ? { value: o, label: o } : o) : s.type === 'group' ? [{ value: '', label: 'No default group' }] : undefined,
         })
@@ -211,6 +220,9 @@ export default function render(ctx) {
           groups().then(list => { for (const g of list) f.input.append(h('option', { value: g.id }, g.name)); f.set(current[s.k] || '') })
             .catch(() => f.setError('Groups could not be loaded.'))
         }
+        // Adapters so changes() compares like with like: an int select, and a list typed one per line.
+        if (s.int) { const raw = f.get; f.get = () => Number(raw()) }
+        if (s.type === 'lines') f.get = () => parseIgnore(f.input.value)
         fields[s.k] = f
         return f.el
       }), extra ? extra(current, fields, sync) : null)))

@@ -60,6 +60,11 @@ type Service struct {
 
 	pendMu  sync.Mutex
 	pending []pendingConnect
+	// minted: every connect link this server run minted, by connection ID,
+	// until it can no longer be redeemed. Unlike pending, claimPending never
+	// removes an entry, so BlobAllowed can always tell which device a link is
+	// for (ADR-0015).
+	minted map[string]pendingConnect
 }
 
 // LogLine is one client log line kept in memory.
@@ -388,8 +393,17 @@ func (s *Service) addPending(deviceID, kind, userID, connID string, ttl time.Dur
 			kept = append(kept, p)
 		}
 	}
-	s.pending = append(kept, pendingConnect{deviceID: deviceID, kind: kind, userID: userID, connID: connID, until: now.Add(ttl + 30*time.Second),
-		postureOverride: override})
+	p := pendingConnect{deviceID: deviceID, kind: kind, userID: userID, connID: connID, until: now.Add(ttl + 30*time.Second), postureOverride: override}
+	s.pending = append(kept, p)
+	if s.minted == nil {
+		s.minted = map[string]pendingConnect{}
+	}
+	for id, m := range s.minted {
+		if !m.until.After(now) {
+			delete(s.minted, id)
+		}
+	}
+	s.minted[connID] = p
 }
 
 // claimPending attributes a new tunnel connection to the click that minted

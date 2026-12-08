@@ -82,7 +82,8 @@
         "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
         "Where a Mac or Linux machine allows it, **Connect SSH** signs you in with your passkey instead of the machine's password. **Overview → Passkey sign-in (SSH)** shows whether it is on and the command that turns it on.",
         "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before.",
-        "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears."
+        "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears.",
+        "If the device shows **At risk**, its own malware protection reported a threat (or an admin marked it): new sessions are refused. Open **Health → Security posture** to see why. Admins check the machine (tasks still run), then select **Clear…** and confirm with their passkey; in an emergency an admin can use **Connect anyway (passkey)**."
       ],
       "fields": {
         "transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
@@ -1007,7 +1008,13 @@
     "settings.rate_limit_mode": "Per-address limits in the host firewall's kernel, before any connection reaches RemoteHound: new tunnel connections, open tunnel connections, knock datagrams (and 5000 knocks a second in total). Monitor counts what they would drop; Enforce drops it. Allowlisted and knocked addresses are never limited. They stop floods from one address; they cannot stop a flood that fills the server's network link.",
     "settings.rate_limit_tunnel_new_per_minute": "New tunnel connections one address (IPv6: one /64) may open per minute before the host firewall drops more; bursts of half this are allowed. 10 to 100000; 120 by default. The tunnel's own handshake limit still applies underneath.",
     "settings.rate_limit_tunnel_conns_per_source": "Tunnel connections one address (IPv6: one /64) may hold open at once. A device holds one; the margin is for offices where many devices share one address. 1 to 10000; 64 by default.",
-    "settings.rate_limit_knock_per_second": "Knock datagrams one address (IPv6: one /64) may send per second before the host firewall drops more; bursts of three times this are allowed. 1 to 10000; 10 by default. A device knocks a few times when it connects."
+    "settings.rate_limit_knock_per_second": "Knock datagrams one address (IPv6: one /64) may send per second before the host firewall drops more; bursts of three times this are allowed. 1 to 10000; 10 by default. A device knocks a few times when it connects.",
+    "device.posture_state": "At risk: new sessions to this device are refused until an admin clears it, because its own malware protection reported a threat (Defender, XProtect or ClamAV), an admin marked it, or it was enrolled again while the same machine was at risk. No threats reported: the last check found nothing that puts it at risk. Not checked: no posture report yet.",
+    "device.posture_checked": "When the device last sent a security posture report. Turn on the check in Settings → Security posture; Check now runs it once.",
+    "posture.note": "Clear: say why this is safe (for example, what you checked and removed); it is kept in the audit log. Mark at risk: what you saw.",
+    "settings.posture_collect": "Runs the read-only Check security posture task on every device whose task level is catalog or custom. It reads the machine's own malware protection and OS protections and changes nothing. A reported threat puts the device at risk. Off by default.",
+    "settings.posture_interval_hours": "How often each device is checked. A device that is off gets the check when it reconnects.",
+    "settings.posture_ignore": "One exact threat name per line, as the device reports it (for example PUA:Win32/Presenoker). These never put a device at risk; they show as information on the device's Health tab. At most 50."
   },
   "empty": {
     "filtered": {
@@ -1329,6 +1336,16 @@
       "title": "No provisioning codes",
       "body": "Create one with Connection type → Provisioning when a build script needs to enrol machines unattended.",
       "icon": "domain.nav.enroll"
+    },
+    "device.posture": {
+      "title": "No posture report yet",
+      "body": "Turn on Check device security posture in Settings, or select Check now. The device needs task level catalog or custom.",
+      "icon": "status.info"
+    },
+    "device.posture_sessions": {
+      "title": "No open sessions",
+      "body": "Nobody is connected to this device. New sessions are refused while it is at risk.",
+      "icon": "status.success"
     }
   },
   "errors": {
@@ -1620,6 +1637,16 @@
       "title": "Not possible in this state",
       "fix": "A run can be cancelled only before the device fetched it, and retried only after it finished without success. A script used by an active schedule cannot be deleted. Reload to see the current state.",
       "doc": "/docs/tasks"
+    },
+    "DEVICE_AT_RISK": {
+      "title": "The device is at risk",
+      "fix": "Its malware protection reported a threat, or an admin marked it, so new sessions are refused. Open the device's Health tab to see why. An admin checks the machine (tasks still run) and clears it; in an emergency an admin can use Connect anyway with a passkey.",
+      "doc": "/docs/posture"
+    },
+    "DEVICE_NOT_AT_RISK": {
+      "title": "The device is not at risk",
+      "fix": "Someone may have cleared it already. Reload the device.",
+      "doc": "/docs/posture"
     }
   }
 }

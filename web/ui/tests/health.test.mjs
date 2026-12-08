@@ -37,7 +37,7 @@ test('@feature:health the device-list cell says the worst level and the issue co
 })
 
 test('@feature:health rule labels match the server rules', () => {
-  const go = read('internal', 'health', 'rules.go')
+  const go = read('internal', 'health', 'rules.go') + read('internal', 'health', 'posture_rules.go')
   const ids = [...go.matchAll(/Rule\w+\s+= "([a-z_]+)"/g)].map(m => m[1])
   assert.ok(ids.length >= 9, `found ${ids.length} rules`)
   assert.deepEqual(ids.sort(), Object.keys(RULE_LABELS).sort())

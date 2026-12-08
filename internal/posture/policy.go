@@ -153,7 +153,14 @@ func Inherit(st *model.State, d *model.Device, same func(a, b *model.Device) boo
 				np = &model.DevicePosture{DeviceID: d.ID}
 				st.DevicePosture[d.ID] = np
 			}
-			Mark(np, ReasonReenrolled, "same machine as "+o.Name+" ("+o.ID+"), which is at risk", now)
+			// Name the other entry only within the same group: readers of
+			// this device may not see another group's (the audit record,
+			// for admins, always names it).
+			note := "the same machine as another device that is at risk (see the audit log)"
+			if o.GroupID == d.GroupID {
+				note = "the same machine as " + o.Name + " (" + o.ID + "), which is at risk"
+			}
+			Mark(np, ReasonReenrolled, note, now)
 			return o
 		}
 	}

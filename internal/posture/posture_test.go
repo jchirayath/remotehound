@@ -213,9 +213,13 @@ func TestMarkAndInherit(t *testing.T) {
 		t.Fatal("an unrelated device inherited")
 	}
 	same := func(a, b *model.Device) bool { return a.OS == b.OS && a.Hostname == b.Hostname }
-	st.Devices["third"] = &model.Device{Meta: model.Meta{ID: "third", CreatedAt: later}, Hostname: "ada-mac", OS: "macos"}
+	st.Devices["third"] = &model.Device{Meta: model.Meta{ID: "third", CreatedAt: later}, GroupID: "grp_other", Hostname: "ada-mac", OS: "macos"}
 	if Inherit(st, st.Devices["third"], same, now) == nil {
 		t.Fatal("same hostname and OS did not inherit")
+	}
+	// In another group, the note does not name the other device.
+	if f := st.DevicePosture["third"].Findings[0]; strings.Contains(f.Note, "ada-mac") || strings.Contains(f.Note, "(old)") {
+		t.Errorf("another group's device named: %+v", f)
 	}
 	// Enrolled before the quarantine began: not a re-enrolment.
 	st.Devices["before"] = &model.Device{Meta: model.Meta{ID: "before", CreatedAt: now.Add(-time.Hour)}, Hostname: "ada-mac", OS: "macos"}

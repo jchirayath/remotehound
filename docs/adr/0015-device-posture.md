@@ -257,3 +257,32 @@ looks like a path (§3). Visible to everyone with `device.read`, like health fac
 9. **A re-enrolled machine starts at risk** when the new entry matches the quarantined one (same serial number, or
    same hostname and OS), so re-enrolling cannot clear a quarantine.
 10. **`security.scan` comes later**, with its own design and review.
+
+## As built (server side)
+Differences from the decision above, found while building the server part (the client part, v10 and
+`bootstrap.ps1` v6, comes separately):
+- **One permission, `device.posture`** (admins, group-scoped: 404 for another group before 403), covers Clear, Mark at
+  risk and Connect anyway, instead of a separate `device.posture_clear`. Step-up actions: `device.posture_clear` and
+  `device.posture_override` (a passkey whatever the policy), `device.posture_mark` (per the policy).
+- **The policy is fixed** (the rules in "Decision" with decision 1), plus the ignore list (decision 5); per-rule actions
+  are not configurable. The step-up-gated Settings fields are `posture_collect`, `posture_interval_hours` (1, 6 or 24)
+  and `posture_ignore`.
+- **The override's passkey confirmation** is the step-up grant, which covers dangerous actions for 5 minutes
+  (ADR-0009), so "a passkey every time" means a confirmation at most 5 minutes old. It is audited on `session.open`
+  (attr `posture_override`), not on a separate `device.connect` record.
+- **Links minted before a quarantine:** the Guacamole gate checks every connect link against the server's own record of
+  the links it minted (kept apart from the session-attribution list, which the tunnel consumes) and refuses one for a
+  device at risk unless it was an admin's override. A link this server run did not mint is refused (fail closed).
+- **Open sessions (decision 3):** the posture card lists them with **End** while the device is at risk; the e-mail
+  says they were not ended and points to the device page, but does not list them.
+- **A clear goes to the security digest**, not an instant e-mail; entering at risk is instant (category `posture`).
+- **"Posture unknown" (decision 4)** is a health warning after 48 h without a report; no e-mail.
+- **Re-enrolment (decision 9):** only a device created after the quarantine began inherits it, and never one an admin
+  has cleared. Its stored note names the other entry only within the same group; the audit record always names it.
+- **macOS:** XProtect Remediator's reports are redacted in the unified log (`<private>`) and its database is not
+  readable, so a Mac reports protection status only (XProtect version, Remediator's last run, Gatekeeper, SIP,
+  FileVault, the firewall) and is never quarantined by a detection. (`XProtectRemediatorEicar` exists, so "EICAR is not
+  an XProtect target" above is wrong; it just cannot be read.)
+- **Schedule:** a server schedule of a new kind, `every` (`every_hours`), kept by Settings like the health schedule
+  (`system: "posture"`); users cannot create one.
+- **Not built yet:** the Azure gate stages and the client probes (client PR).

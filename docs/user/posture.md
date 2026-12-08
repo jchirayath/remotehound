@@ -1,0 +1,86 @@
+# Device security posture
+
+RemoteHound can check, on a schedule, what each device's **own** malware protection says: Microsoft
+Defender on Windows, XProtect on macOS, ClamAV (and rkhunter or chkrootkit) on Linux, plus OS
+protections such as the firewall and disk encryption. When the machine's protection reports a threat,
+RemoteHound puts the device **at risk**: new sessions to it are refused until an admin checks it and
+clears it.
+
+RemoteHound does not scan anything itself and never changes the machine's protection. It only reads
+what the machine already knows.
+
+## Turning it on
+
+An admin turns on **Settings → Security posture → Check device security posture** and picks how often
+(every hour, every 6 hours or once a day). Changing these settings asks for your passkey when step-up
+is on.
+
+The check is a read-only task, **Check security posture** (`security.posture`). Like the health
+inventory, it needs the device's task level to be *catalog* or *custom* (see [Device tasks](/docs/tasks)).
+A device needs a client that knows the task: older clients answer that they do not know it, the run
+fails, and the device stays **Not checked**.
+
+## Where you see it
+
+- **Devices**: a device at risk shows an **At risk** badge by its name. Filter **Posture** to *At risk*,
+  *Protection weak or off*, *No threats reported* or *Not checked*.
+- **Device**: a red banner while the device is at risk. **Health → Security posture** shows the state,
+  why it is at risk, the latest report and the last 10 reports. **Check now** runs the check once.
+- **Device → Health** also lists posture checks that need attention: protection off or out of date,
+  OS protections off, threats seen and handled, no scanner on a Linux machine, and no report for 2 days.
+- **Overview → Health**: *At risk (sessions refused)* among the top issues, linking to the filtered list.
+
+Everyone who can see a device can see its posture (viewers too).
+
+## What puts a device at risk
+
+A report puts the device at risk when its protection lists a threat that:
+
+- is **active**, **failed** to be removed, or was **allowed** by someone on the machine;
+- was **removed** but ran within the last 14 days;
+- was found by ClamAV and its state is unknown.
+
+A threat on the **ignore list** (Settings → Security posture) never puts a device at risk; it shows as
+information. Use it for names your protection flags but you accept, such as a potentially unwanted
+program you use on purpose. Type the exact name the device reports, one per line.
+
+Two more things put a device at risk:
+
+- An admin selects **Mark at risk…** on the device's Security posture card (for example after seeing
+  it beacon on the proxy).
+- A machine is **enrolled again** while the same machine (same serial number, or the same hostname and
+  OS) is at risk. Re-enrolling cannot clear a quarantine.
+
+A later clean report does **not** lift it; only an admin's Clear does.
+
+## While a device is at risk
+
+- **New sessions are refused**: Connect, joining a shared session and sharing one all answer
+  *The device is at risk*. A connect link made just before the quarantine is refused too.
+- **Open sessions are not ended.** End them from the device's Sessions tab if you need to.
+- **Tasks still run**, so you can check and fix the machine (run a full scan, update signatures, look
+  at the protection's own history).
+- Admins get an e-mail (notification category *Device at risk*), at once.
+
+### Connect anyway
+
+In an emergency an admin can select **Connect anyway (passkey)** under the Connect button. It asks for
+your passkey whatever the step-up policy (a confirmation covers 5 minutes), and the session is recorded
+in the audit log as an override. Operators and viewers cannot.
+
+## Clearing a device
+
+When you have checked the machine, an admin selects **Clear…**, writes a note (why it is safe: what you
+checked and removed) and confirms with their passkey; the passkey is asked every time. The note goes
+to the audit log. The findings are **acknowledged**: the same detection in a later report does not put
+the device at risk again, but a new one does.
+
+## Limits
+
+- **macOS**: Apple does not let other programs read what XProtect found, so on a Mac RemoteHound reports
+  the protection's state (XProtect version, when XProtect Remediator last ran, Gatekeeper, System
+  Integrity Protection, FileVault, the firewall) but cannot see threats. A Mac is put at risk only by an
+  admin's Mark at risk or a re-enrolment.
+- A machine that is fully compromised can lie. The posture check tells you what the machine's own
+  protection reports; it is not proof that a machine is clean.
+- Linux machines report threats only if ClamAV is installed (with a scan log RemoteHound can read).

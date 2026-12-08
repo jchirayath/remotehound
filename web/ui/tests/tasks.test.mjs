@@ -232,6 +232,8 @@ test('@feature:tasks small formatters', () => {
   assert.equal(runDurationMs({ created_at: '2026-11-29T10:00:00Z' }), null)
   assert.equal(whenSummary({ kind: 'weekly', weekday: 1, time_of_day: '03:00', timezone: 'Europe/Paris' }), 'Weekly on Monday at 03:00 (Europe/Paris)')
   assert.equal(whenSummary({ kind: 'daily', time_of_day: '01:00' }), 'Daily at 01:00 UTC')
+  assert.equal(whenSummary({ kind: 'every', every_hours: 6 }), 'Every 6 hours')
+  assert.equal(whenSummary({ kind: 'every', every_hours: 1 }), 'Every hour')
   assert.equal(whenSummary({ kind: 'once' }), 'Once, now')
   assert.equal(countsSummary({ done: 3, failed: 1 }), '3 done · 1 failed')
   assert.equal(countsSummary({}), 'No runs yet')

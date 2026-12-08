@@ -195,6 +195,7 @@ paths:
         - { name: group_id, in: query, schema: { type: string } }
         - { name: os, in: query, schema: { type: string, enum: [linux, macos, windows, unknown] } }
         - { name: health, in: query, description: "device health level (ADR-0010); attention = warning or critical", schema: { type: string, enum: [ok, info, warning, critical, attention] } }
+        - { name: posture, in: query, description: "security posture (ADR-0015): at_risk = quarantined; weak = a posture_protection or posture_hardening issue; ok = reported and neither; unknown = never reported", schema: { type: string, enum: [at_risk, weak, ok, unknown] } }
         - { name: order_by, in: query, schema: { type: string, enum: ["name", "name desc", "last_seen_at", "last_seen_at desc", "created_at", "created_at desc", "health", "health desc"] } }
       responses:
         "200": { description: devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
@@ -296,13 +297,14 @@ paths:
               required: [service]
               properties:
                 service: { type: string, enum: [ssh, rdp, vnc] }
+                posture_override: { type: boolean, default: false, description: "ADR-0015: connect to a device that is at risk anyway. Admins only (others 403 AUTH_FORBIDDEN); a passkey confirmation (action device.posture_override) whatever the step-up policy; audited on session.open as posture_override." }
                 login: { type: string, enum: [auto, passkey, password], default: auto, description: "auto: your own saved login, else a certificate (SSH, when the device's passkey_login is on, you may use it and you have a passkey added at least 24 hours ago), else the shared login, else a prompt. passkey (ssh only): a certificate or an error, never a password. password: never a certificate." }
       responses:
         "200": { description: connect url, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectResult" } } } } } }
         "400": { description: "VALIDATION_FAILED (e.g. login passkey for rdp or vnc)" }
         "403": { description: "AUTH_FORBIDDEN (your role, or login passkey on a device that allows admins only), STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
-        "409": { description: "DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, PASSKEY_LOGIN_UNAVAILABLE (login passkey, but the device has not turned it on or not confirmed the account), RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "409": { description: "DEVICE_AT_RISK (quarantined by its posture, ADR-0015; audited session.open failure), DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, PASSKEY_LOGIN_UNAVAILABLE (login passkey, but the device has not turned it on or not confirmed the account), RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
   /api/v1/devices/{id}/reconnect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post: { tags: [devices], summary: Ask the device to drop and re-establish its tunnel, responses: { "202": { description: accepted } } }
@@ -386,13 +388,13 @@ paths:
     post: { tags: [sessions], summary: "End a live session at the tunnel (owner or admin; audited)", responses: { "202": { description: accepted } } }
   /api/v1/sessions/{id}/shares:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
-    post: { tags: [sessions], summary: "Owner invites a user to join (view or control) for ttl_minutes (5–480, default 60). The recipient must be in the device's group or an admin (400 NO_ACCESS).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [user_id, mode], properties: { user_id: { type: string }, mode: { type: string, enum: [view, control] }, ttl_minutes: { type: integer, minimum: 5, maximum: 480 } } } } } }, responses: { "200": { description: session, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Session" } } } } } }, "403": { $ref: "#/components/responses/Problem" } } }
+    post: { tags: [sessions], summary: "Owner invites a user to join (view or control) for ttl_minutes (5–480, default 60). The recipient must be in the device's group or an admin (400 NO_ACCESS). 409 DEVICE_AT_RISK while the device is quarantined (ADR-0015).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [user_id, mode], properties: { user_id: { type: string }, mode: { type: string, enum: [view, control] }, ttl_minutes: { type: integer, minimum: 5, maximum: 480 } } } } } }, responses: { "200": { description: session, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Session" } } } } } }, "403": { $ref: "#/components/responses/Problem" } } }
   /api/v1/sessions/{id}/shares/{user_id}:
     parameters: [ { $ref: "#/components/parameters/Id" }, { name: user_id, in: path, required: true, schema: { type: string } } ]
     delete: { tags: [sessions], summary: Remove a share (owner or admin), responses: { "200": { description: session, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Session" } } } } } } } }
   /api/v1/sessions/{id}/join:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
-    post: { tags: [sessions], summary: "Join a live session: the owner while they may still device.connect its device (rejoin), or a user with a live share only — no role bypasses this", responses: { "200": { description: join url, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectResult" } } } } } }, "403": { $ref: "#/components/responses/Problem" }, "404": { $ref: "#/components/responses/Problem" } } }
+    post: { tags: [sessions], summary: "Join a live session: the owner while they may still device.connect its device (rejoin), or a user with a live share only — no role bypasses this. 409 DEVICE_AT_RISK while the device is quarantined (ADR-0015; audited session.join denied); an open session is not ended.", responses: { "409": { description: DEVICE_AT_RISK }, "200": { description: join url, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectResult" } } } } } }, "403": { $ref: "#/components/responses/Problem" }, "404": { $ref: "#/components/responses/Problem" } } }
   /api/v1/recordings:
     get: { tags: [sessions], summary: List session recordings, responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Recording" } } } } } } } } }
   /api/v1/recordings/{name}:
@@ -431,7 +433,7 @@ paths:
     post: { tags: [settings], summary: "Send a test e-mail to the caller's own address (settings.write, audited notify.test)", responses: { "200": { description: "{sent_to}" }, "403": { description: AUTH_FORBIDDEN }, "502": { description: NOTIFICATIONS_UNAVAILABLE (the mail server refused) }, "503": { description: NOTIFICATIONS_UNAVAILABLE (not configured) } } }
   /api/v1/notifications/channels:
     get: { tags: [settings], summary: "Push/chat channels (settings.read). Each: id, kind (ntfy | webhook), format (slack | teams | discord, webhooks), label, url_host (the host only: the URL and token are never returned), has_token, categories, created_by, created_at, last_test_at, last_test_ok, sent, failed, last_at, last_error", responses: { "200": { description: channels }, "403": { description: AUTH_FORBIDDEN } } }
-    post: { tags: [settings], summary: "Add a channel (settings.write, audited notify.channel_create). url: https, public host (private/loopback/link-local/metadata refused, also after DNS at send time), no credentials, ≤ 2048; token: ntfy only, ≤ 256 printable; categories: subset of devices, device_status, firewall, security, tasks, health (empty = all). At most 10. Dangerous action (ADR-0009, action notify.channel_create): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind, label, url], properties: { kind: { type: string, enum: [ntfy, webhook] }, format: { type: string, enum: [slack, teams, discord] }, label: { type: string, maxLength: 80 }, url: { type: string, writeOnly: true }, token: { type: string, writeOnly: true }, categories: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, tasks, health] } } } } } } }, responses: { "201": { description: the channel (no secrets) }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: VALIDATION_FAILED (10 channels already) } } }
+    post: { tags: [settings], summary: "Add a channel (settings.write, audited notify.channel_create). url: https, public host (private/loopback/link-local/metadata refused, also after DNS at send time), no credentials, ≤ 2048; token: ntfy only, ≤ 256 printable; categories: subset of devices, device_status, firewall, security, tasks, health, posture (empty = all). At most 10. Dangerous action (ADR-0009, action notify.channel_create): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind, label, url], properties: { kind: { type: string, enum: [ntfy, webhook] }, format: { type: string, enum: [slack, teams, discord] }, label: { type: string, maxLength: 80 }, url: { type: string, writeOnly: true }, token: { type: string, writeOnly: true }, categories: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, tasks, health, posture] } } } } } } }, responses: { "201": { description: the channel (no secrets) }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: VALIDATION_FAILED (10 channels already) } } }
   /api/v1/notifications/channels/{id}:
     delete: { tags: [settings], summary: "Remove a channel (settings.write, audited notify.channel_delete)", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: removed }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND } } }
   /api/v1/notifications/channels/{id}/test:
@@ -445,7 +447,7 @@ paths:
   /api/v1/client-updates/versions/{id}:
     delete: { tags: [settings], summary: "Remove an uploaded version (settings.write, audited client_update.delete). Devices that have it keep it. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: removed }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND } } }
   /api/v1/me/notifications:
-    put: { tags: [auth], summary: "Choose which notification categories you do NOT get (devices, device_status, firewall, security, tasks, health). Only admins receive notifications. Audited user.notifications.", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { off: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, tasks, health] } } } } } } }, responses: { "200": { description: the updated /me }, "400": { description: VALIDATION_FAILED } } }
+    put: { tags: [auth], summary: "Choose which notification categories you do NOT get (devices, device_status, firewall, security, tasks, health, posture). Only admins receive notifications. Audited user.notifications.", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { off: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, tasks, health, posture] } } } } } } }, responses: { "200": { description: the updated /me }, "400": { description: VALIDATION_FAILED } } }
   /api/v1/firewall/knocks:
     get: { tags: [firewall], summary: "Knock credentials you can see (device-owned: operators of its group; named: admins). Never includes the secret. `auto: true` marks a device's own credential made at enrolment for its watchdog (auto-knock); deleting it stops auto-knocking until the device enrols again.", parameters: [ { name: device_id, in: query, schema: { type: string } } ], responses: { "200": { description: credentials }, "403": { description: AUTH_FORBIDDEN } } }
     post: { tags: [firewall], summary: "Create a knock credential (admin, audited firewall.knock_create). The answer's `commands` (unix, windows) contain the secret and are returned ONLY here (Cache-Control no-store).", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { label: { type: string, maxLength: 80 }, profiles: { type: array, items: { type: string } }, device_id: { type: string }, open_seconds: { type: integer, minimum: 300, maximum: 86400, default: 28800 } } } } } }, responses: { "201": { description: credential with commands }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: FIREWALL_UNAVAILABLE (knocking off on the helper) }, "503": { description: FIREWALL_UNAVAILABLE } } }
@@ -519,6 +521,40 @@ paths:
         "200": { description: health, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceHealth" } } } } } }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
         "503": { description: SERVICE_UNAVAILABLE }
+  # Device posture (ADR-0015). Read: device.read, group-scoped (404 for another group's device).
+  # Clear and Mark at risk: device.posture (admins), 404 before 403.
+  /api/v1/devices/{id}/posture:
+    get:
+      tags: [devices, health]
+      summary: "The device's security posture: quarantine state and findings, the latest security.posture report and the history (newest first, at most 10)"
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      responses:
+        "200": { description: posture, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DevicePosture" } } } } } }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/devices/{id}/posture/clear:
+    post:
+      tags: [devices, health]
+      summary: "Lift the quarantine (device.posture: admins). The findings are acknowledged: the same detection does not quarantine again, a later one does. A passkey confirmation every time (action device.posture_clear), whatever the step-up policy, asked only after the note and state checks pass. Audited device.posture_clear with the note and the findings acknowledged."
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 1, maxLength: 500, description: "why this is safe to clear" } } } } } }
+      responses:
+        "200": { description: posture, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DevicePosture" } } } } } }
+        "400": { description: VALIDATION_FAILED (no note, over 500 characters or control characters) }
+        "403": { description: "AUTH_FORBIDDEN, STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "409": { description: DEVICE_NOT_AT_RISK }
+  /api/v1/devices/{id}/posture/quarantine:
+    post:
+      tags: [devices, health]
+      summary: "Mark the device at risk by hand (device.posture: admins). New sessions are refused until Clear; open sessions are not ended. Dangerous action (ADR-0009, action device.posture_mark): may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY) per the step-up policy. Audited device.posture_at_risk (with already: true when it was at risk; no e-mail then)."
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { note: { type: string, maxLength: 500 } } } } } }
+      responses:
+        "200": { description: posture, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DevicePosture" } } } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { description: "AUTH_FORBIDDEN, STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
   /api/v1/health/summary:
     get:
       tags: [health]
@@ -739,6 +775,7 @@ components:
             enabled_at: { type: string, format: date-time, nullable: true }
             ca_fingerprint: { type: string, description: "SHA256 fingerprint of this device's CA public key; \"\" when off" }
         health: { $ref: "#/components/schemas/HealthBrief" }
+        posture: { $ref: "#/components/schemas/PostureBrief" }
         provisioning_code_id: { type: string, description: "the provisioning code this device enrolled with (ADR-0011); omitted otherwise" }
         provisioning_label: { type: string, description: "that code's label, copied at enrolment (kept after the code is revoked); omitted otherwise" }
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
@@ -945,6 +982,9 @@ components:
         client_updates_kinds: { type: string, enum: [releases, urgent, all], default: urgent, description: "which signed versions: releases; releases and urgent fixes; every signed version" }
         client_updates_signer: { type: string, enum: [project, own], default: project, description: "whose versions are sent and whose public keys new devices get. own needs at least one key (PUT /client-updates/keys)" }
         health_collect: { type: boolean, description: "keep a daily read-only system.inventory schedule on every device that can run it (ADR-0010; default false). Turning it on creates the schedule and runs it once now; off ends it (pending runs cancelled)." }
+        posture_collect: { type: boolean, default: false, description: "ADR-0015: keep a read-only security.posture schedule on every device that can run it. Turning it on creates the schedule and runs it once now; off ends it. Changing this and the next two is a dangerous action (settings.security)." }
+        posture_interval_hours: { type: integer, enum: [1, 6, 24], default: 6, description: "how often the posture check runs" }
+        posture_ignore: { type: array, maxItems: 50, default: [], items: { type: string, maxLength: 120 }, description: "exact threat names (as the device reports them, e.g. PUA:Win32/Presenoker) that never quarantine; they show as an info issue. Stored sorted without duplicates." }
         health_offline_warn_days: { type: integer, minimum: 1, maximum: 365, description: "offline longer than this: warning (default 7)" }
         health_offline_crit_days: { type: integer, minimum: 1, maximum: 3650, description: "offline longer than this: critical (default 30; must exceed the warning days)" }
         health_disk_warn_pct: { type: integer, minimum: 1, maximum: 50, description: "free disk below this percent: warning (default 10)" }
@@ -1006,12 +1046,75 @@ components:
     CatalogParam: { type: object, properties: { name: { type: string }, label: { type: string }, type: { type: string, enum: [enum, int, bool, string, secret, set], description: "set: a comma-separated subset of choices — every entry one of choices[].value, no duplicates, at most max_items, matching pattern (CLIENT_PROTOCOL §12.8)" }, enum: { type: array, items: { type: string } }, min: { type: integer }, max: { type: integer }, pattern: { type: string }, required: { type: boolean }, default: { type: string }, choices: { type: array, description: "set only: the allowed values in display order", items: { $ref: "#/components/schemas/CatalogChoice" } }, max_items: { type: integer, description: "set only: the most entries", example: 40 } } }
     CatalogChoice: { type: object, required: [value, label], properties: { value: { type: string, example: network-tools }, label: { type: string }, packages: { type: array, items: { type: string }, description: "software bundles: the package IDs the bundle installs" } } }
     CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads, changes nothing (system.inventory, logs.errors)" }, admin_output: { type: boolean, description: "the output may contain personal data (log lines): only admins may run the task, and only those who may read logs see its output (logs.errors)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [software, platform, targeted, scripts], description: "console grouping (CLIENT_PROTOCOL §12.10); presentation only" }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux, windows] } }, at_least_one: { type: array, items: { type: string }, description: "at least one of these parameters must be non-empty (power.set, software.install)" }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
-    # TaskSchedule gains system: "health" for the schedule Settings → health_collect keeps (pause/stop answer 409 TASK_RUN_STATE).
+    # TaskSchedule gains system: "health" for the schedule Settings → health_collect keeps, and "posture" for the one
+    # posture_collect keeps (pause/stop answer 409 TASK_RUN_STATE).
+    PostureBrief: { type: object, description: "security posture in lists (ADR-0015)", properties: { state: { type: string, enum: [at_risk, ok, unknown] }, since: { type: string, format: date-time, description: "at_risk: when the quarantine began" }, checked_at: { type: string, format: date-time, description: "the latest report" } } }
+    PostureThreat:
+      type: object
+      properties:
+        source: { type: string, enum: [defender, xprotect, clamav] }
+        name: { type: string }
+        state: { type: string, enum: [active, failed, allowed, remediated, unknown] }
+        executed: { type: boolean, description: "Defender: whether it ran; absent when unknown" }
+        count: { type: integer }
+        last_at: { type: string, format: date-time }
+    PostureReport:
+      type: object
+      description: "one security.posture report (CLIENT_PROTOCOL §12.13). Every fact is optional; absent means the device could not tell."
+      properties:
+        collected_at: { type: string, format: date-time }
+        run_id: { type: string }
+        window_days: { type: integer }
+        av_product: { type: string }
+        av_state: { type: string, enum: ["on", "off", passive, absent] }
+        av_realtime: { type: string, enum: ["on", "off"] }
+        av_tamper: { type: string, enum: ["on", "off"] }
+        av_sig_version: { type: string }
+        av_sig_age_hours: { type: integer }
+        quick_scan_age_hours: { type: integer }
+        full_scan_age_hours: { type: integer }
+        firewall: { type: string, enum: ["on", partial, "off"] }
+        gatekeeper: { type: string, enum: ["on", "off"] }
+        sip: { type: string, enum: ["on", "off"] }
+        encryption: { type: string, enum: ["on", "off"] }
+        mac_enforce: { type: string, enum: [enforcing, permissive, "off"] }
+        xprotect_version: { type: string }
+        xpr_last_run_hours: { type: integer }
+        clamd: { type: string, enum: ["on", "off"] }
+        ld_preload: { type: string, enum: ["on", "off"] }
+        rkhunter_age_hours: { type: integer }
+        rkhunter_warnings: { type: integer }
+        chkrootkit_age_hours: { type: integer }
+        chkrootkit_infected: { type: integer }
+        threats_total: { type: integer }
+        threats: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/PostureThreat" } }
+        probe_errors: { type: array, items: { type: string }, description: "probes the device reported as failed" }
+        dropped: { type: array, items: { type: string }, description: "fields the server refused (unknown key, wrong type or value)" }
+    PostureFinding:
+      type: object
+      properties:
+        key: { type: string, description: "source|name|state|last_unix for a threat" }
+        reason: { type: string, enum: [threat, manual, reenrolled] }
+        threat: { $ref: "#/components/schemas/PostureThreat" }
+        note: { type: string }
+    DevicePosture:
+      type: object
+      properties:
+        device_id: { type: string }
+        state: { type: string, enum: [at_risk, ok, unknown] }
+        at_risk: { type: boolean }
+        since: { type: string, format: date-time }
+        checked_at: { type: string, format: date-time }
+        findings: { type: array, items: { $ref: "#/components/schemas/PostureFinding" } }
+        cleared_at: { type: string, format: date-time }
+        cleared_by: { type: string, description: "user ID of the admin who last cleared it" }
+        latest: { allOf: [ { $ref: "#/components/schemas/PostureReport" } ], nullable: true }
+        history: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/PostureReport" } }
     HealthBrief: { type: object, description: "device health in lists (ADR-0010)", properties: { status: { type: string, enum: [ok, info, warning, critical] }, issues: { type: integer, description: "issues at warning or worse" }, top: { type: string, description: "the worst issue's title" } } }
     HealthIssue:
       type: object
       properties:
-        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale] }
+        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown] }
         level: { type: string, enum: [info, warning, critical] }
         title: { type: string }
         reason: { type: string }
@@ -1067,7 +1170,7 @@ components:
         collect_enabled: { type: boolean }
         evaluated_at: { type: string, format: date-time }
     TaskTarget: { type: object, description: "exactly one of device_ids, set_id, group_id, tag; resolved at every occurrence (all: only the server's health schedule; refused here)", properties: { device_ids: { type: array, items: { type: string }, maxItems: 500 }, set_id: { type: string }, group_id: { type: string }, tag: { type: string, maxLength: 32 }, all: { type: boolean, readOnly: true, description: "every device; set only on the server's health collection schedule" } } }
-    TaskWhen: { type: object, properties: { kind: { type: string, enum: [once, daily, weekly] }, at: { type: string, format: date-time, description: "once: when (absent = now)" }, time_of_day: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "daily/weekly" }, weekday: { type: integer, minimum: 0, maximum: 6, description: "weekly; 0 = Sunday" }, timezone: { type: string, description: "IANA name, default UTC" }, window_minutes: { type: integer, minimum: 15, maximum: 10080, description: "how long offline devices may still get it (default: once 1440, recurring 120); later runs are missed" } } }
+    TaskWhen: { type: object, properties: { kind: { type: string, enum: [once, daily, weekly, every], description: "every: server schedules only (the posture schedule, ADR-0015); refused on create" }, every_hours: { type: integer, readOnly: true, description: "every: the interval" }, at: { type: string, format: date-time, description: "once: when (absent = now)" }, time_of_day: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "daily/weekly" }, weekday: { type: integer, minimum: 0, maximum: 6, description: "weekly; 0 = Sunday" }, timezone: { type: string, description: "IANA name, default UTC" }, window_minutes: { type: integer, minimum: 15, maximum: 10080, description: "how long offline devices may still get it (default: once 1440, recurring 120); later runs are missed" } } }
     TaskScheduleInput: { type: object, required: [task, target], properties: { name: { type: string, maxLength: 80 }, task: { type: string, description: "a catalog name or 'script'" }, params: { type: object, additionalProperties: { type: string } }, secret: { type: string, writeOnly: true, description: "user.add password (8-128): sealed, delivered once, never returned" }, script_id: { type: string }, script_version: { type: integer, description: "default: latest" }, target: { $ref: "#/components/schemas/TaskTarget" }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer, minimum: 0, maximum: 1000, description: "devices at a time (0 = no limit)" }, stop_failure_pct: { type: integer, minimum: 0, maximum: 100, description: "pause the rollout when more than this % of finished runs failed (0 = never)" } } }
     TaskSchedule: { type: object, properties: { id: { type: string }, name: { type: string }, task: { type: string }, params: { type: object, additionalProperties: { type: string } }, has_secret: { type: boolean }, script_id: { type: string }, script_version: { type: integer }, script_sha256: { type: string }, target: { $ref: "#/components/schemas/TaskTarget" }, target_label: { type: string }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer }, stop_failure_pct: { type: integer }, state: { type: string, enum: [active, paused, finished] }, paused_reason: { type: string }, next_run_at: { type: string, nullable: true }, last_run_at: { type: string, nullable: true }, counts: { type: object, additionalProperties: { type: integer } }, created_by: { type: string }, created_at: { type: string }, updated_at: { type: string } } }
     TaskRun: { type: object, properties: { id: { type: string }, schedule_id: { type: string }, schedule_name: { type: string }, task: { type: string }, params: { type: object, additionalProperties: { type: string } }, device_id: { type: string }, device_name: { type: string }, status: { type: string, enum: [pending, sent, running, done, failed, timed_out, refused, interrupted, expired, skipped, missed, cancelled, not_eligible] }, reason: { type: string }, exit_code: { type: integer, nullable: true }, deadline: { type: string }, created_at: { type: string }, sent_at: { type: string, nullable: true }, fetched_at: { type: string, nullable: true }, finished_at: { type: string, nullable: true }, retry_of: { type: string }, has_output: { type: boolean }, output: { type: string, description: "GET /tasks/runs/{id} only; redacted. Replaced by a notice for custom scripts unless the caller may manage scripts, and for admin_output tasks (logs.errors) unless the caller may read logs" }, output_truncated: { type: boolean } } }

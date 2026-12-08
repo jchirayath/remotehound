@@ -44,10 +44,19 @@ func TestBlobAllowedRefusesDevicesAtRisk(t *testing.T) {
 		"admin override":               {guac.Connection{ID: "gcn_override"}, false},
 		"another device":               {guac.Connection{ID: "gcn_ok"}, false},
 		"join a session on it":         {guac.Connection{Join: "gcn_live"}, true},
-		"unknown connection":           {guac.Connection{ID: "gcn_nope"}, false},
+		"not minted by this run":       {guac.Connection{ID: "gcn_nope"}, true},
 	} {
 		if err := s.BlobAllowed(blob(tc.c)); (err != nil) != tc.deny {
 			t.Errorf("%s: err=%v, want deny=%v", name, err, tc.deny)
 		}
+	}
+	// The tunnel claiming a pending connection (attribution takes the first
+	// one for the device and service, not necessarily this link's) must not
+	// let a link minted before the quarantine through.
+	for range 3 {
+		s.claimPending("dev_risk", "ssh")
+	}
+	if err := s.BlobAllowed(blob(guac.Connection{ID: "gcn_plain"})); err == nil {
+		t.Error("a claimed pending entry let the link through")
 	}
 }

@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ func AuditInherited(ctx context.Context, log *audit.Log, deviceID string, o *mod
 
 // atRisk is the session refusal for a quarantined device (ADR-0015 §7).
 func atRiskDetail(name string) string {
-	return name + " is at risk: its own malware protection reported a threat, so new sessions are refused until an admin checks it and clears it on the device's page. Tasks still run, so an admin can fix it."
+	return name + " is at risk (its malware protection reported a threat, or an admin marked it), so new sessions are refused until an admin checks it and clears it on the device's page. Tasks still run, so an admin can fix it."
 }
 
 type postureOverrideKey struct{}
@@ -51,9 +52,9 @@ func postureOverride(ctx context.Context) bool {
 // BlobAllowed is the Guacamole gate's posture check (ADR-0015 §7): a connect
 // link minted before the device was quarantined (valid up to the connect
 // token lifetime) is refused, unless it was an admin's "connect anyway"; a
-// join link into a session on a device at risk is refused too. Connections
-// the server does not know (expired from the pending list) pass: the link's
-// own expiry has run out by then.
+// join link into a session on a device at risk is refused too. A connect link
+// this server run did not mint (or one past its life) is refused as invalid:
+// fail closed, since its device cannot be known.
 func (s *Service) BlobAllowed(d guac.AuthData) error {
 	type want struct{ device, join string }
 	var ws []want
@@ -63,10 +64,15 @@ func (s *Service) BlobAllowed(d guac.AuthData) error {
 		case c.Join != "":
 			ws = append(ws, want{join: c.Join})
 		case c.ID != "":
-			for _, p := range s.pending {
-				if p.connID == c.ID && !p.postureOverride {
-					ws = append(ws, want{device: p.deviceID})
-				}
+			m, ok := s.minted[c.ID]
+			if !ok || !m.until.After(time.Now()) {
+				// Fail closed: a link this server run did not mint (or one past
+				// its life) cannot be checked, so it is refused.
+				s.pendMu.Unlock()
+				return fmt.Errorf("%w: connection not minted by this server run", guac.ErrBadBlob)
+			}
+			if !m.postureOverride {
+				ws = append(ws, want{device: m.deviceID})
 			}
 		}
 	}

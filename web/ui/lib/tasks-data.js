@@ -292,6 +292,7 @@ export const WEEKDAY_OPTIONS = WEEKDAYS.map((label, i) => ({ value: String(i), l
 export function whenSummary(w = {}) {
   const tz = w.timezone && w.timezone !== 'UTC' ? ` (${w.timezone})` : ' UTC'
   if (w.kind === 'daily') return `Daily at ${w.time_of_day || '00:00'}${tz}`
+  if (w.kind === 'every') return Number(w.every_hours) === 1 ? 'Every hour' : `Every ${w.every_hours} hours` // server schedules (ADR-0015)
   if (w.kind === 'weekly') return `Weekly on ${weekdayName(w.weekday ?? 0)} at ${w.time_of_day || '00:00'}${tz}`
   return w.at ? 'Once, at a set time' : 'Once, now'
 }

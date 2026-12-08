@@ -72,6 +72,10 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			// A link minted before its device was quarantined (ADR-0015).
 			if blob, err := guac.Open(s.GuacSessions.Key, data); err == nil && s.Devices != nil {
 				if err := s.Devices.BlobAllowed(blob); err != nil {
+					if errors.Is(err, guac.ErrBadBlob) { // not minted by this server run: cannot be checked
+						s.guacDenied(w, r, err)
+						return
+					}
 					s.Audit.Record(r.Context(), "session.guacamole_denied", audit.Denied, "", map[string]any{"reason": apierr.CodeDeviceAtRisk})
 					s.fail(w, r, err)
 					return

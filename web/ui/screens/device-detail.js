@@ -15,6 +15,10 @@
  * console limit; the level itself is set on the device), GET /tasks/runs?device_id=&page_size=5, Run dialog.
  * Health tab (ADR-0010): GET /devices/{id}/health — the rules with reason, fix and a Run task button
  * where a catalog task fixes it (prefilled Run dialog), the latest inventory facts and the history.
+ * Security posture (ADR-0015), on the Health tab: GET /devices/{id}/posture; admins (device.posture)
+ * POST /posture/clear {note} (passkey every time, via lib/api.js) and /posture/quarantine {note}.
+ * A device at risk shows a banner, and Connect is refused; admins may "Connect anyway"
+ * (posture_override: true, passkey every time).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -41,6 +45,7 @@ import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-da
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
 import { healthLevel, inventoryState, factRows, inventorySummary, fixRunOptions } from '../lib/health-data.js'
+import { postureState, atRisk, findingText, reportRows, reportSummary } from '../lib/posture-data.js'
 
 const KINDS = ['ssh', 'rdp', 'vnc']
 /** Options the server allow-lists (ServiceUpsert.options), and which protocols they apply to. */
@@ -177,8 +182,9 @@ export default function render(ctx) {
     if (!svcs.length) return h('div', { class: 'connect connect--empty' }, h('p', { class: 'muted' }, 'No services configured. Add one in the Services tab to connect.'))
     const allowed = can('device.connect')
     return h('div', { class: 'connect', role: 'group', 'aria-label': 'Connect' }, svcs.map(s => {
-      const reason = !allowed ? 'Your role cannot open sessions' : device.status === 'disabled' ? 'The device is disabled'
+      const offlineWhy = device.status === 'disabled' ? 'The device is disabled'
         : !device.online ? 'The device is offline' : !s.forwarded ? `${serviceLabel(s.kind)} is not being forwarded by the device` : ''
+      const reason = !allowed ? 'Your role cannot open sessions' : offlineWhy || (atRisk(device) ? 'The device is at risk' : '')
       const mine = myCreds.get(s.kind)
       const plan = planFor(s.kind)
       const b = h('button', { type: 'button', class: ['connect__btn', !reason && 'is-ready'], disabled: !!reason, title: reason || `Open ${serviceLabel(s.kind)} in a new tab` },
@@ -194,8 +200,121 @@ export default function render(ctx) {
       const other = plan.other && !reason ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(s.kind, ev.currentTarget, connectBody(plan.other)) },
         icon(plan.other === 'passkey' ? 'object.lock' : 'domain.service.ssh', { size: 'sm' }),
         plan.other === 'passkey' ? `Connect as ${plan.account} with my passkey` : 'Connect with a password instead') : null
-      return h('div', { class: 'connect__item' }, b, other, own)
+      // ADR-0015: an admin may connect to a device at risk anyway, with a passkey every time.
+      const anyway = allowed && !offlineWhy && atRisk(device) && can('device.posture')
+        ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(s.kind, ev.currentTarget, plan.body.login ? { service: plan.body.service, login: plan.body.login, posture_override: true } : { service: plan.body.service, posture_override: true }) },
+          icon('status.warning', { size: 'sm' }), 'Connect anyway (passkey)') : null
+      return h('div', { class: 'connect__item' }, b, anyway, atRisk(device) ? null : other, own)
     }))
+  }
+
+  /* ── security posture (ADR-0015) ── */
+
+  function riskBanner() {
+    const since = device.posture?.since ? ['Since ', relTime(device.posture.since), '. '] : []
+    const actions = [
+      button({ label: 'See why', icon: 'status.info', variant: 'secondary', size: 'sm', onClick: () => { activeTab = 'health'; ctx.setQuery({ tab: 'health' }); paint() } }),
+      can('device.posture') ? button({ label: 'Clear…', icon: 'status.success', variant: 'secondary', size: 'sm', onClick: () => openClear() }) : null,
+    ].filter(Boolean)
+    return h('div', { class: 'banner banner--danger', role: 'alert' }, icon('status.danger'),
+      h('div', { class: 'banner__text' }, h('strong', null, 'At risk: new sessions are refused'),
+        h('p', null, ...since, 'Its malware protection reported a threat, or an admin marked it. Open sessions were not ended. Tasks still run, so you can check and fix the machine; then an admin clears it.')),
+      h('div', { class: 'btn-row' }, actions))
+  }
+
+  /** A drawer with one note field that POSTs {note} to posture/<what>. */
+  function postureNoteDrawer({ title, intro, what, required, label, done }) {
+    const note = field({ id: 'posture.note', label: required ? 'Note (required)' : 'Note', type: 'textarea', maxlength: 500, required, rows: 3 })
+    const err = h('div')
+    const submit = button({ label, variant: what === 'clear' ? 'primary' : 'danger' })
+    const form = h('form', { class: 'form', novalidate: true }, h('p', null, intro), note.el, err)
+    const d = drawer({ title, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'secondary', onClick: () => d.close() }), submit) })
+    const send = async (ev) => {
+      ev?.preventDefault()
+      replace(err)
+      note.setError('')
+      const text = note.get().trim()
+      if (required && !text) { note.setError('Say why this is safe to clear.'); return }
+      submit.disabled = true
+      try {
+        await api.post(`${path}/posture/${what}`, { note: text })
+        d.close()
+        toast(done, { tone: 'success' })
+        loadDevice()
+      } catch (e) {
+        if (!applyFieldErrors({ note }, e)) replace(err, formError(e))
+      } finally { submit.disabled = false }
+    }
+    form.addEventListener('submit', send)
+    submit.addEventListener('click', send)
+  }
+
+  function openClear() {
+    postureNoteDrawer({ title: `Clear ${device.name}`, what: 'clear', required: true, label: 'Clear (passkey)', done: 'Cleared: new sessions are allowed again',
+      intro: 'New sessions are allowed again, and these findings are acknowledged: the same detection will not put the device at risk again, a new one will. You confirm with your passkey every time.' })
+  }
+
+  function openMark() {
+    postureNoteDrawer({ title: `Mark ${device.name} at risk`, what: 'quarantine', required: false, label: 'Mark at risk', done: 'Marked at risk: new sessions are refused',
+      intro: 'New sessions to this device are refused until an admin clears it. Open sessions are not ended, and tasks still run.' })
+  }
+
+  /** The Posture card on the Health tab: state, findings, latest report, history. */
+  function postureCards(rep) {
+    const st = postureState(rep.state)
+    const admin = can('device.posture')
+    const check = can('tasks.run') && device.task_effective && device.task_effective !== 'off'
+      ? button({ label: 'Check now', icon: 'action.refresh', size: 'sm', variant: 'secondary',
+        onClick: () => openRunDialog({ task: 'security.posture', deviceIds: [device.id], onSaved: () => toast('Checking security posture', { tone: 'success', detail: 'Reload this tab in a few minutes.' }) }) })
+      : null
+    const act = admin ? (rep.at_risk
+      ? button({ label: 'Clear…', icon: 'status.success', size: 'sm', variant: 'primary', onClick: openClear })
+      : button({ label: 'Mark at risk…', icon: 'status.warning', size: 'sm', variant: 'secondary', onClick: openMark })) : null
+    const rows = [
+      ['State', h('span', null, badge(st.label, st.tone, st.icon), rep.at_risk && rep.since ? [' since ', relTime(rep.since)] : null), fieldHelp('device.posture_state')],
+      ['Last check', rep.checked_at ? relTime(rep.checked_at) : 'Never', fieldHelp('device.posture_checked')],
+    ]
+    if (rep.cleared_at) rows.push(['Last cleared', relTime(rep.cleared_at)])
+    const findings = rep.findings || []
+    const head = h('section', { class: 'card', 'aria-labelledby': 'posture-h' },
+      h('div', { class: 'card__head' }, h('h2', { id: 'posture-h', class: 'card__title' }, 'Security posture'), h('div', { class: 'btn-row' }, check, act)),
+      kv(rows),
+      findings.length ? h('div', null, h('h3', { class: 'field__label' }, rep.at_risk ? 'Why it is at risk' : 'Findings'),
+        h('ul', { class: 'health-issues', 'aria-label': 'Posture findings' }, findings.map(f => h('li', { class: 'health-issue health-issue--critical' }, findingText(f))))) : null)
+    const facts = reportRows(rep.latest, device.os)
+    const latest = h('section', { class: 'card', 'aria-labelledby': 'posture-facts-h' },
+      h('h2', { id: 'posture-facts-h', class: 'card__title' }, 'Latest posture report'),
+      facts.length ? kv(facts) : emptyState('device.posture'))
+    const hist = rep.history || []
+    const history = hist.length > 1 ? h('section', { class: 'card', 'aria-labelledby': 'posture-hist-h' },
+      h('h2', { id: 'posture-hist-h', class: 'card__title' }, `Posture history (${hist.length} of the last 10)`),
+      h('ol', { class: 'health-history', 'aria-label': 'Posture reports, newest first' }, hist.map(x => h('li', null,
+        relTime(x.collected_at), h('span', { class: 'muted' }, ' · '), reportSummary(x))))) : null
+    return h('div', { class: 'health__cards' }, head, rep.at_risk && can('session.read') ? openSessionsCard() : null, latest, history)
+  }
+
+  /** At risk (ADR-0015 decision 3): open sessions are not ended; list them here with End. */
+  function openSessionsCard() {
+    const box = h('div')
+    const card = h('section', { class: 'card', 'aria-labelledby': 'posture-sess-h' },
+      h('h2', { id: 'posture-sess-h', class: 'card__title' }, 'Open sessions'),
+      h('p', { class: 'muted' }, 'A quarantine does not end sessions that were already open. End any you do not trust.'), box)
+    const refresh = () => load(box, {
+      load: () => api.get('/api/v1/sessions', { device_id: device.id, active: true, page_size: 50 }, { signal: ctx.signal }).then(r => r.data || []),
+      isEmpty: (list) => !list.length, emptyKey: 'device.posture_sessions',
+      render: (list) => h('ul', { class: 'health-issues', 'aria-label': 'Open sessions' }, list.map(s => h('li', { class: 'health-issue' },
+        h('div', { class: 'health-issue__head' }, h('strong', null, `${serviceLabel(s.service)} · ${s.user_email || 'unattributed'}`), h('span', { class: 'muted' }, ' started ', relTime(s.started_at))),
+        s.can_terminate ? button({ label: 'End', icon: 'domain.action.disable', variant: 'danger', size: 'sm', onClick: async () => {
+          if (!await confirmDialog({ title: `End ${s.user_email || 'this'} session?`, body: `This ends the ${serviceLabel(s.service)} session on ${device.name} now, for everyone joined to it. It is recorded in the audit log.`, confirmLabel: 'End session', tone: 'danger' })) return
+          try {
+            await api.post(`/api/v1/sessions/${encodeURIComponent(s.id)}/terminate`)
+            toast('Session ended', { tone: 'success' })
+            refresh()
+          } catch (err) { toastError(err) }
+        } }) : null))),
+    })
+    refresh()
+    return card
   }
 
   function paint() {
@@ -225,6 +344,7 @@ export default function render(ctx) {
       'If the machine is on, RemoteHound may have been removed from it or reinstalled. Register it again: create a code and run the command it shows on the machine. That adds a new entry, so delete this one afterwards.',
       can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Get the install command', icon: 'domain.nav.enroll', size: 'sm' }) : null))
     for (const w of device.identity_warnings || []) append(p.body, identityBanner(w))
+    if (atRisk(device)) append(p.body, riskBanner())
     append(p.body, connectBar())
     const t = tabs({
       label: 'Device sections',
@@ -621,8 +741,13 @@ export default function render(ctx) {
   /* ── health tab (ADR-0010): rules, fixes, inventory facts, history ── */
 
   function healthTab(panel) {
+    const posture = h('div', { class: 'health' })
     const region = h('div', { class: 'health' })
-    append(panel, region)
+    append(panel, posture, region)
+    load(posture, {
+      load: () => api.get(`${path}/posture`, null, { signal: ctx.signal }).then(r => r.data),
+      render: (rep) => postureCards(rep),
+    })
     const reload = () => load(region, {
       load: () => api.get(`${path}/health`, null, { signal: ctx.signal }).then(r => r.data),
       render: paintHealth,

@@ -108,7 +108,7 @@ func findingNames(fs []model.PostureFinding) []string {
 // View is GET /devices/{id}/posture and the posture part of a device.
 type View struct {
 	DeviceID  string                 `json:"device_id"`
-	State     string                 `json:"state"` // at_risk | weak | ok | unknown (see StateOf)
+	State     string                 `json:"state"` // at_risk | ok | unknown (as Brief)
 	AtRisk    bool                   `json:"at_risk"`
 	Since     *time.Time             `json:"since,omitempty"`
 	CheckedAt *time.Time             `json:"checked_at,omitempty"`
