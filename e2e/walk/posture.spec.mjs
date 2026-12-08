@@ -93,7 +93,9 @@ test('@feature:posture Security posture card: a report that could not read detec
     const state = card.locator('.badge').first()
     await expect(state).toHaveText('Threat check incomplete')
     await expect(state).toHaveClass(/badge--warning/)
-    await expect(card).toContainText('clamd_journal') // what could not be read
+    // What could not be read, in the report's facts.
+    await expect(page.getByRole('region', { name: 'Latest posture report' })).toContainText('Could not read')
+    await expect(page.getByRole('region', { name: 'Latest posture report' })).toContainText('clamd_journal')
     await expect(page.getByRole('alert').filter({ hasText: 'At risk' })).toHaveCount(0)
     await a11y(page)
     expect(await small(page, '.posture')).toEqual([])
