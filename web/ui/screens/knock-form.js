@@ -3,7 +3,8 @@
  * Not a route.
  *
  * Data: POST /api/v1/firewall/knocks {label, profiles[], device_id?, open_seconds} → the credential plus
- *       `commands` {unix, windows}: the one-liners with the secret inside, returned ONLY in this answer;
+ *       `commands` {unix, windows, key}: the macOS/Linux one-liner with the secret inside, the Windows one that
+ *       asks for the key (so it is not in PowerShell's history or logs) and the key; returned ONLY in this answer;
  *       DELETE /api/v1/firewall/knocks/{id}; DELETE /api/v1/firewall/openings/{id}.
  */
 import { h, replace } from '../lib/dom.js'
@@ -18,7 +19,9 @@ function showCommands(kc) {
     h('h3', { class: 'card__title' }, 'macOS and Linux (Terminal)'),
     codeBlock(kc.commands.unix, { label: 'Copy macOS/Linux command' }),
     h('h3', { class: 'card__title' }, 'Windows (PowerShell)'),
+    h('p', { class: 'muted' }, 'Run the command, then paste the key when it asks for it. The key is kept out of the command so PowerShell does not save it in its history or logs.'),
     codeBlock(kc.commands.windows, { label: 'Copy Windows command' }),
+    codeBlock(kc.commands.key, { label: 'Copy knock key' }),
     h('p', { class: 'muted' }, 'Run it on the device, from the network it connects from. It opens that network’s address for the time you chose; then the device can connect.'))
   const d = drawer({ title: `Knock command for ${kc.label}`, content, footer: h('div', { class: 'btn-row' }, button({ label: 'Done', variant: 'primary', onClick: () => d.close() })) })
 }

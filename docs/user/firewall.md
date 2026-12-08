@@ -64,7 +64,7 @@ For anything else (a person, an app, an older device), give it a **knock command
 
 1. Open the device, go to its **Firewall** tab and select **Create knock command**. You can also use **New knock command** in the Knocking section of the Firewall screen, for a person or app.
 2. Choose which protected ports a knock opens and for how long (default 8 hours).
-3. Copy the command. It is **shown only once** because it contains the secret. There is one for macOS/Linux (Terminal) and one for Windows (PowerShell).
+3. Copy the command. It is **shown only once** because it contains the secret. There is one for macOS/Linux (Terminal) and one for Windows (PowerShell). The Windows command asks for the **knock key** when it runs: copy the key shown under it and paste it at the prompt (it is not shown as you type). This keeps the secret out of PowerShell's history file and logs.
 4. Run it on the device. It sends three small UDP packets to the server; the server checks them and opens the address they came from. The device can then connect.
 
 How it works: the three ports change every 30 seconds and are derived from the command's secret, so a recorded knock is useless a minute later and cannot be replayed. The server never answers a knock, so a scan finds nothing. A knock only lets an address *try*: the device still needs its own key to get in.

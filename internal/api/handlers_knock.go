@@ -42,8 +42,9 @@ type knockView struct {
 }
 
 type knockCommands struct {
-	Unix    string `json:"unix"`    // bash + openssl (macOS 10.9+, Linux)
-	Windows string `json:"windows"` // PowerShell 5+
+	Unix    string `json:"unix"`    // bash + openssl (macOS 10.9+, Linux); the key is inside, in a here-document
+	Windows string `json:"windows"` // PowerShell 5+; carries no key: it asks for Key
+	Key     string `json:"key"`     // the secret, which the Windows command asks for (not echoed)
 }
 
 type openingView struct {
@@ -142,12 +143,19 @@ func knockCommandsFor(secret, id, host string, base, rng int) *knockCommands {
 		`h=$({ printf "$op";{ printf "$ip";printf "rh-knock-v1|%s|%s" "$I" "$w"; }|openssl dgst -sha256 -binary; }|openssl dgst -sha256|sed "s/.*= *//");` +
 		`for i in 0 1 2;do p=$(( B + 16#${h:i*4:4} % R ));printf "rh1 %s %s" "$I" "$i" > /dev/udp/$H/$p;sleep 0.3;done;echo "knocked $H"' <<'RH_KNOCK_KEY'` + "\n" +
 		secret + "\nRH_KNOCK_KEY"
-	win := `$S='` + secret + `';$I='` + id + `';$H='` + host + `';$B=` + b + `;$R=` + rg + `;` +
+	// The Windows command carries no secret: PowerShell writes every command
+	// typed or pasted into PSReadLine's history file, and Script Block Logging
+	// (event 4104, often on and forwarded in companies) and transcripts record
+	// its text. It asks for the key instead, without echoing it (piped in, as
+	// a script or test would, it reads it from stdin), and checks its form.
+	win := `$S=if([Console]::IsInputRedirected){[Console]::In.ReadLine()}else{[Net.NetworkCredential]::new('',(Read-Host 'Knock key' -AsSecureString)).Password};` +
+		`if($S -notmatch '^[0-9a-f]{64}$'){'That is not this knock key.';return};` +
+		`$I='` + id + `';$H='` + host + `';$B=` + b + `;$R=` + rg + `;` +
 		`$w=[math]::Floor([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()/30);` +
 		`$m=[System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($S));` +
 		`$g=$m.ComputeHash([Text.Encoding]::ASCII.GetBytes("rh-knock-v1|$I|$w"));$u=[Net.Sockets.UdpClient]::new();` +
 		`0..2|%{$p=$B+((($g[2*$_] -shl 8) -bor $g[2*$_+1]) % $R);$d=[Text.Encoding]::ASCII.GetBytes("rh1 $I $_");[void]$u.Send($d,$d.Length,$H,$p);Start-Sleep -m 300};"knocked $H"`
-	return &knockCommands{Unix: unix, Windows: win}
+	return &knockCommands{Unix: unix, Windows: win, Key: secret}
 }
 
 func (s *Server) createKnock(w http.ResponseWriter, r *http.Request) {

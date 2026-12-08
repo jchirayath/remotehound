@@ -88,7 +88,7 @@ func psVarClash(cmd string) string {
 type knockCreated struct {
 	Data struct {
 		ID       string
-		Commands *struct{ Unix, Windows string }
+		Commands *struct{ Unix, Windows, Key string }
 	}
 }
 
@@ -124,6 +124,12 @@ func TestKnockEndToEndWithTheShellOneLiner(t *testing.T) {
 	// the hash bytes (found by e2e/azure on Windows 11).
 	if clash := psVarClash(kc.Data.Commands.Windows); clash != "" {
 		t.Fatalf("PowerShell command reuses a variable under another case: %s", clash)
+	}
+	// The Windows command carries no secret (PowerShell keeps typed commands in
+	// its history file and Script Block Logging records them); it asks for the
+	// key, which the answer gives apart.
+	if kc.Data.Commands.Key != secretLine || strings.Contains(kc.Data.Commands.Windows, secretLine) || !strings.Contains(kc.Data.Commands.Windows, "-AsSecureString") {
+		t.Fatalf("windows command shape: key=%q %s", kc.Data.Commands.Key, kc.Data.Commands.Windows)
 	}
 	// The secret is never returned again.
 	var list struct {
@@ -258,4 +264,46 @@ func TestKnockDeniedPaths(t *testing.T) {
 	opH.do("DELETE", "/api/v1/firewall/knocks/"+named.Data.ID, nil, 403, nil)
 	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "x", "profiles": []string{"tunnel"}, "open_seconds": 10}, 400, nil)
 	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "x", "profiles": []string{"nope"}}, 400, nil)
+}
+
+// The Windows command, run by PowerShell as a person would (the key given
+// when it asks, here on stdin), opens the address; a wrong key is refused
+// before anything is sent. Skipped where pwsh is not installed.
+func TestKnockWithTheWindowsCommand(t *testing.T) {
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("pwsh not installed")
+	}
+	h, nft, _ := startWithKnocks(t)
+	var kc knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada PC", "profiles": []string{"tunnel"}}, 201, &kc)
+	if err := h.app.Firewall.PollKnocks(context.Background()); err != nil { // seed the cursor
+		t.Fatal(err)
+	}
+	run := func(key string) string {
+		t.Helper()
+		c := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-Command", kc.Data.Commands.Windows) // nosemgrep: std.go.shell-exec -- the generated one-liner is what is under test
+		c.Stdin = strings.NewReader(key + "\n")
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("windows one-liner: %v %s", err, out)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if err := h.app.Firewall.PollKnocks(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if out := run("not-the-key"); !strings.Contains(out, "not this knock key") {
+		t.Fatalf("a malformed key was not refused: %s", out)
+	}
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 0 {
+		t.Fatalf("a refused key opened %v", got)
+	}
+	if out := run(kc.Data.Commands.Key); !strings.Contains(out, "knocked 127.0.0.1") {
+		t.Fatalf("windows one-liner: %s", out)
+	}
+	if got := nft.Set("kn_tunnel_v4"); len(got) != 1 || !strings.HasPrefix(got[0], "127.0.0.1 timeout ") {
+		t.Fatalf("knocked set = %v", got)
+	}
 }
