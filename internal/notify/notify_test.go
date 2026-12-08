@@ -266,10 +266,26 @@ func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 			t.Errorf("digest lacks %q:\n%s", want, b)
 		}
 	}
-	// Blocked packets: a jump over the alarm threshold is mailed on its own.
-	c = Counters{KnockJunk: 40, BlockedPackets: map[string]int64{"tunnel": blockedAlarm + 10}}
+	// A couple of wrong-port knocks (a device whose first datagram was lost)
+	// are not worth an e-mail on their own.
+	c = Counters{KnockJunk: 40, KnockMisses: knockMissAlarm - 1, BlockedPackets: map[string]int64{"tunnel": 2},
+		TopKnockMisses: map[string]int64{"198.51.100.7 (Ada laptop)": knockMissAlarm - 1}}
 	_ = n.Digest(context.Background())
-	if len(m.msgs) != 2 || !strings.Contains(m.msgs[1].body, "Packets blocked (or that would be, in monitor mode) on tunnel: 510") {
+	if len(m.msgs) != 1 {
+		t.Fatalf("a few wrong-port knocks and blocked packets were mailed: %+v", m.msgs[1:])
+	}
+	// More of them are, naming the source and whose knock it was.
+	c.KnockMisses += knockMissAlarm
+	c.TopKnockMisses = map[string]int64{"203.0.113.9 (Ada laptop)": knockMissAlarm}
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 2 || !strings.Contains(m.msgs[1].body, "Wrong-port knock datagrams for a real knock command: 5") ||
+		!strings.Contains(m.msgs[1].body, "203.0.113.9 (Ada laptop) ×5") {
+		t.Fatalf("wrong-port spray: %+v", m.msgs[1:])
+	}
+	// Blocked packets: a jump over the alarm threshold is mailed on its own.
+	c = Counters{KnockJunk: 40, KnockMisses: c.KnockMisses, BlockedPackets: map[string]int64{"tunnel": blockedAlarm + 10}}
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 3 || !strings.Contains(m.msgs[2].body, "Packets blocked (or that would be, in monitor mode) on tunnel: 508") {
 		t.Fatalf("blocked spike: %+v", m.msgs)
 	}
 }

@@ -56,6 +56,7 @@ type Counters struct {
 	KnockThrottled  int64            // datagrams ignored from throttled sources
 	BlockedPackets  map[string]int64 // per protected-port profile (helper counter)
 	TopKnockSources map[string]int64 // since the last read: source → bad datagrams
+	TopKnockMisses  map[string]int64 // since the last read: "addr (whose knock)" → wrong-port datagrams
 }
 
 // Notifier turns audit events into e-mails. Safe for concurrent use.
@@ -732,6 +733,11 @@ type healthLine struct{ resource, title, reason string }
 // is worth an e-mail on its own (a scan or a flood, not background noise).
 const blockedAlarm = 500
 
+// knockMissAlarm: wrong-port knock datagrams in one digest window worth an
+// e-mail on their own. A device that loses its first datagram on flaky Wi-Fi
+// makes 2, a wrong clock 3; a port spray makes many more.
+const knockMissAlarm = 5
+
 func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewallURL string) (message, bool) {
 	var lines []string
 	alarm := false
@@ -760,8 +766,8 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 		alarm = alarm || d >= 10
 	}
 	if d := cur.KnockMisses - prev.KnockMisses; d > 0 {
-		lines = append(lines, fmt.Sprintf("- Wrong-port knock datagrams for a real knock command: %d", d))
-		alarm = true
+		lines = append(lines, fmt.Sprintf("- Wrong-port knock datagrams for a real knock command: %d%s", d, topSources64(cur.TopKnockMisses)))
+		alarm = alarm || d >= knockMissAlarm
 	}
 	if d := cur.KnockThrottled - prev.KnockThrottled; d > 0 {
 		lines = append(lines, fmt.Sprintf("- Knock datagrams ignored from throttled sources (a spray): %d", d))

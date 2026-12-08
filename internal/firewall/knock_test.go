@@ -169,6 +169,24 @@ func TestKnockSprayIsThrottled(t *testing.T) {
 	}
 }
 
+// Wrong-port datagrams for a real credential are counted per (source,
+// credential), so the digest can say who missed: a device whose first
+// datagram was lost is told apart from a stranger with a credential ID.
+func TestKnockMissesAreAttributedToSourceAndCredential(t *testing.T) {
+	v := &Verifier{Base: tBase, Range: tRange}
+	now := time.Unix(1_800_000_015, 0)
+	ds := knockAt("198.51.100.7", now, KnockWindowOf(now))
+	v.Feed(ds[1:], lookupT, now) // datagram 0 lost: 1 and 2 have no sequence
+	v.Feed([]Datagram{{Src: "203.0.113.9", Port: tBase, Payload: "rh1 kn_nobody000 0", At: now}}, lookupT, now)
+	s := v.TakeStats()
+	if s.Misses != 2 || len(s.TopMisses) != 1 || s.TopMisses[KnockSource{Src: "198.51.100.7", CredID: tID}] != 2 {
+		t.Fatalf("misses %d, top %+v; want 2 from 198.51.100.7 on %s (unknown credentials are junk, not misses)", s.Misses, s.TopMisses, tID)
+	}
+	if s2 := v.TakeStats(); s2.TopMisses != nil || s2.Misses != 2 {
+		t.Fatalf("top misses not reset per read, or the total was: %+v", s2)
+	}
+}
+
 // Datagrams naming another credential (e.g. forged with the victim's
 // address) cannot reset a genuine sequence in progress.
 func TestForgedDatagramsCannotResetAGenuineSequence(t *testing.T) {
