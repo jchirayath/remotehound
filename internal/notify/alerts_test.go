@@ -141,8 +141,9 @@ func TestHealthDigestIsNotStarvedByOtherAlerts(t *testing.T) {
 	}
 }
 
-// Alerts folded into the digest reach the people who wanted them: the digest
-// goes to the security recipients and to each folded category's, once each.
+// Alerts folded into the digest reach the people who wanted them: the security
+// recipients get the digest, and a folded category's recipients who do not get
+// it get a short "held back" count (not the digest's sources), once each.
 func TestDigestReachesTheFoldedCategoriesRecipients(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
@@ -161,11 +162,15 @@ func TestDigestReachesTheFoldedCategoriesRecipients(t *testing.T) {
 	_ = n.SendQueued(context.Background())
 	before := len(m.msgs)
 	_ = n.Digest(context.Background())
-	to := map[string]int{}
+	to, held := map[string]int{}, map[string]bool{}
 	for _, s := range m.msgs[before:] {
 		to[s.to]++
+		held[s.to] = strings.Contains(s.subject, "1 alerts held back")
 	}
 	if to["sec@example.com"] != 1 || to["dev@example.com"] != 1 || to["both@example.com"] != 1 || to["other@example.com"] != 0 {
 		t.Fatalf("digest recipients: %v", to)
+	}
+	if held["sec@example.com"] || !held["dev@example.com"] || held["both@example.com"] {
+		t.Fatalf("who got the short note instead of the digest: %v", held)
 	}
 }

@@ -89,10 +89,65 @@ func TestDeletingAUserCanRevokeWhatTheyCreated(t *testing.T) {
 			t.Errorf("%s audited %d times, want 1", ev, auditAny(h, ev))
 		}
 	}
+	if _, ok := lastAudit(t, h, "firewall.knock_delete")["openings_closed"]; !ok {
+		t.Error("firewall.knock_delete without openings_closed, unlike a delete by hand")
+	}
 
 	// Without the flag, what the user made keeps working.
 	h.do("DELETE", "/api/v1/users/"+keepID, nil, 204, nil)
 	if ch, codes, kn := count(keepID, "keep@example.com"); ch != 1 || codes != 1 || kn != 1 {
 		t.Fatalf("a plain delete removed what the user made: %d %d %d", ch, codes, kn)
+	}
+}
+
+// Nothing keeps e-mails unique (an IdP can supply any preferred_username), so
+// a look-alike user with an admin's e-mail must not "own" — nor, deleted with
+// revoke_owned, take away — the channels and knock commands that admin made.
+func TestDeletingALookAlikeKeepsTheRealOwnersThings(t *testing.T) {
+	h, _, _ := startWithKnocks(t)
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "real@example.com", "role": "admin"}, 201, &u)
+	real := h.as(u.Data.ID)
+	real.do("POST", "/api/v1/notifications/channels", map[string]any{"kind": "ntfy", "label": "Phone", "url": "https://ntfy.sh/rh-real"}, 201, nil)
+	real.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Laptop", "profiles": []string{"tunnel"}}, 201, nil)
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Users["usr_lookalike1"] = &model.User{Meta: model.Meta{ID: "usr_lookalike1"}, Email: "Real@Example.com", Role: model.RoleOperator}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Data struct {
+			Owns struct {
+				NotifyChannels int `json:"notify_channels"`
+				KnockCommands  int `json:"knock_commands"`
+			}
+		}
+	}
+	h.do("GET", "/api/v1/users/usr_lookalike1", nil, 200, &got)
+	if o := got.Data.Owns; o.NotifyChannels != 0 || o.KnockCommands != 0 {
+		t.Fatalf("the look-alike owns %+v", o)
+	}
+	h.do("DELETE", "/api/v1/users/usr_lookalike1?revoke_owned=true", nil, 204, nil)
+	var ch, kn int
+	h.app.Store.View(func(st *model.State) {
+		for _, c := range st.NotifyChannels {
+			if c.CreatedBy == "real@example.com" {
+				ch++
+			}
+		}
+		for _, k := range st.KnockCreds {
+			if k.CreatedBy == "real@example.com" {
+				kn++
+			}
+		}
+	})
+	if ch != 1 || kn != 1 {
+		t.Fatalf("deleting the look-alike took the real owner's channels %d / knocks %d", 1-ch, 1-kn)
+	}
+	// Once the e-mail is the user's alone again, the counts come back.
+	h.do("GET", "/api/v1/users/"+u.Data.ID, nil, 200, &got)
+	if o := got.Data.Owns; o.NotifyChannels != 1 || o.KnockCommands != 1 {
+		t.Fatalf("the real owner owns %+v", o)
 	}
 }

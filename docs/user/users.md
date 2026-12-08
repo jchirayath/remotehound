@@ -20,6 +20,8 @@ The Users screen controls who can sign in, what they can do and which devices th
   commands they created belong to your organisation and keep working after they go, unless you leave
   **Also delete …** ticked in the confirmation (it is ticked when they created any). Untick it if others still use
   them, for example a team chat channel or a provisioning code in a build system.
+  Notification channels and knock commands record their creator's e-mail: they are counted only while no other
+  user has that e-mail, so deleting a look-alike account never removes the real owner's.
 - Blocking or deleting someone, or changing their role or groups, also **closes any remote desktop or terminal they have open** right away, including sessions they joined from someone else. They can connect again with their new rights.
 
 ## Safety rules

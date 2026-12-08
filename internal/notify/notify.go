@@ -763,18 +763,34 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	if !any {
 		return firstErr
 	}
+	if err := n.deliver(ctx, CatSecurity, msg); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	// Events folded into it were meant for their own category's recipients
-	// (devices, firewall, posture…), who may not get the security digest:
-	// it goes to them too, so a held-back alert is never lost to them.
-	cats := []string{CatSecurity}
-	for c := range dg.foldedBy {
+	// (devices, firewall, posture…). Those who do not get the security digest
+	// get a short count of their kind instead (not the digest's sources and
+	// sign-in failures), so a held-back alert is never lost to them.
+	var names []string
+	total := 0
+	for c, k := range dg.foldedBy {
 		if c != CatSecurity {
-			cats = append(cats, c)
+			names = append(names, c)
+			total += k
 		}
 	}
-	slices.Sort(cats[1:])
-	if err := n.deliverAny(ctx, cats, msg); err != nil {
-		return err
+	if len(names) == 0 {
+		return firstErr
+	}
+	slices.Sort(names)
+	items := make([]item, 0, len(names))
+	for _, c := range names {
+		items = append(items, item{text: fmt.Sprintf("%s: %d", c, dg.foldedBy[c])})
+	}
+	held := message{kind: kindNotice, title: fmt.Sprintf("%d alerts held back", total),
+		lead:  "More alerts arrived than the hourly e-mail limit allows. These were counted instead of sent one by one; the detail is in the audit log.",
+		items: items, action: "Open the audit log", url: n.link("/audit")}
+	if err := n.deliverExcept(ctx, names, CatSecurity, held); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }
@@ -911,6 +927,12 @@ func (n *Notifier) deliver(ctx context.Context, category string, m message) erro
 // deliverAny sends m once to every channel and recipient that wants any of
 // categories (the first names it in logs).
 func (n *Notifier) deliverAny(ctx context.Context, categories []string, m message) error {
+	return n.deliverExcept(ctx, categories, "", m)
+}
+
+// deliverExcept is deliverAny, leaving out every channel and recipient that
+// wants except (they got the fuller message already).
+func (n *Notifier) deliverExcept(ctx context.Context, categories []string, except string, m message) error {
 	category := categories[0]
 	subject, body := m.subject(), m.text()
 	n.mu.Lock()
@@ -918,7 +940,7 @@ func (n *Notifier) deliverAny(ctx context.Context, categories []string, m messag
 	n.mu.Unlock()
 	var firstErr error
 	for _, c := range chs {
-		if !slices.ContainsFunc(categories, c.wants) {
+		if !slices.ContainsFunc(categories, c.wants) || (except != "" && c.wants(except)) {
 			continue
 		}
 		if err := n.sendChannel(ctx, c, subject, body); err != nil && firstErr == nil {
@@ -927,9 +949,13 @@ func (n *Notifier) deliverAny(ctx context.Context, categories []string, m messag
 	}
 	var to []string
 	if n.Recipients != nil && n.Mailer != nil {
+		var skip []string
+		if except != "" {
+			skip = n.Recipients(except)
+		}
 		for _, cat := range categories {
 			for _, addr := range n.Recipients(cat) {
-				if !slices.Contains(to, addr) {
+				if !slices.Contains(to, addr) && !slices.Contains(skip, addr) {
 					to = append(to, addr)
 				}
 			}

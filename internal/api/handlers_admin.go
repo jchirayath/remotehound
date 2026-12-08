@@ -435,7 +435,17 @@ type ownedCounts struct {
 // Channels and knock credentials record the creator's email, provisioning
 // codes their ID.
 func owned(st *model.State, u *model.User) (channels, codes, knocks []string) {
-	by := func(s string) bool { return s != "" && (s == u.ID || strings.EqualFold(s, u.Email)) }
+	// Channels and knock commands record the creator's e-mail, and nothing keeps
+	// e-mails unique (an IdP can supply any preferred_username). The e-mail
+	// counts only while no other user has it, so deleting a look-alike never
+	// takes the real owner's channels or knock commands with it.
+	byEmail := u.Email != ""
+	for _, o := range st.Users {
+		if o.ID != u.ID && strings.EqualFold(o.Email, u.Email) {
+			byEmail = false
+		}
+	}
+	by := func(s string) bool { return s != "" && (s == u.ID || (byEmail && strings.EqualFold(s, u.Email))) }
 	for id, c := range st.NotifyChannels {
 		if by(c.CreatedBy) {
 			channels = append(channels, id)
@@ -729,7 +739,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	revokeOwned := r.URL.Query().Get("revoke_owned") == "true"
 	removedKeys := 0
 	var channels, codes, knocks []string
-	closed := 0
+	var closed map[string]int // knock openings closed, per knock command
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[id]
 		if !ok {
@@ -754,7 +764,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 				removedKeys++
 			}
 		}
-		channels, codes, knocks, closed = nil, nil, nil, 0
+		channels, codes, knocks, closed = nil, nil, nil, map[string]int{}
 		if revokeOwned {
 			channels, codes, knocks = owned(st, u)
 			for _, c := range channels {
@@ -768,7 +778,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 				for o, op := range st.KnockOpenings {
 					if op.CredID == k {
 						delete(st.KnockOpenings, o)
-						closed++
+						closed[k]++
 					}
 				}
 			}
@@ -791,12 +801,12 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		s.Audit.Record(r.Context(), "provisioning.revoke", audit.Success, "provisioning:"+c, map[string]any{"reason": "user_deleted", "created_by": id})
 	}
 	for _, k := range knocks {
-		s.Audit.Record(r.Context(), "firewall.knock_delete", audit.Success, "knock:"+k, map[string]any{"reason": "user_deleted", "created_by": id})
+		s.Audit.Record(r.Context(), "firewall.knock_delete", audit.Success, "knock:"+k, map[string]any{"reason": "user_deleted", "created_by": id, "openings_closed": closed[k]})
 	}
 	if len(channels) > 0 {
 		s.reloadChannels(r.Context())
 	}
-	if len(knocks) > 0 || closed > 0 {
+	if len(knocks) > 0 {
 		s.kickFirewall(r)
 	}
 	s.StepUp.RevokeUser(id)

@@ -57,4 +57,4 @@ Admins receive e-mail from RemoteHound (when an admin has set up e-mail on the s
 
 Admins can also send these notifications to ntfy or a Slack, Teams or Discord channel (Settings → Push and chat notifications); the choices on your Profile apply to your e-mail only.
 
-No more than 20 single e-mails are sent per hour, and no more than 3 an hour about one device connecting from new addresses or one knock command opening addresses. Anything beyond that is counted in the next digest, which is then also sent to you if you get the kind of e-mail that was held back, so a burst or an attack never floods your inbox and you still hear about it. The full detail is always on the **Audit** screen.
+No more than 20 single e-mails are sent per hour, and no more than 3 an hour about one device connecting from new addresses or one knock command opening addresses. Anything beyond that is counted in the next security digest. If you get the kind of e-mail that was held back but not the security digest, you get a short "alerts held back" count instead, so a burst or an attack never floods your inbox and you still hear about it. The full detail is always on the **Audit** screen.
