@@ -132,7 +132,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=10                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=11                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -141,6 +141,8 @@ RH_CLIENT_VERSION=10                     # 2: the watchdog knocks by itself (sec
                                          # 8: the first signed version; otherwise the same as 7
                                          # 9: product= and serial= on the agent line (section 4)
                                          # 10: security.posture, what the machine's own protection knows (section 12.13)
+                                         # 11: posture names a journal it could not read and a ClamAV with no readable
+                                         #     log; encryption is the root device's; clamd/firewalld errors are unknown
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -3209,12 +3211,23 @@ fw_mac() {
     else pfail firewall; fi
   else pfail firewall; fi
 }
+# enc_linux: is the device / is on encrypted? findmnt names it, lsblk -s lists
+# it and every device under it; a crypt among them means on. Encrypted swap, a
+# LUKS stick or data disk says nothing about /. A root that is not a block
+# device (ZFS, overlay) cannot be told: named, not guessed.
 enc_linux() {
-  if have lsblk; then
-    if probe 15 encryption lsblk -rno TYPE && [ "$PRC" = 0 ]; then
+  have lsblk || return 0
+  if ! have findmnt; then pfail encryption; return 0; fi
+  if probe 15 encryption findmnt -no SOURCE / && [ "$PRC" = 0 ]; then
+    er=$(head -n 1 "$PO" | sed 's/\[.*//')   # btrfs: /dev/mapper/x[/@]
+    case $er in
+      /dev/*) ;;
+      *) pfail encryption; return 0 ;;
+    esac
+    if probe 15 encryption lsblk -rnso TYPE "$er" && [ "$PRC" = 0 ] && grep -q . "$PO"; then
       if grep -qx crypt "$PO"; then inv_onoff encryption on; else inv_onoff encryption off; fi
     else pfail encryption; fi
-  fi
+  else pfail encryption; fi
 }
 fw_linux() {
   if have ufw; then
@@ -3225,7 +3238,9 @@ fw_linux() {
     else pfail firewall; fi
   elif have firewall-cmd; then
     if probe 15 firewall firewall-cmd --state; then
-      if grep -qx running "$PO"; then inv_onoff firewall on; else inv_onoff firewall off; fi
+      if grep -qx running "$PO"; then inv_onoff firewall on
+      elif grep -qx 'not running' "$PO"; then inv_onoff firewall off
+      else pfail firewall; fi   # D-Bus or firewalld failed: unknown, not off
     fi
   fi
 }
@@ -3753,7 +3768,9 @@ ps_linux() {
     if have "$SYSTEMCTL"; then
       # One line per unit; "active" for a running daemon (the exit status says nothing useful here).
       if probe 15 clamd "$SYSTEMCTL" is-active clamav-daemon.service clamd@scan.service; then
-        if grep -qx active "$PO"; then inv_onoff clamd on; else inv_onoff clamd off; fi
+        if grep -qx active "$PO"; then inv_onoff clamd on
+        elif grep -Eqx 'inactive|failed|unknown|activating|deactivating|reloading' "$PO"; then inv_onoff clamd off
+        else pfail clamd; fi   # no state at all (systemd or D-Bus failed): unknown, not off
       fi
     fi
   fi
@@ -3769,10 +3786,14 @@ ps_linux() {
     case $lt in yes|true|on|1) PS_LOGTIME=yes ;; *) [ "$PS_LOGTIME" = yes ] || PS_LOGTIME=no ;; esac
   done
   det="$D/work/ps.det"; : >"$det"
+  # src: a detection source was read in full (a trusted log file, or the
+  # journal with journalctl exiting 0). Without one, nothing can say "no
+  # threats": the report names clamd_no_log and leaves the threat facts out.
+  src=0
   for f in "$PR/var/log/clamav/clamav.log" "$PR/var/log/clamav/clamd.log" "$PR/var/log/clamd.scan"; do
     [ -e "$f" ] || continue
     if ! ps_trusted "$f"; then inv_err clamd_log; continue; fi
-    cav=1
+    cav=1; src=1
     # A line without a time (LogTime off) counts only if the file changed within the window.
     fm=$(ps_mtime "$f"); recent=0
     [ -n "$fm" ] && [ $(( $(now) - fm )) -le $((PS_WIN * 86400)) ] && recent=1
@@ -3796,14 +3817,23 @@ ps_linux() {
     # The detections are picked out as the journal is read (before any cap), and
     # a message that a newline split keeps its entry's time.
     LG_RAW="$D/work/ps.raw"; LG_MAX=$PS_FOUND; LG_TIME=60; [ "$TEST" = 1 ] && LG_TIME=${RH_TEST_PROBE_TIMEOUT:-$LG_TIME}
-    lg_read /bin/sh -c 'p=$1; j=$2; shift 2; "$j" "$@" | LC_ALL=C awk "$p"' ps "$PS_JAWK" \
+    # The pipe's status is awk's, so journalctl writes its own to jrc: a journal
+    # it could not read (unreadable, an option an old systemd lacks) is named,
+    # never taken for "no detections" (as logs.errors learned, #29).
+    jrc="$D/work/ps.jrc"; rm -f "$jrc"
+    lg_read /bin/sh -c 'p=$1; r=$2; j=$3; shift 3; { "$j" "$@"; echo $? >"$r"; } | LC_ALL=C awk "$p"' ps "$PS_JAWK" "$jrc" \
       "$JCTL" -a -q -o short-unix --no-pager --since "-${PS_WIN}d" _SYSTEMD_UNIT=clamav-daemon.service _SYSTEMD_UNIT=clamd@scan.service "$@"
-    [ "$LG_TO" = 1 ] && inv_err clamd_journal
+    if [ "$LG_TO" = 1 ]; then inv_err clamd_journal
+    elif [ "$(cat "$jrc" 2>/dev/null)" = 0 ]; then src=1
+    else inv_err clamd_journal; fi
+    rm -f "$jrc"
     [ "$(wc -l <"$LG_RAW" | tr -d ' ')" -ge "$PS_FOUND" ] && inv_err clamd_journal_capped
     cat "$LG_RAW" >>"$det"
     rm -f "$LG_RAW"
   fi
-  if [ "$cav" = 1 ] || [ -s "$det" ]; then
+  if [ "$cav" = 1 ] && [ "$src" = 0 ] && [ ! -s "$det" ]; then
+    inv_err clamd_no_log   # ClamAV is here, but no log of its detections could be read
+  elif [ "$cav" = 1 ] || [ -s "$det" ]; then
     inv_num window_days "$PS_WIN"
     ps_threats clamav unknown "$det"
   fi

@@ -18,7 +18,8 @@ is on.
 The check is a read-only task, **Check security posture** (`security.posture`). Like the health
 inventory, it needs the device's task level to be *catalog* or *custom* (see [Device tasks](/docs/tasks)).
 A device needs a client that knows the task: client version 10 on macOS and Linux (a signed update
-reaches devices at level *catalog* once Settings offers it), version 6 on Windows (an Administrator runs
+reaches devices at level *catalog* once Settings offers it; version 11 names a log it could not read instead of
+reporting no threats), version 6 on Windows (version 7 tells Bitdefender from Defender; an Administrator runs
 the install command again; the task level is kept). The check is not sent to older clients: the device
 stays **Not checked**, and **Device → Health** shows *Client update available* as a warning that says
 it cannot check its posture until it is updated.

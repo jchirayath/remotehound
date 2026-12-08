@@ -83,7 +83,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '6'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13)
+    $ClientVersion = '7'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -1749,8 +1749,12 @@ function Invoke-ProcessRun([string]$Id, $C) {
         return
     }
     $p = $null
-    try { $p = $r.Out | ConvertFrom-Json } catch { $p = $null }
+    # Blank the password and script in the text first: module logging records what a
+    # cmdlet is given (event 4103), and ConvertFrom-Json is a cmdlet. Base64 has no quotes.
+    $raw = [regex]::Replace([string]$r.Out, '"(secret_b64|script_b64)"\s*:\s*"[^"]*"', '"$1":""')
     $r = $null
+    try { $p = $raw | ConvertFrom-Json } catch { $p = $null }
+    $raw = $null
     if ($null -eq $p -or $p -isnot [System.Management.Automation.PSCustomObject]) {
         Complete-Run $D $Id 'refused' '-1' 'refused: the server sent a payload that is not valid JSON'; return
     }
@@ -2487,7 +2491,9 @@ function Get-RhPosture {
         foreach ($p in @($r.Out)) {
             $n = [string]$p.displayName
             $state = 0; try { $state = [int]$p.productState } catch { }
-            if ($n -match 'Defender' -or (($state -shr 12) -band 0xF) -ne 1) { continue }
+            # Only Microsoft's own product is Defender ("Windows Defender" in Security Center):
+            # a substring match also skipped Bitdefender, so a protected PC read as unprotected.
+            if ($n -cmatch '^(Windows|Microsoft) Defender' -or (($state -shr 12) -band 0xF) -ne 1) { continue }
             $n = (Clean ($n -replace '[^A-Za-z0-9 ._()+-]', '') 64).Trim()
             if ($n) { $other = $n; break }
         }
@@ -2518,7 +2524,15 @@ function Get-RhPosture {
                 $t = $d.InitialDetectionTime; try { if ($d.LastThreatStatusChangeTime -and [datetime]$d.LastThreatStatusChangeTime -gt [datetime]$t) { $t = $d.LastThreatStatusChangeTime } } catch { }
                 if (-not $byId.ContainsKey($k)) { $byId[$k] = @{ N = 0; Last = $null; Status = 0 } }
                 $e = $byId[$k]; $e.N++
-                try { if ($null -eq $e.Last -or [datetime]$t -gt [datetime]$e.Last) { $e.Last = $t; $e.Status = $d.ThreatStatusID } } catch { }
+                # The newest detection decides the status. One without a time still sets it
+                # when nothing dated came before: its status (failed removal) must not be lost.
+                $newer = $false
+                if ($null -eq $e.Last) { $newer = $true }
+                elseif ($null -ne $t) { try { $newer = [datetime]$t -gt [datetime]$e.Last } catch { } }
+                if ($newer) {
+                    $e.Status = $d.ThreatStatusID
+                    if ($null -ne $t) { try { $e.Last = [datetime]$t } catch { } }
+                }
             }
             $list = New-Object System.Collections.ArrayList
             foreach ($t in @($rt.Out)) {
@@ -2544,7 +2558,7 @@ function Get-RhPosture {
         } else { if (-not $rt.Ok) { & $err 'threats' $rt } else { & $err 'threats' $rd } }
     }
     # Firewall: on for every profile, some, or none.
-    $r = Invoke-RhTimed 'firewall' $PsTime 'Get-NetFirewallProfile -ErrorAction Stop'
+    $r = Invoke-RhTimed 'firewall' $PsTime 'Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop'
     if ($r.Ok -and @($r.Out).Count -ge 1) {
         $on = @($r.Out | Where-Object { [string]$_.Enabled -eq 'True' }).Count
         $f['firewall'] = $(if ($on -eq @($r.Out).Count) { 'on' } elseif ($on -eq 0) { 'off' } else { 'partial' })
