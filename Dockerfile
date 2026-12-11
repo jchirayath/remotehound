@@ -4,7 +4,7 @@
 
 # The build stage runs on the builder's own platform and cross-compiles, so a multi-arch release
 # (linux/amd64 + linux/arm64) needs no emulation: the final stage only copies files.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
