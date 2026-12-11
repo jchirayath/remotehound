@@ -18,11 +18,19 @@
 #                          device setup guide (PDF) puts in its commands
 #   DEPLOY_SSH=…           ssh destination of the web server (a Host alias works)
 #   DEPLOY_DIR=…           folder the web server serves this site from
+#   GA_ID=G-…              optional: a Google Analytics 4 measurement ID. Set, it
+#                          renders website/analytics.js for SITE_HOST and keeps the
+#                          page's tag and its visit-counting note (lines marked
+#                          <!--ga-->); unset, both are left out.
 #
 # The web server's site block (TLS, headers, CSP) lives with the server's own
-# configuration, not here. The page has no scripts and loads nothing from
-# elsewhere, so a strict CSP fits: default-src 'none'; img-src 'self';
-# style-src 'unsafe-inline'.
+# configuration, not here. Without GA_ID the page has no scripts and loads
+# nothing from elsewhere, so a strict CSP fits: default-src 'none'; img-src
+# 'self'; style-src 'unsafe-inline'. With GA_ID add: script-src 'self'
+# https://www.googletagmanager.com/gtag/; connect-src
+# https://*.google-analytics.com https://*.analytics.google.com
+# https://www.googletagmanager.com; img-src https://*.google-analytics.com
+# https://www.googletagmanager.com.
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -52,11 +60,14 @@ cp website/img/apple-touch-icon.png "$STAGE/apple-touch-icon.png"
 
 # Render the template. Values are substituted literally (no shell or sed
 # expansion of their contents) and HTML-escaped.
-MAKER_NAME="$MAKER_NAME" MAKER_URL="$MAKER_URL" python3 -I - website/index.html "$STAGE/index.html" <<'PY'
+MAKER_NAME="$MAKER_NAME" MAKER_URL="$MAKER_URL" GA_ID="${GA_ID:-}" python3 -I - website/index.html "$STAGE/index.html" <<'PY'
 import html, os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 keys = ["MAKER_NAME", "MAKER_URL"]
 text = open(src, encoding="utf-8").read()
+# Lines marked <!--ga--> (the GA tag and its note) stay only when GA_ID is set.
+ga = bool(os.environ.get("GA_ID"))
+text = "".join(l.replace("<!--ga-->", "") for l in text.splitlines(True) if ga or "<!--ga-->" not in l)
 for k in keys:
     text = text.replace("{{" + k + "}}", html.escape(os.environ[k], quote=True))
 left = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", text)))
@@ -64,6 +75,14 @@ if left:
     sys.exit("unfilled placeholders: " + ", ".join(left))
 open(dst, "w", encoding="utf-8").write(text)
 PY
+# The optional GA4 tag: render website/analytics.js for this host only.
+if [[ -n "${GA_ID:-}" ]]; then
+  [[ "$GA_ID" =~ ^G-[A-Z0-9]{6,12}$ ]] || die "GA_ID '$GA_ID' is not a GA4 measurement ID (G-…)"
+  [[ "$SITE_HOST" =~ ^[a-z0-9.-]+$ ]] || die "SITE_HOST '$SITE_HOST' is not a plain host name"
+  sed -e "s#{{GA_ID}}#${GA_ID}#g" -e "s#{{SITE_HOST}}#${SITE_HOST}#g" website/analytics.js > "$STAGE/analytics.js"
+  grep -q '{{' "$STAGE/analytics.js" && die "unfilled placeholder in analytics.js"
+  ok "GA4 tag rendered for $SITE_HOST"
+fi
 # every image the page names must be staged
 for f in $(grep -oE 'img/[A-Za-z0-9._-]+' "$STAGE/index.html" | sort -u); do
   [[ -f "$STAGE/$f" ]] || die "index.html uses $f, which isn't in website/img"
