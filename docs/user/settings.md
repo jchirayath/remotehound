@@ -34,6 +34,7 @@ Listeners, secrets and the identity provider are configured with environment var
 - **Default log level** after a restart.
 - **Collect device client logs** stores the log lines devices send.
 - **Keep audit events for** and **Keep session history for** set retention in days.
+- **Keep connection history for** sets how long each device's [connection history](connections.md) is kept (7 to 3650 days, 90 by default). Lowering it deletes older history within the hour.
 
 ## Host firewall
 

@@ -79,7 +79,7 @@ func (f *fakeHooks) Device(id string) *model.Device {
 }
 func (f *fakeHooks) AllocatePort(string, string, []int) (int, error) { return f.port, nil }
 func (f *fakeHooks) Connected(id, ip string, fa Facts)               { f.mu.Lock(); f.facts = fa; f.mu.Unlock() }
-func (f *fakeHooks) Disconnected(id string) {
+func (f *fakeHooks) Disconnected(id, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.srv != nil {

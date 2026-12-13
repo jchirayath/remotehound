@@ -21,6 +21,7 @@ import (
 	"github.com/jchirayath/remotehound/docs"
 	"github.com/jchirayath/remotehound/internal/api"
 	"github.com/jchirayath/remotehound/internal/auth"
+	"github.com/jchirayath/remotehound/internal/connections"
 	"github.com/jchirayath/remotehound/internal/control"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/config"
@@ -72,6 +73,7 @@ type App struct {
 	Health   *health.Service
 	Posture  *posture.Service
 	Presence *presence.Watcher
+	History  *connections.Recorder
 	Geo      *geo.Service
 	API      *api.Server
 	Handler  http.Handler
@@ -156,6 +158,17 @@ func New(cfg *config.Config) (*App, error) {
 	// Online/offline alerts: presence changes become notices (Run starts it).
 	pres := &presence.Watcher{Store: st, Audit: aud, Online: tun.Online}
 	devs.Presence = pres
+	// Connection history (ADR-0016): the same events, kept (Run starts it).
+	blobs := store.NewBlobs(cfg.DataDir)
+	hist := &connections.Recorder{Store: st, Blobs: blobs, Online: tun.Online, GoneAt: tun.GoneAt, Live: func() []connections.Live {
+		infos := tun.Infos()
+		out := make([]connections.Live, len(infos))
+		for i, in := range infos {
+			out[i] = connections.Live{DeviceID: in.DeviceID, RemoteAddress: in.RemoteAddress, ClientVersion: in.ClientVersion, Since: in.ConnectedSince}
+		}
+		return out
+	}}
+	devs.History = hist
 	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development(), StartedAt: time.Now().UTC()}
 	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
 	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
@@ -195,7 +208,6 @@ func New(cfg *config.Config) (*App, error) {
 	reg := jobs.New()
 	// Device tasks (ADR-0007): the broker behind task-fetch / task-result,
 	// and the scheduler that sends `task` lines.
-	blobs := store.NewBlobs(cfg.DataDir)
 	tks := &tasks.Service{Store: st, Audit: aud, Secrets: sec, Blobs: blobs, Tunnel: tun,
 		UpdateScript: enr.UpdateScript, Kick: func() { _ = reg.RunNow(tasks.SchedulerJob) }}
 	tun.SetTasks(tks)
@@ -247,7 +259,7 @@ func New(cfg *config.Config) (*App, error) {
 		return gs.Describe(addr)
 	}
 	aud.Subscribe(nt.OnAudit)
-	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Posture: pst, Presence: pres}
+	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Posture: pst, Presence: pres, History: hist}
 	a.registerJobs()
 
 	srv := &api.Server{ClientFiles: blobs, Geo: gs, GeoGate: gate, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -279,6 +291,7 @@ func New(cfg *config.Config) (*App, error) {
 	srv.Tasks = tks
 	srv.Health = hl
 	srv.Posture = pst
+	srv.History = hist
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{
 		Version: version, StartedAt: srv.StartedAt, HTTPAddr: cfg.HTTPAddr, SSHListen: cfg.SSHAddr,
@@ -314,6 +327,7 @@ func (a *App) Run(ctx context.Context) error {
 	errc := make(chan error, 3)
 	tunnelDone := make(chan struct{})
 	a.Presence.Start() // before tunnels: the reconnect storm falls in its grace period
+	a.History.Start()
 	go func() {
 		if err := a.Tunnel.Serve(ctx); err != nil {
 			errc <- err
@@ -347,6 +361,7 @@ func (a *App) Run(ctx context.Context) error {
 		logx.L().Error("Listener failed; shutting down", logx.Event("system.listener_failed"), logx.Err(runErr))
 	}
 	a.Presence.Stop() // tunnels closing at shutdown are not devices going offline
+	a.History.Stopping()
 	cancel()
 	shutCtx, done := context.WithTimeout(context.Background(), 20*time.Second)
 	defer done()

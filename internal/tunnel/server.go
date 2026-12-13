@@ -122,7 +122,7 @@ type Hooks interface {
 	AllocatePort(deviceID, kind string, avoid []int) (int, error)
 	// Connected / Disconnected update presence facts (last seen, IP, version).
 	Connected(deviceID, remoteIP string, f Facts)
-	Disconnected(deviceID string)
+	Disconnected(deviceID, reason string) // reason: why the tunnel closed
 	// SessionOpened / SessionClosed record a remote-desktop connection through a
 	// tunnel listener. SessionOpened returns a session ID ("" to skip recording,
 	// e.g. probes).
@@ -1476,7 +1476,7 @@ func (dc *deviceConn) close(reason string) {
 	dc.srv.mu.RUnlock()
 	dc.srv.remove(dc)
 	if wasCurrent {
-		dc.srv.cfg.Hooks.Disconnected(id)
+		dc.srv.cfg.Hooks.Disconnected(id, reason)
 	}
 	dc.log().Info("Tunnel closed", logx.Event("tunnel.close"), slog.String("app.reason", reason),
 		slog.Int64("app.duration_ms", time.Since(dc.since).Milliseconds()))

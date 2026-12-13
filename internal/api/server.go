@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/auth"
+	"github.com/jchirayath/remotehound/internal/connections"
 	"github.com/jchirayath/remotehound/internal/control"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/jobs"
@@ -59,6 +60,7 @@ type Server struct {
 	Tasks             *tasks.Service         // device tasks (ADR-0007); nil answers 503
 	Health            *health.Service        // device health (ADR-0010); nil answers 503
 	Posture           *posture.Service       // device posture (ADR-0015); nil answers 503
+	History           *connections.Recorder  // connection history (ADR-0016); nil answers 503
 	ClientFiles       *store.Blobs           // uploaded signed client versions (ADR-0013)
 	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
 	GeoGate           *geoblock.Gate         // country rules (ADR-0014); nil: none
@@ -94,6 +96,7 @@ func (s *Server) Routes() http.Handler {
 	}
 	authed := newLimiter(perUser, perUser/5) // per user (RH_RATE_LIMIT_USER_PER_MINUTE)
 	connect := newLimiter(60, 20)            // connect mints per user
+	fleet := newLimiter(60, 20)              // fleet timelines per user: up to 50 file reads each
 
 	pub := func(h http.HandlerFunc) http.Handler { return s.limit(public, h) }
 	priv := func(h http.HandlerFunc) http.Handler { return s.requireAuth(s.limit(authed, h)) }
@@ -142,6 +145,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/devices/{id}/posture/clear", priv(s.clearPosture))
 	mux.Handle("POST /api/v1/devices/{id}/posture/quarantine", priv(s.quarantinePosture))
 	mux.Handle("PATCH /api/v1/devices/{id}/alerts", priv(s.patchDeviceAlerts))
+	mux.Handle("GET /api/v1/devices/{id}/timeline", priv(s.deviceTimeline))
+	mux.Handle("GET /api/v1/devices/{id}/connections", priv(s.deviceConnections))
+	mux.Handle("GET /api/v1/connections/timeline", s.requireAuth(s.limit(fleet, http.HandlerFunc(s.fleetTimeline))))
 	mux.Handle("GET /api/v1/health/summary", priv(s.healthSummary))
 
 	// Device tasks (ADR-0007).

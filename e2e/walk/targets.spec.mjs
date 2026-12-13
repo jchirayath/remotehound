@@ -7,7 +7,7 @@
 import { test, expect, open } from '../fixtures.mjs'
 
 const SCREENS = ['/', '/devices', '/enroll', '/sessions', '/groups', '/users', '/integration', '/logs',
-  '/debug', '/settings', '/audit', '/profile', '/services', '/firewall', '/tasks']
+  '/debug', '/settings', '/audit', '/profile', '/services', '/firewall', '/tasks', '/connections']
 const MIN = 44
 
 /** Visible interactive elements smaller than MIN px, described for the failure message. */

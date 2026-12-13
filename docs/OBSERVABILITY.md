@@ -27,10 +27,12 @@ hash-chained `audit.jsonl`), one metrics registry (`/metrics` on the internal li
 | Debug | `debug.pprof` | `debug.log_level`, `debug.bundle`, `job.run` | — |
 | Devices (client logs) | ring only, `source=client` | — | — |
 | Bundle containers (vector profile) | ring only, `source=bundle` | — | — |
+| Connection history (ADR-0016, internal/connections) | `connection.history_failed` (error: a history file could not be read or written; attr app.device.id, empty for the server's own running times), `connection.recovered` (info: records the last run left open were closed at start, attr count), job `connection-history` (heartbeat, quiet); `retention.run` gains attr app.connections. Each connect and close is already logged as `tunnel.open` / `tunnel.close` | none of its own: a connect is `device.connect_tunnel`, a retention change `settings.update` | `remotehound_connection_history_errors_total` |
 | System | `system.listener_failed`, `store.recovered` | `system.start`, `system.stop` | — |
 
 **Alerts (LOG-9):** error-rate burn (SLO.md), `auth.login` failure spike, `remotehound_jobs_failing > 0`
 for 30 min, `audit.write_failed` (any), `audit.verify` failure (any), `remotehound_guacamole_up == 0` for 5 min.
 
 **Retention:** container logs 30 MB per container (json-file rotation) — ship stdout to your collector
-for 30 days; audit 365 days (`audit_retention_days`); sessions 90 days; recordings 30 days.
+for 30 days; audit 365 days (`audit_retention_days`); sessions 90 days; device connection history 90 days
+(`connection_retention_days`); recordings 30 days.

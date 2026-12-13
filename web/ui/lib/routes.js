@@ -17,6 +17,7 @@ export const ROUTES = [
   { path: '/enroll', help: 'enroll', label: 'Enroll', icon: 'domain.nav.enroll', section: 'Operate', perm: 'enrollment.read', screen: 'enroll' },
   { path: '/sessions', help: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', section: 'Operate', perm: 'session.read', screen: 'sessions' },
   { path: '/tasks', help: 'tasks', label: 'Tasks', icon: 'domain.action.run', section: 'Operate', perm: 'tasks.read', screen: 'tasks' },
+  { path: '/connections', help: 'connections', label: 'Connections', icon: 'domain.object.clock', section: 'Observe', perm: 'device.read', screen: 'connections' },
   { path: '/groups', help: 'groups', label: 'Groups', icon: 'domain.nav.groups', section: 'Organise', perm: 'group.read', screen: 'groups' },
   { path: '/users', help: 'users', label: 'Users', icon: 'object.users', section: 'Organise', perm: 'user.read', screen: 'users' },
   { path: '/firewall', help: 'firewall', label: 'Firewall', icon: 'object.lock', section: 'Organise', perm: 'firewall.read', screen: 'firewall' },

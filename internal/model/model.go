@@ -858,6 +858,8 @@ type Settings struct {
 	ClientLogsEnabled      bool              `json:"client_logs_enabled"`
 	AuditRetentionDays     int               `json:"audit_retention_days"`
 	SessionRetentionDays   int               `json:"session_retention_days"`
+	// ConnectionRetentionDays: how long device connection history is kept (ADR-0016).
+	ConnectionRetentionDays int `json:"connection_retention_days"`
 	// StepUpPolicy (ADR-0009): when dangerous actions need a fresh passkey
 	// assertion. "" (installs from before the feature) reads as "off".
 	StepUpPolicy string `json:"step_up_policy"`
@@ -1072,7 +1074,7 @@ func (s *Settings) FillDefaults() bool {
 		p *int
 		v int
 	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440},
-		{&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10},
+		{&s.ConnectionRetentionDays, 90}, {&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10},
 		{&s.RateLimitPublicPerMinute, 30}, {&s.RateLimitLoginPerMinute, 20},
 		{&s.RateLimitTunnelNewPerMinute, 120}, {&s.RateLimitTunnelConnsPerSource, 64}, {&s.RateLimitKnockPerSecond, 10}} {
 		if *f.p == 0 {
