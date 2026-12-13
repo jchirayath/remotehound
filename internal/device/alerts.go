@@ -19,6 +19,14 @@ type PresenceSink interface {
 	Disconnected(deviceID string)
 }
 
+// HistorySink records tunnel logins and logouts (implemented by
+// internal/connections). reason is the tunnel server's close reason.
+type HistorySink interface {
+	Connected(deviceID, remoteIP, clientVersion string)
+	Disconnected(deviceID, reason string)
+	Forget(deviceID string) // the device was deleted
+}
+
 // AlertsPatch turns a device's online/offline alert switches on or off; nil
 // leaves one as it is.
 type AlertsPatch struct {

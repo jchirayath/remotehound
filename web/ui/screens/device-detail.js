@@ -19,6 +19,7 @@
  * POST /posture/clear {note} (passkey every time, via lib/api.js) and /posture/quarantine {note}.
  * A device at risk shows a banner, and Connect is refused; admins may "Connect anyway"
  * (posture_override: true, passkey every time).
+ * Connections tab (ADR-0016): the timeline and list of connections (device-connections.js; ?range=).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -39,6 +40,7 @@ import { stateTone } from '../lib/firewall-data.js'
 import { seenRows, seenNote, CERT_MODES, normalizeFingerprint, certSummary } from '../lib/device-data.js'
 import { openCredentialForm } from './credential-form.js'
 import { alertsCard } from './device-alerts.js'
+import { connectionsTab } from './device-connections.js'
 import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
@@ -63,6 +65,7 @@ export default function render(ctx) {
   let device = null
   let gmap = new Map()
   let activeTab = ctx.query?.tab || 'overview'
+  let range = ctx.query?.range
 
   /** A mutation's response lacks what only the single-device GET carries (the
    * serial for admins, the install command): keep them from the loaded device. */
@@ -353,6 +356,8 @@ export default function render(ctx) {
       tabs: [
         { id: 'overview', label: 'Overview', icon: 'status.info', render: overviewTab },
         { id: 'health', label: 'Health', icon: 'status.success', render: healthTab },
+        { id: 'connections', label: 'Connections', icon: 'domain.object.clock', render: (panel) => connectionsTab(panel, { device, range, signal: ctx.signal,
+          onRange: (v) => { range = v; ctx.setQuery({ tab: 'connections', range: v }) } }) },
         { id: 'services', label: 'Services', icon: 'domain.object.tunnel', render: servicesTab },
         can('session.read') ? { id: 'sessions', label: 'Sessions', icon: 'domain.nav.sessions', render: sessionsTab } : null,
         { id: 'logs', label: 'Client logs', icon: 'domain.nav.logs', render: logsTab },

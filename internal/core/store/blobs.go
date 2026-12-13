@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -30,30 +31,7 @@ func (b *Blobs) path(ns, id string) (string, error) {
 
 // Put stores data under ns/id, replacing any previous value.
 func (b *Blobs) Put(ns, id string, data []byte) error {
-	p, err := b.path(ns, id)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- validated name under the data dir
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return b.PutFrom(ns, id, bytes.NewReader(data), int64(len(data)), nil)
 }
 
 // Get returns ns/id, or (nil, nil) when it does not exist.
@@ -69,16 +47,41 @@ func (b *Blobs) Get(ns, id string) ([]byte, error) {
 	return data, err
 }
 
-// Delete removes ns/id (no error if it is already gone).
+// Delete removes ns/id (no error if it is already gone), and what a write cut
+// off by a crash may have left of it.
 func (b *Blobs) Delete(ns, id string) error {
 	p, err := b.path(ns, id)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, f := range []string{p + ".tmp", p} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
+}
+
+// List returns the IDs stored under ns, sorted (none when ns does not exist).
+// Temporary files of an interrupted write are not values and are left out.
+func (b *Blobs) List(ns string) ([]string, error) {
+	if !blobName.MatchString(ns) {
+		return nil, fmt.Errorf("invalid blob namespace %q", ns)
+	}
+	entries, err := os.ReadDir(filepath.Join(b.dir, ns)) // sorted by name
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && blobName.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
 }
 
 // ErrTooLarge: PutFrom's reader went past its limit; nothing was stored.
@@ -117,11 +120,14 @@ func (b *Blobs) PutFrom(ns, id string, r io.Reader, max int64, check func(f *os.
 			return fail(err)
 		}
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
+	err = f.Close()
+	if err == nil {
+		err = os.Rename(tmp, p)
 	}
-	return os.Rename(tmp, p)
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // Open opens ns/id for reading, or returns (nil, nil) when it does not

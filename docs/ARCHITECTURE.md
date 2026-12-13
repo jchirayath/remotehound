@@ -116,6 +116,7 @@ internal/tunnel/            embedded SSH server: device auth, forward policy, po
 internal/guac/              JSON-auth sealer, Guacamole REST client, integration checks, connect URL builder
 internal/enroll/            enrolment codes, script rendering (sh / ps1), redeem
 internal/device/            device service: CRUD, services, credentials (sealed), probes
+internal/connections/       connection history: records per device, server running times, timelines and uptime (ADR-0016)
 internal/api/               HTTP handlers (/api/v1), middleware (request id, logging, authz, rate limit, CSRF)
 internal/web/               server assembly, security headers, static UI, Guacamole reverse proxy
 internal/setup/             first-run wizard (`remotehound setup`): questions → .env + bundle files, checked by config.Load

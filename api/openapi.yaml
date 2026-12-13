@@ -555,6 +555,55 @@ paths:
         "400": { description: VALIDATION_FAILED }
         "403": { description: "AUTH_FORBIDDEN, STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+  # Connection history (ADR-0016). device.read, group-scoped (another group's device is 404, and the
+  # fleet view leaves it out).
+  /api/v1/devices/{id}/timeline:
+    get:
+      tags: [devices, connections]
+      summary: "When the device was connected over a time range ending now, with its uptime figures"
+      parameters: [ { $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/Range" } ]
+      responses:
+        "200": { description: timeline, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ConnectionTimeline" } } } } } }
+        "400": { description: VALIDATION_FAILED (an unknown range) }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/devices/{id}/connections:
+    get:
+      tags: [devices, connections]
+      summary: "The device's recorded connections, newest first (kept for connection_retention_days, at most the newest 5,000)"
+      parameters: [ { $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/PageSize" }, { $ref: "#/components/parameters/PageToken" } ]
+      responses:
+        "200": { description: connections, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/DeviceConnection" } }, meta: { $ref: "#/components/schemas/Meta" } } } } } }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/connections/timeline:
+    get:
+      tags: [connections]
+      summary: "One timeline per device the caller can see, by name, all over the same time range (at most 50 devices a page)"
+      parameters:
+        - $ref: "#/components/parameters/Range"
+        - $ref: "#/components/parameters/Q"
+        - { name: group_id, in: query, schema: { type: string } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 50 } }
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: timelines
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/ConnectionTimeline"
+                        - { type: object, properties: { name: { type: string }, group_id: { type: string }, online: { type: boolean }, status: { type: string } } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { description: VALIDATION_FAILED (an unknown range) }
+        "429": { description: RATE_LIMITED (60 a minute per user) }
+        "503": { description: SERVICE_UNAVAILABLE }
   /api/v1/health/summary:
     get:
       tags: [health]
@@ -604,6 +653,7 @@ components:
     session: { type: apiKey, in: cookie, name: __Host-rh_session }
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    Range: { name: range, in: query, schema: { type: string, enum: ["24h", "7d", "30d", "90d"], default: "24h" } }
     PageSize: { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     PageToken: { name: page_token, in: query, schema: { type: string } }
     Q: { name: q, in: query, schema: { type: string, maxLength: 100 } }
@@ -964,6 +1014,7 @@ components:
         client_logs_enabled: { type: boolean }
         audit_retention_days: { type: integer, minimum: 30, maximum: 3650 }
         session_retention_days: { type: integer, minimum: 7, maximum: 3650 }
+        connection_retention_days: { type: integer, minimum: 7, maximum: 3650, default: 90, description: "how long device connection history is kept (ADR-0016)" }
         rdp_certs: { type: string, enum: [ignore, verify], default: ignore, description: "How Guacamole checks RDP certificates unless a device overrides it: ignore (accept any; servers from before the setting keep it) or verify (CA-valid or the device's pinned fingerprint). Changing it is a dangerous action (settings.security)." }
         step_up_policy: { type: string, enum: [off, admins, required], description: "ADR-0009. Changing it (and public_url, roles_claim, roles_map, session lifetimes, recording, retention, rdp_certs) is a dangerous action; switching to required needs your own passkey and a fresh confirmation. 409 STEPUP_PUBLIC_URL_LOCKED when public_url's host would change under live passkeys." }
         step_up: { type: object, readOnly: true, properties: { admins_without_passkey: { type: array, items: { type: object, properties: { id: { type: string }, email: { type: string }, display_name: { type: string } } } }, recovery_until: { type: string, format: date-time, nullable: true }, rp_id: { type: string } } }
@@ -1148,6 +1199,43 @@ components:
         screen_sharing: { type: string, enum: ["on", "off"] }
         probe_errors: { type: array, items: { type: string } }
         dropped: { type: array, items: { type: string }, description: "facts the server refused" }
+    ConnectionState: { type: string, enum: [online, offline, unstable, unknown], description: "unstable: several connects and drops too short to list one by one; unknown: not recorded (before enrolment, past the retention, or while RemoteHound itself was down)" }
+    ConnectionReason: { type: string, enum: [disconnected, keepalive_lost, replaced, reconnect, revoked, server_stopped] }
+    ConnectionTimeline:
+      type: object
+      properties:
+        device_id: { type: string }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        summary:
+          type: object
+          description: "from the exact times, before short segments are merged"
+          properties:
+            uptime_percent: { type: [number, "null"], description: "online / (online + offline), rounded down to 0.01; null when nothing is recorded" }
+            online_seconds: { type: integer }
+            offline_seconds: { type: integer }
+            unknown_seconds: { type: integer }
+            drops: { type: integer }
+            longest_offline_seconds: { type: integer }
+        segments:
+          type: array
+          description: "in order, without gaps, covering from..to; at most 601"
+          items:
+            type: object
+            properties:
+              state: { $ref: "#/components/schemas/ConnectionState" }
+              start: { type: string, format: date-time }
+              end: { type: string, format: date-time }
+              drops: { type: integer, description: "in an unstable segment" }
+    DeviceConnection:
+      type: object
+      properties:
+        id: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time, description: "null: still connected" }
+        reason: { $ref: "#/components/schemas/ConnectionReason" }
+        client_address: { type: string }
+        client_version: { type: string }
     DeviceHealth:
       type: object
       properties:

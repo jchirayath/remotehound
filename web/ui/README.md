@@ -31,6 +31,8 @@ lib/
   session.js          signed-in user, can(permission), cached groups
   format.js           UX-6 formatting: relative/absolute time, bytes, durations, CSV cells
   log.js              the only module allowed to call console.* (structured, redacted ring buffer)
+  connections-data.js connection history: words, uptime figures and bar positions (pure)
+  timeline.js         the one timeline chart (device page, Connections screen)
   guide-data.js       device setup guide: code / server-URL allow-lists and the postMessage shape (pure)
 guide/                the printable device setup guide (Enroll > Setup guide; also the website PDF):
                       device-setup.html + guide.css (tokens only) + guide.js (fills it from the opener)

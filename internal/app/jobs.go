@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/connections"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/jobs"
 	"github.com/jchirayath/remotehound/internal/core/logx"
@@ -138,7 +139,11 @@ func (a *App) registerJobs() {
 		},
 	})
 	a.Jobs.Register(jobs.Job{
-		Name: "retention", Description: "Applies retention: expired enrolment codes, old sessions, old recordings and audit records.",
+		Name: connections.JobName, Description: "Connection history: notes that RemoteHound is running (so its own downtime is never counted as a device being offline) and closes connection records whose tunnel is gone.",
+		Interval: time.Minute, Timeout: 30 * time.Second, Quiet: true, Run: a.History.Beat,
+	})
+	a.Jobs.Register(jobs.Job{
+		Name: "retention", Description: "Applies retention: expired enrolment codes, old sessions, old connection history, old recordings and audit records.",
 		Interval: time.Hour, Timeout: 10 * time.Minute,
 		Run: a.retention,
 	})
@@ -201,6 +206,9 @@ func (a *App) retention(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A failure here (logged there) must not keep recordings and audit records
+	// past their time: the job goes on and reports it at the end.
+	conns, historyErr := a.History.Purge(now.AddDate(0, 0, -st.ConnectionRetentionDays))
 	recs, err := pruneRecordings(a.Cfg.RecordingsDir, now.AddDate(0, 0, -st.RecordingRetentionDays))
 	if err != nil {
 		logx.L().WarnContext(ctx, "Recording retention could not run", logx.Event("retention.recordings"), logx.Err(err))
@@ -221,7 +229,10 @@ func (a *App) retention(ctx context.Context) error {
 		}
 	}
 	logx.L().InfoContext(ctx, "Retention applied", logx.Event("retention.run"), slog.Int("app.enrollments", expired),
-		slog.Int("app.sessions", sessions), slog.Int("app.recordings", recs), slog.Int("app.audit", dropped))
+		slog.Int("app.sessions", sessions), slog.Int("app.connections", conns), slog.Int("app.recordings", recs), slog.Int("app.audit", dropped))
+	if historyErr != nil {
+		return fmt.Errorf("connection history: %w", historyErr)
+	}
 	return nil
 }
 

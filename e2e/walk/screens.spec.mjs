@@ -9,7 +9,7 @@ import { test, expect, open, a11y, OPERATOR } from '../fixtures.mjs'
 const SCREENS = [
   ['overview', '/'], ['devices', '/devices'], ['enroll', '/enroll'], ['sessions', '/sessions'],
   ['groups', '/groups'], ['users', '/users'], ['integration', '/integration'], ['logs', '/logs'],
-  ['debug', '/debug'], ['settings', '/settings'], ['audit', '/audit'], ['help', '/profile'], ['services', '/services'], ['firewall', '/firewall'], ['tasks', '/tasks'],
+  ['debug', '/debug'], ['settings', '/settings'], ['audit', '/audit'], ['help', '/profile'], ['services', '/services'], ['firewall', '/firewall'], ['tasks', '/tasks'], ['connections', '/connections'],
 ]
 
 for (const [feature, path] of SCREENS) {

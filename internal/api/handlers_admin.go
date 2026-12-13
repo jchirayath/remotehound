@@ -887,25 +887,26 @@ func (s *Server) toSettingsView(st model.Settings) settingsView {
 }
 
 type settingsPatch struct {
-	PublicURL              *string             `json:"public_url"`
-	SSHPublicHost          *string             `json:"ssh_public_host"`
-	SSHPublicPort          *int                `json:"ssh_public_port"`
-	EnrollmentTTLMinutes   *int                `json:"enrollment_ttl_minutes"`
-	ConnectTokenTTLSeconds *int                `json:"connect_token_ttl_seconds"`
-	RecordingEnabled       *bool               `json:"recording_enabled"`
-	RecordingRetentionDays *int                `json:"recording_retention_days"`
-	LogLevel               *string             `json:"log_level"`
-	SessionIdleMinutes     *int                `json:"session_idle_minutes"`
-	SessionAbsoluteHours   *int                `json:"session_absolute_hours"`
-	RolesClaim             *string             `json:"roles_claim"`
-	RolesMap               *map[string]*string `json:"roles_map"` // merge patch: null deletes a key
-	DefaultGroupID         *string             `json:"default_group_id"`
-	VNCEnabled             *bool               `json:"vnc_enabled"`
-	ClientLogsEnabled      *bool               `json:"client_logs_enabled"`
-	AuditRetentionDays     *int                `json:"audit_retention_days"`
-	SessionRetentionDays   *int                `json:"session_retention_days"`
-	StepUpPolicy           *string             `json:"step_up_policy"`
-	RDPCertMode            *string             `json:"rdp_certs"`
+	PublicURL               *string             `json:"public_url"`
+	SSHPublicHost           *string             `json:"ssh_public_host"`
+	SSHPublicPort           *int                `json:"ssh_public_port"`
+	EnrollmentTTLMinutes    *int                `json:"enrollment_ttl_minutes"`
+	ConnectTokenTTLSeconds  *int                `json:"connect_token_ttl_seconds"`
+	RecordingEnabled        *bool               `json:"recording_enabled"`
+	RecordingRetentionDays  *int                `json:"recording_retention_days"`
+	LogLevel                *string             `json:"log_level"`
+	SessionIdleMinutes      *int                `json:"session_idle_minutes"`
+	SessionAbsoluteHours    *int                `json:"session_absolute_hours"`
+	RolesClaim              *string             `json:"roles_claim"`
+	RolesMap                *map[string]*string `json:"roles_map"` // merge patch: null deletes a key
+	DefaultGroupID          *string             `json:"default_group_id"`
+	VNCEnabled              *bool               `json:"vnc_enabled"`
+	ClientLogsEnabled       *bool               `json:"client_logs_enabled"`
+	AuditRetentionDays      *int                `json:"audit_retention_days"`
+	SessionRetentionDays    *int                `json:"session_retention_days"`
+	ConnectionRetentionDays *int                `json:"connection_retention_days"`
+	StepUpPolicy            *string             `json:"step_up_policy"`
+	RDPCertMode             *string             `json:"rdp_certs"`
 	// Host firewall automation (ADR-0006).
 	FirewallAutoAllowEnrolment *bool   `json:"firewall_auto_allow_enrolment"`
 	FirewallAutoAllowDays      *int    `json:"firewall_auto_allow_days"`
@@ -986,6 +987,7 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	rng("/session_absolute_hours", p.SessionAbsoluteHours, 1, 168)
 	rng("/audit_retention_days", p.AuditRetentionDays, 30, 3650)
 	rng("/session_retention_days", p.SessionRetentionDays, 7, 3650)
+	rng("/connection_retention_days", p.ConnectionRetentionDays, 7, 3650)
 	rng("/firewall_auto_allow_days", p.FirewallAutoAllowDays, 1, firewall.MaxAutoAllowDays)
 	rng("/firewall_ban_tunnel_failures", p.FirewallBanTunnelFailures, 3, 1000)
 	rng("/firewall_ban_wrong_codes", p.FirewallBanWrongCodes, 3, 1000)
@@ -1190,6 +1192,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.SessionRetentionDays != nil {
 			set("session_retention_days", func() { x.SessionRetentionDays = *p.SessionRetentionDays })
+		}
+		if p.ConnectionRetentionDays != nil {
+			set("connection_retention_days", func() { x.ConnectionRetentionDays = *p.ConnectionRetentionDays })
 		}
 		if p.StepUpPolicy != nil {
 			set("step_up_policy", func() { x.StepUpPolicy = *p.StepUpPolicy })

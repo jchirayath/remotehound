@@ -54,6 +54,9 @@ type Service struct {
 	// Presence receives every recorded tunnel login and logout (online/offline
 	// alerts, internal/presence); nil = nothing.
 	Presence PresenceSink
+	// History records every tunnel login and logout (connection history,
+	// internal/connections); nil = nothing.
+	History HistorySink
 
 	logMu      sync.Mutex
 	clientLogs map[string][]LogLine
@@ -242,6 +245,9 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	if err == nil && s.Presence != nil {
 		s.Presence.Connected(deviceID, prevSeen)
 	}
+	if err == nil && s.History != nil {
+		s.History.Connected(deviceID, remoteIP, f.ClientVersion)
+	}
 	if s.OnConnected != nil {
 		s.OnConnected(deviceID) // e.g. send waiting task runs
 	}
@@ -274,7 +280,7 @@ func (s *Service) PromoteTyped(deviceID, keyFP string) error {
 }
 
 // Disconnected implements tunnel.Hooks.
-func (s *Service) Disconnected(deviceID string) {
+func (s *Service) Disconnected(deviceID, reason string) {
 	_ = s.Store.Update(func(st *model.State) error {
 		if d, ok := st.Devices[deviceID]; ok {
 			d.LastSeenAt = time.Now().UTC()
@@ -283,6 +289,9 @@ func (s *Service) Disconnected(deviceID string) {
 	})
 	if s.Presence != nil {
 		s.Presence.Disconnected(deviceID)
+	}
+	if s.History != nil {
+		s.History.Disconnected(deviceID, reason)
 	}
 }
 
@@ -1082,8 +1091,9 @@ func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 	return nil
 }
 
-// AfterRemoved closes a removed device's tunnel and drops its in-memory
-// client log. Call it after the transaction that ran RemoveFromState.
+// AfterRemoved closes a removed device's tunnel and drops what is kept outside
+// the state: its in-memory client log and its connection history. Call it
+// after the transaction that ran RemoveFromState.
 func (s *Service) AfterRemoved(id string) {
 	if s.Tunnel != nil {
 		s.Tunnel.Kick(id, "revoked")
@@ -1091,6 +1101,9 @@ func (s *Service) AfterRemoved(id string) {
 	s.logMu.Lock()
 	delete(s.clientLogs, id)
 	s.logMu.Unlock()
+	if s.History != nil {
+		s.History.Forget(id)
+	}
 }
 
 // RemoveFromState deletes device id inside a store transaction, with what

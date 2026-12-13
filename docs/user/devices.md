@@ -86,6 +86,10 @@ The **Overview** tab's **Seen from** table lists the last 20 addresses the devic
 
 When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** e-mail (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrolment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These e-mails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
 
+## Connection history
+
+The **Connections** tab shows when the device was connected and when it was not, over the last 24 hours, 7, 30 or 90 days, with its uptime, the number of drops and the longest gap. Below it is every recorded connection with its duration, address and the reason it closed. To compare devices, open **Connections** in the menu. See [Connections](connections.md).
+
 ## Services
 
 A service is a remote-access port on the device that the tunnel forwards:

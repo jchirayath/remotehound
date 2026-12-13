@@ -71,6 +71,48 @@
       ],
       "doc": "/docs/devices"
     },
+    "connections": {
+      "title": "Connections",
+      "purpose": "See when every device was connected and when it was not, on one time axis.",
+      "how_to": [
+        "Choose a **Time range**: 24 hours, 7, 30 or 90 days.",
+        "Read across a row for one device. Read down the page for one moment: gaps at the same time in many rows point to the network or the server, a gap in one row to that machine.",
+        "Point at a bar, or tap it, to see its exact times above the list.",
+        "Select a device to see each of its connections and why it closed.",
+        "Sort by **Uptime** or **Drops** to find the least reliable machines. **CSV** and **JSON** export the figures."
+      ],
+      "columns": {
+        "name": "The device. Select it to open its connection history.",
+        "online": "Whether the device's tunnel is connected now.",
+        "timeline": "Each device on the same time axis. Full bar: connected. Half bar: unstable (several short connections). Low bar: not connected. Empty: not recorded.",
+        "uptime": "Connected time as a share of the recorded time. Time when RemoteHound itself was down, or before the device enrolled, is left out. Rounded down, so 100% means no gap.",
+        "drops": "How often the device went from connected to not connected. Restarts of RemoteHound are not counted.",
+        "longest": "The longest single time the device was not connected, in this time range.",
+        "offline": "Total time the device was not connected. Not recorded: before it enrolled, past the retention setting, or while RemoteHound was down.",
+        "started_at": "When the tunnel connected.",
+        "ended_at": "When the tunnel closed.",
+        "duration": "How long the connection lasted.",
+        "reason": "Stopped answering: the device vanished without closing (sleep, power or network loss), noticed after a few missed checks. Connection closed: the device or the network closed it. RemoteHound restarted: not the device's doing.",
+        "client_address": "The address the device connected from.",
+        "client_version": "The RemoteHound client version the device reported."
+      },
+      "roles": "Everyone sees the devices of their groups. Admins see every device and set how long history is kept.",
+      "tips": [
+        "History starts when the server is first updated to a version that records it. Earlier time shows as not recorded.",
+        "How long history is kept: **Settings → Logging and retention → Keep connection history for**."
+      ],
+      "troubleshooting": [
+        {
+          "problem": "A laptop shows many drops",
+          "fix": "It probably sleeps. Check the sleep settings on the device's **Health** tab."
+        },
+        {
+          "problem": "All devices have a gap at the same time, shown as not recorded",
+          "fix": "RemoteHound was restarted or down then. It says nothing about the devices."
+        }
+      ],
+      "doc": "/docs/connections"
+    },
     "device": {
       "title": "Device",
       "purpose": "Connect to one machine, manage its services and details, and diagnose problems with its tunnel.",
@@ -850,6 +892,7 @@
     "settings.client_logs_enabled": "Store the log tail each device sends when it connects.",
     "settings.audit_retention_days": "How long audit events are kept. Your policy may require a year or more.",
     "settings.session_retention_days": "How long finished session history is kept.",
+    "settings.connection_retention_days": "How long each device's connection history is kept (7 to 3650 days, default 90). Older time shows as not recorded.",
     "settings.roles_claim": "Name of the claim in the identity provider's token that carries group or role names, for example groups or roles.",
     "settings.roles_map": "When a signing-in user's claim contains a value on the left, they get the role on the right. The highest matching role wins.",
     "debug.log_level": "Applies immediately to the running server until the next restart. DEBUG is verbose.",
@@ -1275,6 +1318,10 @@
       "title": "No passkeys yet",
       "body": "Add a passkey to confirm dangerous actions with Touch ID, Windows Hello, your phone or a security key.",
       "icon": "object.lock"
+    },
+    "device.connections": {
+      "title": "No connections recorded yet",
+      "body": "Connections are listed here from the first time the device connects after this server started recording them."
     },
     "device.seen_addrs": {
       "title": "No addresses yet",

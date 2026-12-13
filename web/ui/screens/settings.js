@@ -69,6 +69,7 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'client_logs_enabled', label: 'Collect device client logs', type: 'checkbox' },
     { k: 'audit_retention_days', label: 'Keep audit events for', type: 'number', min: 1, suffix: 'days' },
     { k: 'session_retention_days', label: 'Keep session history for', type: 'number', min: 1, suffix: 'days' },
+    { k: 'connection_retention_days', label: 'Keep connection history for', type: 'number', min: 7, max: 3650, suffix: 'days' },
   ]],
   ['Host firewall', 'Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper.', [
     { k: 'firewall_auto_allow_enrolment', label: 'Allow the address a device enrols from', type: 'checkbox' },
