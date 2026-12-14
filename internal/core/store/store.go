@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,8 +77,8 @@ func Open(dir string, init func(s *model.State)) (*FileStore, error) {
 
 func (fs *FileStore) loadWithFallback() (*model.State, string, error) {
 	candidates := []string{fs.path, fs.path + ".bak"}
-	snaps, _ := filepath.Glob(filepath.Join(fs.dir, "snapshots", "state-*.json"))
-	sort.Sort(sort.Reverse(sort.StringSlice(snaps)))
+	snaps := fs.snapshots()
+	slices.Reverse(snaps)
 	candidates = append(candidates, snaps...)
 
 	anyExists := false
@@ -255,6 +255,22 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, b, 0o600)
 }
 
+// snapshotLayout is the file name of a daily snapshot, as a time layout.
+const snapshotLayout = "state-20060102T150405Z.json"
+
+// snapshots returns the daily snapshots, oldest first. Only names Snapshot
+// writes count: a copy someone put beside them ("state-before-…") is neither
+// pruned nor used for recovery, and takes no daily snapshot's place.
+func (fs *FileStore) snapshots() []string {
+	snaps, _ := filepath.Glob(filepath.Join(fs.dir, "snapshots", "state-*.json"))
+	snaps = slices.DeleteFunc(snaps, func(p string) bool {
+		_, err := time.Parse(snapshotLayout, filepath.Base(p))
+		return err != nil
+	})
+	slices.Sort(snaps) // the names sort by date
+	return snaps
+}
+
 // Snapshot writes a dated copy to snapshots/ and keeps the newest 7.
 func (fs *FileStore) Snapshot() (string, error) {
 	fs.mu.RLock()
@@ -263,12 +279,11 @@ func (fs *FileStore) Snapshot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := filepath.Join(fs.dir, "snapshots", "state-"+time.Now().UTC().Format("20060102T150405Z")+".json")
+	name := filepath.Join(fs.dir, "snapshots", time.Now().UTC().Format(snapshotLayout))
 	if err := os.WriteFile(name, b, 0o600); err != nil {
 		return "", err
 	}
-	snaps, _ := filepath.Glob(filepath.Join(fs.dir, "snapshots", "state-*.json"))
-	sort.Strings(snaps)
+	snaps := fs.snapshots()
 	for len(snaps) > 7 {
 		if err := os.Remove(snaps[0]); err != nil {
 			return name, err

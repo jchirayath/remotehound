@@ -253,7 +253,7 @@ providers by their user API over TLS. Users may link several identities; matchin
 | Port listener | port taken | Allocator skips busy ports and records the new one; the next connect uses it (connections are minted per click, so nothing stale exists in Guacamole). |
 | Guacamole / guacd down | crash, OOM | Compose `restart: unless-stopped` + healthchecks; `guac-health` job probes every 30 s behind a circuit breaker; UI shows "Guacamole degraded" instead of failing per click. |
 | RemoteHound crash | panic in a job or handler | Panics are recovered per request and per job run (logged as `ERROR`, job backs off); compose restarts the process; devices reconnect on their own. |
-| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy; boot falls back to the newest valid backup and raises a banner. Daily snapshot job keeps 7. |
+| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy; boot falls back to the newest valid backup and raises a banner. Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
 | Audit chain | tampered / truncated | `audit-verify` job recomputes the chain and reports the first bad record. |
 
 ## 8. Runtime settings (UI-managed)

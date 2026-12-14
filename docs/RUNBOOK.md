@@ -49,7 +49,8 @@ REMOTEHOUND_VERSION=<previous> docker compose up -d   # roll back (state schema 
                                                       # schema refuses to start on an older binary — restore the
                                                       # pre-upgrade snapshot from /data/snapshots if you must)
 ```
-Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now.
+Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now. To keep a copy longer than the 7 daily ones,
+name it `before-<version>.json`, not `state-….json`: releases up to 0.7.0 count that as one of the 7.
 
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
