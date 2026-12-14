@@ -102,7 +102,7 @@ func TestSnapshotKeepsSeven(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := Open(dir, nil)
 	for i := 0; i < 9; i++ {
-		_ = os.WriteFile(filepath.Join(dir, "snapshots", "state-2026010"+string(rune('0'+i))+"T000000Z.json"), []byte("{}"), 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "snapshots", "state-2026010"+string(rune('1'+i))+"T000000Z.json"), []byte("{}"), 0o600)
 	}
 	if _, err := s.Snapshot(); err != nil {
 		t.Fatal(err)
@@ -110,6 +110,50 @@ func TestSnapshotKeepsSeven(t *testing.T) {
 	m, _ := filepath.Glob(filepath.Join(dir, "snapshots", "*.json"))
 	if len(m) != 7 {
 		t.Fatalf("kept %d snapshots", len(m))
+	}
+}
+
+// Copies an operator puts beside the snapshots (names that sort after the
+// dates) neither push the daily ones out nor are deleted, and recovery never
+// prefers them.
+func TestSnapshotsIgnoreForeignNames(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := []string{"state-.json", "state-2b855e9.json", "state-20261399T000000Z.json", "state-99999999T999999Z.json"}
+	for i := range 7 {
+		foreign = append(foreign, "state-before-"+string(rune('a'+i))+".json")
+	}
+	for _, f := range foreign {
+		if err := os.WriteFile(filepath.Join(dir, "snapshots", f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatalf("the new snapshot was deleted: %v", err)
+	}
+	for _, f := range foreign {
+		if _, err := os.Stat(filepath.Join(dir, "snapshots", f)); err != nil {
+			t.Errorf("a file that is not a snapshot was deleted: %v", err)
+		}
+	}
+	for _, f := range []string{"state.json", "state.json.bak"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s2, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.RecoveredFrom() != filepath.Base(name) {
+		t.Fatalf("recovered from %q, want %q", s2.RecoveredFrom(), filepath.Base(name))
 	}
 }
 
