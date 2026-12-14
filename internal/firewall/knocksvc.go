@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -188,13 +189,15 @@ func (s *Service) lookupKnock(id string) (KnockCred, bool) {
 func (s *Service) open(ctx context.Context, r KnockResult, now time.Time, country string) bool {
 	var op model.KnockOpening
 	var deviceID, label, prevAddr string
-	var auto bool
+	var auto, known bool
 	err := s.Store.Update(func(st *model.State) error {
 		kc, ok := st.KnockCreds[r.CredID]
 		if !ok {
 			return errGone
 		}
 		deviceID, label, prevAddr, auto = kc.DeviceID, kc.Label, kc.LastAddr, kc.Auto
+		known = knownAddr(st, r.Src.String())
+		noteKnockAddr(kc, r.Src.String())
 		secs := kc.OpenSeconds
 		if secs < MinOpenSeconds || secs > MaxOpenSeconds {
 			secs = DefaultOpenSeconds
@@ -229,7 +232,7 @@ func (s *Service) open(ctx context.Context, r KnockResult, now time.Time, countr
 	}
 	if s.Audit != nil {
 		attrs := map[string]any{"addr": op.Addr, "profiles": op.Profiles, "expires_at": op.ExpiresAt,
-			"device_id": deviceID, "label": label, "auto": auto, "previous_addr": prevAddr}
+			"device_id": deviceID, "label": label, "auto": auto, "previous_addr": prevAddr, "known_addr": known}
 		if country != "" { // from a blocked country, let in by knock bypass (ADR-0014)
 			attrs["country"], attrs["geo_blocked"] = country, true
 		}
@@ -238,6 +241,37 @@ func (s *Service) open(ctx context.Context, r KnockResult, now time.Time, countr
 	logx.L().Info("Knock opened an address", logx.Event("firewall.knock"), slog.String("app.credential", r.CredID),
 		slog.String("client.address", op.Addr), slog.Time("app.expires_at", op.ExpiresAt))
 	return true
+}
+
+// knownAddr reports whether addr (IPv6: its /64) is one that knocks or
+// devices came from before, on any knock command or device: a second machine
+// behind the same router is not news. Call it before recording the knock.
+func knownAddr(st *model.State, addr string) bool {
+	key := ids.ClientKey(addr)
+	for _, kc := range st.KnockCreds {
+		if kc.LastAddr != "" && ids.ClientKey(kc.LastAddr) == key || slices.ContainsFunc(kc.KnownAddrs, func(a string) bool { return ids.ClientKey(a) == key }) {
+			return true
+		}
+	}
+	for _, d := range st.Devices {
+		if d.LastIP != "" && ids.ClientKey(d.LastIP) == key || slices.ContainsFunc(d.SeenAddrs, func(a model.SeenAddr) bool { return ids.ClientKey(a.Addr) == key }) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteKnockAddr makes addr the newest of kc's known addresses. A credential
+// from before this list existed starts with its last address.
+func noteKnockAddr(kc *model.KnockCredential, addr string) {
+	if len(kc.KnownAddrs) == 0 && kc.LastAddr != "" {
+		kc.KnownAddrs = []string{kc.LastAddr}
+	}
+	key := ids.ClientKey(addr)
+	kc.KnownAddrs = append(slices.DeleteFunc(kc.KnownAddrs, func(a string) bool { return ids.ClientKey(a) == key }), addr)
+	if n := len(kc.KnownAddrs) - model.MaxSeenAddrs; n > 0 {
+		kc.KnownAddrs = kc.KnownAddrs[n:]
+	}
 }
 
 type gone struct{}
