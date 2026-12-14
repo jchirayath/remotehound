@@ -122,6 +122,7 @@
         "In **Services**, add or edit the port on the device, a username and an optional stored password.",
         "If connecting fails, open **Diagnostics** and select **Run probe** to test each service through the tunnel.",
         "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
+        "After enrolling a machine again, select **Move saved logins…** on its new entry to take over the logins saved on the old one. Do it before you delete the old entry.",
         "Where a Mac or Linux machine allows it, **Connect SSH** signs you in with your passkey instead of the machine's password. **Overview → Passkey sign-in (SSH)** shows whether it is on and the command that turns it on.",
         "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before.",
         "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears.",
@@ -1711,6 +1712,11 @@
       "title": "The device is at risk",
       "fix": "Its malware protection reported a threat, or an admin marked it, so new sessions are refused. Open the device's Health tab to see why. An admin checks the machine (tasks still run) and clears it; in an emergency an admin can use Connect anyway with a passkey.",
       "doc": "/docs/posture"
+    },
+    "LOGIN_MOVE_REFUSED": {
+      "title": "These logins cannot move",
+      "fix": "Saved logins move only from an older entry of the same machine, in the same group, once that entry has been offline for 10 minutes, and while neither entry is disabled or at risk. Only admins can move shared logins. Otherwise, save the login again on the new entry with Use my own login.",
+      "doc": "/docs/devices"
     },
     "DEVICE_NOT_AT_RISK": {
       "title": "The device is not at risk",

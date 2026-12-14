@@ -116,6 +116,7 @@ internal/tunnel/            embedded SSH server: device auth, forward policy, po
 internal/guac/              JSON-auth sealer, Guacamole REST client, integration checks, connect URL builder
 internal/enroll/            enrollment codes, script rendering (sh / ps1), redeem
 internal/device/            device service: CRUD, services, credentials (sealed), probes
+                           moving saved logins to a machine's new entry (loginmove.go, ADR-0017)
 internal/connections/       connection history: records per device, server running times, timelines and uptime (ADR-0016)
 internal/api/               HTTP handlers (/api/v1), middleware (request id, logging, authz, rate limit, CSRF)
 internal/web/               server assembly, security headers, static UI, Guacamole reverse proxy

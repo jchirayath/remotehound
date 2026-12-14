@@ -30,6 +30,29 @@ Viewers cannot connect; Operators and Admins can.
 
 Below each Connect button, **Use my own login** opens a form for your personal username and password for that service. Once saved, Connect signs you in as yourself and the button shows *your login*. Your login is encrypted for you alone: nobody else — admins included — can read or use it. Manage all your saved logins on your [Profile](/docs/profile).
 
+## Moving saved logins after enrolling again
+
+A machine you enroll again gets a new entry, and the logins saved on the old one do not follow by themselves: any machine could claim that name. Move them yourself:
+
+1. Enroll the machine again and open its new entry. Keep the old entry for now.
+2. Wait until the old entry has been offline for 10 minutes. The page says how long is left.
+3. Under *Logins are saved on …*, select **Move saved logins…**.
+4. Compare the two entries (hostname, address, when each was last seen or enrolled), then select **Move logins**. You may be asked for your [passkey](/docs/passkeys).
+5. Delete the old entry.
+
+Your own logins move. When an admin does this, the shared logins move too; operators cannot move those. Other people who saved their own login on the old entry see the same offer and move theirs, so wait for them before you delete it.
+
+Continue only if you enrolled the machine again yourself: from then on, RemoteHound sends those passwords to the new entry.
+
+**Why a login stays or the button is missing**
+
+- The old entry is connected or was until a few minutes ago, or it kept connecting after the new one was enrolled (two machines).
+- One of the two entries is disabled or at risk.
+- The new entry already has a login for that service (it is never overwritten) or does not have that service.
+- The old entry checks the RDP certificate or requires NLA, and the new one does not. Set the same on the new entry's service first.
+- The two entries are in different groups, or do not report the same hostname and system, or the same serial number.
+- The old entry was deleted, and its logins with it. A provisioning code with **Replace** deletes the old entry during enrollment.
+
 ## Signing in over SSH with your passkey
 
 On a Mac or Linux machine, you can open a terminal with your passkey instead of the machine's password. It is off until someone with root turns it on there, for one account.
@@ -158,7 +181,7 @@ To run a task on several devices, tick them on **Devices** and select **Run task
 ## Danger zone
 
 - **Disable** closes the tunnel immediately and refuses new logins until you **Enable** it again.
-- **Delete** revokes the device's key. You must type the device name to confirm. To bring the machine back, enroll it again.
+- **Delete** revokes the device's key and deletes every login saved for it. You must type the device name to confirm. To bring the machine back, enroll it again.
 
 ## Troubleshooting
 
@@ -167,7 +190,7 @@ To run a task on several devices, tick them on **Devices** and select **Run task
 - **"This device isn't registered".** The device was deleted, or its enrollment never finished. Select **Register a machine**, create a code, and run the command it shows on the machine: `curl -fsSL https://<your RemoteHound>/e/<code> | sh` on macOS or Linux, `irm https://<your RemoteHound>/e/<code> | iex` in Windows PowerShell. In session history and on the Enroll page, a deleted device shows as "<name> (removed) · register again"; select it to open Enroll with the name filled in.
 - **The device is offline and RemoteHound was removed from it.** Open the device and select **Get the install command**. Enroll opens with the name filled in; run the new command on the machine, then delete the old entry.
 - **"Check identity" / "This may not be the machine its name says".** The machine reports a different OS than its name says (for example a code named *office-linux* run on a Mac). Select **Rename to <hostname>** to name it after the machine it really is, then enroll the intended machine with a new code. Pick a **Machine type** on Enroll to stop this happening.
-- **"This machine may be enrolled twice".** Two devices in the group report the same hostname and OS. Open the other entry and delete the one you no longer use. For machines a build script rebuilds, a [provisioning code](/docs/provisioning) with **Replace** removes the old offline entry by itself.
+- **"This machine may be enrolled twice".** Two devices in the group report the same hostname and OS. [Move your saved logins](#moving-saved-logins-after-enrolling-again) to the newer entry, then delete the one you no longer use. For machines a build script rebuilds, a [provisioning code](/docs/provisioning) with **Replace** removes the old offline entry by itself.
 - **"Enrolled with provisioning code …"** on the device page. A build script enrolled this device with a reusable provisioning code, not a person with a one-time code. If you did not expect it, disable the device and revoke the code on [Enroll](/docs/enroll#provisioning-codes-for-build-scripts).
 - **"No security updates" next to a Mac's OS.** That macOS version no longer gets security fixes from Apple (in practice only the three newest versions do). Everything in RemoteHound still works; plan an upgrade if the Mac's hardware allows. Windows is not marked, because its version number alone does not tell Windows 10 from a still-supported Windows Server.
 - **Screen Sharing to a Mac asks for a login first.** macOS only accepts Apple's own sign-in for screen sharing, so RemoteHound needs your macOS username (the short account name) and password. Connect opens the login form when none is saved; after saving, select **Connect** again. The account must be allowed under **System Settings → General → Sharing → Screen Sharing** (or *All users*); on macOS 12 and older, including OS X 10.9 Mavericks, that is **System Preferences → Sharing → Screen Sharing**. A wrong password or a user who is not allowed ends with "The remote desktop server is currently unreachable".

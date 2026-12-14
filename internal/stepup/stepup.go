@@ -78,6 +78,7 @@ const (
 	ActChannelCreate       = "notify.channel_create"    // a push/chat channel receives security notifications
 	ActEnrollmentCreate    = "enrollment.create"        // a one-time code that lets a new machine join
 	ActDeviceService       = "device.service"           // add or change a device's service: port, shared login or options
+	ActLoginsMove          = "device.logins_move"       // move saved logins to a machine's new entry after it was enrolled again (ADR-0017)
 	ActRDPCertificate      = "device.rdp_certificate"   // change a device's RDP certificate checking or pinned fingerprint
 )
 
@@ -137,6 +138,7 @@ var Actions = []Action{
 	{ActChannelCreate, "Add a notification channel"},
 	{ActEnrollmentCreate, "Create an enrollment code"},
 	{ActDeviceService, "Add or change a device's service (port, shared login or options)"},
+	{ActLoginsMove, "Move saved logins to a machine that was enrolled again"},
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
 	{ActProvisioningCreate, "Create a provisioning code (reusable enrollment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},

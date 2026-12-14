@@ -64,6 +64,11 @@ const (
 // reusable enrollment codes for build scripts (ADR-0011). Admins only.
 const ProvisioningManage = "provisioning.manage"
 
+// DeviceMoveSharedLogin: move a device's shared logins to the machine's new
+// entry (ADR-0017). Admins only: an operator can enroll a machine of their own
+// under any name, and would be sent a password they may use but never read.
+const DeviceMoveSharedLogin = "device.move_shared_login"
+
 // DevicePosture: clear a device's quarantine, mark it at risk, and connect to
 // it anyway while it is at risk (ADR-0015). Admins only.
 const DevicePosture = "device.posture"
@@ -84,13 +89,13 @@ var grants = map[string][]string{
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
 		FirewallRead, FirewallWrite, TasksRead, TasksRun, TasksManageScripts,
-		ProvisioningManage, DevicePosture,
+		ProvisioningManage, DevicePosture, DeviceMoveSharedLogin,
 	},
 }
 
 // groupScoped actions are limited to the actor's groups unless admin.
 var groupScoped = map[string]bool{
-	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true, DevicePosture: true,
+	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true, DevicePosture: true, DeviceMoveSharedLogin: true,
 	EnrollmentCreate: true, EnrollmentRead: true, EnrollmentDelete: true,
 	TasksRead: true, TasksRun: true,
 }

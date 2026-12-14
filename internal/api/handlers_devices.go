@@ -309,6 +309,51 @@ func (s *Server) putPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// loginMoves lists older entries of this device's machine whose saved logins
+// the caller may move to it (ADR-0017). Usernames, never secrets.
+func (s *Server) loginMoves(w http.ResponseWriter, r *http.Request) {
+	out, err := s.Devices.LoginMoves(authz.ActorFrom(r.Context()), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
+// moveLogins moves the caller's saved logins (and, for admins, the shared
+// ones) from an older entry of the same machine. The logins
+// are then sent to the new device, so it is step-up confirmed.
+func (s *Server) moveLogins(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		From string `json:"from"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var v validate.Collector
+	v.Required("/from", in.From)
+	v.MaxLen("/from", in.From, 64)
+	if err := v.Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	if err := s.Devices.CheckMoveLogins(r.Context(), a, r.PathValue("id"), in.From); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActLoginsMove) {
+		return
+	}
+	out, err := s.Devices.MoveLogins(r.Context(), a, r.PathValue("id"), in.From)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
 func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	out, err := s.Devices.DeleteService(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), r.PathValue("kind"))
 	if err != nil {

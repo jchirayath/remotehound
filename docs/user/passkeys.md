@@ -37,6 +37,7 @@ These actions ask for confirmation:
 - Settings: the public URL, sign-in roles, session lifetimes, session recording, how long recordings and audit events are kept, RDP certificate checking, and the step-up policy.
 - Tasks: running, scheduling, retrying or resuming a task on devices, and adding a custom script or a new version of one. Read-only tasks (**Collect health facts**, **Analyze error logs**) are not confirmed: they change nothing.
 - Adding a push or chat notification channel; creating an enrollment code.
+- Moving saved logins to a machine that was enrolled again.
 - Adding or changing a device's service (port, shared login or options); changing a device's RDP certificate checking or pinned fingerprint.
 - Adding a passkey when you already have one; deleting a passkey (one made for an old address can be deleted without confirming).
 

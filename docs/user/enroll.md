@@ -24,7 +24,7 @@ Pick the operating system tab, then the **Install type**. Both are shown; **Perm
 
 The script tells the server which one it ran, and **Devices** shows it in the **Install** column (and as **Install type** on the device page): **Permanent**, **Temporary · *user***, or **Not reported** for devices enrolled by an older script.
 
-To make a temporary install permanent, open the device and choose **Make it permanent** (or create a new code), then run the permanent command. On macOS and Linux the script removes the per-user install; the old entry shows **Check identity** (enrolled twice) so you can delete it.
+To make a temporary install permanent, open the device and choose **Make it permanent** (or create a new code), then run the permanent command. On macOS and Linux the script removes the per-user install; the old entry shows **Check identity** (enrolled twice). [Move your saved logins](/docs/devices) on the new entry's page, then delete the old one.
 
 ### Allowing device tasks at enrollment (macOS and Linux)
 
@@ -159,4 +159,4 @@ Used and expired codes cannot be edited; create a new code instead.
 - **The ssh command says "Host key verification failed".** Run the whole command again exactly as copied (its first part saves the server's key). If it still fails, the SSH host or port in Settings does not match where the machine connects.
 - **Windows prints `The ampersand (&) character is not allowed` or `The token '&&' is not a valid statement separator`.** That is PowerShell; nothing was run. Type `cmd`, press Enter, and paste again.
 - **"RemoteHound could not connect this machine: …"** The ssh window shows why (wrong machine type, code used or expired). For a wrong machine type the code is still usable.
-- **Re-running on an enrolled machine** with a new code is safe and replaces the old registration on the machine. RemoteHound keeps the old entry, which shows **Check identity** (enrolled twice): delete the one you no longer use.
+- **Re-running on an enrolled machine** with a new code is safe and replaces the old registration on the machine. RemoteHound keeps the old entry, which shows **Check identity** (enrolled twice): open the new entry, select **Move saved logins…** to keep your usernames and passwords, then delete the old one.
