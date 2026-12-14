@@ -1,6 +1,6 @@
 package integration
 
-// Enrolment hardening: public_url is a strict ASCII allow-list everywhere it
+// Enrollment hardening: public_url is a strict ASCII allow-list everywhere it
 // can enter a bootstrap script or a one-liner, and wrong-code limiting is per
 // client with a distinct "busy" answer.
 //
@@ -22,7 +22,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// Unicode quotes PowerShell honours, plus other characters that must never
+// Unicode quotes PowerShell honors, plus other characters that must never
 // reach a script.
 var badURLs = []string{
 	"https://rh.example.com/‘", "https://rh.example.com/’", "https://rh.example.com/‚", "https://rh.example.com/‛",
@@ -144,7 +144,7 @@ func newCode(t *testing.T, h *harness) string {
 	return enr.Data.Code
 }
 
-func TestEnrolScriptCountsOneMissPerRequest(t *testing.T) {
+func TestEnrollScriptCountsOneMissPerRequest(t *testing.T) {
 	h := start(t)
 	const n = 6 // under the HTTP limiter's burst; > MissesPerClient/2, so double counting shows
 	for i := 0; i < n; i++ {
@@ -163,7 +163,7 @@ func TestEnrolScriptCountsOneMissPerRequest(t *testing.T) {
 	}
 }
 
-func TestEnrolBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
+func TestEnrollBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
 	h := start(t)
 	code := newCode(t, h)
 	// More wrong codes than the old global brake allowed (120/min), from many clients.
@@ -190,13 +190,13 @@ func TestEnrolBrakeIsPerClientWithDistinctBusyMessage(t *testing.T) {
 		!strings.Contains(err.Error(), "try again in a minute") {
 		t.Fatalf("throttled redeem: %v", err)
 	}
-	// …while everyone else still enrols.
+	// …while everyone else still enrolls.
 	if _, st := h.app.Enroll.Script(code, "2001:db8:8::1", false, false); st != "open" {
 		t.Fatalf("another client: %q", st)
 	}
 }
 
-func TestEnrolAbsoluteCeiling(t *testing.T) {
+func TestEnrollAbsoluteCeiling(t *testing.T) {
 	h := start(t)
 	code := newCode(t, h)
 	for i := 0; i < enroll.MissCeiling; i++ {
@@ -207,7 +207,7 @@ func TestEnrolAbsoluteCeiling(t *testing.T) {
 	}
 }
 
-func TestEnrolMissLimitIsAtomicUnderConcurrency(t *testing.T) {
+func TestEnrollMissLimitIsAtomicUnderConcurrency(t *testing.T) {
 	h := start(t)
 	const n = 64
 	states := make(chan string, n)
@@ -233,7 +233,7 @@ func TestEnrolMissLimitIsAtomicUnderConcurrency(t *testing.T) {
 	}
 }
 
-func TestEnrolGlobalCeilingRefusesCorrectRedeemAsBusy(t *testing.T) {
+func TestEnrollGlobalCeilingRefusesCorrectRedeemAsBusy(t *testing.T) {
 	if enroll.MissCeiling > 300 {
 		t.Fatalf("MissCeiling = %d, want ≤ 300 (see THREAT_MODEL S5)", enroll.MissCeiling)
 	}
@@ -249,7 +249,7 @@ func TestEnrolGlobalCeilingRefusesCorrectRedeemAsBusy(t *testing.T) {
 }
 
 // An untrusted peer cannot pick its own limiter key with X-Forwarded-For.
-func TestEnrolMissKeyIgnoresUntrustedForwardedFor(t *testing.T) {
+func TestEnrollMissKeyIgnoresUntrustedForwardedFor(t *testing.T) {
 	h := start(t)
 	code := newCode(t, h)
 	// The test client is 127.0.0.1 and not a trusted proxy. Leave it one miss short.

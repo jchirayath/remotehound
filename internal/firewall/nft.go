@@ -258,7 +258,7 @@ func (t TableSpec) renderBody() string {
 // its prerouting chain (which is cheap to read), so a restarted helper keeps
 // a matching live table. Three parts: the static shape, the policy's hash
 // ("none" without one) and the rule count, so a helper that restarts before
-// RemoteHound pushes its policy again can still recognise (and keep) a table
+// RemoteHound pushes its policy again can still recognize (and keep) a table
 // built with one.
 func (t TableSpec) Signature() string {
 	st := t
@@ -388,7 +388,7 @@ type tempElem struct {
 }
 
 // Compile validates d against the helper's profiles. The breadth limits are
-// enforced here too (defence in depth: the helper does not trust RemoteHound
+// enforced here too (defense in depth: the helper does not trust RemoteHound
 // to have checked).
 func (t TableSpec) Compile(d DesiredState, now time.Time) (*compiled, error) {
 	known := map[string]bool{}

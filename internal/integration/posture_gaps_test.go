@@ -16,8 +16,8 @@ import (
 func TestPostureOldClientIsNotSentTheCheck(t *testing.T) {
 	h := start(t)
 	ops := newGroup(t, h, "Ops")
-	cur := enrolTaskDevice(t, h, ops, "cur-box", "agent v2 os=linux ver=10 tasks=catalog")
-	old := enrolTaskDevice(t, h, ops, "old-box", "agent v2 os=linux ver=9 tasks=catalog")
+	cur := enrollTaskDevice(t, h, ops, "cur-box", "agent v2 os=linux ver=10 tasks=catalog")
+	old := enrollTaskDevice(t, h, ops, "old-box", "agent v2 os=linux ver=9 tasks=catalog")
 
 	// The fleet schedule reaches only the client that knows the task.
 	patchAs(t, h, "/api/v1/settings", map[string]any{"posture_collect": true})
@@ -63,7 +63,7 @@ func TestPostureOldClientIsNotSentTheCheck(t *testing.T) {
 func TestPostureIncompleteReportIsNotOK(t *testing.T) {
 	h := start(t)
 	ops := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
 	patchAs(t, h, "/api/v1/settings", map[string]any{"posture_collect": true})
 
 	// The journal could not be read: no threats listed, but no claim of none.

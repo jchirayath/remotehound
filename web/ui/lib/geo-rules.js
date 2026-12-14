@@ -18,7 +18,7 @@ export function countryOptions(known, locale) {
 }
 
 /** A list in canonical form: upper-case, sorted, without duplicates. */
-export function normalise(list) {
+export function normalize(list) {
   return [...new Set((list || []).map(c => String(c).trim().toUpperCase()).filter(Boolean))].sort()
 }
 
@@ -57,7 +57,7 @@ export function selfWarning(st, form) {
   // A knock opening lasts only while knock bypass stays on.
   const lasting = you.exempt && (you.lasting && !(you.exempt === 'opened by a knock' && form.bypass === false))
   if (lasting) return null
-  const listed = normalise(form.countries).includes(you.country)
+  const listed = normalize(form.countries).includes(you.country)
   if (!listed || form.mode === 'off' || !form.web) return null
   const fix = 'Add an allowlist entry without an expiry for yourself on the Firewall screen, or keep knock bypass on and use a knock credential'
   if (form.mode === 'enforce') {
@@ -112,6 +112,6 @@ export function firewallSummary(fw) {
 }
 
 /** Profiles chosen for the kernel rules, in canonical form (sorted, unique). */
-export function normaliseProfiles(list) {
+export function normalizeProfiles(list) {
   return [...new Set((list || []).map(p => String(p).trim()).filter(Boolean))].sort()
 }

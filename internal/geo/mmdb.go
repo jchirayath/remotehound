@@ -24,7 +24,7 @@ const (
 	maxDepth    = 32        // maps/arrays/pointers nested deeper are refused
 	maxEntries  = 4096      // entries in one map or array
 	maxBlob     = 64 << 10  // bytes in one string or byte array
-	maxDecoded  = 1 << 20   // bytes one lookup may materialise in total
+	maxDecoded  = 1 << 20   // bytes one lookup may materialize in total
 	dataSepSize = 16        // NUL bytes between the search tree and the data section
 )
 

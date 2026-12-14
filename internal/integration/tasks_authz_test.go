@@ -60,7 +60,7 @@ func TestTaskOperatorScheduleStopsWhenTheirAccessChanges(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := start(t)
 			grp := newGroup(t, h, "Ops")
-			ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+			ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
 			var u struct{ Data struct{ ID string } }
 			h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{grp}}, 201, &u)
 			setOperatorsRun(t, h, true)
@@ -113,7 +113,7 @@ func TestTaskOperatorScheduleStopsWhenTheirAccessChanges(t *testing.T) {
 func TestTaskRunEndsWhenDeviceLeavesTheOperatorsGroups(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=catalog")
 	var u struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &u)
 	setOperatorsRun(t, h, true)
@@ -149,8 +149,8 @@ func TestTaskRunEndsWhenDeviceLeavesTheOperatorsGroups(t *testing.T) {
 func TestTaskConsoleLimitAndOperatorLimits(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
-	bob := enrolTaskDevice(t, h, grp, "lovelace-desk", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	bob := enrollTaskDevice(t, h, grp, "lovelace-desk", "agent v2 os=linux tasks=catalog")
 	var u struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{grp}}, 201, &u)
 	op := h.as(u.Data.ID)
@@ -173,8 +173,8 @@ func TestTaskConsoleLimitAndOperatorLimits(t *testing.T) {
 func TestTaskUserScopeAndUnreportedInstallsAreNotEligible(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	userDev := enrolScoped(t, h, grp, "ada-user", "user")
-	noScope := enrolScoped(t, h, grp, "ada-noscope", "")
+	userDev := enrollScoped(t, h, grp, "ada-user", "user")
+	noScope := enrollScoped(t, h, grp, "ada-noscope", "")
 	var p struct {
 		Data struct {
 			NotEligible []struct{ DeviceID, Reason string } `json:"not_eligible"`
@@ -195,10 +195,10 @@ func TestTaskUserScopeAndUnreportedInstallsAreNotEligible(t *testing.T) {
 	}
 }
 
-// enrolScoped is enrolTaskDevice with another install_scope claim.
-func enrolScoped(t *testing.T, h *harness, grp, name, scope string) *taskDevice {
+// enrollScoped is enrollTaskDevice with another install_scope claim.
+func enrollScoped(t *testing.T, h *harness, grp, name, scope string) *taskDevice {
 	t.Helper()
-	d := enrolTaskDevice(t, h, grp, name, "")
+	d := enrollTaskDevice(t, h, grp, name, "")
 	_ = h.app.Store.Update(func(st *model.State) error {
 		st.Devices[d.id].InstallScope = scope
 		return nil
@@ -210,7 +210,7 @@ func enrolScoped(t *testing.T, h *harness, grp, name, scope string) *taskDevice 
 func TestTaskFetchedRunWithoutResultEndsInterrupted(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
 	var sch schedRec
 	body := powerSet(ada.id)
 	body["concurrency"] = 1

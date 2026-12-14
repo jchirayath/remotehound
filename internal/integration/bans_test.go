@@ -1,5 +1,5 @@
 // Automatic bans end to end in-process: real wrong-code signals through the
-// enrolment API, tunnel/knock signals through the firewall service, the real
+// enrollment API, tunnel/knock signals through the firewall service, the real
 // rh-firewall helper (HTTP) and an in-memory nft.
 //
 // @kind:integration
@@ -37,7 +37,7 @@ func wrongCodesFrom(t *testing.T, h *harness, ip string, n int) {
 type banList struct {
 	Data []struct {
 		ID, Addr, Reason, Counts string
-		Offences                 int
+		Offenses                 int       `json:"offences"`
 		ExpiresAt                time.Time `json:"expires_at"`
 	}
 }
@@ -83,7 +83,7 @@ func TestAutomaticBansLifecycle(t *testing.T) {
 		}
 	}
 	h.do("GET", "/api/v1/firewall/bans", nil, 200, &bl)
-	if len(bl.Data) != 1 || bl.Data[0].Addr != "203.0.113.66" || bl.Data[0].Reason != model.BanWrongCodes || bl.Data[0].Offences != 1 ||
+	if len(bl.Data) != 1 || bl.Data[0].Addr != "203.0.113.66" || bl.Data[0].Reason != model.BanWrongCodes || bl.Data[0].Offenses != 1 ||
 		time.Until(bl.Data[0].ExpiresAt) < 59*time.Minute || time.Until(bl.Data[0].ExpiresAt) > 61*time.Minute {
 		t.Fatalf("bans: %+v", bl.Data)
 	}
@@ -122,7 +122,7 @@ func TestAutomaticBansLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// (The enrolment limiter now pauses this address for a minute, so the next
+	// (The enrollment limiter now pauses this address for a minute, so the next
 	// failures arrive as tunnel signals.)
 	for i := 0; i < 10; i++ {
 		fw.Signal(firewall.SignalTunnelAuth, "203.0.113.66")
@@ -131,7 +131,7 @@ func TestAutomaticBansLifecycle(t *testing.T) {
 	h.do("GET", "/api/v1/firewall/bans", nil, 200, &bl)
 	var rep *struct {
 		ID, Addr, Reason, Counts string
-		Offences                 int
+		Offenses                 int       `json:"offences"`
 		ExpiresAt                time.Time `json:"expires_at"`
 	}
 	for i := range bl.Data {
@@ -139,7 +139,7 @@ func TestAutomaticBansLifecycle(t *testing.T) {
 			rep = &bl.Data[i]
 		}
 	}
-	if rep == nil || rep.Offences != 2 || time.Until(rep.ExpiresAt) < 23*time.Hour {
+	if rep == nil || rep.Offenses != 2 || time.Until(rep.ExpiresAt) < 23*time.Hour {
 		t.Fatalf("repeat ban: %+v", rep)
 	}
 

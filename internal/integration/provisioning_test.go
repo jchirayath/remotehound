@@ -1,6 +1,6 @@
 package integration
 
-// Provisioning codes (ADR-0011) end to end: reusable enrolment for build
+// Provisioning codes (ADR-0011) end to end: reusable enrollment for build
 // scripts — use counting (and the race on the last use), expiry, revocation,
 // the machine type, replacing the old entry of a rebuilt machine (only the
 // offline, provisioned, same-group one), the header form of GET /e, admin-only
@@ -43,7 +43,7 @@ type provCreated struct {
 }
 
 // startProv is a harness behind a trusted proxy (127.0.0.1), so each
-// enrolment can come from its own address and the per-address public rate
+// enrollment can come from its own address and the per-address public rate
 // limit (30/min) does not decide the tests.
 func startProv(t *testing.T) *harness {
 	t.Helper()
@@ -70,7 +70,7 @@ func createProv(t *testing.T, h *harness, body map[string]any) provCreated {
 	return c
 }
 
-// provRedeem enrols a fresh key with code; returns status, device ID and the signer.
+// provRedeem enrolls a fresh key with code; returns status, device ID and the signer.
 func provRedeem(t *testing.T, h *harness, code, hostname, osName string) (int, string, ssh.Signer, map[string]any) {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -132,7 +132,7 @@ func scriptWithHeader(t *testing.T, h *harness, code, ua string) string {
 	return string(b[:n])
 }
 
-func TestProvisioningCodeEnrolsUpToItsLimit(t *testing.T) {
+func TestProvisioningCodeEnrollsUpToItsLimit(t *testing.T) {
 	h := startProv(t)
 	g := newGroup(t, h, "Builds")
 	c := createProv(t, h, map[string]any{"label": "AVD pool", "group_id": g, "os": "linux", "max_uses": 3, "ttl_days": 30, "task_cap": "catalog"})
@@ -184,13 +184,13 @@ func TestProvisioningCodeEnrolsUpToItsLimit(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		st, id, _, body := provRedeem(t, h, d.Code, "build-"+strconv.Itoa(i), "linux")
 		if st != 201 || id == "" {
-			t.Fatalf("enrolment %d: %d %v", i, st, body)
+			t.Fatalf("enrollment %d: %d %v", i, st, body)
 		}
 		devs = append(devs, id)
 	}
 	st, _, _, body := provRedeem(t, h, d.Code, "build-4", "linux")
 	if st != 410 || code(body) != "ENROLL_CODE_USED" {
-		t.Fatalf("fourth enrolment: %d %v", st, body)
+		t.Fatalf("fourth enrollment: %d %v", st, body)
 	}
 	if s := getScript(t, h.srv.URL+"/e/"+d.Code, "curl/8.6.0"); !strings.Contains(s, "reached its limit") {
 		t.Fatalf("used-up script: %.200s", s)
@@ -241,7 +241,7 @@ func TestProvisioningCodeExpiredRevokedAndWrongOSAreRefused(t *testing.T) {
 	// A device enrolled with an "off" code is capped off.
 	st, id, _, body := provRedeem(t, h, c.Data.Code, "srv-1", "linux")
 	if st != 201 {
-		t.Fatalf("enrol: %d %v", st, body)
+		t.Fatalf("enroll: %d %v", st, body)
 	}
 	var dev struct {
 		Data struct {
@@ -295,7 +295,7 @@ func TestProvisioningCodeExpiredRevokedAndWrongOSAreRefused(t *testing.T) {
 	}
 }
 
-// Two machines racing for the last use: exactly one enrols.
+// Two machines racing for the last use: exactly one enrolls.
 func TestProvisioningCodeLastUseRace(t *testing.T) {
 	h := startProv(t)
 	for round := 0; round < 3; round++ {
@@ -352,7 +352,7 @@ func TestProvisioningReplaceDeletesOnlyTheOfflineSameMachine(t *testing.T) {
 	_, old, _, _ := provRedeem(t, h, ca.Data.Code, "web-1", "linux")         // offline: replaced
 	_, older, _, _ := provRedeem(t, h, ca.Data.Code, "WEB-1.local", "linux") // offline (replaced the first already)
 	if h.app.Devices.Device(old) != nil {
-		t.Fatal("the second enrolment did not replace the first")
+		t.Fatal("the second enrollment did not replace the first")
 	}
 	_, online, signer, _ := provRedeem(t, h, ca.Data.Code, "web-2", "linux")
 	// Rename its hostname to web-1 so it is the same machine, then bring it online.
@@ -469,7 +469,7 @@ func TestProvisioningCodesAreAdminOnlyAndValidated(t *testing.T) {
 	}
 	wantAudit(t, h, "provisioning.create", "provisioning:"+c.Data.ID, 1)
 	// The code works only through the script path: never as an ssh login name
-	// (ids.ValidCode refuses it), so typed enrolment cannot use it.
+	// (ids.ValidCode refuses it), so typed enrollment cannot use it.
 	cl, err := ssh.Dial("tcp", h.app.Tunnel.Addr().String(), &ssh.ClientConfig{User: c.Data.Code, Auth: []ssh.AuthMethod{ssh.Password("")},
 		HostKeyCallback: ssh.FixedHostKey(h.app.Tunnel.HostKey()), Timeout: 3 * time.Second})
 	if err == nil {

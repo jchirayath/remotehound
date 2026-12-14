@@ -5,7 +5,7 @@
 // so the journey checks what surrounds it: finding a device on the Connections screen and opening its
 // history, changing how long history is kept (audited), and the denied paths (another group's device is
 // 404 and not listed; an operator cannot change the setting).
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrollDevice } from '../fixtures.mjs'
 
 const STAMP = Date.now().toString(36)
 const NAME = `e2e-conn-${STAMP}`
@@ -21,7 +21,7 @@ async function patchSettings(request, origin, body) {
 test.afterAll(async ({ request }) => { await patchSettings(request, ADMIN, { connection_retention_days: 90 }) })
 
 test('@feature:connections from the menu to one device: search, range, then its history', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   await open(page, '/')
   await page.getByRole('navigation').getByRole('link', { name: 'Connections' }).first().click()
   await expect(page).toHaveURL(/\/connections/)
@@ -52,7 +52,7 @@ test('@feature:connections @feature:settings an admin changes how long history i
 
 test('@feature:connections another group\'s device is 404 and not listed for an operator', async ({ request }) => {
   const g = await api(request, ADMIN, 'POST', '/api/v1/groups', { name: `Conn ${STAMP}` })
-  const id = await enrolDevice(request, { name: `${NAME}-hidden`, groupId: g.body.data.id })
+  const id = await enrollDevice(request, { name: `${NAME}-hidden`, groupId: g.body.data.id })
   for (const what of ['timeline', 'connections']) {
     expect((await api(request, OPERATOR, 'GET', `/api/v1/devices/${id}/${what}`)).status).toBe(404)
     expect((await api(request, ADMIN, 'GET', `/api/v1/devices/${id}/${what}`)).status).toBe(200)

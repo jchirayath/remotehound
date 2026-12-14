@@ -413,7 +413,7 @@ export function runActions(r, onDone) {
 export async function cancelRun(r, onDone) {
   const ok = await confirmDialog({ title: `Cancel ${r.task} on ${r.device_name || r.device_id}?`, body: 'The device has not fetched it yet, so nothing runs.', confirmLabel: 'Cancel run', cancelLabel: 'Keep it', tone: 'danger' })
   if (!ok) return
-  try { await api.post(`/api/v1/tasks/runs/${encodeURIComponent(r.id)}/cancel`, {}); toast('Run cancelled', { tone: 'success' }); onDone?.() } catch (err) { toastError(err) }
+  try { await api.post(`/api/v1/tasks/runs/${encodeURIComponent(r.id)}/cancel`, {}); toast('Run canceled', { tone: 'success' }); onDone?.() } catch (err) { toastError(err) }
 }
 
 export async function retryRun(r, onDone) {

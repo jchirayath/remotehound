@@ -47,7 +47,7 @@ RH_SMTP_FROM=RemoteHound <remotehound@example.com>
 ## Roles at a glance
 
 - **Admin**: everything, including users, settings, logs and debugging.
-- **Operator**: connect to, enrol and manage devices in their groups.
+- **Operator**: connect to, enroll and manage devices in their groups.
 - **Viewer**: see devices and sessions in their groups, read-only.
 
 ## If you cannot sign in

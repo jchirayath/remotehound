@@ -72,7 +72,7 @@ type adoptValues struct {
 	Forwards                                     []int
 	// Knock: the device's own knock credential (auto-knock), or nil.
 	Knock *firewall.DeviceKnock
-	// UpdateKeys: the keys that sign client updates (clientupdate.EnrolKeys).
+	// UpdateKeys: the keys that sign client updates (clientupdate.EnrollKeys).
 	UpdateKeys string
 }
 
@@ -156,7 +156,7 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	if !knock.For(st.SSHPublicHost, st.SSHPublicPort) {
 		knock = nil
 	}
-	av := adoptValues{UpdateKeys: clientupdate.EnrolKeys(&st), BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
+	av := adoptValues{UpdateKeys: clientupdate.EnrollKeys(&st), BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
 		Port: st.SSHPublicPort, KnownHosts: kh, KeyFile: keyFile(kt), Forwards: ports}
 	if knock != nil {
 		k := knock.Knock
@@ -211,7 +211,7 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	return script, nil
 }
 
-// errKnockFull: the knock credential table is full (enrolment goes on without one).
+// errKnockFull: the knock credential table is full (enrollment goes on without one).
 var errKnockFull = errors.New("knock credentials full")
 
 // rekeyWindow: how long after fetching its install script a device may bind
@@ -268,7 +268,7 @@ func (s *Service) UpdateScript() ([]byte, error) {
 	if !scriptURLRe.MatchString(base) {
 		return nil, errors.New("the Public URL in Settings is not valid")
 	}
-	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1", "__RH_UPDATE_KEYS__", clientupdate.EnrolKeys(&st)).Replace(client.BootstrapSH))
+	return packUpdate(strings.NewReplacer("__RH_BASE_URL__", base, "__RH_UPDATE__", "1", "__RH_UPDATE_KEYS__", clientupdate.EnrollKeys(&st)).Replace(client.BootstrapSH))
 }
 
 // maxUpdateScript is MAX_UPDATE of every runner since client v1 (protocol §12.4).

@@ -25,7 +25,7 @@ const svc = (s) => h('span', { class: 'os' }, icon(`domain.service.${['ssh', 'rd
 const device = (s) => deviceLink(s)
 const traffic = (s) => `${bytes(s.bytes_in)} in · ${bytes(s.bytes_out)} out`
 
-/** Badges capitalise each word by default; sentence-case ones keep their text as written. */
+/** Badges capitalize each word by default; sentence-case ones keep their text as written. */
 const sentence = (el) => { el.classList.add('badge--sentence'); return el }
 
 /** Owner cell: "You" for your own sessions, plus the "Shared with you" badge from my_share. */

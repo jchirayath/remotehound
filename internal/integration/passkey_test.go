@@ -362,7 +362,7 @@ func TestStepUpPolicies(t *testing.T) {
 	var op struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "ada.op@example.com", "role": "operator", "group_ids": []string{grp.Data.ID}}, 201, &op)
 	operator := h.as(op.Data.ID)
-	devID := enrolOnline(t, h, grp.Data.ID) // sets public_url to the test server (same RP ID, new origin)
+	devID := enrollOnline(t, h, grp.Data.ID) // sets public_url to the test server (same RP ID, new origin)
 	a := wt.New(wt.ES256)
 	registerPasskey(t, h, a, "Ada key")
 

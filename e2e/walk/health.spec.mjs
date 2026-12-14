@@ -4,7 +4,7 @@
 // connects, plus a forced answer with issues (the e2e devices cannot run the inventory).
 // @kind:walkthrough
 // @feature:health
-import { test, expect, open, a11y, api, ADMIN, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, a11y, api, ADMIN, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-health-walk-${Date.now().toString(36)}`
 const MIN = 44
@@ -40,7 +40,7 @@ async function small(page, scope) {
 }
 
 test('@feature:health device Health tab: data state with issues and fixes, light and dark, targets', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   await page.route(url => url.pathname === `/api/v1/devices/${id}/health`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(REPORT(id)) }))
   for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme })
@@ -48,7 +48,7 @@ test('@feature:health device Health tab: data state with issues and fixes, light
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
     const issues = page.getByRole('list', { name: 'Health issues' })
     await expect(issues.getByRole('listitem')).toHaveCount(3)
-    await expect(issues.getByRole('listitem').first()).toContainText('Critical') // words, not only colour
+    await expect(issues.getByRole('listitem').first()).toContainText('Critical') // words, not only color
     await expect(page.getByText('Disk encryption (LUKS)')).toBeVisible()
     await expect(page.getByRole('list', { name: 'Inventory history, newest first' }).getByRole('listitem')).toHaveCount(1)
     await a11y(page)
@@ -60,7 +60,7 @@ test('@feature:health device Health tab: data state with issues and fixes, light
 })
 
 test('@feature:health device Health tab: the server\'s answer for a device without tasks (empty facts, how to enable)', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-off`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-off`, os: 'linux' })
   await open(page, `/devices/${id}?tab=health`)
   await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
   await expect(page.getByText('No inventory (tasks off)', { exact: true }).first()).toBeVisible()
@@ -70,7 +70,7 @@ test('@feature:health device Health tab: the server\'s answer for a device witho
 })
 
 test('@feature:health device Health tab: error state shows the request ID and retries', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-err`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-err`, os: 'linux' })
   page.allowedErrors = [/500/]
   await page.route(url => url.pathname === `/api/v1/devices/${id}/health`, route => route.fulfill({
     status: 500, headers: { 'Content-Type': 'application/problem+json', 'X-Request-Id': 'e2e-health-0001' },

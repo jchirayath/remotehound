@@ -5,7 +5,7 @@
  */
 import { bytes, duration, absoluteTime, plural } from './format.js'
 
-/** Levels, best first. Every level has text and an icon, so colour is never the only signal. */
+/** Levels, best first. Every level has text and an icon, so color is never the only signal. */
 export const HEALTH_LEVELS = Object.freeze({
   ok: { label: 'Healthy', tone: 'success', icon: 'status.success', rank: 0 },
   info: { label: 'Info', tone: 'info', icon: 'status.info', rank: 1 },

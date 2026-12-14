@@ -5,7 +5,7 @@
 // debounce and delivery are covered by the integration tests.
 // @kind:walkthrough
 // @feature:device-alerts
-import { test, expect, open, a11y, api, ADMIN, enrolDevice, auditFor } from '../fixtures.mjs'
+import { test, expect, open, a11y, api, ADMIN, enrollDevice, auditFor } from '../fixtures.mjs'
 
 const NAME = `e2e-alerts-walk-${Date.now().toString(36)}`
 const MIN = 44
@@ -32,7 +32,7 @@ async function small(page, scope) {
 const device = async (request, id) => (await api(request, ADMIN, 'GET', `/api/v1/devices/${id}`)).body.data
 
 test('@feature:device-alerts device Alerts card: both switches toggle and persist, light and dark, targets', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: NAME })
+  const id = await enrollDevice(request, { name: NAME })
   try {
     for (const scheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme: scheme })
@@ -63,7 +63,7 @@ test('@feature:device-alerts device Alerts card: both switches toggle and persis
 })
 
 test('@feature:device-alerts device Alerts card: a failed save puts the switch back and shows the request ID', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-err` })
+  const id = await enrollDevice(request, { name: `${NAME}-err` })
   try {
     page.allowedErrors = [/500/]
     await page.route(url => url.pathname === `/api/v1/devices/${id}/alerts`, route => route.fulfill({
@@ -82,7 +82,7 @@ test('@feature:device-alerts device Alerts card: a failed save puts the switch b
 })
 
 test('@feature:device-alerts device list: the bulk Alerts… drawer applies a choice to the selection, light and dark, targets', async ({ page, request }) => {
-  const ids = [await enrolDevice(request, { name: `${NAME}-a` }), await enrolDevice(request, { name: `${NAME}-b` })]
+  const ids = [await enrollDevice(request, { name: `${NAME}-a` }), await enrollDevice(request, { name: `${NAME}-b` })]
   try {
     await api(request, ADMIN, 'PATCH', `/api/v1/devices/${ids[1]}/alerts`, { notify_online: true }) // kept by "Leave as it is"
     for (const scheme of ['light', 'dark']) {

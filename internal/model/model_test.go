@@ -6,7 +6,7 @@ import "testing"
 
 func TestFillDefaultsOnlyFillsZeroValues(t *testing.T) {
 	d := DefaultSettings("https://rh.example.com", "rh.example.com", 2222)
-	if d.FirewallAutoAllowEnrolment || d.FirewallAutoAllowDays != 30 || d.FirewallAutoAllowProfile != "tunnel" {
+	if d.FirewallAutoAllowEnrollment || d.FirewallAutoAllowDays != 30 || d.FirewallAutoAllowProfile != "tunnel" {
 		t.Fatalf("defaults: %+v", d)
 	}
 	if d.FillDefaults() {

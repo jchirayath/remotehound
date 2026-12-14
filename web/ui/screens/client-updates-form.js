@@ -135,7 +135,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
     const f = field({ id: 'settings.client_update_key', label: 'Public key', type: 'textarea', rows: 6, required: true, mono: true, maxlength: 2048, placeholder: 'ssh-rsa AAAA…' })
     const msg = h('div', { class: 'form__msg' })
     const form = h('form', { class: 'form', novalidate: true, id: 'cu-key-form' }, msg,
-      h('p', { class: 'muted' }, 'Only devices that enrol from now on get this key. Devices that are already enrolled follow when they get an update that names it, signed with a key they trust.'), f.el)
+      h('p', { class: 'muted' }, 'Only devices that enroll from now on get this key. Devices that are already enrolled follow when they get an update that names it, signed with a key they trust.'), f.el)
     const save = button({ label: 'Add key', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'cu-key-form')
     const d = drawer({ title: 'Add a public key', content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })

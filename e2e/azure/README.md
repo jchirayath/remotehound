@@ -2,12 +2,12 @@
 
 `run.sh` tests RemoteHound on real machines, unattended, and is the **required gate before
 any version is tagged** ([docs/RELEASE.md](../../docs/RELEASE.md)). It builds the bundle
-from this checkout's `HEAD` on an Azure VM with the rh-firewall helper, enrols Windows
+from this checkout's `HEAD` on an Azure VM with the rh-firewall helper, enrolls Windows
 Server 2019, Windows 11 and Ubuntu clients and **this Mac**, with the install scripts and
 the script-free ssh commands ([ADR-0005](../../docs/adr/0005-scriptless-enrolment.md)), and
 checks the result through the API, Guacamole and a browser. It creates **one** resource
 group and deletes it at the end, also when a step fails or you press Ctrl+C, and it always
-removes the Mac's test enrolment.
+removes the Mac's test enrollment.
 
 ```bash
 az login                      # once
@@ -25,7 +25,7 @@ screenshots, and each device's output.
 |---|---|---|
 | Ubuntu 22.04 | 8.9 | Install code with a key, reconnect command, SSH probe, Guacamole SSH token, browser session; **script install** (`curl … \| sudo sh`) with the **Diagnostics block** showing its VNet address; a wrong-machine code fails at "Step 3 of 6" with the block and is not used up; **firewall**: its auto-knock credential is deleted first (so it behaves like a device without one), then it is listed as would-be-blocked in monitor mode, and in enforce mode its new connection is dropped (counter rises), an allowlist entry lets it in, removing the entry blocks the next reconnect, and the **bash knock one-liner** opens it again within seconds |
 | Ubuntu 18.04 | 7.6 | Install code + reconnect; one-time code, session end, code used up, second session not flagged as a duplicate; in enforce mode: cannot reach the server's protected SSH port, a **script install** whose knock packets are dropped (iptables) fails at "Step 6 of 6 … timed out or blocked" (exit 2) with the block; then a script install with nothing allowlisted comes online by **auto-knock** (its watchdog knocks with the device's own credential) |
-| Windows 11 (25H2 Pro) | 9.5 (built in) | **Provisioning code** with the commands from [the guide](../../docs/user/provisioning.md), as SYSTEM: the code is encrypted to a one-time key, the device comes online, and with all script text and command parameters logged the code is in no PowerShell event log; **script install** (`irm … \| iex` as administrator) with the Diagnostics block, RDP probe, Guacamole RDP token, **browser session**; a wrong-machine code fails at "Step 3 of 6"; the typed ssh command + reconnect; **device tasks** (installed with `RH_TASKS=catalog`): `software.install admin-tools` through Chocolatey (which the runner installs), the same again finds everything present, `software.update`, a typed install and a custom script refused by the server (`not_eligible`), `logs.errors` summarises the last 2 hours of event-log errors, `system.restart` reboots it and the watchdog comes back; **firewall** (its auto-knock credential deleted first): would-be-blocked in monitor mode, dropped in enforce mode, the **PowerShell knock one-liner** opens it |
+| Windows 11 (25H2 Pro) | 9.5 (built in) | **Provisioning code** with the commands from [the guide](../../docs/user/provisioning.md), as SYSTEM: the code is encrypted to a one-time key, the device comes online, and with all script text and command parameters logged the code is in no PowerShell event log; **script install** (`irm … \| iex` as administrator) with the Diagnostics block, RDP probe, Guacamole RDP token, **browser session**; a wrong-machine code fails at "Step 3 of 6"; the typed ssh command + reconnect; **device tasks** (installed with `RH_TASKS=catalog`): `software.install admin-tools` through Chocolatey (which the runner installs), the same again finds everything present, `software.update`, a typed install and a custom script refused by the server (`not_eligible`), `logs.errors` summarizes the last 2 hours of event-log errors, `system.restart` reboots it and the watchdog comes back; **firewall** (its auto-knock credential deleted first): would-be-blocked in monitor mode, dropped in enforce mode, the **PowerShell knock one-liner** opens it |
 | Windows Server 2019 | 9.5 (built in) | Install code + reconnect; one-time code, RDP probe, Guacamole RDP token, browser session (from an **allowlisted** address while the firewall enforces) |
 | Windows Server 2019 | 7.7 (Microsoft's portable zip, checksum pinned) | Install code + reconnect; one-time code |
 | Windows Server 2019 | – | A code for another OS is refused in the person's window and not used up; the cmd line pasted into PowerShell runs nothing |
@@ -61,7 +61,7 @@ tunnel service, so the check does not wait out the watchdog's back-off (up to 5 
 - **Always cleaned up**, also on failure or Ctrl+C (the exit trap): the typed session is
   ended and its folder (and `~/.remotehound`, if the run created it) removed; a script
   install is removed with its own `uninstall.sh` (launchd agent + folder), then checked.
-- **Network:** the server's NSG passes 2222/tcp, the enrolment listener (8445/tcp) and the
+- **Network:** the server's NSG passes 2222/tcp, the enrollment listener (8445/tcp) and the
   knock range (UDP 40000–40063) from your public IP only. Your network must allow those
   outbound.
 - **Privacy:** before the run ends, the results' text files have this Mac's hostname,
@@ -73,7 +73,7 @@ tunnel service, so the check does not wait out the watchdog's back-off (up to 5 
 - The UI is never exposed: the bundle's Caddy serves the UI on the server's loopback and
   the suite reaches it through an SSH tunnel. That matters, because the bundle runs the
   TEST-ONLY e2e overlay, which signs every UI request in as admin.
-- Devices enrol with scripts through a separate **enrolment-only** listener (8445,
+- Devices enroll with scripts through a separate **enrollment-only** listener (8445,
   `Caddyfile.azure`): `/e/*` and `/api/v1/enroll*`, no identity headers (any a client sends
   are removed), everything else 404, a certificate from a CA made for this run.
 - Firewall: SSH to the server from your public IP only; 2222, 8445 and the knock range from
@@ -97,7 +97,7 @@ and Windows' run-command round trips.
 | Variable | Default | |
 |---|---|---|
 | `RH_E2E_LOCATION` | `westus2` | Azure region (needs the Windows 11 image and 10 B-series vCPUs) |
-| `RH_E2E_CALLER_IP` | looked up | Your public IPv4, for the server's SSH, tunnel, enrolment and knock rules |
+| `RH_E2E_CALLER_IP` | looked up | Your public IPv4, for the server's SSH, tunnel, enrollment and knock rules |
 | `RH_E2E_PORT` | `9443` | Local tunnel port for the UI (`+1` is the operator view) |
 | `RH_E2E_BROWSER` | `1` | `0` leaves out the browser stage (not a release gate) |
 | `RH_E2E_MAC` | `1` | `0` leaves out the macOS leg (not a release gate) |

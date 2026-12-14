@@ -26,7 +26,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
-// ---- enrolments ---------------------------------------------------------------
+// ---- enrollments ---------------------------------------------------------------
 
 func (s *Server) listEnrollments(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.EnrollmentRead) {
@@ -163,7 +163,7 @@ func (s *Server) cleanupEnrollments(w http.ResponseWriter, r *http.Request) {
 
 // ---- groups ---------------------------------------------------------------------
 
-// Group colours are domain tokens (color.domain.group.*) defined in design/.
+// Group colors are domain tokens (color.domain.group.*) defined in design/.
 var groupColors = []string{"teal", "violet", "amber", "rose", "sky", "lime", "slate", "orange"}
 
 type groupView struct {
@@ -424,7 +424,7 @@ type userView struct {
 }
 
 // ownedCounts: notification channels, provisioning codes and knock commands
-// a user created. They belong to the organisation (a team's chat webhook, a
+// a user created. They belong to the organization (a team's chat webhook, a
 // code in a build system), so deleting the user does not end them unless
 // asked to (DELETE /users/{id}?revoke_owned=true).
 type ownedCounts struct {
@@ -438,7 +438,7 @@ type ownedCounts struct {
 }
 
 // owned lists the IDs of what u created (knock credentials made for a
-// device's own watchdog at enrolment are the device's, not the user's).
+// device's own watchdog at enrollment are the device's, not the user's).
 // Channels and knock credentials record the creator's email, provisioning
 // codes their ID.
 func owned(st *model.State, u *model.User) (channels, codes, knocks []string, shared int) {
@@ -908,18 +908,18 @@ type settingsPatch struct {
 	StepUpPolicy            *string             `json:"step_up_policy"`
 	RDPCertMode             *string             `json:"rdp_certs"`
 	// Host firewall automation (ADR-0006).
-	FirewallAutoAllowEnrolment *bool   `json:"firewall_auto_allow_enrolment"`
-	FirewallAutoAllowDays      *int    `json:"firewall_auto_allow_days"`
-	FirewallAutoAllowProfile   *string `json:"firewall_auto_allow_profile"`
-	FirewallAutoBan            *bool   `json:"firewall_auto_ban"`
-	FirewallBanTunnelFailures  *int    `json:"firewall_ban_tunnel_failures"`
-	FirewallBanWrongCodes      *int    `json:"firewall_ban_wrong_codes"`
-	FirewallBanMinutes         *int    `json:"firewall_ban_minutes"`
-	FirewallBanRepeatMinutes   *int    `json:"firewall_ban_repeat_minutes"`
-	FirewallBanAllowlisted     *bool   `json:"firewall_ban_allowlisted"`
-	FirewallBanIgnoreKnocks    *bool   `json:"firewall_ban_ignore_knocks"`
-	TaskOutputRetentionDays    *int    `json:"task_output_retention_days"`
-	TasksOperatorsRun          *bool   `json:"tasks_operators_run"`
+	FirewallAutoAllowEnrollment *bool   `json:"firewall_auto_allow_enrolment"`
+	FirewallAutoAllowDays       *int    `json:"firewall_auto_allow_days"`
+	FirewallAutoAllowProfile    *string `json:"firewall_auto_allow_profile"`
+	FirewallAutoBan             *bool   `json:"firewall_auto_ban"`
+	FirewallBanTunnelFailures   *int    `json:"firewall_ban_tunnel_failures"`
+	FirewallBanWrongCodes       *int    `json:"firewall_ban_wrong_codes"`
+	FirewallBanMinutes          *int    `json:"firewall_ban_minutes"`
+	FirewallBanRepeatMinutes    *int    `json:"firewall_ban_repeat_minutes"`
+	FirewallBanAllowlisted      *bool   `json:"firewall_ban_allowlisted"`
+	FirewallBanIgnoreKnocks     *bool   `json:"firewall_ban_ignore_knocks"`
+	TaskOutputRetentionDays     *int    `json:"task_output_retention_days"`
+	TasksOperatorsRun           *bool   `json:"tasks_operators_run"`
 	// Device health (ADR-0010).
 	HealthCollect            *bool `json:"health_collect"`
 	HealthOfflineWarnDays    *int  `json:"health_offline_warn_days"`
@@ -1214,8 +1214,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			set("client_updates_signer", func() { x.ClientUpdatesSigner = *p.ClientUpdatesSigner })
 		}
-		if p.FirewallAutoAllowEnrolment != nil {
-			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrolment = *p.FirewallAutoAllowEnrolment })
+		if p.FirewallAutoAllowEnrollment != nil {
+			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrollment = *p.FirewallAutoAllowEnrollment })
 		}
 		if p.FirewallAutoAllowDays != nil {
 			set("firewall_auto_allow_days", func() { x.FirewallAutoAllowDays = *p.FirewallAutoAllowDays })
@@ -1566,7 +1566,7 @@ func sameSet(a, b []string) bool {
 	return len(seen) == len(in)
 }
 
-// geoRule summarises the country rule and per-address limits, for the audit
+// geoRule summarizes the country rule and per-address limits, for the audit
 // record's before/after and for "did it change" (step-up, lockout checks).
 func geoRule(x *model.Settings) string {
 	return "mode=" + x.GeoMode + " countries=" + strings.Join(x.GeoCountries, ",") +
@@ -1666,7 +1666,7 @@ func lastingEntryFor(a netip.Addr, profile string, st *model.State) bool {
 	return false
 }
 
-// postureRule summarises the posture settings for the audit record and for
+// postureRule summarizes the posture settings for the audit record and for
 // "did it change" (step-up, schedule).
 func postureRule(x *model.Settings) string {
 	return "collect=" + strconv.FormatBool(x.PostureCollect) + " every_hours=" + strconv.Itoa(x.PostureIntervalHours) +

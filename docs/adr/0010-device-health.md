@@ -61,7 +61,7 @@ The thresholds are Settings (`health_*`, validated: critical beyond warning). A 
 checked. A device's status is its worst issue's level.
 
 ### UI
-A **Health** column (icon + words + count; colour never alone) and filter in the device list, sortable;
+A **Health** column (icon + words + count; color never alone) and filter in the device list, sortable;
 a **Health** tab on the device page (rules with reason, fix and *Run task…*, *Collect now*, the latest
 facts, the history); a fleet **Health** card on Overview (counts by level, top issues). All four states,
 light and dark, 44 px targets, help registry entries, docs/user/health.md.

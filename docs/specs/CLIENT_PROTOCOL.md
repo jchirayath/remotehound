@@ -29,7 +29,7 @@ knock credential, cannot run `system.inventory`, and work as before).
     `^rhp_[a-hjkmnp-z2-9]{32}$` (a reusable provisioning code, §1b). Both scripts check it again
     against `^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$` before anything else and never print it.
   - `__RH_SEEN_IP__` → the address that requested the script, as the server sees it (the same client
-    address the rest of the API uses: `X-Forwarded-For` is honoured only from `RH_TRUSTED_PROXIES`,
+    address the rest of the API uses: `X-Forwarded-For` is honored only from `RH_TRUSTED_PROXIES`,
     rightmost untrusted hop). It must parse as an IP address (`net/netip`) and is written in canonical
     form, IPv4-mapped addresses unmapped and any IPv6 zone dropped, so only `[0-9a-f.:]` can appear;
     anything else becomes `''`. Diagnostics only (§1a): the script checks it again
@@ -57,7 +57,7 @@ knock credential, cannot run `system.inventory`, and work as before).
   unknown or revoked → `RemoteHound: checking the code failed: this code is not valid or has expired
   (…). Fix: …`; used → `… this code was already used. Fix: …`; expired → `… this code has expired.
   Fix: …` (`POST /api/v1/enroll` tells these apart already: 404 / 410 / 410); a provisioning code with
-  no uses left → `… this provisioning code has reached its limit of enrolments. Fix: …`.
+  no uses left → `… this provisioning code has reached its limit of enrollments. Fix: …`.
 - Too many wrong codes from this client (IPv4 address / IPv6 /64: 10 a minute) or from everyone (300 a
   minute) → a tiny script that prints `RemoteHound is busy: … try again in a minute.` and exits 1; the
   code was not checked. `POST /api/v1/enroll` answers `RATE_LIMITED` (429) with the same `detail`.
@@ -78,18 +78,18 @@ person helping remotely can read it off the screen (7 lines; no code, no key):
 A value not known yet reads `not known` / `not checked yet`. Every failure is **one line**:
 `✗ Step <n> of 6 (<stage>) failed: <why>. Fix: <what to do>` (before stage 1: `✗ Could not start:
 …`), followed by the block. Exit status (sh; PowerShell sets `$LASTEXITCODE`): `0` connected, `1`
-error (nothing changed on a failed enrolment), `2` registered but the tunnel is not up (the watchdog
+error (nothing changed on a failed enrollment), `2` registered but the tunnel is not up (the watchdog
 keeps retrying; §7), `3` (macOS only) connected, but Screen Sharing and Remote Login are both off, so
 nothing can be reached (§7).
 
 ## 1b. Provisioning codes (ADR-0011)
 
-A provisioning code is a reusable code for unattended enrolment from build scripts: `rhp_` followed by
+A provisioning code is a reusable code for unattended enrollment from build scripts: `rhp_` followed by
 32 characters of the one-time code alphabet (about 158 bits), made by an admin for one group and one
 machine type, with a use limit (1–100) and an expiry (≤ 365 days). It goes through exactly the same
 doors as a one-time code — `GET /e/{code}`, `GET /e` with `X-RemoteHound-Code`, and the redeem (§2) — with
 the same wrong-code limits; the scripts need no option and behave the same (`--tasks=`, `RH_TASKS`).
-It is never accepted by the SSH enrolment of §9 (the login name must be a one-time code).
+It is never accepted by the SSH enrollment of §9 (the login name must be a one-time code).
 
 Differences in the server's answers: each successful redeem takes one use (atomically: two machines
 racing for the last use cannot both get it); with no uses left the redeem answers `ENROLL_CODE_USED`
@@ -164,7 +164,7 @@ OpenSSH refuses keys readable by others), `known_hosts` (the pinned line), `devi
 only with a knock credential (§11), `knock.conf` (KEY=VALUE: `RH_KNOCK_ID`, `RH_KNOCK_SECRET`,
 `RH_KNOCK_HOST`, `RH_KNOCK_BASE`, `RH_KNOCK_RANGE`; mode 600 in the 700 folder / the folder's protected
 ACL on Windows, exactly like the private key) and `.knock_window` (the last window it knocked in).
-Re-enrolment removes `knock.conf` when the new answer has no credential.
+Re-enrollment removes `knock.conf` when the new answer has no credential.
 Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
 `tasks.conf` (the task level, §12.1; `off` unless root chose otherwise) and, once tasks run, `tasks/`.
 Linux/macOS root installs from client v6: `remotehound-login` (§13) and, while passkey sign-in is set up,
@@ -236,7 +236,7 @@ from client version 3 (§12.9); a Windows client 2 still sends `agent v1`.)
   `<device_id>+task` login runs only `task-fetch v1` / `task-result v1`: §12.4; the `<device_id>+login`
   login runs only `login-ca v1`: §13.)
 
-## 5. Watchdog behaviour (self-healing)
+## 5. Watchdog behavior (self-healing)
 
 ```
 backoff = 2; knock_next = true                # knock on start, if there is a credential
@@ -278,7 +278,7 @@ The supervisor restarts the watchdog if it dies (systemd `Restart=always Restart
 
 Otherwise the script reads the lines `tunnel.log` gained since stage 5 (Windows: the whole log, written
 fresh in stage 5). Once ssh has exited at least twice and one of its own errors (`WARN ssh: …`) is
-recognised, it stops waiting; after 60 s it stops anyway. It prints the last 6 log lines, that the
+recognized, it stops waiting; after 60 s it stops anyway. It prints the last 6 log lines, that the
 device is registered and keeps retrying, and one failure line (§1a), exit status 2:
 
 | ssh's error contains | Failure line says | Fix |
@@ -308,10 +308,10 @@ passkey sign-in line from the account's `authorized_keys` (§13.2); if it cannot
 delete by hand. It does not disable sshd/RDP (the person may rely
 on them) but says so. Changes a task made (updates, a user, power settings) stay.
 
-## 9. Script-free enrolment over SSH (ADR-0005)
+## 9. Script-free enrollment over SSH (ADR-0005)
 
 No script is downloaded or run: the person types one command that uses the system's own OpenSSH client
-(Windows 10 1809+ / 11 / Server 2019+, macOS, Linux). The enrolment code is the SSH username.
+(Windows 10 1809+ / 11 / Server 2019+, macOS, Linux). The enrollment code is the SSH username.
 
 **Code modes** (`POST /api/v1/enrollments` → `mode`):
 - `persistent` (default): the scripts (§1–8), **or** ssh with an ed25519 key (RSA for the
@@ -402,7 +402,7 @@ refused. `ssh-attended` devices are refused at authentication. Nothing restarts 
 
 ## 10. Making a typed device permanent over SSH
 
-For an `ssh-manual` device on macOS or Linux, the hello text after enrolment and the device page
+For an `ssh-manual` device on macOS or Linux, the hello text after enrollment and the device page
 (`install_command`) show:
 ```sh
 ssh -i ~/.remotehound/<host>-<port>/<id_rsa|id_ed25519> -o IdentitiesOnly=yes -o HostKeyAlgorithms=<pinned type> \
@@ -453,24 +453,24 @@ and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host 
 
 When the server's host firewall helper has knocking on, an installed device's tunnel port may be closed
 to its address after the address changes. The watchdog then lets itself back in with its **own knock
-credential**, made at enrolment.
+credential**, made at enrollment.
 
 **Issuing.** On `POST /api/v1/enroll` (client version ≥ 2) and on `install v1` (§10) the server makes a
 device-owned credential when the helper reports a knock range and some profile holds
 `tcp/<ssh_public_port>` (else a profile named `tunnel`; else none). Its profiles are those, open duration
-the default (8 h), `auto: true` (the console shows "Auto: created at enrolment"), audited
+the default (8 h), `auto: true` (the console shows "Auto: created at enrollment"), audited
 `firewall.knock_create` with `auto: true` (and `replaced` on rotation). Any earlier auto credential of
-the same device (same device ID: a repeated `install v1`; a script re-enrolment is a new device) is
+the same device (same device ID: a repeated `install v1`; a script re-enrollment is a new device) is
 replaced in the same store transaction, and its open addresses move to the new one.
 The device receives `{id, secret, base, range, host}`; every value is allow-listed before it is sent
 (`^kn_[a-z0-9]{8,32}$`, 64 lower-case hex, range 64–4096 with base+range−1 ≤ 65535, host = the
 settings' SSH host by the hostname allow-list and equal to `ssh_host`). Without a helper, without
-knocking, or with a full credential table (2000) enrolment goes on without one. Deleting the credential
-in the console stops the device knocking until it enrols again. A disabled or deleted device's
+knocking, or with a full credential table (2000) enrollment goes on without one. Deleting the credential
+in the console stops the device knocking until it enrolls again. A disabled or deleted device's
 credential is unknown to the verifier, as for every device credential.
 
 **Device side.** The script re-checks each value (the same patterns, no leading zeros, and `host` must
-equal the tunnel host); an unusable credential is dropped with a warning and enrolment goes on. It
+equal the tunnel host); an unusable credential is dropped with a warning and enrollment goes on. It
 writes `knock.conf` (§3) and never prints the secret (not in step output, the diagnostics block or
 `tunnel.log`).
 
@@ -519,7 +519,7 @@ From client v7 `catalog` and `custom` also include `client.signed`: new versions
 signed with a key this device trusts (§12.12). `remotehound-tasks updates off` refuses them and keeps the rest.
 
 Set by root on the device only:
-- at enrolment: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the script, as
+- at enrollment: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the script, as
   root (`… | sudo sh -s -- --tasks=catalog`). `--tasks=off` is the default. Without root the flag is
   ignored with a warning (level `off`); any other value stops the script before anything changes.
 - later: `sudo sh "<dir>/remotehound-tasks" enable catalog|custom`, `… disable` (back to `off`),
@@ -557,7 +557,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 - `task-fetch v1 <run-id>` → stdout: one line of JSON, exit status 0. Refused (one line on stderr, exit
   1) when the live tunnel's level is `off`. A run ID that is not **this device's** run waiting to be
   fetched answers `not-found` on stderr, exit 1 — the same for another device's run and for an unknown,
-  cancelled, finished or already-fetched run (no oracle). Payload (strings and integers; only `params`
+  canceled, finished or already-fetched run (no oracle). Payload (strings and integers; only `params`
   nests):
   ```json
   {"run_id":"run_…","task":"power.set","params":{"on":"ac","sleep_minutes":"10"},
@@ -670,7 +670,7 @@ clients it ships meet every `min_client`.
 | `power.set` | catalog | yes | `on`: `ac`\|`battery`\|`both`; `sleep_minutes`, `display_sleep_minutes`, `disk_sleep_minutes`: `0`–`180` (at least one) | `pmset -c`/`-b`/`-a` `sleep`/`displaysleep`/`disksleep` | systemd-logind drop-in `/etc/systemd/logind.conf.d/remotehound-power.conf` (`IdleAction`, `IdleActionSec` from `sleep_minutes`); `gsettings` for the console user's display where present |
 | `system.restart` | catalog | no | `delay_minutes` `1`–`60` (default `1`); `force` `true`\|`false` | `shutdown -r +N` | `shutdown -r +N` |
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
-| `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarised on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarised on the device, §12.11 |
+| `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarized on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarized on the device, §12.11 |
 | `security.posture` (client v10) | catalog | yes (read-only) | — (none: any parameter is refused) | XProtect version and age, Remediator's last run, Gatekeeper, SIP, FileVault, firewall, §12.13 | ClamAV signatures, `clamd`, detections from clamd's own log and journal, rkhunter, chkrootkit, `/etc/ld.so.preload`, SELinux / AppArmor, firewall, disk encryption, §12.13 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
 | `client.signed` (client v7) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 | same |
@@ -702,7 +702,7 @@ if the script's is higher, keeps the key, `known_hosts`, `device.conf` and `task
 (§12.12) only if the device has none, restarts the
 tunnel (systemd, launchd, or the nohup watchdog), prints one line
 (`RemoteHound client updated in <dir> (script v<n>); the tunnel restarted.`) and exits 0. No HTTP, no
-prompts, no enrolment steps; an invalid install exits 1 with nothing changed.
+prompts, no enrollment steps; an invalid install exits 1 with nothing changed.
 
 ### 12.7 `system.inventory`: read-only health facts (ADR-0010; client v2)
 
@@ -928,12 +928,12 @@ current run, for `status`). `uninstall.ps1` also stops a running runner and dele
 **Consent (§12.1).** Levels `off` (default) and `catalog` only: **Windows has no level `custom`**, so
 custom scripts and `client.update` are never run on Windows (refused as above the level), and anything
 other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administrator on the device:
-- at enrolment, through the environment of the PowerShell that runs the one-liner (the script runs under
+- at enrollment, through the environment of the PowerShell that runs the one-liner (the script runs under
   `irm | iex`, so it takes no parameters):
   ```powershell
   $env:RH_TASKS = 'catalog'; irm https://rh.example.com/e/k7q2mx | iex
   ```
-  `off` sets `off`; unset keeps an earlier choice on re-enrolment (a new install starts `off`).
+  `off` sets `off`; unset keeps an earlier choice on re-enrollment (a new install starts `off`).
   `custom` or any other value stops the script before anything changes (failure line, exit status 1).
   Without Administrator rights `catalog` is ignored with a warning (per-user install, level `off`).
 - later, from an Administrator PowerShell:
@@ -975,7 +975,7 @@ pruning 30 days / 1 day for `dropped` / 500 folders):
   it starts, and every `choco` call gets `--cache-location=<that folder>`: SYSTEM's default
   `C:\Windows\Temp` lets ordinary users pre-create folders that Chocolatey's installer and choco's
   download cache would unpack and run from as SYSTEM.
-- **Per run** `tasks\runs\<run-id>\`: `payload.json` (re-serialised from the parsed answer with
+- **Per run** `tasks\runs\<run-id>\`: `payload.json` (re-serialized from the parsed answer with
   `secret_b64` and `script_b64` blanked; the answer itself is only in memory), `params.ok`, `state`
   (temp file + `ReplaceFile`), `output.log`, `exit`, `started`, `finished`, `timeout`, `boot`, `pid`
   (`<pid> <start time ticks>`: a PID that was reused is not the task), `work\` (the task's working
@@ -1005,7 +1005,7 @@ task names match case-sensitively, as everywhere in the protocol — `Software.I
 |---|---|---|---|
 | `software.install` | yes | `bundles`, `packages` (§12.8 set rules exactly: `^[a-z0-9][a-z0-9-]{0,30}(,[a-z0-9][a-z0-9-]{0,30}){0,63}$`, every entry known, no duplicates; at least one non-empty) | Chocolatey, one package at a time: `choco install <choco id> -y --no-progress` (exit 0, 1641 or 3010 = installed). A package whose `<choco root>\lib\<choco id>\<choco id>.nupkg` exists is `already present`. An ID that comes from the Microsoft Store (`whatsapp`) is installed for the signed-in user instead (**Microsoft Store apps** below). Output lines `installed:`, `already present:`, `not available on windows:`, `not available on windows (<reason>):` (Store apps with no one to install them for), `failed:` (package IDs, space-separated, a line only when non-empty); exit 1 only when an available package failed. **Pre-check** (v5): skipped when only Store apps are asked for and there is no one to install them for |
 | `software.update` | yes | — (any parameter refused) | `choco upgrade all -y --no-progress` (0, 1641, 3010 = success); without Chocolatey: `Nothing to update with on this computer (Chocolatey is not installed).`, exit 0 |
-| `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalised: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarised on the device (§12.11). The source is the event's provider; the message is `[event <id>] <the event text, every run of line breaks, tabs and spaces made one space>` (v4: only the first line, often just a heading) (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
+| `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalized: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarized on the device (§12.11). The source is the event's provider; the message is `[event <id>] <the event text, every run of line breaks, tabs and spaces made one space>` (v4: only the first line, often just a heading) (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
 | `security.posture` (v6) | yes (read-only) | — (none) | `Get-MpComputerStatus`, `Get-MpThreat`, `Get-MpThreatDetection`, `Get-CimInstance root/SecurityCenter2 AntiVirusProduct`, `Get-NetFirewallProfile`, `Get-BitLockerVolume` on the system drive, each in its own runspace with a 30 s limit; §12.13 |
 
@@ -1117,7 +1117,7 @@ The console shows catalog tasks in tabs by purpose (`tab` in the catalog API): *
 `system.inventory`, `logs.errors`, `security.posture`) and **Scripts** (`script`). The tab is presentation only; it changes nothing on the
 device.
 
-### 12.11 `logs.errors`: the error log, summarised on the device (client v4)
+### 12.11 `logs.errors`: the error log, summarized on the device (client v4)
 
 Read-only, like `system.inventory`. Shipped from client version 4 (`RH_CLIENT_VERSION=4`,
 `$ClientVersion = '4'`); an older runner would refuse it as an unknown task (§12.5), so the server does
@@ -1130,7 +1130,7 @@ itself**, never the raw entries.
 
 **Reading** (one reader, its stdin from `/dev/null`, stderr discarded, under a time limit of 300 s: at
 the limit it and everything it started get TERM, then KILL 2 s later, and the summary says reading
-stopped; what was read by then is summarised; if something it started still holds the pipe open, the
+stopped; what was read by then is summarized; if something it started still holds the pipe open, the
 pipe's reader is stopped 5 s after the reader ends). At most the newest **10000** entries are kept (each
 line cut at 1024 bytes; C0 control characters other than tab, DEL, C1 controls, U+2028–202E and
 U+2066–2069 removed, tabs become spaces); when that many were read, the summary says only the newest
@@ -1146,7 +1146,7 @@ were counted.
 Lines that do not start with a timestamp of the expected form (headers, the rest of a cut line) are not
 entries. Neither source readable (also: `journalctl` failed and there is no syslog file) → `failed: …`
 with the reason, exit 1, never an empty summary. No entries → the summary says so, exit 0. Nothing is
-written but the run's own work folder (the raw entries kept there while summarising are deleted at the
+written but the run's own work folder (the raw entries kept there while summarizing are deleted at the
 end, and when the task is stopped with TERM at its time limit); no log, setting or service is changed.
 
 **Summary** (the run's output, plain text, at most a few KiB; every entry is the timestamp as
@@ -1194,7 +1194,7 @@ on. A device at `custom` gets the server's own client as before (§12.6).
 **Trusted keys.** `<dir>/update-keys` (600, in the root-only folder): 1 to 4 lines, each the base64 of an RSA
 SubjectPublicKeyInfo (500 to 800 characters). A missing file, or any line of another form, means the device trusts
 no key. The file is written:
-- at a system-wide enrolment, from `RH_UPDATE_KEYS` in the script (replacing the keys of an earlier enrolment; no
+- at a system-wide enrollment, from `RH_UPDATE_KEYS` in the script (replacing the keys of an earlier enrollment; no
   keys in the script removes the file). An unusable list is left out, with a line that says so;
 - by `client.update` (level `custom`), only if the file does not exist;
 - by `client.signed`, with the `key=` lines of the manifest that passed the checks;
@@ -1271,14 +1271,14 @@ the one that connected, else the old one is put back; with `undo`, or a `pending
 put back.
 
 **Known limit:** if the runner is stopped (power loss) in these minutes **and** the new version cannot connect,
-nothing puts the old one back. Enrol the device again, or move the files back from `previous/` as root.
+nothing puts the old one back. Enroll the device again, or move the files back from `previous/` as root.
 
-Enrolment and `uninstall.sh` first run `remotehound-tasks _stop-update`. It creates `<dir>/.installing`, and while that
+Enrollment and `uninstall.sh` first run `remotehound-tasks _stop-update`. It creates `<dir>/.installing`, and while that
 file exists (at most 10 minutes, and not after a restart of the computer) no runner starts a run or settles an update. It then ends the runner that has the
 lock, also one that is still waiting for the server's answer. Only a runner in the middle of another task goes on
-with that task. Enrolment deletes `previous/`, `next/` and, when its files are written, `.installing`; `uninstall.sh`
+with that task. Enrollment deletes `previous/`, `next/` and, when its files are written, `.installing`; `uninstall.sh`
 deletes the folder. A `task-fetch` has 5 minutes in all, and a runner fetches nothing more once the tunnel is stopped, so the
-server cannot keep one waiting and use it later. Enrolment does this only after the server took the new key: if that
+server cannot keep one waiting and use it later. Enrollment does this only after the server took the new key: if that
 fails, the runner that may bring the device back is still there.
 
 A future client version has to keep the argument `--signed-update`, the command `_stop-update`, the folder `next/`,
@@ -1383,9 +1383,9 @@ turns it on for one account. The server can never turn it on or choose the accou
 exists. The console can only limit who uses it, or turn it off.
 
 Root turns it on and off:
-- at enrolment: `… | sudo sh -s -- --ssh-login=ada`. A name that is malformed, unknown, `root` or has UID 0
+- at enrollment: `… | sudo sh -s -- --ssh-login=ada`. A name that is malformed, unknown, `root` or has UID 0
   stops the script before anything changes. Without root, or with a provisioning code (§1b), it warns and
-  stays off. It is turned on after "Connected"; a failure there leaves the enrolment working.
+  stays off. It is turned on after "Connected"; a failure there leaves the enrollment working.
 - later: `sudo sh "<dir>/remotehound-login" enable <account> | disable | status`
 
 `enable`, before it asks the server for anything:

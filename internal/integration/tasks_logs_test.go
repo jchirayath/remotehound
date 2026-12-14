@@ -23,7 +23,7 @@ func logsErrors(params map[string]string, devIDs ...string) map[string]any {
 func TestTaskLogsErrorsParametersAndPayload(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=4 tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=4 tasks=catalog")
 
 	var cat struct {
 		Data []struct {
@@ -107,7 +107,7 @@ func TestTaskLogsErrorsParametersAndPayload(t *testing.T) {
 	}
 
 	// Windows: the catalog entry lists windows, so a v4 Windows system install gets it.
-	win := enrolWindows(t, h, grp, "win-pc", "system", "agent v2 os=windows ver=4 host=WIN-PC tasks=catalog")
+	win := enrollWindows(t, h, grp, "win-pc", "system", "agent v2 os=windows ver=4 host=WIN-PC tasks=catalog")
 	h.do("POST", "/api/v1/tasks/schedules", logsErrors(map[string]string{"hours": "168"}, win.id), 201, nil)
 	wrun := win.nextTask(t)
 	if out, _, err := win.taskCmd(h, "task-fetch v1 "+wrun, ""); err != nil || !strings.Contains(out, `"hours":"168"`) {
@@ -118,8 +118,8 @@ func TestTaskLogsErrorsParametersAndPayload(t *testing.T) {
 func TestTaskLogsErrorsDeniedPaths(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=4 tasks=catalog")
-	labDev := enrolTaskDevice(t, h, lab, "lab-box", "agent v2 os=linux ver=4 tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=4 tasks=catalog")
+	labDev := enrollTaskDevice(t, h, lab, "lab-box", "agent v2 os=linux ver=4 tasks=catalog")
 	var op, viewer struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
 	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &viewer)

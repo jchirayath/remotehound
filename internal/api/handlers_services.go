@@ -101,7 +101,7 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 	}
 	idx := slices.IndexFunc(list, func(c control.Container) bool { return c.Service == id })
 	if idx < 0 {
-		s.fail(w, r, apierr.NotFound(apierr.CodeControlTarget, "No container is labelled for "+id+"."))
+		s.fail(w, r, apierr.NotFound(apierr.CodeControlTarget, "No container is labeled for "+id+"."))
 		return
 	}
 	if !slices.Contains(list[idx].Actions, action) {
@@ -129,7 +129,7 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Once asked, the action runs to the end even if the browser goes away (tab
-	// closed, network change): cancelling halfway would leave the container in an
+	// closed, network change): canceling halfway would leave the container in an
 	// unknown state and the audit log claiming a failure for an action that ran.
 	// The request's values (actor, request ID) are kept; only its cancellation is not.
 	actx, done := context.WithTimeout(context.WithoutCancel(r.Context()), 70*time.Second)

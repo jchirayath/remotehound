@@ -13,7 +13,7 @@ const settingsSrc = readFileSync(join(here, '..', 'screens', 'settings.js'), 'ut
 const spec = (k) => settingsSrc.split('\n').find(l => l.includes(`{ k: '${k}'`)) || ''
 const num = (k, attr) => { const m = spec(k).match(new RegExp(`${attr}: (\\d+)`)); return m ? Number(m[1]) : null }
 
-test('@feature:firewall @feature:settings enrolment-address settings match the server and have help', () => {
+test('@feature:firewall @feature:settings enrollment-address settings match the server and have help', () => {
   assert.match(spec('firewall_auto_allow_enrolment'), /type: 'checkbox'/)
   assert.equal(num('firewall_auto_allow_days', 'min'), 1)
   assert.equal(num('firewall_auto_allow_days', 'max'), 365)
@@ -41,19 +41,19 @@ test('@feature:firewall @feature:settings automatic-ban settings match the serve
   assert.ok(registry.empty['firewall.bans']?.title)
 })
 
-test('@feature:firewall ban reason and offence labels', async () => {
-  const { banReasonLabel, offenceLabel } = await import('../lib/firewall-data.js')
+test('@feature:firewall ban reason and offense labels', async () => {
+  const { banReasonLabel, offenseLabel } = await import('../lib/firewall-data.js')
   const go = readFileSync(join(root, 'internal', 'model', 'model.go'), 'utf8')
   for (const r of ['tunnel_auth', 'wrong_codes', 'knock_and_tcp']) {
     assert.ok(go.includes(`"${r}"`), `server lacks reason ${r}`)
     assert.notEqual(banReasonLabel(r), r, `no label for ${r}`)
   }
   assert.equal(banReasonLabel('something_new'), 'something_new')
-  assert.equal(offenceLabel(1), 'First ban')
-  assert.equal(offenceLabel(2), '2nd ban')
-  assert.equal(offenceLabel(3), '3rd ban')
-  assert.equal(offenceLabel(11), '11th ban')
-  assert.equal(offenceLabel(22), '22nd ban')
+  assert.equal(offenseLabel(1), 'First ban')
+  assert.equal(offenseLabel(2), '2nd ban')
+  assert.equal(offenseLabel(3), '3rd ban')
+  assert.equal(offenseLabel(11), '11th ban')
+  assert.equal(offenseLabel(22), '22nd ban')
 })
 
 test('@feature:firewall the Banned now card is admin-only and unbans through the API', () => {

@@ -1,7 +1,7 @@
 package tunnel
 
-// Script-free enrolment over SSH (ADR-0005): the SSH username is an
-// enrolment code. Allowed and denied paths of the tunnel policy.
+// Script-free enrollment over SSH (ADR-0005): the SSH username is an
+// enrollment code. Allowed and denied paths of the tunnel policy.
 //
 // @feature:enroll @feature:devices
 
@@ -29,7 +29,7 @@ type fakeEnroller struct {
 	h       *fakeHooks
 	codes   map[string]CodeInfo // code -> info
 	logins  int                 // CodeLogin calls
-	redeems []SSHEnrolment
+	redeems []SSHEnrollment
 	fail    error         // RedeemSSH returns this when set
 	delay   time.Duration // RedeemSSH takes this long (a slow store write)
 }
@@ -42,7 +42,7 @@ func (e *fakeEnroller) CodeLogin(code, _ string) (CodeInfo, bool) {
 	return ci, ok
 }
 
-func (e *fakeEnroller) RedeemSSH(enrolID string, r SSHEnrolment) (Redeemed, error) {
+func (e *fakeEnroller) RedeemSSH(enrollID string, r SSHEnrollment) (Redeemed, error) {
 	e.mu.Lock()
 	d := e.delay
 	e.mu.Unlock()
@@ -89,7 +89,7 @@ func (e *fakeEnroller) RekeyInstall(deviceID string, key ssh.PublicKey) error {
 	return nil
 }
 
-func setupEnrol(t *testing.T) (*Server, *fakeHooks, *fakeEnroller) {
+func setupEnroll(t *testing.T) (*Server, *fakeHooks, *fakeEnroller) {
 	t.Helper()
 	srv, _, h := setup(t)
 	e := &fakeEnroller{h: h, codes: map[string]CodeInfo{
@@ -151,8 +151,8 @@ func hello(t *testing.T, c *ssh.Client, cmd string) []string {
 	}
 }
 
-func TestAttendedCodeEnrolsOnHelloAndBindsHeldForwards(t *testing.T) {
-	srv, h, e := setupEnrol(t)
+func TestAttendedCodeEnrollsOnHelloAndBindsHeldForwards(t *testing.T) {
+	srv, h, e := setupEnroll(t)
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
 		t.Fatalf("attended code refused: %v", err)
@@ -200,7 +200,7 @@ func TestAttendedCodeEnrolsOnHelloAndBindsHeldForwards(t *testing.T) {
 }
 
 func TestAttendedDeviceCannotLogInAgain(t *testing.T) {
-	srv, h, _ := setupEnrol(t)
+	srv, h, _ := setupEnroll(t)
 	h.dev = &model.Device{Meta: model.Meta{ID: "dev_att001"}, Status: model.DeviceActive, Transport: model.TransportAttended}
 	if c, err := dialNone(srv, "dev_att001"); err == nil {
 		c.Close()
@@ -213,7 +213,7 @@ func TestAttendedDeviceCannotLogInAgain(t *testing.T) {
 }
 
 func TestNoneIsRefusedForDevicesAndPersistentCodes(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	if c, err := dialNone(srv, "dev_test01"); err == nil {
 		c.Close()
 		t.Fatal("device logged in with none")
@@ -234,7 +234,7 @@ func TestNoneIsRefusedForDevicesAndPersistentCodes(t *testing.T) {
 }
 
 func TestPersistentCodeBindsTheProvenKey(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	signer := newSigner(t)
 	c, err := dial(t, srv, "p3rsst", signer)
 	if err != nil {
@@ -259,7 +259,7 @@ func TestPersistentCodeBindsTheProvenKey(t *testing.T) {
 // persistent code also takes RSA of 2048+ bits, signed as ssh-rsa — and
 // nothing weaker or rarer.
 func TestPersistentCodeAcceptsRSA(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	c, err := dial(t, srv, "p3rsst", oldMacSigner(t, 3072))
 	if err != nil {
 		t.Fatalf("persistent code with an ssh-rsa key refused: %v", err)
@@ -274,7 +274,7 @@ func TestPersistentCodeAcceptsRSA(t *testing.T) {
 }
 
 func TestPersistentCodeRefusesOtherKeyTypes(t *testing.T) {
-	srv, _, _ := setupEnrol(t)
+	srv, _, _ := setupEnroll(t)
 	p256, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	rk, _ := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- the weak key under test
@@ -301,7 +301,7 @@ func (m fakeMeta) RemoteAddr() net.Addr {
 func (m fakeMeta) LocalAddr() net.Addr { return m.RemoteAddr() }
 
 func TestAttendedCodeIgnoresOfferedKey(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	// A client offering a key still tries none first, which an attended code
 	// accepts: the key is never bound.
 	c, err := dial(t, srv, "k7q2mx", newSigner(t))
@@ -325,7 +325,7 @@ func TestAttendedCodeIgnoresOfferedKey(t *testing.T) {
 // A connection gets at most maxCodeChecksPerConn code lookups (none +
 // publickey queries), whatever keys it offers.
 func TestCodeChecksPerConnectionAreCapped(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	m := fakeMeta{"p3rsst", "192.0.2.2:5000"}
 	for i := 0; i < maxCodeChecksPerConn+3; i++ {
 		_, _ = srv.authenticate(m, newSigner(t).PublicKey())
@@ -343,7 +343,7 @@ func TestCodeChecksPerConnectionAreCapped(t *testing.T) {
 }
 
 func TestLoginsPerCodeAreCapped(t *testing.T) {
-	srv, _, _ := setupEnrol(t)
+	srv, _, _ := setupEnroll(t)
 	var open []*ssh.Client
 	for i := 0; i < maxCodeLoginsPerCode; i++ {
 		c, err := dialNone(srv, "k7q2mx")
@@ -373,7 +373,7 @@ func TestLoginsPerCodeAreCapped(t *testing.T) {
 // The hello budget must not cut off a redeem in progress (the code would be
 // used up with nothing shown to the person).
 func TestHelloTimerLeavesARedeemAlone(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	srv.helloTimeout = 150 * time.Millisecond
 	e.delay = 400 * time.Millisecond
 	c, err := dialNone(srv, "k7q2mx")
@@ -392,7 +392,7 @@ func TestHelloTimerLeavesARedeemAlone(t *testing.T) {
 
 // A client that drops during the redeem must not stay registered as online.
 func TestClientGoneDuringRedeemIsNotLeftOnline(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	e.delay = 300 * time.Millisecond
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
@@ -410,7 +410,7 @@ func TestClientGoneDuringRedeemIsNotLeftOnline(t *testing.T) {
 }
 
 func TestCodeLoginRefusesLocalForwardAndAgent(t *testing.T) {
-	srv, _, _ := setupEnrol(t)
+	srv, _, _ := setupEnroll(t)
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +439,7 @@ func TestManualDeviceRefusesLocalForward(t *testing.T) {
 }
 
 func TestCodeLoginWithoutHelloIsDropped(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	srv.helloTimeout = 200 * time.Millisecond
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
@@ -460,7 +460,7 @@ func TestCodeLoginWithoutHelloIsDropped(t *testing.T) {
 }
 
 func TestCodeLoginRefusesUndeclaredKindsAndTooManyForwards(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
 		t.Fatal(err)
@@ -501,7 +501,7 @@ func TestCodeLoginRefusesUndeclaredKindsAndTooManyForwards(t *testing.T) {
 }
 
 func TestCodeLoginShellAndPtyAndOtherExec(t *testing.T) {
-	srv, _, _ := setupEnrol(t)
+	srv, _, _ := setupEnroll(t)
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +529,7 @@ func TestCodeLoginShellAndPtyAndOtherExec(t *testing.T) {
 }
 
 func TestRedeemFailureIsShownAndNothingIsCreated(t *testing.T) {
-	srv, _, e := setupEnrol(t)
+	srv, _, e := setupEnroll(t)
 	e.fail = errors.New("This code is for a macOS machine, but this one reports Windows.")
 	c, err := dialNone(srv, "k7q2mx")
 	if err != nil {

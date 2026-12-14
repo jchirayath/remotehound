@@ -171,7 +171,7 @@ func New(cfg *config.Config) (*App, error) {
 	devs.History = hist
 	enr := &enroll.Service{Store: st, Audit: aud, Secrets: sec, Devices: devs, Tunnel: tun, AllowHTTP: cfg.Development(), StartedAt: time.Now().UTC()}
 	enr.OnWrongCode = func(ip string) { fw.Signal(firewall.SignalWrongCode, ip) }
-	tun.SetEnroller(enr) // script-free enrolment over SSH (ADR-0005)
+	tun.SetEnroller(enr) // script-free enrollment over SSH (ADR-0005)
 
 	internalHTTP := httpx.New(httpx.Options{Timeout: 8 * time.Second, AllowPrivate: []string{cfg.GuacURL.Hostname()}})
 	checker := &guac.Checker{GuacURL: cfg.GuacURL, GuacdAddr: cfg.GuacdAddr, Key: sec.GuacJSONKey.Bytes(), HTTP: internalHTTP,
@@ -232,8 +232,8 @@ func New(cfg *config.Config) (*App, error) {
 		fw.Client = firewall.NewClient(u, tok.Bytes())
 		logx.L().Info("Host firewall enabled", logx.Event("firewall.enabled"), slog.String("server.address", u.Host))
 	}
-	enr.Firewall = fw                  // the device's own knock credential at enrolment (ADR-0006 auto-knock)
-	enr.OnEnrolled = fw.AllowEnrolment // optional: allowlist the enrolment address (Settings)
+	enr.Firewall = fw                   // the device's own knock credential at enrollment (ADR-0006 auto-knock)
+	enr.OnEnrolled = fw.AllowEnrollment // optional: allowlist the enrollment address (Settings)
 	nt, err := newNotifier(cfg, st, fw, sec)
 	if err != nil {
 		return nil, err
@@ -319,7 +319,7 @@ func New(cfg *config.Config) (*App, error) {
 	return a, nil
 }
 
-// Run starts every listener and job and blocks until ctx is cancelled, then
+// Run starts every listener and job and blocks until ctx is canceled, then
 // drains in-flight requests and jobs (OPS-1).
 func (a *App) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)

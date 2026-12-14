@@ -6,7 +6,7 @@
 // Settings (the fleet schedule appears under Tasks, kept by Settings), the Overview card, the one-click
 // fix opening the Run dialog prefilled (power.set sleep 0 on AC, from a forced report) — and the denied
 // paths (an operator cannot switch collection; another group's device is 404).
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-health-${Date.now().toString(36)}`
 
@@ -30,7 +30,7 @@ async function setCollect(request, on) {
 test.afterAll(async ({ request }) => { await setCollect(request, false) })
 
 test('@feature:health @feature:devices the device list shows health and filters on it; the Health tab says why there is no inventory', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   await open(page, '/devices')
   await page.getByLabel('Search devices').fill(NAME)
   const row = page.getByRole('row', { name: new RegExp(NAME) })
@@ -75,7 +75,7 @@ test('@feature:health admin turns on daily collection in Settings; the fleet sch
 })
 
 test('@feature:health a fix opens the Run dialog prefilled: Power settings, sleep 0 on AC', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-fix`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-fix`, os: 'linux' })
   await page.route(url => url.pathname === `/api/v1/devices/${id}/health`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: {
     device_id: id, status: 'warning', inventory: 'fresh', collect_enabled: false, evaluated_at: new Date().toISOString(), history: [],
     issues: [{ rule: 'sleep_on_ac', level: 'warning', title: 'Sleeps on AC power', reason: 'The device will drop its tunnel when idle.', fix: 'Turn computer sleep off on AC power.',
@@ -93,7 +93,7 @@ test('@feature:health a fix opens the Run dialog prefilled: Power settings, slee
 
 test('@feature:health denied paths: operators cannot switch collection; another group\'s device is 404', async ({ request }) => {
   const grp = (await api(request, ADMIN, 'POST', '/api/v1/groups', { name: `${NAME}-lab` })).body.data
-  const id = await enrolDevice(request, { name: `${NAME}-lab`, os: 'linux', groupId: grp.id })
+  const id = await enrollDevice(request, { name: `${NAME}-lab`, os: 'linux', groupId: grp.id })
   expect(await call(request, OPERATOR, 'GET', `/api/v1/devices/${id}/health`)).toBe(404)
   const s = (await api(request, ADMIN, 'GET', '/api/v1/settings')).body.data
   expect(await call(request, OPERATOR, 'PATCH', '/api/v1/settings', { health_collect: true }, { 'If-Match': s.etag })).toBe(403)

@@ -11,7 +11,7 @@ import (
 func TestHardwareFactsSerialAdminOnly(t *testing.T) {
 	h := start(t)
 	ops := newGroup(t, h, "Ops")
-	d := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=9 product=Dell_Inc._XPS_13_~9310~ serial=7Q2X9K3")
+	d := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=9 product=Dell_Inc._XPS_13_~9310~ serial=7Q2X9K3")
 	var op, viewer struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
 	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &viewer)

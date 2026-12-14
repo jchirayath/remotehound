@@ -1,5 +1,5 @@
 ---
-description: Bring up the full bundle locally and enrol a real (containerised) device with the real one-liner
+description: Bring up the full bundle locally and enroll a real (containerized) device with the real one-liner
 ---
 Run RemoteHound's live smoke test and report each step's result verbatim.
 

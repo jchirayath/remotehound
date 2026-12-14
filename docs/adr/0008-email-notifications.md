@@ -5,7 +5,7 @@ Status: accepted (2026-11-29)
 ## Context
 Admins want to know when something changes access to their machines — a new device joins, the host
 firewall's allowlist changes, a knock opens an address — and when someone is probing: forged or
-replayed knocks, port sprays, wrong enrolment codes, failed sign-ins, floods against the tunnel port.
+replayed knocks, port sprays, wrong enrollment codes, failed sign-ins, floods against the tunnel port.
 The audit log already records every state change, but nobody reads it continuously.
 
 Constraints: one external Go module (x/crypto) — so `net/smtp` from the standard library; e-mail must
@@ -19,7 +19,7 @@ notifications must not slow down or break the request that caused them.
   Traffic that is deliberately *not* audited (junk knocks) reaches the digest as counters from the
   firewall service; blocked-packet counts come from the helper's status.
 - **Instant e-mails** (category `devices`, `firewall`): `enrollment.redeem` and `device.create`
-  successes; `firewall.entry_create/update`, `firewall.knock_create` (not a device's own auto credential, which its enrolment mail covers); `firewall.knock_open` once per
+  successes; `firewall.entry_create/update`, `firewall.knock_create` (not a device's own auto credential, which its enrollment mail covers); `firewall.knock_open` once per
   (credential, address) per 6 h; `device.new_address` (category `devices`, below). At most **20 per
   hour** in total; beyond that, events are folded into the next digest as counts. Sent by job
   `notify-send` every 10 s. Firewall e-mails name whose entry or knock it is (2026-12-01): the
@@ -38,8 +38,8 @@ notifications must not slow down or break the request that caused them.
   record, so the history is written in the same single-writer store transaction as the presence
   update (ADR-0003) and goes away with the device. IPv6 is matched per /64 (privacy addresses rotate
   inside it). A tunnel login from an address not in the history, by a device that has logged in
-  before, is audited `device.new_address` once; the enrolment address is seeded at redeem and the
-  first login after enrolment never alerts. Devices from before the history existed are seeded with
+  before, is audited `device.new_address` once; the enrollment address is seeded at redeem and the
+  first login after enrollment never alerts. Devices from before the history existed are seeded with
   their `last_ip`. An address dropped from the full history alerts again if it returns.
 - **Security digest** (category `security`): job `notify-digest` every 15 min builds a summary of
   denied/failed audit events (refused knocks, wrong codes, failed/refused sign-ins, authz denials,
@@ -114,8 +114,8 @@ opt-outs and per-channel categories apply unchanged.
   new-device, firewall and knock e-mails into the digest (THREAT_MODEL D3).
 
 - **Debounce:** "went offline" waits `alert_offline_after_minutes` (Setting, default 10) and is
-  cancelled by a reconnect; "came online" needs the device to have been offline at least
-  `alert_online_after_minutes` (default 5); the first connection after enrolment never counts.
+  canceled by a reconnect; "came online" needs the device to have been offline at least
+  `alert_online_after_minutes` (default 5); the first connection after enrollment never counts.
 - **Cooldown:** one notice per direction per device per 30 minutes, a constant (a noise guard, not a
   policy), persisted on the device (`online_alerted_at`, `offline_alerted_at`) so a restart neither
   resets it nor repeats a notice.

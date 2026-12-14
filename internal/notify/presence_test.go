@@ -21,7 +21,7 @@ func presenceEvents() []audit.Event {
 	}
 }
 
-// Online and offline e-mails: their own icon, badge and token colour, the
+// Online and offline e-mails: their own icon, badge and token color, the
 // device, when it went offline, and a button to the device page.
 func TestPresenceEMails(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
@@ -46,7 +46,7 @@ func TestPresenceEMails(t *testing.T) {
 			t.Errorf("subject %d: %q", i, got.subject)
 		}
 		if !strings.Contains(got.html, k.label) || !strings.Contains(got.html, "background:"+k.strong) {
-			t.Errorf("e-mail %d lacks its badge or colour", i)
+			t.Errorf("e-mail %d lacks its badge or color", i)
 		}
 		if !strings.Contains(got.body, w.fact) || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada") ||
 			!strings.Contains(got.html, `href="https://rh.example.com/devices/dev_ada"`) {

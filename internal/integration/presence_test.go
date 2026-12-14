@@ -1,4 +1,4 @@
-// Device online/offline alerts end to end in-process: real enrolment and
+// Device online/offline alerts end to end in-process: real enrollment and
 // tunnel logins/logouts over SSH, the device's alert switches through the
 // API, the presence watcher on a fake clock, and the notifier with a
 // capturing mailer.
@@ -93,7 +93,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 	}
 }
 
-// presenceDevice enrols a device and returns its ID and a function that
+// presenceDevice enrolls a device and returns its ID and a function that
 // opens its tunnel (the watchdog's login) and returns the client to close.
 func presenceDevice(t *testing.T, h *harness, groupID string) (string, func() *ssh.Client) {
 	t.Helper()

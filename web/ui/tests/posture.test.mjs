@@ -1,4 +1,4 @@
-// Device security posture (ADR-0015): state display (never colour alone), list filter values matching
+// Device security posture (ADR-0015): state display (never color alone), list filter values matching
 // the server, finding sentences, report facts, the Settings ignore-list parser, help and docs wiring,
 // and that the screens reach the posture endpoints only through lib/api.js.
 import { test } from 'node:test'
@@ -15,7 +15,7 @@ const root = join(here, '..', '..', '..')
 const read = (...p) => readFileSync(join(root, ...p), 'utf8')
 const registry = JSON.parse(readFileSync(join(here, '..', 'help', 'registry.json'), 'utf8'))
 
-test('@feature:posture every state has words and an icon, not only a colour', () => {
+test('@feature:posture every state has words and an icon, not only a color', () => {
   for (const [k, v] of Object.entries(POSTURE_STATES)) assert.ok(v.label && v.icon && v.tone, k)
   assert.equal(postureState('bogus'), POSTURE_STATES.unknown)
   assert.equal(postureState('at_risk').tone, 'danger')

@@ -44,7 +44,7 @@ func Quarantines(t model.PostureThreat, set model.Settings, now time.Time) bool 
 	return false
 }
 
-// Key identifies one detection for acknowledgement: the same threat in the
+// Key identifies one detection for acknowledgment: the same threat in the
 // same state with the same last detection is the same finding; a later
 // detection of it is a new one.
 func Key(t model.PostureThreat) string {
@@ -93,7 +93,7 @@ func Mark(p *model.DevicePosture, reason, note string, now time.Time) bool {
 
 // capFindings keeps at most maxFindings, dropping the oldest threat findings
 // first: a device reporting many fake threats must not push an admin's
-// manual or re-enrolment finding (and its note) out of the list.
+// manual or re-enrollment finding (and its note) out of the list.
 func capFindings(fs []model.PostureFinding) []model.PostureFinding {
 	drop := len(fs) - maxFindings
 	if drop <= 0 {

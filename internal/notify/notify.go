@@ -225,7 +225,7 @@ func (n *Notifier) TestChannel(ctx context.Context, c Channel) error {
 // Security digest kinds: audit event (+ outcome) → a line in the digest.
 var securityKinds = map[string]string{
 	"firewall.knock_refused|denied":   "Refused knocks (replayed, or wrong ports after a good start) for a real knock command",
-	"enrollment.redeem|failure":       "Wrong or unusable enrolment codes",
+	"enrollment.redeem|failure":       "Wrong or unusable enrollment codes",
 	"auth.login|failure":              "Failed sign-ins",
 	"auth.login|denied":               "Refused sign-ins",
 	"authz.denied|denied":             "Requests refused for lack of permission",
@@ -291,7 +291,7 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "New device joined: {{DEVICE}}",
 			lead: lead,
 			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Method", e.Attrs["method"]), factOf("From", e.Attrs["client_ip"]),
-				factOf("Provisioning code", e.Attrs["provisioning_label"]), factOf("Enrolments left", e.Attrs["uses_left"]),
+				factOf("Provisioning code", e.Attrs["provisioning_label"]), factOf("Enrollments left", e.Attrs["uses_left"]),
 				factOf("Replaced (deleted)", listText(e.Attrs["replaced_names"])),
 				factOf("Removed from the pool (deleted)", poolText(e.Attrs["trimmed_names"], e.Attrs["keep_newest"]))),
 			note: note, action: "Review the device", url: devURL})
@@ -319,7 +319,7 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("By", e.UserEmail)), action: "Open the device", url: devURL})
 	case "device.new_address":
 		// Raised once per device and address (the device's history), never for
-		// the first login after enrolment; folded into the digest over the cap.
+		// the first login after enrollment; folded into the digest over the cap.
 		// A device drives these: a stolen key reconnecting from address after
 		// address gets perSourceHour of the shared budget, not all of it.
 		if !n.takeKeyLocked("address:"+e.Resource, perSourceHour, n.now()) {
@@ -382,8 +382,8 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_create":
 		if auto, _ := e.Attrs["auto"].(bool); auto {
-			// A device's own credential, made at enrolment (auto-knock): the
-			// "New device joined" mail covers the enrolment, and install-over-SSH
+			// A device's own credential, made at enrollment (auto-knock): the
+			// "New device joined" mail covers the enrollment, and install-over-SSH
 			// refetches must not be able to spend the instant-mail budget.
 			return
 		}
@@ -820,7 +820,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 		switch {
 		case strings.HasPrefix(k, "Refused knocks"), strings.HasPrefix(k, "Addresses banned"):
 			alarm = true
-		case strings.HasPrefix(k, "Wrong or unusable enrolment") && dg.counts[k] >= 5:
+		case strings.HasPrefix(k, "Wrong or unusable enrollment") && dg.counts[k] >= 5:
 			alarm = true
 		case strings.HasPrefix(k, "Failed sign-ins") && dg.counts[k] >= 3:
 			alarm = true

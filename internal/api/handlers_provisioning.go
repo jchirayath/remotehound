@@ -12,7 +12,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
-// Provisioning codes (ADR-0011): reusable enrolment codes for build scripts.
+// Provisioning codes (ADR-0011): reusable enrollment codes for build scripts.
 // Admins only (provisioning.manage); creating and revoking need step-up. The
 // code is returned exactly once, in the create answer.
 

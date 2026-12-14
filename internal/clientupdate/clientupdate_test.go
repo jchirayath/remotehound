@@ -172,10 +172,10 @@ func TestParseKey(t *testing.T) {
 
 // What new devices get is what the client's rh_write_keys takes: base64 of the
 // SubjectPublicKeyInfo, 500 to 800 characters, at most 4, separated by spaces.
-func TestEnrolKeys(t *testing.T) {
+func TestEnrollKeys(t *testing.T) {
 	k := testKeys()
 	s := model.Settings{ClientUpdatesSigner: model.ClientSignerOwn, ClientUpdateKeys: own(t, k[0], k[1])}
-	got := strings.Split(EnrolKeys(&s), " ") // also while nothing is offered
+	got := strings.Split(EnrollKeys(&s), " ") // also while nothing is offered
 	if len(got) != 2 {
 		t.Fatalf("%d keys", len(got))
 	}
@@ -216,7 +216,7 @@ func TestProjectFiles(t *testing.T) {
 	if f, err := Load(&s, blobs{}, v); err != nil || f != p.file {
 		t.Fatal(err)
 	}
-	if len(strings.Fields(EnrolKeys(&s))) != 2 {
+	if len(strings.Fields(EnrollKeys(&s))) != 2 {
 		t.Fatal("new devices do not get the project's keys")
 	}
 }

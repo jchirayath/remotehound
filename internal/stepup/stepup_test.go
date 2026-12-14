@@ -175,7 +175,7 @@ func TestGrantsAreBoundToUserSessionAndWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !s.Granted("usr_ada", "sid1", tok, ActUserRole) {
-		t.Fatal("grant not honoured")
+		t.Fatal("grant not honored")
 	}
 	for name, ok := range map[string]bool{
 		"other session": s.Granted("usr_ada", "sid2", tok, ActUserRole),

@@ -58,7 +58,7 @@ func (a *App) registerJobs() {
 			Run: a.Firewall.PollKnocks,
 		})
 		a.Jobs.Register(jobs.Job{
-			Name: firewall.BanJobName, Description: "Bans sources that keep failing (tunnel logins, enrolment codes, knock sprays with TCP evidence) on every protected port for a while, when Settings turn automatic bans on; forgets old bans.",
+			Name: firewall.BanJobName, Description: "Bans sources that keep failing (tunnel logins, enrollment codes, knock sprays with TCP evidence) on every protected port for a while, when Settings turn automatic bans on; forgets old bans.",
 			Interval: 5 * time.Second, Timeout: 30 * time.Second, Quiet: true,
 			Run: a.Firewall.ProcessBans,
 		})
@@ -143,7 +143,7 @@ func (a *App) registerJobs() {
 		Interval: time.Minute, Timeout: 30 * time.Second, Quiet: true, Run: a.History.Beat,
 	})
 	a.Jobs.Register(jobs.Job{
-		Name: "retention", Description: "Applies retention: expired enrolment codes, old sessions, old connection history, old recordings and audit records.",
+		Name: "retention", Description: "Applies retention: expired enrollment codes, old sessions, old connection history, old recordings and audit records.",
 		Interval: time.Hour, Timeout: 10 * time.Minute,
 		Run: a.retention,
 	})

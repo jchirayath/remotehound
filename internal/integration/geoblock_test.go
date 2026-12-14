@@ -168,7 +168,7 @@ func TestGeoRulesLockoutAndEnforce(t *testing.T) {
 		t.Fatalf("audit attrs: %v", a)
 	}
 
-	// Enforce: CN is refused on the API, the console and enrolment; health
+	// Enforce: CN is refused on the API, the console and enrollment; health
 	// probes and other countries pass.
 	for _, p := range []string{"/api/v1/overview", "/devices", "/e/abcdef"} {
 		st, body := h.call("GET", p, nil, "X-Forwarded-For", cnAddr)

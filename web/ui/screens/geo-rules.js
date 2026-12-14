@@ -10,7 +10,7 @@ import { h, replace, uid } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { fieldHelp } from '../lib/help.js'
 import { banner, button, iconButton, grid, relTime, skeleton, errorState, deviceLink, linkButton } from '../lib/ui.js'
-import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow, firewallSummary, normaliseProfiles } from '../lib/geo-rules.js'
+import { countryName, countryOptions, normalize, ruleState, selfWarning, hitRow, firewallSummary, normalizeProfiles } from '../lib/geo-rules.js'
 import { CREDIT } from '../lib/geo-data.js'
 import { icon } from '../lib/icons.js'
 
@@ -20,14 +20,14 @@ import { icon } from '../lib/icons.js'
  */
 export function geoRulesPanel(o) {
   let status = null
-  let chosen = normalise(o.current.geo_countries)
+  let chosen = normalize(o.current.geo_countries)
   const stateBox = h('div', { 'aria-live': 'polite' }, skeleton('rows', 1))
   const warnBox = h('div', { 'aria-live': 'polite' })
   const fwBox = h('div', { 'aria-live': 'polite' })
 
   // Host firewall profiles the country sets and kernel limits apply to
   // (Settings.geo_profiles; empty = the profile holding only the tunnel port).
-  let profiles = normaliseProfiles(o.current.geo_profiles)
+  let profiles = normalizeProfiles(o.current.geo_profiles)
   const profHelpId = uid('geo-profiles-help')
   const profBox = h('div', { class: 'geo-profiles' })
   const profErr = h('p', { class: 'field__error', 'aria-live': 'polite' })
@@ -38,7 +38,7 @@ export function geoRulesPanel(o) {
       const id = uid('geo-prof')
       return h('label', { class: 'check', for: id },
         h('input', { type: 'checkbox', id, class: 'check__input', checked: profiles.includes(name), disabled: !o.writable, 'aria-describedby': profHelpId,
-          onChange: (e) => { profiles = normaliseProfiles(e.target.checked ? [...profiles, name] : profiles.filter(p => p !== name)); o.onChange() } }),
+          onChange: (e) => { profiles = normalizeProfiles(e.target.checked ? [...profiles, name] : profiles.filter(p => p !== name)); o.onChange() } }),
         h('span', { class: 'check__box', 'aria-hidden': 'true' }, icon('state.check', { size: 'sm' })),
         h('span', null, name))
     }))
@@ -48,7 +48,7 @@ export function geoRulesPanel(o) {
   const helpId = uid('geo-countries-help')
   const chips = h('ul', { class: 'geo-countries', 'aria-label': 'Blocked countries' })
   const addSel = h('select', { id: uid('geo-add'), class: 'input input--select', disabled: true, 'aria-describedby': helpId,
-    onChange: () => { if (addSel.value) { chosen = normalise([...chosen, addSel.value]); paintChips(); changed() } addSel.value = '' } },
+    onChange: () => { if (addSel.value) { chosen = normalize([...chosen, addSel.value]); paintChips(); changed() } addSel.value = '' } },
   h('option', { value: '' }, 'Loading countries…'))
   const err = h('p', { class: 'field__error', 'aria-live': 'polite' })
   o.fields.geo_countries = { get: () => chosen, input: addSel, setError: (m) => { err.textContent = m || '' }, el: null }

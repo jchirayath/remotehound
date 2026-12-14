@@ -18,11 +18,11 @@ import (
 	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
-// enrolWindows is enrolTaskDevice for a Windows device with the given install
+// enrollWindows is enrollTaskDevice for a Windows device with the given install
 // scope, logged in with agentLine.
-func enrolWindows(t *testing.T, h *harness, grp, name, scope, agentLine string) *taskDevice {
+func enrollWindows(t *testing.T, h *harness, grp, name, scope, agentLine string) *taskDevice {
 	t.Helper()
-	d := enrolTaskDevice(t, h, grp, name, "")
+	d := enrollTaskDevice(t, h, grp, name, "")
 	_ = h.app.Store.Update(func(st *model.State) error {
 		st.Devices[d.id].OS = "windows"
 		st.Devices[d.id].InstallScope = scope
@@ -52,7 +52,7 @@ func TestTaskWindowsSystemInstallGetsTheRun(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
 	windowsTask(t, "software.update")
-	win := enrolWindows(t, h, grp, "win-pc", "system", "agent v2 os=windows ver=3 host=WIN-PC tasks=catalog")
+	win := enrollWindows(t, h, grp, "win-pc", "system", "agent v2 os=windows ver=3 host=WIN-PC tasks=catalog")
 
 	var dview struct {
 		Data struct {
@@ -103,9 +103,9 @@ func TestTaskWindowsDeniedPaths(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
 	windowsTask(t, "software.update")
-	user := enrolWindows(t, h, grp, "win-user", "user", "agent v2 os=windows ver=3 tasks=catalog")
-	v1 := enrolWindows(t, h, grp, "win-old", "system", "agent v1 os=windows ver=2")
-	custom := enrolWindows(t, h, grp, "win-custom", "system", "agent v2 os=windows ver=3 tasks=custom")
+	user := enrollWindows(t, h, grp, "win-user", "user", "agent v2 os=windows ver=3 tasks=catalog")
+	v1 := enrollWindows(t, h, grp, "win-old", "system", "agent v1 os=windows ver=2")
+	custom := enrollWindows(t, h, grp, "win-custom", "system", "agent v2 os=windows ver=3 tasks=custom")
 
 	var pv struct {
 		Data struct {

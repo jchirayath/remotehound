@@ -35,7 +35,7 @@ type knockView struct {
 	LastUsedAt  *time.Time `json:"last_used_at"`
 	LastAddr    string     `json:"last_addr,omitempty"`
 	Openings    int        `json:"openings"` // addresses open right now
-	// Auto: made at enrolment for the device's own watchdog (auto-knock).
+	// Auto: made at enrollment for the device's own watchdog (auto-knock).
 	Auto bool `json:"auto"`
 	// Commands (create answer only): the knock one-liners, secret included.
 	Commands *knockCommands `json:"commands,omitempty"`

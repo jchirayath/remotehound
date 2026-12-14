@@ -4,7 +4,7 @@
 // for a device in their group and it is audited; another group's device is not found for them; the
 // admin sees the two thresholds in Settings and a notification category on the Profile. The e2e
 // devices never connect, so delivery is covered by the integration tests.
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice, auditFor } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrollDevice, auditFor } from '../fixtures.mjs'
 import { SEED_DEVICE } from '../global-setup.mjs'
 
 const NAME = `e2e-alerts-${Date.now().toString(36)}`
@@ -37,7 +37,7 @@ test('@feature:device-alerts an operator turns on "goes offline" for a device in
 
 test('@feature:device-alerts denied path: another group\'s device is not found for an operator', async ({ request }) => {
   const grp = (await api(request, ADMIN, 'POST', '/api/v1/groups', { name: `${NAME}-lab` })).body.data
-  const id = await enrolDevice(request, { name: `${NAME}-lab`, groupId: grp.id })
+  const id = await enrollDevice(request, { name: `${NAME}-lab`, groupId: grp.id })
   try {
     const r = await api(request, OPERATOR, 'PATCH', `/api/v1/devices/${id}/alerts`, { notify_online: true })
     expect(r.status).toBe(404)

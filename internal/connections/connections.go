@@ -136,7 +136,7 @@ type Recorder struct {
 	Live   func() []Live                   // every live tunnel
 	Now    func() time.Time                // nil = time.Now (tests move it)
 
-	// mu serialises every read-modify-write. Lock order: mu, then the store's
+	// mu serializes every read-modify-write. Lock order: mu, then the store's
 	// or the tunnel's own lock (neither calls in here while holding it).
 	mu      sync.Mutex
 	running bool // between Start and Stopping; logins outside it are ignored

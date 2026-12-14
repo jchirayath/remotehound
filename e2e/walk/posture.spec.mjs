@@ -4,7 +4,7 @@
 // forced answers (the e2e devices never connect, so none runs the check).
 // @kind:walkthrough
 // @feature:posture
-import { test, expect, open, a11y, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, a11y, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-posture-walk-${Date.now().toString(36)}`
 const MIN = 44
@@ -37,7 +37,7 @@ async function small(page, scope) {
 }
 
 test('@feature:posture Security posture card: at risk with findings, report, history and open sessions, light and dark, targets', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   await page.route(url => url.pathname === `/api/v1/devices/${id}/posture`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(AT_RISK(id)) }))
   await page.route(url => url.pathname === `/api/v1/devices/${id}`, async route => {
     const res = await route.fetch()
@@ -54,7 +54,7 @@ test('@feature:posture Security posture card: at risk with findings, report, his
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
     await expect(page.getByRole('alert').filter({ hasText: 'At risk: new sessions are refused' })).toBeVisible()
     const card = page.getByRole('region', { name: 'Security posture' })
-    await expect(card).toContainText('At risk') // words, not only colour
+    await expect(card).toContainText('At risk') // words, not only color
     const findings = card.getByRole('list', { name: 'Posture findings' })
     await expect(findings.getByRole('listitem')).toHaveCount(2)
     await expect(findings).toContainText('Unix.Trojan.Mirai-1 (ClamAV, active')
@@ -69,7 +69,7 @@ test('@feature:posture Security posture card: at risk with findings, report, his
 })
 
 test('@feature:posture Security posture card: the server\'s answer for a device never checked (empty report)', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-new`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-new`, os: 'linux' })
   await open(page, `/devices/${id}?tab=health`)
   await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Security posture' })).toContainText('Not checked')
@@ -79,7 +79,7 @@ test('@feature:posture Security posture card: the server\'s answer for a device 
 })
 
 test('@feature:posture Security posture card: a report that could not read detections is "Threat check incomplete", never "No threats reported"', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: `${NAME}-inc`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-inc`, os: 'linux' })
   const latest = { collected_at: now(), run_id: 'run_e2epostinc', av_product: 'ClamAV', clamd: 'on', av_sig_age_hours: 5, firewall: 'on', probe_errors: ['clamd_journal'] }
   await page.route(url => url.pathname === `/api/v1/devices/${id}/posture`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
     data: { device_id: id, state: 'incomplete', at_risk: false, checked_at: now(), findings: [], latest, history: [latest] },
@@ -89,7 +89,7 @@ test('@feature:posture Security posture card: a report that could not read detec
     await open(page, `/devices/${id}?tab=health`)
     await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
     const card = page.getByRole('region', { name: 'Security posture' })
-    // The state badge, in words (not only colour); the card's help text names every state, so check the badge itself.
+    // The state badge, in words (not only color); the card's help text names every state, so check the badge itself.
     const state = card.locator('.badge').first()
     await expect(state).toHaveText('Threat check incomplete')
     await expect(state).toHaveClass(/badge--warning/)
@@ -104,7 +104,7 @@ test('@feature:posture Security posture card: a report that could not read detec
 })
 
 test('@feature:posture Security posture card: error state shows the request ID and retries', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-err`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-err`, os: 'linux' })
   page.allowedErrors = [/500/]
   await page.route(url => url.pathname === `/api/v1/devices/${id}/posture`, route => route.fulfill({
     status: 500, headers: { 'Content-Type': 'application/problem+json', 'X-Request-Id': 'e2e-posture-0001' },

@@ -1,7 +1,7 @@
 // @kind:e2e
 // @feature:provisioning
 // Provisioning codes (ADR-0011) through the real UI and API: an admin creates one on Enroll
-// (Connection type → Provisioning), sees it once with the build-script command, a "build" enrols
+// (Connection type → Provisioning), sees it once with the build-script command, a "build" enrolls
 // twice with it through the header form (the second rebuild replaces the first, offline entry), the
 // device page names the code, it refuses a third machine, and the admin revokes it. An operator
 // never sees the option or the API.
@@ -13,7 +13,7 @@ async function redeem(request, code, hostname) {
   return { status: res.status(), body: await res.json() }
 }
 
-test('@feature:provisioning create a provisioning code, enrol two rebuilds with it, revoke it', async ({ page, request }) => {
+test('@feature:provisioning create a provisioning code, enroll two rebuilds with it, revoke it', async ({ page, request }) => {
   const stamp = Date.now().toString(36)
   const label = `E2E builds ${stamp}`
   const host = `e2e-prov-${stamp}`
@@ -23,7 +23,7 @@ test('@feature:provisioning create a provisioning code, enrol two rebuilds with 
   await expect(page.getByText('Treat a provisioning code like a password').first()).toBeVisible()
   await page.getByRole('textbox', { name: 'Label' }).fill(label)
   await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
-  await page.getByRole('spinbutton', { name: 'Enrolments allowed' }).fill('2')
+  await page.getByRole('spinbutton', { name: 'Enrollments allowed' }).fill('2')
   await page.getByRole('combobox', { name: 'Device tasks allowed' }).selectOption('catalog')
   await page.getByText('Replace the old entry of a rebuilt machine').click()
   await page.getByRole('button', { name: 'Create provisioning code' }).click()
@@ -89,7 +89,7 @@ test('@feature:provisioning keep only the newest machines: created, listed, rece
   await open(page, '/enroll?mode=provisioning')
   await page.getByRole('textbox', { name: 'Label' }).fill(label)
   await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
-  await page.getByRole('spinbutton', { name: 'Enrolments allowed' }).fill('100')
+  await page.getByRole('spinbutton', { name: 'Enrollments allowed' }).fill('100')
   await page.getByRole('spinbutton', { name: 'Keep only the newest machines' }).fill('1')
   await page.getByRole('button', { name: 'Create provisioning code' }).click()
   await expect(page.getByText('keeps only the newest 1 machines')).toBeVisible()

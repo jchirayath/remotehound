@@ -922,7 +922,7 @@ func TestServerKexInitOffersNoSHA1AndKeepsStrictKex(t *testing.T) {
 // existing device carries a retry key; codes, unknown IDs and several
 // attempts in one handshake never do.
 func TestAuthFailureSignalForCodesAndRetries(t *testing.T) {
-	srv, h, e := setupEnrol(t)
+	srv, h, e := setupEnroll(t)
 	fl := &failLog{}
 	srv.cfg.OnAuthFailure = fl.add // before any login: no handshake runs yet
 

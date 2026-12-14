@@ -65,7 +65,7 @@ func TestClientNetKeyGroupsIPv6By48(t *testing.T) {
 }
 
 // @feature:provisioning
-func TestProvisionCodesAreLongAndRecognisable(t *testing.T) {
+func TestProvisionCodesAreLongAndRecognizable(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 1000; i++ {
 		c := ProvisionCode()

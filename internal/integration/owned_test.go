@@ -11,7 +11,7 @@ import (
 
 // Deleting a user leaves what they created (notification channels,
 // provisioning codes, knock commands) working, since those belong to the
-// organisation, unless the admin asks to delete it too (?revoke_owned=true).
+// organization, unless the admin asks to delete it too (?revoke_owned=true).
 // GET /users/{id} counts it so the console can ask; a device's own
 // auto-knock credential is never counted as the user's. Each removal is
 // audited as if done by hand, with reason user_deleted.

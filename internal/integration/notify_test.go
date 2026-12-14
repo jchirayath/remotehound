@@ -58,7 +58,7 @@ func TestNewDeviceNotifiesAdmins(t *testing.T) {
 	// An operator never receives notifications.
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{grp.Data.ID}}, 201, nil)
 
-	enrolOnline(t, h, grp.Data.ID)
+	enrollOnline(t, h, grp.Data.ID)
 	if err := h.app.Notifier.SendQueued(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestNewDeviceNotifiesAdmins(t *testing.T) {
 	// Opting out of "devices" stops them; unknown categories are refused.
 	h.do("PUT", "/api/v1/me/notifications", map[string]any{"off": []string{"nope"}}, 400, nil)
 	h.do("PUT", "/api/v1/me/notifications", map[string]any{"off": []string{"devices"}}, 200, nil)
-	enrolOnlineAs(t, h, grp.Data.ID, "second-box", "linux", "ssh", 22)
+	enrollOnlineAs(t, h, grp.Data.ID, "second-box", "linux", "ssh", 22)
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if n := len(m.all()); n != 1 {
 		t.Fatalf("opted-out admin got %d e-mails", n)

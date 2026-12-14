@@ -47,13 +47,13 @@ export function statusHeadline(st) {
 export function banReasonLabel(reason) {
   return {
     tunnel_auth: 'Failed tunnel logins',
-    wrong_codes: 'Wrong enrolment codes',
+    wrong_codes: 'Wrong enrollment codes',
     knock_and_tcp: 'Knock spray and failed logins',
   }[reason] || reason || '—'
 }
 
-/** "First ban" / "3rd ban" for an offence count. */
-export function offenceLabel(n) {
+/** "First ban" / "3rd ban" for an offense count. */
+export function offenseLabel(n) {
   if (!n || n <= 1) return 'First ban'
   const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')
   return `${n}${suffix} ban`
@@ -76,12 +76,12 @@ export function openLabel(seconds) {
 }
 
 /**
- * The "Auto" badge for a knock credential made at enrolment for the device's own watchdog
+ * The "Auto" badge for a knock credential made at enrollment for the device's own watchdog
  * (auto-knock), or null for one an admin created.
  */
 export function knockBadge(k) {
   if (!k?.auto) return null
-  return { text: 'Auto', tone: 'info', title: 'Created at enrolment: the device knocks by itself before reconnecting' }
+  return { text: 'Auto', tone: 'info', title: 'Created at enrollment: the device knocks by itself before reconnecting' }
 }
 
 /** Confirmation text for deleting a knock credential. */

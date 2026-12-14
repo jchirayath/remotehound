@@ -24,7 +24,7 @@ import (
 //   - SignalTunnelAuth: a tunnel handshake that ended with a refused
 //     credential (wrong key, unknown device, refused code) — over TCP, after
 //     a full TCP handshake and SSH key exchange: the source is real.
-//   - SignalWrongCode: a wrong enrolment code over HTTPS (or the SSH code
+//   - SignalWrongCode: a wrong enrollment code over HTTPS (or the SSH code
 //     login) — TCP + TLS, address from the one client-address rule: real.
 //   - SignalKnock: the knock verifier throttled the source (20 junk/forged
 //     datagrams in 10 min). UDP: the source address can be SPOOFED, so a
@@ -41,7 +41,7 @@ const BanJobName = "firewall-bans"
 // Ban limits.
 const (
 	BanWindow        = 10 * time.Minute
-	BanMemory        = 7 * 24 * time.Hour // a ban within this is a repeat offence
+	BanMemory        = 7 * 24 * time.Hour // a ban within this is a repeat offense
 	MaxBans          = 2000
 	knockTCPEvidence = 3 // TCP-verified failures that ban a knock-flagged source
 	maxBanSources    = 8192
@@ -255,7 +255,7 @@ func (s *Service) candidates(p BanPolicy, now time.Time) []banCandidate {
 		case b.tunnel >= p.TunnelFailures:
 			c = &banCandidate{a, model.BanTunnelAuth, fmt.Sprintf("%d failed tunnel logins in %d min", b.tunnel, int(BanWindow/time.Minute))}
 		case b.codes >= p.WrongCodes:
-			c = &banCandidate{a, model.BanWrongCodes, fmt.Sprintf("%d wrong enrolment codes in %d min", b.codes, int(BanWindow/time.Minute))}
+			c = &banCandidate{a, model.BanWrongCodes, fmt.Sprintf("%d wrong enrollment codes in %d min", b.codes, int(BanWindow/time.Minute))}
 		case knocked && b.tunnel+b.codes >= knockTCPEvidence:
 			c = &banCandidate{a, model.BanKnockTCP, fmt.Sprintf("knock spray (throttled) plus %d failed tunnel logins / wrong codes in %d min", b.tunnel+b.codes, int(BanWindow/time.Minute))}
 		}
@@ -387,7 +387,7 @@ func (s *Service) ProcessBans(ctx context.Context) error {
 				mins = p.RepeatMinutes // a repeat offender (banned within BanMemory)
 			}
 			rec.Reason, rec.Counts, rec.CreatedAt = c.reason, c.counts, now
-			rec.Offences++
+			rec.Offenses++
 			rec.ExpiresAt = now.Add(time.Duration(mins) * time.Minute)
 			made = append(made, *rec)
 		}
@@ -402,11 +402,11 @@ func (s *Service) ProcessBans(ctx context.Context) error {
 	for _, b := range made {
 		if s.Audit != nil {
 			s.Audit.Record(context.WithoutCancel(ctx), "firewall.ban", audit.Success, "firewall_ban:"+b.ID,
-				map[string]any{"addr": b.Addr, "reason": b.Reason, "counts": b.Counts, "offences": b.Offences,
+				map[string]any{"addr": b.Addr, "reason": b.Reason, "counts": b.Counts, "offences": b.Offenses,
 					"expires_at": b.ExpiresAt, "minutes": int(b.ExpiresAt.Sub(b.CreatedAt) / time.Minute), "by": AutoAllowBy})
 		}
 		logx.L().WarnContext(ctx, "Source banned", logx.Event("firewall.ban"), slog.String("client.address", b.Addr),
-			slog.String("app.reason", b.Reason), slog.Int("app.offences", b.Offences), slog.Time("app.expires_at", b.ExpiresAt))
+			slog.String("app.reason", b.Reason), slog.Int("app.offences", b.Offenses), slog.Time("app.expires_at", b.ExpiresAt))
 	}
 	if len(made) > 0 {
 		return s.Sync(ctx)

@@ -98,7 +98,7 @@ export function createRouter({ routes, notFound, onRoute }) {
 }
 
 /**
- * Sanitise a return path (the `rd` query parameter): only same-origin absolute paths are allowed.
+ * Sanitize a return path (the `rd` query parameter): only same-origin absolute paths are allowed.
  * Rejects protocol-relative ("//evil"), backslash tricks ("/\evil"), schemes and control characters.
  * @param {string|null|undefined} rd
  * @returns {string|null} the path, or null when it is not safe

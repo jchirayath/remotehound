@@ -300,7 +300,7 @@ func TestMarkAndInherit(t *testing.T) {
 	if Inherit(st, st.Devices["elsewhere"], same, now) != nil || AtRisk(st, "elsewhere") {
 		t.Fatal("a device in another group inherited the quarantine")
 	}
-	// Enrolled before the quarantine began: not a re-enrolment.
+	// Enrolled before the quarantine began: not a re-enrollment.
 	st.Devices["before"] = &model.Device{Meta: model.Meta{ID: "before", CreatedAt: now.Add(-time.Hour)}, Hostname: "ada-mac", OS: "macos"}
 	if Inherit(st, st.Devices["before"], same, now) != nil {
 		t.Fatal("a device older than the quarantine inherited it")

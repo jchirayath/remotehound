@@ -32,7 +32,7 @@ const JobName = "geo-update"
 // edition and month: <base>/dbip-<edition>-<YYYY-MM>.mmdb.gz.
 const DefaultBaseURL = "https://download.db-ip.com/free"
 
-// Credit is the attribution DB-IP's licence asks for wherever results show.
+// Credit is the attribution DB-IP's license asks for wherever results show.
 const (
 	Credit    = "IP location by DB-IP"
 	CreditURL = "https://db-ip.com"

@@ -24,7 +24,7 @@ if someone with root on the device turned this on.
 ### 1. Consent lives on the device
 - Off by default, including on every device already enrolled. It is independent of the task level.
 - Root turns it on, for one named account:
-  - at enrolment: `… | sudo sh -s -- --ssh-login=ada`
+  - at enrollment: `… | sudo sh -s -- --ssh-login=ada`
   - later: `sudo sh "<dir>/remotehound-login" enable ada`, and `… disable`, `… status`
 - The server can never turn it on or change the account. The console can only turn it **off**.
 - System-scope script installs only, as for tasks. `root` and any other UID 0 account are refused.
@@ -239,7 +239,7 @@ does neither.
   account, and that sshd will not ignore the file because others can change it. Each would otherwise show up
   only as a failed sign-in, and failed sign-ins pause the others.
 - **Enrolling again as another device turns it off** and removes the old line. Pass `--ssh-login` again to keep it.
-- **With a provisioning code `--ssh-login` warns and stays off**, rather than failing an unattended enrolment.
+- **With a provisioning code `--ssh-login` warns and stays off**, rather than failing an unattended enrollment.
 - **One script file carries everything**, and an enrolled client accepts an update of at most 196,608 bytes.
   v6 is close to that, so a test now checks it. A larger client needs a way around the limit first.
 

@@ -174,7 +174,7 @@ A device reports on itself, and a compromised one can lie. So:
 - **API:** `posture {state, since, checked_at, findings, weaknesses}` on every device; `GET
   /api/v1/devices/{id}/posture` (`device.read`); `POST …/posture/clear` and `POST …/posture/quarantine` (admin);
   device list filter `?posture=at_risk|weak|ok|unknown`.
-- **UI (outline):** an *At risk* badge (icon + words, never colour alone) on the device row and page header;
+- **UI (outline):** an *At risk* badge (icon + words, never color alone) on the device row and page header;
   Connect buttons disabled with the reason; a **Posture** card on the device page (state, last check, protection,
   OS switches, a threats table of name / state / ran / when, weaknesses, *Check now*, *Clear…*, *Mark at risk*,
   open sessions); a device-list filter; an at-risk count on Overview; a *Security posture* section in Settings.
@@ -211,7 +211,7 @@ looks like a path (§3). Visible to everyone with `device.read`, like health fac
 | T3 | Fake detections written into logs, or `RH-POSTURE-V1` printed by another task | Trusted log fields only; the line counts only from `security.posture` runs |
 | R2 | Malware stops reporting or lowers the task level | *Stopped reporting* weakness and e-mail; never clears a quarantine |
 | E6 | Quarantine lifted by a stolen admin session | `device.posture_clear` admin-only, step-up always confirmed, note required, audited |
-| E7 | An at-risk machine re-enrols (provisioning *replace*) to get a clean record | Audited; open question 9 |
+| E7 | An at-risk machine re-enrolls (provisioning *replace*) to get a clean record | Audited; open question 9 |
 | I8 | Posture data leaks user information | Names and counts only; no paths; DATA_INVENTORY row |
 
 ## Test plan
@@ -292,7 +292,7 @@ Differences from the decision above, found while building the server part (the c
   says they were not ended and points to the device page, but does not list them.
 - **A clear goes to the security digest**, not an instant e-mail; entering at risk is instant (category `posture`).
 - **"Posture unknown" (decision 4)** is a health warning after 48 h without a report; no e-mail.
-- **Re-enrolment (decision 9):** only a device in the **same group**, created after the quarantine began, inherits it,
+- **Re-enrollment (decision 9):** only a device in the **same group**, created after the quarantine began, inherits it,
   and never one an admin has cleared. Serial and hostname are the device's own word, so matching across groups would
   let a device in one group quarantine another group's machines (or collide on a default hostname). Replace and
   keep-newest-N trimming never delete a device at risk (that would erase its quarantine); an admin's manual delete

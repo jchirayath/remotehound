@@ -1,10 +1,10 @@
 # TEST ONLY (e2e/azure/run.sh, throwaway VM). The two loopback sites are
 # deploy/test/Caddyfile.e2e unchanged: they stamp a fixed identity on every
 # request and are reachable only through the suite's SSH tunnel. The third
-# site is what a device needs to enrol with a script, and nothing else.
+# site is what a device needs to enroll with a script, and nothing else.
 {
 	local_certs
-	# Devices dial the enrolment listener by IP address, so they send no SNI.
+	# Devices dial the enrollment listener by IP address, so they send no SNI.
 	default_sni 10.42.0.10
 }
 localhost {
@@ -33,7 +33,7 @@ localhost:8444 {
 	}
 }
 
-# Enrolment only: the install script and its redeem/status calls. No identity
+# Enrollment only: the install script and its redeem/status calls. No identity
 # headers are added, and any a client sends are removed, so nothing here can
 # act as a signed-in user. Everything else is 404. The certificate is made per
 # run by run.sh (its own throwaway CA) for the server's private and public IP.

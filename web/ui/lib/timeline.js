@@ -2,7 +2,7 @@
  * The timeline chart: one track per device, connected time as full-height bars (connection history,
  * ADR-0016). The only place it is drawn; the device page and the Connections screen both use it.
  *
- * Geometry is SVG attributes, not inline styles (the CSP forbids those), and every colour is a class
+ * Geometry is SVG attributes, not inline styles (the CSP forbids those), and every color is a class
  * (app.css, tokens only). Text goes in as text nodes. Figures and words come from connections-data.js.
  * Everything the bars show is also on the page as text: the summary, and the device's connection list.
  */
@@ -43,7 +43,7 @@ export function timeline(tl, o) {
   return el
 }
 
-/** What each bar means; the swatch has the bar's height as well as its colour. */
+/** What each bar means; the swatch has the bar's height as well as its color. */
 export function timelineLegend() {
   return h('ul', { class: 'tl-legend', role: 'list', 'aria-label': 'Legend' }, Object.entries(LINK_STATES).map(([state, s]) =>
     h('li', null, h('span', { class: `tl-legend__key tl-legend__key--${state}`, 'aria-hidden': 'true' }), s.label)))

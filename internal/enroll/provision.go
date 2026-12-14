@@ -1,11 +1,11 @@
 package enroll
 
-// Provisioning codes (ADR-0011): reusable enrolment codes for build scripts
+// Provisioning codes (ADR-0011): reusable enrollment codes for build scripts
 // that rebuild machines unattended (an Azure Virtual Desktop session host, a
 // Linux server from CustomScript). An admin makes one for a group and one
 // machine type, with a use limit (1–100), an expiry (≤ 365 days), the task
 // level devices may reach (off or catalog, never custom) and whether a new
-// enrolment replaces the old entry of the same machine.
+// enrollment replaces the old entry of the same machine.
 //
 // Contract:
 //   - The code is "rhp_" + 32 symbols (ids.ProvisionCode, ~158 bits), shown
@@ -14,7 +14,7 @@ package enroll
 //     (or GET /e with the X-RemoteHound-Code header, so it stays out of URLs)
 //     and POST /api/v1/enroll — with the same per-client and global wrong-code
 //     limits. Never over SSH (ids.ValidCode refuses it).
-//   - Each successful enrolment takes one use in the redeem transaction, so
+//   - Each successful enrollment takes one use in the redeem transaction, so
 //     two machines racing for the last use cannot both get it.
 //   - Replace deletes only devices that are offline, active, in the code's
 //     group, report the same machine (device.SameMachine: OS + hostname) and
@@ -23,13 +23,13 @@ package enroll
 //     person enrolled or another live code enrolled.
 //   - Keep newest N (KeepNewest, off by default; ADR-0011 addendum): after
 //     replace, the code's pool — active devices this same code enrolled into
-//     its group and OS — is trimmed to the newest N by enrolment time. Only
+//     its group and OS — is trimmed to the newest N by enrollment time. Only
 //     offline devices not active (enrolled, tunnel up or down, or the server
 //     starting) in the last PoolRecentGuard are
 //     deleted, so the pool may exceed N for a while. Never another code's
 //     devices (not even a revoked one's), never a disabled one.
 //   - Admins only (authz.ProvisioningManage); create and revoke need step-up.
-//   - Audit: provisioning.create, provisioning.revoke here; the enrolment is
+//   - Audit: provisioning.create, provisioning.revoke here; the enrollment is
 //     enrollment.redeem (attrs provisioning_code, provisioning_label,
 //     replaced, trimmed) and each replaced or trimmed device a device.delete
 //     by the system.
@@ -60,7 +60,7 @@ const (
 	// ProvisionMaxKeep bounds KeepNewest (the pool size); 0 means off.
 	ProvisionMaxKeep = 100
 	// PoolRecentGuard: a pool member that was connected or enrolled this
-	// recently is never trimmed, so a burst of enrolments with a leaked code
+	// recently is never trimmed, so a burst of enrollments with a leaked code
 	// cannot wipe a real host that is only rebooting (ADR-0011 addendum).
 	PoolRecentGuard = 15 * time.Minute
 	// MaxProvisionCodes bounds how many may exist at once (each lookup of a
@@ -97,7 +97,7 @@ type ProvisionView struct {
 	Uses     int    `json:"uses"`
 	UsesLeft int    `json:"uses_left"`
 	State    string `json:"state"` // open | used_up | expired
-	// TaskCap: the console limit every device it enrols gets (off | catalog).
+	// TaskCap: the console limit every device it enrolls gets (off | catalog).
 	TaskCap       string     `json:"task_cap"`
 	Replace       bool       `json:"replace"`
 	KeepNewest    int        `json:"keep_newest"` // 0 = off
@@ -325,7 +325,7 @@ func (s *Service) lookupProvision(code, ip string) string {
 	return state
 }
 
-// claimProvision checks (inside the redeem transaction) that p may enrol a
+// claimProvision checks (inside the redeem transaction) that p may enroll a
 // machine reporting osName now. It does not take the use: the caller does,
 // once the device exists.
 func claimProvision(x *model.State, p *model.ProvisioningCode, osName, hostname string, now time.Time) (wrongOS bool, err error) {
@@ -333,7 +333,7 @@ func claimProvision(x *model.State, p *model.ProvisioningCode, osName, hostname 
 	case model.ProvisionExpired:
 		return false, apierr.New(410, apierr.CodeEnrollExpired, "This provisioning code has expired. Ask an admin for a new one.")
 	case model.ProvisionUsedUp:
-		return false, apierr.New(410, apierr.CodeEnrollUsed, "This provisioning code has reached its limit of enrolments. Ask an admin for a new one.")
+		return false, apierr.New(410, apierr.CodeEnrollUsed, "This provisioning code has reached its limit of enrollments. Ask an admin for a new one.")
 	}
 	if osName != p.OS {
 		return true, apierr.BadRequest(apierr.CodeEnrollWrongOS, "This provisioning code is for "+osLabel(p.OS)+" machines, but this one reports "+
@@ -347,7 +347,7 @@ func claimProvision(x *model.State, p *model.ProvisioningCode, osName, hostname 
 	return false, nil
 }
 
-// replacedDevice is one older entry a provisioned enrolment removed.
+// replacedDevice is one older entry a provisioned enrollment removed.
 type replacedDevice struct{ ID, Name string }
 
 // replaceOlder deletes, inside the redeem transaction, the devices the new
@@ -377,10 +377,10 @@ func replaceOlder(x *model.State, d *model.Device, online func(string) bool) []r
 // the newest p.KeepNewest devices of code p's pool (see the contract at the
 // top). The pool is the active devices enrolled with this same code (not a
 // revoked one: a rotation's old entries are deleted by hand once) in its group
-// and OS, ranked by enrolment time with the new device d first. Of those
+// and OS, ranked by enrollment time with the new device d first. Of those
 // beyond the newest N, only the offline ones whose lastActive is at least
 // PoolRecentGuard ago are deleted, so the pool may exceed N until the next
-// enrolment with the code. A disabled device is outside the pool: neither
+// enrollment with the code. A disabled device is outside the pool: neither
 // counted nor deleted. online is live presence.
 //
 // lastActive is the latest time the device is known, or may have been, active
@@ -419,7 +419,7 @@ func trimPool(x *model.State, p *model.ProvisioningCode, d *model.Device, online
 	return out
 }
 
-// poolActive is the latest time the state shows o active: its enrolment or
+// poolActive is the latest time the state shows o active: its enrollment or
 // the last login or logout of its registered (agent) tunnel. Install and task
 // logins do not count.
 func poolActive(o *model.Device) time.Time {

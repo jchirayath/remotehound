@@ -6,7 +6,7 @@ info:
     name: Apache-2.0
     identifier: Apache-2.0
   description: |
-    The contract between the RemoteHound server, its web UI and the enrolment scripts (API-1).
+    The contract between the RemoteHound server, its web UI and the enrollment scripts (API-1).
     Conventions (engineering standard §6B):
       * JSON field names are snake_case; timestamps RFC 3339 UTC; IDs opaque prefixed strings.
       * Success bodies are `{ "data": ..., "meta": {...} }`; errors are RFC 9457 problem+json with
@@ -58,7 +58,7 @@ paths:
     get:
       tags: [public]
       security: []
-      summary: Bootstrap script for an enrolment or provisioning code (does NOT consume the code)
+      summary: Bootstrap script for an enrollment or provisioning code (does NOT consume the code)
       description: |
         Returns a POSIX sh script, or a PowerShell script when the User-Agent contains "PowerShell"
         or the path ends in `.ps1`. `/e/{code}.sh` forces sh. Unknown/expired/used-up codes return a
@@ -92,7 +92,7 @@ paths:
     post:
       tags: [public]
       security: []
-      summary: Redeem an enrolment code with the device's public key (consumes the code, or one use of a provisioning code). 400 ENROLL_WRONG_METHOD for an attended code (not consumed; it works only over SSH, CLIENT_PROTOCOL.md §9); 410 ENROLL_CODE_USED when a provisioning code has no uses left
+      summary: Redeem an enrollment code with the device's public key (consumes the code, or one use of a provisioning code). 400 ENROLL_WRONG_METHOD for an attended code (not consumed; it works only over SSH, CLIENT_PROTOCOL.md §9); 410 ENROLL_CODE_USED when a provisioning code has no uses left
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/EnrollRequest" } } }
@@ -201,7 +201,7 @@ paths:
         "200": { description: devices, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
     post:
       tags: [devices]
-      summary: Pre-register a device manually (advanced; normal path is an enrolment)
+      summary: Pre-register a device manually (advanced; normal path is an enrollment)
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceCreate" } } } }
       responses:
         "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
@@ -339,8 +339,8 @@ paths:
       responses: { "201": { description: created (the only time `code` and the commands are returned), content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/EnrollmentCreated" } } } } } } }
   /api/v1/enrollments/{id}:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
-    get: { tags: [enrollments], responses: { "200": { description: one enrolment, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Enrollment" } } } } } } } }
-    patch: { tags: [enrollments], summary: "Change an open code's device name, group or machine type (409 ENROLL_CODE_USED once used or expired)", requestBody: { required: true, content: { application/merge-patch+json: { schema: { type: object, properties: { name: { type: string, maxLength: 64 }, group_id: { type: string }, expected_os: { type: string, enum: ["", macos, linux, windows] } } } } } }, responses: { "200": { description: the updated enrolment, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Enrollment" } } } } } } } }
+    get: { tags: [enrollments], responses: { "200": { description: one enrollment, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Enrollment" } } } } } } } }
+    patch: { tags: [enrollments], summary: "Change an open code's device name, group or machine type (409 ENROLL_CODE_USED once used or expired)", requestBody: { required: true, content: { application/merge-patch+json: { schema: { type: object, properties: { name: { type: string, maxLength: 64 }, group_id: { type: string }, expected_os: { type: string, enum: ["", macos, linux, windows] } } } } } }, responses: { "200": { description: the updated enrollment, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Enrollment" } } } } } } } }
     delete: { tags: [enrollments], summary: "Revoke an open code, or remove a used or expired one from the list (its device is not affected)", responses: { "204": { description: removed } } }
   /api/v1/enrollments/cleanup:
     post: { tags: [enrollments], summary: Remove every used and expired code the caller may delete; open codes stay, responses: { "200": { description: how many were removed, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { removed: { type: integer } } } } } } } } } }
@@ -352,7 +352,7 @@ paths:
       responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/ProvisioningCode" } }, meta: { $ref: "#/components/schemas/Meta" } } } } } }, "403": { $ref: "#/components/responses/Problem" } }
     post:
       tags: [provisioning]
-      summary: "Create a provisioning code: reusable, unattended enrolment for build scripts (admins only; step-up action provisioning.create; ADR-0011). 409 SETTINGS_PUBLIC_URL_INVALID when the stored public_url fails the allow-list"
+      summary: "Create a provisioning code: reusable, unattended enrollment for build scripts (admins only; step-up action provisioning.create; ADR-0011). 409 SETTINGS_PUBLIC_URL_INVALID when the stored public_url fails the allow-list"
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProvisioningCodeCreate" } } } }
       responses: { "201": { description: created (the only time `code` is returned; Cache-Control no-store), content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ProvisioningCodeCreated" } } } } } }, "400": { $ref: "#/components/responses/Problem" }, "403": { $ref: "#/components/responses/Problem" } }
   /api/v1/provisioning-codes/{id}:
@@ -370,7 +370,7 @@ paths:
 
   /api/v1/users:
     get: { tags: [users], parameters: [ { $ref: "#/components/parameters/PageSize" }, { $ref: "#/components/parameters/PageToken" }, { $ref: "#/components/parameters/Q" } ], responses: { "200": { description: list, content: { application/json: { schema: { $ref: "#/components/schemas/UserList" } } } } } }
-    post: { tags: [users], summary: Pre-authorise a user by email (bound to the IdP subject on first login), requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UserWrite" } } } }, responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/UserEnvelope" } } } } } }
+    post: { tags: [users], summary: Pre-authorize a user by email (bound to the IdP subject on first login), requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UserWrite" } } } }, responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/UserEnvelope" } } } } } }
   /api/v1/users/{id}:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     get: { tags: [users], responses: { "200": { description: user, content: { application/json: { schema: { $ref: "#/components/schemas/UserEnvelope" } } } } } }
@@ -410,11 +410,11 @@ paths:
     post: { tags: [integration], summary: Run every integration check now, responses: { "200": { description: report, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/IntegrationReport" } } } } } } } }
 
   /api/v1/services:
-    get: { tags: [integration], summary: "Status of every component (RemoteHound, tunnel server, store, Guacamole, guacd, labelled containers) plus the read-only Guacamole configuration (admin)", responses: { "200": { description: services report, content: { application/json: { schema: { type: object } } } } } }
+    get: { tags: [integration], summary: "Status of every component (RemoteHound, tunnel server, store, Guacamole, guacd, labeled containers) plus the read-only Guacamole configuration (admin)", responses: { "200": { description: services report, content: { application/json: { schema: { type: object } } } } } }
   /api/v1/services/{id}/logs:
-    get: { tags: [integration], summary: "Last N lines of a labelled container's output, redacted (admin; needs rh-control)", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: tail, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } } ], responses: { "200": { description: log lines, content: { application/json: { schema: { type: object } } } }, "503": { description: CONTROL_UNAVAILABLE } } }
+    get: { tags: [integration], summary: "Last N lines of a labeled container's output, redacted (admin; needs rh-control)", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: tail, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } } ], responses: { "200": { description: log lines, content: { application/json: { schema: { type: object } } } }, "503": { description: CONTROL_UNAVAILABLE } } }
   /api/v1/services/{id}/actions/{action}:
-    post: { tags: [integration], summary: "Start, stop or restart a labelled container through rh-control (admin, audited). RemoteHound may only restart itself (answers 202).", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart] } } ], responses: { "200": { description: new container state }, "202": { description: self-restart accepted }, "403": { description: CONTROL_ACTION_NOT_ALLOWED }, "404": { description: CONTROL_TARGET_NOT_FOUND }, "503": { description: CONTROL_UNAVAILABLE } } }
+    post: { tags: [integration], summary: "Start, stop or restart a labeled container through rh-control (admin, audited). RemoteHound may only restart itself (answers 202).", parameters: [ { name: id, in: path, required: true, schema: { type: string } }, { name: action, in: path, required: true, schema: { type: string, enum: [start, stop, restart] } } ], responses: { "200": { description: new container state }, "202": { description: self-restart accepted }, "403": { description: CONTROL_ACTION_NOT_ALLOWED }, "404": { description: CONTROL_TARGET_NOT_FOUND }, "503": { description: CONTROL_UNAVAILABLE } } }
 
   # Host firewall allowlist (ADR-0006). firewall.read: operators (entries of their groups' devices
   # and groups only; other entries are 404) and admins. firewall.write: admins. Every write is
@@ -441,7 +441,7 @@ paths:
   /api/v1/client-updates:
     get: { tags: [settings], summary: "Signed client updates (ADR-0013, settings.read): offer, kinds, signer, min_client, max_keys; project_keys and own_keys (id = what devices report in updates=, fingerprint; own keys also public_key, added_at, added_by); project_error; versions (id, version, kind, size, key_id, trust_ids, manifest_sha256, source project | upload, offered, reason, uploaded_at, uploaded_by); counts by state; devices (Mac and Linux, system-wide, at most 500: id, name, client_version, task_level, state, reason, offer_version); etag (of the settings). States: ready, current, not_offered, old_client, off, no_key, other_key", responses: { "200": { description: "the state above" }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/client-updates/keys:
-    put: { tags: [settings], summary: "Replace the admin's own public keys (settings.write, audited client_update.keys): 0 to 4 lines of .pub files, RSA 3072 to 4096 bits. If-Match: the settings' etag. Devices get keys only when they enrol: enrolled ones keep theirs. Not empty while client_updates_signer is own. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: If-Match, in: header, required: true, schema: { type: string } } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [public_keys], properties: { public_keys: { type: array, maxItems: 4, items: { type: string } } } } } } }, responses: { "200": { description: "as GET /client-updates" }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: "CLIENT_UPDATE_STATE: no key left while own keys are in use" }, "412": { description: PRECONDITION_FAILED } } }
+    put: { tags: [settings], summary: "Replace the admin's own public keys (settings.write, audited client_update.keys): 0 to 4 lines of .pub files, RSA 3072 to 4096 bits. If-Match: the settings' etag. Devices get keys only when they enroll: enrolled ones keep theirs. Not empty while client_updates_signer is own. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: If-Match, in: header, required: true, schema: { type: string } } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [public_keys], properties: { public_keys: { type: array, maxItems: 4, items: { type: string } } } } } } }, responses: { "200": { description: "as GET /client-updates" }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: "CLIENT_UPDATE_STATE: no key left while own keys are in use" }, "412": { description: PRECONDITION_FAILED } } }
   /api/v1/client-updates/versions:
     post: { tags: [settings], summary: "Upload a file made by remotehound client-sign (settings.write, audited client_update.upload). At most 2 MiB; it must be signed with one of the admin's own keys, and a version number is accepted once. At most 20 are kept. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [format, manifest, signature_rsa, signature_ssh, script_gz], properties: { format: { type: string, const: "remotehound-client-signed v1" }, manifest: { type: string }, signature_rsa: { type: string, format: byte }, signature_ssh: { type: string }, script_gz: { type: string, format: byte } } } } } }, responses: { "201": { description: "as GET /client-updates" }, "400": { description: "VALIDATION_FAILED: not signed with one of the keys, or damaged" }, "403": { description: AUTH_FORBIDDEN }, "409": { description: "CLIENT_UPDATE_STATE: no own key yet, this version number is already there, or too many versions" }, "429": { description: RATE_LIMITED } } }
   /api/v1/client-updates/versions/{id}:
@@ -449,7 +449,7 @@ paths:
   /api/v1/me/notifications:
     put: { tags: [auth], summary: "Choose which notification categories you do NOT get (devices, device_status, firewall, security, tasks, health, posture). Only admins receive notifications. Audited user.notifications.", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { off: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, tasks, health, posture] } } } } } } }, responses: { "200": { description: the updated /me }, "400": { description: VALIDATION_FAILED } } }
   /api/v1/firewall/knocks:
-    get: { tags: [firewall], summary: "Knock credentials you can see (device-owned: operators of its group; named: admins). Never includes the secret. `auto: true` marks a device's own credential made at enrolment for its watchdog (auto-knock); deleting it stops auto-knocking until the device enrols again.", parameters: [ { name: device_id, in: query, schema: { type: string } } ], responses: { "200": { description: credentials }, "403": { description: AUTH_FORBIDDEN } } }
+    get: { tags: [firewall], summary: "Knock credentials you can see (device-owned: operators of its group; named: admins). Never includes the secret. `auto: true` marks a device's own credential made at enrollment for its watchdog (auto-knock); deleting it stops auto-knocking until the device enrolls again.", parameters: [ { name: device_id, in: query, schema: { type: string } } ], responses: { "200": { description: credentials }, "403": { description: AUTH_FORBIDDEN } } }
     post: { tags: [firewall], summary: "Create a knock credential (admin, audited firewall.knock_create). The answer's `commands` (unix: the one-liner with the secret in a here-document; windows: a PowerShell one-liner that asks for the key, so it stays out of PowerShell's history and logs; key: the secret) are returned ONLY here (Cache-Control no-store).", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { label: { type: string, maxLength: 80 }, profiles: { type: array, items: { type: string } }, device_id: { type: string }, open_seconds: { type: integer, minimum: 300, maximum: 86400, default: 28800 } } } } } }, responses: { "201": { description: credential with commands }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "409": { description: FIREWALL_UNAVAILABLE (knocking off on the helper) }, "503": { description: FIREWALL_UNAVAILABLE } } }
   /api/v1/firewall/knocks/{id}:
     delete: { tags: [firewall], summary: "Delete a knock credential and close every address it opened (admin, audited)", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: deleted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: FIREWALL_ENTRY_NOT_FOUND } } }
@@ -460,7 +460,7 @@ paths:
   /api/v1/firewall/bans:
     get: { tags: [firewall], summary: "Automatic bans in force now (admin: firewall.write; others 403 — bans are source addresses, not group-scoped). Each: id, addr, reason (tunnel_auth | wrong_codes | knock_and_tcp), counts, offences (bans in the last 7 days), created_at, expires_at.", responses: { "200": { description: bans }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/firewall/bans/{id}:
-    delete: { tags: [firewall], summary: "Unban now and forget the address's offences (admin, audited firewall.unban); pushed to the helper before the answer", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: lifted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: FIREWALL_ENTRY_NOT_FOUND } } }
+    delete: { tags: [firewall], summary: "Unban now and forget the address's offenses (admin, audited firewall.unban); pushed to the helper before the answer", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: lifted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: FIREWALL_ENTRY_NOT_FOUND } } }
   /api/v1/geo/status:
     get: { tags: [settings], summary: "Country rules (ADR-0014), admin only (settings.read). state: off | disabled (RH_GEO_DISABLE on the host) | no_data (fail open) | active; mode; countries (listed); web; data (the IP location databases); you (your address, its country, listed, exempt, blocked: what the saved rule does to you); hits (remembered blocked or would-block addresses); known (every code a list may hold); credit, credit_url (DB-IP attribution); firewall (only with rh-firewall configured): supported (the helper takes country sets and kernel limits), in_sync, profiles (where they apply), available (the helper's profiles), rate_mode, v4/v6 (ranges the helper holds), geo_error (the sets could not be built, e.g. over 250000 ranges), push_error, packet counters since the table was last rebuilt (geo_packets, rate_new_packets, rate_conns_packets, knock_geo_packets, knock_limited_packets), checked_at.", responses: { "200": { description: status }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/geo/blocked:
@@ -484,7 +484,7 @@ paths:
     post: { tags: [tasks], summary: "Run a task now, at a time, or daily/weekly in a window (tasks.run; audited task.create). Runs are created per occurrence × eligible device; ineligible devices get a not_eligible run with the reason. Dangerous action (ADR-0009, action task.run): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY). Read-only catalog tasks (read_only: system.inventory, logs.errors) are exempt.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskScheduleInput" } } } }, responses: { "201": { description: schedule, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TaskSchedule" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND (script or set) } } }
   /api/v1/tasks/schedules/{id}:
     get: { tags: [tasks], summary: One schedule with run counts, parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "404": { description: TASK_NOT_FOUND } } }
-    delete: { tags: [tasks], summary: "Stop a schedule: no further occurrences, pending runs are cancelled (tasks.run; audited task.delete). Runs already on a device finish.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: stopped }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
+    delete: { tags: [tasks], summary: "Stop a schedule: no further occurrences, pending runs are canceled (tasks.run; audited task.delete). Runs already on a device finish.", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: stopped }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/schedules/{id}/pause:
     post: { tags: [tasks], summary: "Pause (no new runs are sent; audited task.pause)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "200": { description: schedule }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
   /api/v1/tasks/schedules/{id}/resume:
@@ -804,7 +804,7 @@ components:
         key_fingerprint: { type: string }
         services: { type: array, items: { $ref: "#/components/schemas/Service" } }
         client_version: { type: string }
-        install_scope: { type: string, enum: ["system", "user", ""], description: "How the enrolment script installed the tunnel; empty when an older script did not say." }
+        install_scope: { type: string, enum: ["system", "user", ""], description: "How the enrollment script installed the tunnel; empty when an older script did not say." }
         install_user: { type: string, description: "The account a user-scope install runs as." }
         model: { type: string, description: "Macs only: hardware model (hw.model, e.g. MacBookPro11,1), as the device reported it" }
         console_user: { type: string, description: "Macs only: the account signed in at the screen at the last connect (root = login window), as the device reported it" }
@@ -828,15 +828,15 @@ components:
         health: { $ref: "#/components/schemas/HealthBrief" }
         posture: { $ref: "#/components/schemas/PostureBrief" }
         provisioning_code_id: { type: string, description: "the provisioning code this device enrolled with (ADR-0011); omitted otherwise" }
-        provisioning_label: { type: string, description: "that code's label, copied at enrolment (kept after the code is revoked); omitted otherwise" }
+        provisioning_label: { type: string, description: "that code's label, copied at enrollment (kept after the code is revoked); omitted otherwise" }
         install_command: { type: string, description: "GET /devices/{id} only, for a typed (ssh-manual) macOS/Linux device: the command that makes it permanent over SSH (docs/specs/CLIENT_PROTOCOL.md §10)" }
         last_seen_at: { type: string, format: date-time }
         last_ip: { type: string }
         seen_addrs:
           type: array
           maxItems: 20
-          description: "Addresses the device enrolled and connected from, newest first (IPv6 matched per /64). A tunnel login from an address not in this list, except the first login after enrolment, is audited device.new_address and mailed to admins (category devices)."
-          items: { type: object, properties: { addr: { type: string }, first_seen: { type: string, format: date-time }, last_seen: { type: string, format: date-time }, connects: { type: integer }, enrol: { type: boolean } } }
+          description: "Addresses the device enrolled and connected from, newest first (IPv6 matched per /64). A tunnel login from an address not in this list, except the first login after enrollment, is audited device.new_address and mailed to admins (category devices)."
+          items: { type: object, properties: { addr: { type: string }, first_seen: { type: string, format: date-time }, last_seen: { type: string, format: date-time }, connects: { type: integer }, enroll: { type: boolean } } }
         connected_since: { type: string, format: date-time }
         connection_code: { type: string, description: "4 characters the person at a typed (ssh-manual / ssh-attended) device sees in their terminal, while its tunnel is live; empty otherwise" }
         notes: { type: string }
@@ -882,7 +882,7 @@ components:
         known_hosts_line: { type: string, description: "[host]:port ssh-ed25519 AAAA… — the script pins this" }
         forwards: { type: array, items: { type: string }, description: "ssh -R arguments, e.g. 3389:localhost:3389" }
         fingerprint: { type: string }
-        client_ip: { type: string, description: "the address this request came from, as the server sees it (X-Forwarded-For honoured only from RH_TRUSTED_PROXIES): an IPv4 or IPv6 literal, or empty. The script shows it in its diagnostics." }
+        client_ip: { type: string, description: "the address this request came from, as the server sees it (X-Forwarded-For honored only from RH_TRUSTED_PROXIES): an IPv4 or IPv6 literal, or empty. The script shows it in its diagnostics." }
         knock:
           type: object
           description: "Optional (auto-knock, ADR-0006 / CLIENT_PROTOCOL §11): the device's own knock credential for its watchdog. Only when the host firewall helper has knocking on, a helper profile holds the tunnel port and client_version >= 2; absent otherwise. Every value is allow-listed; the answer is sent Cache-Control no-store. The secret is never returned again."
@@ -921,13 +921,13 @@ components:
         uses: { type: integer }
         uses_left: { type: integer }
         state: { type: string, enum: [open, used_up, expired] }
-        task_cap: { type: string, enum: ["off", catalog], description: "becomes task_cap of every device it enrols (the device still sets its own level)" }
-        replace: { type: boolean, description: "a successful enrolment deletes older offline, active devices of the same machine (group, OS, hostname) that a provisioning code enrolled" }
-        keep_newest: { type: integer, minimum: 0, maximum: 100, description: "0 = off. Otherwise the pool size: after a successful enrolment (and after replace), active devices this same code enrolled into its group and OS beyond the newest keep_newest by enrolment time are deleted, but only offline ones not connected or enrolled in the last 15 minutes (ADR-0011 addendum)" }
+        task_cap: { type: string, enum: ["off", catalog], description: "becomes task_cap of every device it enrolls (the device still sets its own level)" }
+        replace: { type: boolean, description: "a successful enrollment deletes older offline, active devices of the same machine (group, OS, hostname) that a provisioning code enrolled" }
+        keep_newest: { type: integer, minimum: 0, maximum: 100, description: "0 = off. Otherwise the pool size: after a successful enrollment (and after replace), active devices this same code enrolled into its group and OS beyond the newest keep_newest by enrollment time are deleted, but only offline ones not connected or enrolled in the last 15 minutes (ADR-0011 addendum)" }
         expires_at: { type: string, format: date-time }
         last_used_at: { type: string, format: date-time, nullable: true }
         last_device_id: { type: string }
-        last_addr: { type: string, description: "the address of the last enrolment, as the server saw it" }
+        last_addr: { type: string, description: "the address of the last enrollment, as the server saw it" }
         created_by: { type: string }
         created_by_name: { type: string }
         created_at: { type: string, format: date-time }
@@ -936,7 +936,7 @@ components:
       type: object
       required: [label, os]
       properties:
-        label: { type: string, maxLength: 64, description: "shown in e-mails and on every device it enrols" }
+        label: { type: string, maxLength: 64, description: "shown in e-mails and on every device it enrolls" }
         group_id: { type: string, description: "default: the default group" }
         os: { type: string, enum: [macos, linux, windows], description: "required: a machine reporting another OS is refused (ENROLL_WRONG_OS), no use taken" }
         max_uses: { type: integer, minimum: 1, maximum: 100, default: 10 }
@@ -1018,12 +1018,12 @@ components:
         rdp_certs: { type: string, enum: [ignore, verify], default: ignore, description: "How Guacamole checks RDP certificates unless a device overrides it: ignore (accept any; servers from before the setting keep it) or verify (CA-valid or the device's pinned fingerprint). Changing it is a dangerous action (settings.security)." }
         step_up_policy: { type: string, enum: [off, admins, required], description: "ADR-0009. Changing it (and public_url, roles_claim, roles_map, session lifetimes, recording, retention, rdp_certs) is a dangerous action; switching to required needs your own passkey and a fresh confirmation. 409 STEPUP_PUBLIC_URL_LOCKED when public_url's host would change under live passkeys." }
         step_up: { type: object, readOnly: true, properties: { admins_without_passkey: { type: array, items: { type: object, properties: { id: { type: string }, email: { type: string }, display_name: { type: string } } } }, recovery_until: { type: string, format: date-time, nullable: true }, rp_id: { type: string } } }
-        firewall_auto_allow_enrolment: { type: boolean, default: false, description: "ADR-0006: a device that enrols gets an allowlist entry for its enrolment address (owned by the device, label 'enrolment address', created_by system, audited firewall.entry_create by system)" }
-        firewall_auto_allow_days: { type: integer, minimum: 1, maximum: 365, default: 30, description: "expiry of enrolment-address entries" }
-        firewall_auto_allow_profile: { type: string, pattern: "^[a-z][a-z0-9-]{0,23}$", default: tunnel, description: "the helper profile enrolment-address entries open" }
+        firewall_auto_allow_enrolment: { type: boolean, default: false, description: "ADR-0006: a device that enrolls gets an allowlist entry for its enrollment address (owned by the device, label 'enrollment address', created_by system, audited firewall.entry_create by system)" }
+        firewall_auto_allow_days: { type: integer, minimum: 1, maximum: 365, default: 30, description: "expiry of enrollment-address entries" }
+        firewall_auto_allow_profile: { type: string, pattern: "^[a-z][a-z0-9-]{0,23}$", default: tunnel, description: "the helper profile enrollment-address entries open" }
         firewall_auto_ban: { type: boolean, default: false, description: "ADR-0006 automatic bans: sources that keep failing are dropped on every protected port for a while" }
         firewall_ban_tunnel_failures: { type: integer, minimum: 3, maximum: 1000, default: 10, description: "failed tunnel logins per address in 10 min that ban it" }
-        firewall_ban_wrong_codes: { type: integer, minimum: 3, maximum: 1000, default: 10, description: "wrong enrolment codes per address in 10 min that ban it" }
+        firewall_ban_wrong_codes: { type: integer, minimum: 3, maximum: 1000, default: 10, description: "wrong enrollment codes per address in 10 min that ban it" }
         firewall_ban_minutes: { type: integer, minimum: 5, maximum: 1440, default: 60 }
         firewall_ban_repeat_minutes: { type: integer, minimum: 60, maximum: 10080, default: 1440, description: "ban length for an address banned in the last 7 days; not shorter than firewall_ban_minutes" }
         firewall_ban_allowlisted: { type: boolean, default: false, description: "also ban allowlisted and knock-opened addresses (break-glass and trusted proxies never)" }
@@ -1033,7 +1033,7 @@ components:
         client_updates_offer: { type: boolean, default: false, description: "ADR-0013: let the task client.update send signed client versions to devices at task level catalog. Changing this and the next two is a dangerous action (settings.security)" }
         client_updates_kinds: { type: string, enum: [releases, urgent, all], default: urgent, description: "which signed versions: releases; releases and urgent fixes; every signed version" }
         client_updates_signer: { type: string, enum: [project, own], default: project, description: "whose versions are sent and whose public keys new devices get. own needs at least one key (PUT /client-updates/keys)" }
-        health_collect: { type: boolean, description: "keep a daily read-only system.inventory schedule on every device that can run it (ADR-0010; default false). Turning it on creates the schedule and runs it once now; off ends it (pending runs cancelled)." }
+        health_collect: { type: boolean, description: "keep a daily read-only system.inventory schedule on every device that can run it (ADR-0010; default false). Turning it on creates the schedule and runs it once now; off ends it (pending runs canceled)." }
         posture_collect: { type: boolean, default: false, description: "ADR-0015: keep a read-only security.posture schedule on every device that can run it. Turning it on creates the schedule and runs it once now; off ends it. Changing this and the next two is a dangerous action (settings.security)." }
         posture_interval_hours: { type: integer, enum: [1, 6, 24], default: 6, description: "how often the posture check runs" }
         posture_ignore: { type: array, maxItems: 50, default: [], items: { type: string, maxLength: 120 }, description: "exact threat names (as the device reports them, e.g. PUA:Win32/Presenoker) that never quarantine; they show as an info issue. Stored sorted without duplicates." }
@@ -1048,11 +1048,11 @@ components:
         alert_offline_after_minutes: { type: integer, minimum: 1, maximum: 1440, default: 10, description: "online/offline alerts: 'went offline' only once the device stayed offline this long (a reconnect first cancels it); also the quiet period after a server start while tunnels reconnect" }
         geo_enabled: { type: boolean, default: false, description: "IP location: download DB-IP's free Lite databases (CC BY 4.0) monthly and add an approximate location to addresses in knock and new-address notifications. Lookups are local. Turning it on or off runs the geo-update job at once." }
         geo_city: { type: boolean, default: false, description: "IP location: use the city edition (~130 MB on disk) instead of the country edition" }
-        geo_mode: { type: string, enum: [off, monitor, enforce], default: "off", description: "Country rules (ADR-0014). monitor lists what would be blocked; enforce refuses new tunnel connections, knocks (without bypass) and, with geo_web, console/API/enrolment requests (403 GEO_BLOCKED) from listed countries. Break-glass (RH_FIREWALL_ALWAYS_ALLOW), allowlist entries and knock openings are exempt; unknown addresses are never blocked; open tunnels and sessions stay open. Changing it needs step-up; switching to enforce answers 409 GEO_NO_DATA without location data and 409 GEO_SELF_BLOCK when it would block your own address. Any mode but off downloads the country database." }
+        geo_mode: { type: string, enum: [off, monitor, enforce], default: "off", description: "Country rules (ADR-0014). monitor lists what would be blocked; enforce refuses new tunnel connections, knocks (without bypass) and, with geo_web, console/API/enrollment requests (403 GEO_BLOCKED) from listed countries. Break-glass (RH_FIREWALL_ALWAYS_ALLOW), allowlist entries and knock openings are exempt; unknown addresses are never blocked; open tunnels and sessions stay open. Changing it needs step-up; switching to enforce answers 409 GEO_NO_DATA without location data and 409 GEO_SELF_BLOCK when it would block your own address. Any mode but off downloads the country database." }
         geo_countries: { type: array, maxItems: 250, items: { type: string, pattern: "^[A-Z]{2}$" }, default: [], description: "ISO 3166-1 alpha-2 codes (XK for Kosovo); stored sorted without duplicates. Ships empty." }
-        geo_web: { type: boolean, default: true, description: "Apply the country rule to the console, API, enrolment and Guacamole as well as the tunnel. /healthz and /readyz are never blocked." }
+        geo_web: { type: boolean, default: true, description: "Apply the country rule to the console, API, enrollment and Guacamole as well as the tunnel. /healthz and /readyz are never blocked." }
         geo_knock_bypass: { type: boolean, default: true, description: "A correct knock from a blocked country opens its address (and so exempts it); the knock e-mail says the country was blocked. Off: such knocks are refused (firewall.knock_refused, reason country_blocked)." }
-        rate_limit_public_per_minute: { type: integer, minimum: 5, maximum: 1000, default: 30, description: "Requests per minute per address (IPv6 /64) on the public routes: enrolment script, redeem. Burst: a third of it, at least 10." }
+        rate_limit_public_per_minute: { type: integer, minimum: 5, maximum: 1000, default: 30, description: "Requests per minute per address (IPv6 /64) on the public routes: enrollment script, redeem. Burst: a third of it, at least 10." }
         rate_limit_login_per_minute: { type: integer, minimum: 5, maximum: 1000, default: 20, description: "Sign-in starts and callbacks per minute per address (IPv6 /64)." }
         geo_profiles: { type: array, maxItems: 16, items: { type: string, pattern: "^[a-z][a-z0-9-]{0,23}$" }, default: [], description: "rh-firewall profiles the country sets and the kernel limits apply to; empty = the profile holding only the tunnel port. Names the helper does not have are ignored. Step-up; audited in geo_before/geo_after." }
         rate_limit_mode: { type: string, enum: [off, monitor, enforce], default: "off", description: "Kernel per-source limits in rh-firewall (ADR-0014): new tunnel connections, open tunnel connections, knock datagrams (plus 5000/s in total). monitor counts, enforce drops. Allowlisted and knocked addresses skip them; break-glass addresses never meet them. The web limits above always apply." }
@@ -1199,7 +1199,7 @@ components:
         screen_sharing: { type: string, enum: ["on", "off"] }
         probe_errors: { type: array, items: { type: string } }
         dropped: { type: array, items: { type: string }, description: "facts the server refused" }
-    ConnectionState: { type: string, enum: [online, offline, unstable, unknown], description: "unstable: several connects and drops too short to list one by one; unknown: not recorded (before enrolment, past the retention, or while RemoteHound itself was down)" }
+    ConnectionState: { type: string, enum: [online, offline, unstable, unknown], description: "unstable: several connects and drops too short to list one by one; unknown: not recorded (before enrollment, past the retention, or while RemoteHound itself was down)" }
     ConnectionReason: { type: string, enum: [disconnected, keepalive_lost, replaced, reconnect, revoked, server_stopped] }
     ConnectionTimeline:
       type: object

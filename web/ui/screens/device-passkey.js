@@ -76,7 +76,7 @@ export function passkeyCard(device, o) {
 /** The command for the machine, with the account the reader types. */
 function howToTurnOn(device) {
   if (clientTooOld(device)) {
-    return banner('info', 'This device needs a newer client', `It runs client version ${device.client_version || 'unknown'}; this needs version 6. Run the Update the RemoteHound client task (task level custom), or run a new enrolment command on the machine.`)
+    return banner('info', 'This device needs a newer client', `It runs client version ${device.client_version || 'unknown'}; this needs version 6. Run the Update the RemoteHound client task (task level custom), or run a new enrollment command on the machine.`)
   }
   const out = h('div')
   const paint = (account) => replace(out, codeBlock(loginCommand(device.os, 'enable', account), { label: 'Copy the enable command' }))

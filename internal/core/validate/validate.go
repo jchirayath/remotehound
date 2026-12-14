@@ -167,7 +167,7 @@ func (c *Collector) Tags(p string, tags []string) bool {
 	return true
 }
 
-// CertFingerprint normalises a SHA-256 certificate fingerprint: 64 hex
+// CertFingerprint normalizes a SHA-256 certificate fingerprint: 64 hex
 // digits, either run together or as 32 pairs joined by one consistent
 // separator (':' as OpenSSL and FreeRDP print it, '-' as .NET's
 // BitConverter does), any case, surrounding spaces ignored. It returns the

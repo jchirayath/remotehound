@@ -17,7 +17,7 @@ import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, e
 import { number } from '../lib/format.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm, deleteKnock, closeOpening } from './knock-form.js'
-import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel, knockBadge, banReasonLabel, offenceLabel } from '../lib/firewall-data.js'
+import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel, knockBadge, banReasonLabel, offenseLabel } from '../lib/firewall-data.js'
 
 export default function render(ctx) {
   const writable = can('firewall.write')
@@ -153,7 +153,7 @@ export default function render(ctx) {
     columns: [
       { id: 'ban_addr', label: 'Address', primary: true, value: (b) => b.addr, render: (b) => h('span', { class: 'mono' }, b.addr) },
       { id: 'ban_reason', label: 'Why', value: (b) => banReasonLabel(b.reason), render: (b) => h('span', { class: 'cell-stack' }, banReasonLabel(b.reason), h('span', { class: 'muted' }, b.counts)) },
-      { id: 'ban_offences', label: 'Offences', value: (b) => offenceLabel(b.offences) },
+      { id: 'ban_offences', label: 'Offenses', value: (b) => offenseLabel(b.offences) },
       { id: 'ban_created_at', label: 'Banned', render: (b) => relTime(b.created_at) },
       { id: 'ban_expires_at', label: 'Lifts', render: (b) => relTime(b.expires_at) },
       { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (b) =>
@@ -162,7 +162,7 @@ export default function render(ctx) {
   }) : null
 
   async function unban(b) {
-    const ok = await confirmDialog({ title: `Unban ${b.addr}?`, body: 'It can reach the protected ports again at once (if the allowlist lets it), and its earlier offences are forgotten.', confirmLabel: 'Unban', tone: 'danger' })
+    const ok = await confirmDialog({ title: `Unban ${b.addr}?`, body: 'It can reach the protected ports again at once (if the allowlist lets it), and its earlier offenses are forgotten.', confirmLabel: 'Unban', tone: 'danger' })
     if (!ok) return
     try { await api.del(`/api/v1/firewall/bans/${encodeURIComponent(b.id)}`); toast(`${b.addr} unbanned`, { tone: 'success' }); refresh() } catch (err) { toastError(err) }
   }
@@ -181,7 +181,7 @@ export default function render(ctx) {
           h('h2', { id: 'fw-ban-h', class: 'card__title' }, 'Banned now'),
           linkButton({ href: '/settings', label: 'Ban settings', icon: 'action.edit', size: 'sm', variant: 'ghost' })),
         st?.auto_ban
-          ? h('p', { class: 'muted' }, 'Sources that kept failing (tunnel logins, enrolment codes, knock sprays with failed logins) are dropped on every protected port for a while. Always-allowed addresses are never banned.')
+          ? h('p', { class: 'muted' }, 'Sources that kept failing (tunnel logins, enrollment codes, knock sprays with failed logins) are dropped on every protected port for a while. Always-allowed addresses are never banned.')
           : banner('info', 'Automatic bans are off', 'An admin turns them on in Settings → Automatic bans.'),
         bg.el)
     }

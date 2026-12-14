@@ -215,7 +215,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 			}
 		}
 		// Services the device reports but the registry lacks are added
-		// (e.g. Screen Sharing turned on after enrolment). Existing ones keep
+		// (e.g. Screen Sharing turned on after enrollment). Existing ones keep
 		// their settings. Nothing is removed automatically.
 		for _, rs := range f.Services {
 			if d.Service(rs.Kind) == nil && d.ServiceByRemotePort(rs.RemotePort) == nil {
@@ -522,7 +522,7 @@ type View struct {
 	NotifyOnline  bool `json:"notify_online"`
 	NotifyOffline bool `json:"notify_offline"`
 	// ProvisioningCodeID / ProvisioningLabel: the provisioning code the device
-	// enrolled with (ADR-0011); "" for every other enrolment.
+	// enrolled with (ADR-0011); "" for every other enrollment.
 	ProvisioningCodeID string `json:"provisioning_code_id,omitempty"`
 	ProvisioningLabel  string `json:"provisioning_label,omitempty"`
 }
@@ -983,7 +983,7 @@ func (s *Service) CheckRDPCertificate(ctx context.Context, a *authz.Actor, id st
 
 // SetRDPCertificate sets how Guacamole checks device id's RDP certificate:
 // mode inherit | verify | ignore and the pinned SHA-256 fingerprint (already
-// normalised by validate.CertFingerprint; "" clears it). Admins only.
+// normalized by validate.CertFingerprint; "" clears it). Admins only.
 func (s *Service) SetRDPCertificate(ctx context.Context, a *authz.Actor, id, mode, fingerprint string) (View, error) {
 	stored := mode
 	if mode == model.RDPCertInherit {
@@ -1144,7 +1144,7 @@ func (s *Service) Create(ctx context.Context, name, groupID, pubKey, osName, not
 }
 
 // create makes a keyed device. legacyKey also admits RSA of 2048+ bits
-// (tunnel.DeviceKeyAllowed, for OS X 10.9–10.10): only typed enrolment, whose login already proved
+// (tunnel.DeviceKeyAllowed, for OS X 10.9–10.10): only typed enrollment, whose login already proved
 // the key, can bring one — the scripts always make ed25519 keys.
 func (s *Service) create(name, groupID, pubKey, osName, notes, enrollmentID string, legacyKey bool) (*model.Device, error) {
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
@@ -1291,7 +1291,7 @@ func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, kind st
 	}
 	internal, ok := s.Tunnel.Forwarded(id)[svc.RemotePort]
 	if !ok {
-		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotFwd, "The device is online but is not forwarding "+strings.ToUpper(kind)+". Re-run the enrolment command or check the service on the device.")
+		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotFwd, "The device is online but is not forwarding "+strings.ToUpper(kind)+". Re-run the enrollment command or check the service on the device.")
 	}
 	return connectTo{device: d, service: svc, settings: st, port: internal, postureOverride: override}, nil
 }

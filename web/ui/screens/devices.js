@@ -18,7 +18,7 @@ import { alertsSummary } from '../lib/alerts-data.js'
 import { POSTURE_FILTER, atRisk } from '../lib/posture-data.js'
 import { openBulkAlerts } from './device-alerts.js'
 
-/** Worst health level as icon + text + issue count (never colour alone); links to the Health tab. */
+/** Worst health level as icon + text + issue count (never color alone); links to the Health tab. */
 function healthCell(d) {
   const lv = healthLevel(d.health?.status)
   return h('a', { class: `health-cell health-cell--${d.health?.status || 'ok'}`, href: `/devices/${encodeURIComponent(d.id)}?tab=health`,

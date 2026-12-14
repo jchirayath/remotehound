@@ -16,7 +16,7 @@ and are now built into every mainstream OS and browser.
 
 Constraints: one external Go module (x/crypto) — no WebAuthn library, so verification is written with
 the standard library; the UI has no build step and only `web/ui/lib/api.js` touches the network;
-existing installs must not change behaviour on upgrade; nobody may be locked out for good.
+existing installs must not change behavior on upgrade; nobody may be locked out for good.
 
 ## Decision
 ### Passkeys
@@ -62,7 +62,7 @@ existing installs must not change behaviour on upgrade; nobody may be locked out
   At most 8 outstanding per user (oldest dropped) and 10,000 overall; kept in memory.
 - A verified step-up assertion creates a **grant**: a random 32-byte token sent as an `HttpOnly`,
   `SameSite=Strict`, `Secure` cookie (`__Host-rh_stepup`), kept on the server only as its SHA-256,
-  valid **5 minutes**, and honoured only for the **same user and the same session ID**. One grant per
+  valid **5 minutes**, and honored only for the **same user and the same session ID**. One grant per
   session (a new confirmation replaces it), at most 16 per user; deleting a passkey ends its user's grants. So the
   confirmation is bound to the browser that made it (also behind a sign-in proxy, where the session ID
   is per user), a cross-site request never carries it, and it ends at sign-out (grants of the session
@@ -97,11 +97,11 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
   (`read_only: true`: `system.inventory`, `logs.errors`) are exempt: they change nothing, their output
   is already gated by role (`logs.errors` output is admin-only, like the Logs screen), and health
   collection stays one click; a stolen session gains nothing from them it could not read in the
-  console. Pausing, stopping and cancelling only take capability away and are not gated;
+  console. Pausing, stopping and canceling only take capability away and are not gated;
 - custom scripts (`task.script`): adding a script, and adding a version of one (deleting is not gated);
 - adding a push/chat notification channel (`notify.channel_create`: it receives security
   notifications at an address outside RemoteHound);
-- creating an enrolment code (`enrollment.create`: it lets a new machine join a group);
+- creating an enrollment code (`enrollment.create`: it lets a new machine join a group);
 - adding or changing a device's service (`device.service`: the port, the shared login and the options
   — the shared password is sent to whatever answers there);
 - changing a device's RDP certificate checking or pinned fingerprint (`device.rdp_certificate`,
@@ -112,7 +112,7 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
   (`session.passkey_login`, ADR-0012). This one is **always** confirmed: the policies `off` and
   `admins` and `RH_STEPUP_RECOVERY` do not skip it, and it needs a passkey added at least 24 hours ago.
 
-For tasks, enrolment codes and services the service layer's checks run first (`tasks.CheckSchedule`,
+For tasks, enrollment codes and services the service layer's checks run first (`tasks.CheckSchedule`,
 `CheckRetry`, `CheckResume`, `CheckScript`, `CheckScriptVersion`, `enroll.CheckCreate`,
 `device.CheckServiceInput` + the device gate), so a request that would be refused for its role,
 group or content is refused before anyone is asked for a passkey.
@@ -125,7 +125,7 @@ a change that became dangerous meanwhile answers 412. A gated GET from a cross-s
 
 Not on the list (decided): linking another sign-in method to your account (`/auth/link/{provider}`,
 a browser navigation through the IdP — it gives lasting sign-in as you, but cannot pass a later
-step-up), editing labels and notes, enrolment codes, device edits other than disable/delete.
+step-up), editing labels and notes, enrollment codes, device edits other than disable/delete.
 
 ### Policy (Settings → Step-up confirmation)
 `step_up_policy`:
@@ -181,7 +181,7 @@ ADR-0008 security digest. An added passkey is mailed at once to its owner and to
   verification. See THREAT_MODEL S7 for what this does not cover.
 - **Trust on first use:** whoever holds a session for a user with no passkey can register the first
   one. Mitigations: `passkey.register` is audited and mailed to the owner and admins; under `admins` the
-  reminder pushes admins to register early. Organisations that need more should register passkeys
+  reminder pushes admins to register early. Organizations that need more should register passkeys
   at onboarding and then switch to `required`.
 - Behind a sign-in proxy the session ID is per user, so the grant's binding to one browser rests on
   the step-up cookie (random, HttpOnly, SameSite=Strict).

@@ -27,7 +27,7 @@
 `REMOTEHOUND_VERSION`) from `.env.example`, so every other setting is there, commented, to change later.
 Running it again keeps `.env` and refreshes the bundle files; a file you edited is kept and the new one
 written beside it as `<name>.new`. `--force` starts over with new secrets: every sealed credential, session
-and enrolment link is then lost, so do not use it on a live server.
+and enrollment link is then lost, so do not use it on a live server.
 
 Behind an existing proxy (no Caddy): delete the `caddy` service, publish remotehound `8080` to your proxy,
 set `RH_TRUSTED_PROXIES` to its address, and proxy WebSockets with no read timeout.
@@ -54,8 +54,8 @@ name it `before-<version>.json`, not `state-….json`: releases up to 0.7.0 coun
 
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
-Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enrol.
-**The host key matters:** devices pin it; losing it means every device must re-enrol.
+Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enroll.
+**The host key matters:** devices pin it; losing it means every device must re-enroll.
 ```bash
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .
 # restore
@@ -70,11 +70,11 @@ the device list and `audit-verify`.
 
 | Secret | How | Effect |
 |---|---|---|
-| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrolment codes stop working. |
+| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
-| SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enrol** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
-| A device key | Device page → Delete (or Disable) | Tunnel closed immediately; re-enrol the device. |
+| SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enroll** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
+| A device key | Device page → Delete (or Disable) | Tunnel closed immediately; re-enroll the device. |
 
 ## Smoke test
 
@@ -99,7 +99,7 @@ header named by `RH_PROXY_EMAIL_HEADER`; it sends `X-RemoteHound-Proxy-Secret` m
 `route { }` block, so header strips placed before the gate silently delete the identity the gate just
 copied — wrap strip → gate → proxy in `route`.
 
-Severities: **SEV1** outage of sign-in or connect, or any suspected unauthorised access · **SEV2**
+Severities: **SEV1** outage of sign-in or connect, or any suspected unauthorized access · **SEV2**
 degraded (Guacamole down, devices flapping) · **SEV3** minor. One incident lead; for SEV1/2 post a status
 note to users; blameless postmortem within 5 business days (REL-4).
 
@@ -111,7 +111,7 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `audit.verify` failed | Treat as SEV1 security incident: preserve `/data`, compare with backups, rotate `RH_SECRET_KEY`. |
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
 | Suspected compromise | Disable affected users (sessions end immediately), disable devices, rotate `RH_GUAC_JSON_SECRET` and `RH_SECRET_KEY`, export the audit CSV. |
-| "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enrol it after checking the machine. |
+| "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enroll it after checking the machine. |
 | `firewall.ban` in Audit / bans in the digest | Firewall → **Banned now**: the reason and counts. A device or person of yours: **Unban**, allowlist the address, fix the failing key or code. Otherwise nothing to do; it lifts by itself. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
@@ -128,10 +128,10 @@ limit and why a device is not eligible). The console can lower a level, never ra
 
 - **A device should run tasks:** at the device, as root: `sudo sh /etc/remotehound/remotehound-tasks enable catalog`
   (macOS: `"/Library/Application Support/RemoteHound/remotehound-tasks"`); the tunnel reconnects and the
-  device page shows the level within seconds. "Client too old (agent v2 needed)": re-run the enrol
+  device page shows the level within seconds. "Client too old (agent v2 needed)": re-run the enroll
   command (or `client.update` on a `custom` device).
 - **Stop everything now (incident):** set `tasks_operators_run` off; stop or pause every schedule on the
-  Tasks → Scheduled tab (pending runs are cancelled by Stop); for a device, Device → Tasks → Pause tasks
+  Tasks → Scheduled tab (pending runs are canceled by Stop); for a device, Device → Tasks → Pause tasks
   (`PUT /api/v1/devices/{id}/tasks {"cap":"off"}`), which also turns its waiting runs not eligible. Runs
   already on a device finish (the runner's own timeout still applies). At the device:
   `remotehound-tasks disable`.
@@ -170,8 +170,8 @@ filters only the ports in `RH_FIREWALL_PROFILES`.
    one per credential per minute). A credential that was deleted is silently ignored. Right after a
    RemoteHound restart the first knock may be skipped (backlog guard); knock again.
 
-**Enforce:** first turn on Settings → Host firewall → **Allow the address a device enrols from**, so
-devices enrolled after the switch can open their tunnel (each gets a 30-day entry for its enrolment
+**Enforce:** first turn on Settings → Host firewall → **Allow the address a device enrolls from**, so
+devices enrolled after the switch can open their tunnel (each gets a 30-day entry for its enrollment
 address; `firewall.entry_create` by system in Audit). Then, after several days in monitor with every
 expected address allowed (nothing unexpected under *Would be blocked*), set `RH_FIREWALL_MODE=enforce` and `docker compose --profile firewall up -d rh-firewall`.
 The mode change rebuilds the table and carries the allowlist and knocked addresses into it in the same
@@ -211,7 +211,7 @@ allowlist). Re-render it whenever `RH_FIREWALL_PROFILES` or `RH_FIREWALL_ALWAYS_
 next write (the field is unknown to it). Export the entries (Firewall → JSON) first.
 
 **Automatic bans** (Settings → Automatic bans, off by default): sources with too many failed tunnel
-logins or wrong enrolment codes in 10 minutes (or a knock spray plus 3 such failures) are dropped on
+logins or wrong enrollment codes in 10 minutes (or a knock spray plus 3 such failures) are dropped on
 every protected port for 1 h, 24 h if banned again within 7 days. Firewall → **Banned now** lists them
 (`firewall.ban` in Audit, a line in the security digest); **Unban** lifts one at once. The break-glass
 list is never banned, so an admin on it cannot be locked out. Someone else locked out: unban them,

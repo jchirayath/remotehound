@@ -1,5 +1,5 @@
 // Package model holds the persisted domain types. They are plain data: no
-// behaviour beyond small derived helpers, so the store can clone them by JSON
+// behavior beyond small derived helpers, so the store can clone them by JSON
 // round-trip and handlers can map them to response DTOs explicitly (SEC-10:
 // no mass assignment — request bodies never decode straight into these).
 package model
@@ -32,7 +32,7 @@ const (
 	TransportAttended = "ssh-attended" // typed ssh with no key: one session, never logs in again
 )
 
-// Enrolment code modes (ADR-0005). "" is read as persistent.
+// Enrollment code modes (ADR-0005). "" is read as persistent.
 const (
 	EnrollModePersistent = "persistent" // the scripts, or ssh with a key
 	EnrollModeAttended   = "attended"   // ssh with no key only
@@ -105,7 +105,7 @@ type Device struct {
 	KeyFingerprint string    `json:"key_fingerprint"`
 	Services       []Service `json:"services"`
 	ClientVersion  string    `json:"client_version"`
-	// InstallScope is how the enrolment script installed the tunnel, as the
+	// InstallScope is how the enrollment script installed the tunnel, as the
 	// script reported it: "system" (sudo / Administrator; starts at boot) or
 	// "user" (one user's login only). Empty for scripts older than this field.
 	InstallScope string `json:"install_scope,omitempty"`
@@ -169,8 +169,8 @@ type Device struct {
 	OnlineAlertedAt  *time.Time `json:"online_alerted_at,omitempty"`
 	OfflineAlertedAt *time.Time `json:"offline_alerted_at,omitempty"`
 	// ProvisioningCodeID / ProvisioningLabel: the provisioning code this device
-	// enrolled with (ADR-0011), the label copied at enrolment so it still shows
-	// after the code is revoked. Empty for every other enrolment.
+	// enrolled with (ADR-0011), the label copied at enrollment so it still shows
+	// after the code is revoked. Empty for every other enrollment.
 	ProvisioningCodeID string `json:"provisioning_code_id,omitempty"`
 	ProvisioningLabel  string `json:"provisioning_label,omitempty"`
 }
@@ -219,7 +219,7 @@ type SeenAddr struct {
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
 	Connects  int       `json:"connects"`        // tunnel logins from it
-	Enrol     bool      `json:"enrol,omitempty"` // the device enrolled from it
+	Enroll    bool      `json:"enrol,omitempty"` // the device enrolled from it
 }
 
 // Service returns a pointer to the device's service of the given kind, or nil.
@@ -275,8 +275,8 @@ func (e *Enrollment) State(now time.Time) string {
 	}
 }
 
-// ProvisioningCode is a reusable enrolment code for build scripts (ADR-0011):
-// up to MaxUses enrolments into one group, of one machine type, until
+// ProvisioningCode is a reusable enrollment code for build scripts (ADR-0011):
+// up to MaxUses enrollments into one group, of one machine type, until
 // ExpiresAt. Only an HMAC of the code is stored, as for Enrollment.
 type ProvisioningCode struct {
 	Meta
@@ -288,16 +288,16 @@ type ProvisioningCode struct {
 	MaxUses   int       `json:"max_uses"`
 	Uses      int       `json:"uses"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// TaskCap becomes Device.TaskCap of every device it enrols: off or
+	// TaskCap becomes Device.TaskCap of every device it enrolls: off or
 	// catalog, never custom (ADR-0011). The device still sets its own level.
 	TaskCap string `json:"task_cap"`
-	// Replace: a successful enrolment deletes older, offline, active devices
+	// Replace: a successful enrollment deletes older, offline, active devices
 	// that are the same machine (group, OS, hostname) and were enrolled with
 	// this provisioning code or one since revoked.
 	Replace bool `json:"replace"`
-	// KeepNewest (0 = off, else 1–100): after a successful enrolment, active
+	// KeepNewest (0 = off, else 1–100): after a successful enrollment, active
 	// offline devices this code enrolled into its group and OS beyond the
-	// newest KeepNewest (by enrolment time) are deleted — never an online one
+	// newest KeepNewest (by enrollment time) are deleted — never an online one
 	// or one active in the last few minutes (ADR-0011 addendum).
 	KeepNewest   int        `json:"keep_newest,omitempty"`
 	CreatedBy    string     `json:"created_by"`
@@ -466,8 +466,8 @@ type KnockCredential struct {
 	CreatedBy   string     `json:"created_by"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	LastAddr    string     `json:"last_addr,omitempty"`
-	// Auto: made at enrolment for the device's own watchdog (ADR-0006
-	// auto-knock); replaced on the next enrolment, never shown as a command.
+	// Auto: made at enrollment for the device's own watchdog (ADR-0006
+	// auto-knock); replaced on the next enrollment, never shown as a command.
 	Auto bool `json:"auto,omitempty"`
 }
 
@@ -484,20 +484,20 @@ type KnockOpening struct {
 // Ban reasons (FirewallBan.Reason).
 const (
 	BanTunnelAuth = "tunnel_auth"   // repeated failed tunnel logins (wrong key / unknown device / bad code)
-	BanWrongCodes = "wrong_codes"   // repeated wrong enrolment codes
+	BanWrongCodes = "wrong_codes"   // repeated wrong enrollment codes
 	BanKnockTCP   = "knock_and_tcp" // knock junk/throttling plus TCP-verified failures from the same address
 )
 
 // FirewallBan is one address banned on every protected port by the
 // automatic bans (ADR-0006), until ExpiresAt. One record per address: a
-// repeat offender's record is reused (Offences counts the bans), and an
+// repeat offender's record is reused (Offenses counts the bans), and an
 // expired record is kept for BanMemory so the next ban escalates.
 type FirewallBan struct {
 	ID        string    `json:"id"`
 	Addr      string    `json:"addr"`
 	Reason    string    `json:"reason"`
 	Counts    string    `json:"counts"` // what tripped it, e.g. "12 failed tunnel logins in 10 min"
-	Offences  int       `json:"offences"`
+	Offenses  int       `json:"offences"`
 	CreatedAt time.Time `json:"created_at"` // this ban
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -564,7 +564,7 @@ const (
 	RunExpired     = "expired"      // the deadline passed before it ran
 	RunSkipped     = "skipped"      // a pre-check said no (reason in output)
 	RunMissed      = "missed"       // the device did not come online within the window
-	RunCancelled   = "cancelled"    // cancelled before the device fetched it
+	RunCanceled    = "cancelled"    // canceled before the device fetched it
 	RunNotEligible = "not_eligible" // the device cannot run it (reason)
 )
 
@@ -813,8 +813,8 @@ type PostureReport struct {
 }
 
 // PostureFinding is a reason a device is at risk: a detection (Threat set,
-// Key identifies it for acknowledgement) or an admin's manual mark / a
-// re-enrolment of a quarantined machine (Reason, no Threat).
+// Key identifies it for acknowledgment) or an admin's manual mark / a
+// re-enrollment of a quarantined machine (Reason, no Threat).
 type PostureFinding struct {
 	Key    string         `json:"key"`
 	Reason string         `json:"reason"` // threat | manual | reenrolled
@@ -869,12 +869,12 @@ type Settings struct {
 	RDPCertMode string `json:"rdp_certs"`
 
 	// Host firewall automation (ADR-0006). Off by default.
-	// FirewallAutoAllowEnrolment: a device that enrols gets an allowlist entry
+	// FirewallAutoAllowEnrollment: a device that enrolls gets an allowlist entry
 	// for the address it enrolled from, on FirewallAutoAllowProfile, expiring
 	// after FirewallAutoAllowDays.
-	FirewallAutoAllowEnrolment bool   `json:"firewall_auto_allow_enrolment"`
-	FirewallAutoAllowDays      int    `json:"firewall_auto_allow_days"`
-	FirewallAutoAllowProfile   string `json:"firewall_auto_allow_profile"`
+	FirewallAutoAllowEnrollment bool   `json:"firewall_auto_allow_enrolment"`
+	FirewallAutoAllowDays       int    `json:"firewall_auto_allow_days"`
+	FirewallAutoAllowProfile    string `json:"firewall_auto_allow_profile"`
 	// Automatic bans (fail2ban-like). Thresholds count per source address
 	// in 10 minutes. FirewallBanAllowlisted: also ban addresses that are on
 	// the allowlist or opened by a knock (off: they are never banned).
@@ -917,7 +917,7 @@ type Settings struct {
 	AlertOnlineAfterMinutes  int `json:"alert_online_after_minutes"`
 	AlertOfflineAfterMinutes int `json:"alert_offline_after_minutes"`
 	// IP location (internal/geo): GeoEnabled downloads DB-IP's free Lite
-	// databases monthly (the admin accepts their CC BY 4.0 licence by turning
+	// databases monthly (the admin accepts their CC BY 4.0 license by turning
 	// it on) and adds an approximate location to addresses in notifications;
 	// GeoCity takes the city edition instead of the country one. Off by default.
 	GeoEnabled bool `json:"geo_enabled"`
@@ -925,14 +925,14 @@ type Settings struct {
 	// Country blocking (ADR-0014, internal/geoblock). GeoMode: off | monitor
 	// (count what would be blocked) | enforce. GeoCountries: ISO 3166-1
 	// alpha-2 codes, sorted, empty by default. GeoWeb applies the rule to the
-	// console, API and enrolment as well as the tunnel. GeoKnockBypass lets a
+	// console, API and enrollment as well as the tunnel. GeoKnockBypass lets a
 	// correct knock from a blocked country open its address. "" GeoMode means
 	// the fields predate this release (FillDefaults sets all three).
 	GeoMode        string   `json:"geo_mode"`
 	GeoCountries   []string `json:"geo_countries"`
 	GeoWeb         bool     `json:"geo_web"`
 	GeoKnockBypass bool     `json:"geo_knock_bypass"`
-	// Per-address request limits on the public routes (enrolment script,
+	// Per-address request limits on the public routes (enrollment script,
 	// redeem) and on sign-in, per minute (ADR-0014; were fixed at 30 and 20).
 	RateLimitPublicPerMinute int `json:"rate_limit_public_per_minute"`
 	RateLimitLoginPerMinute  int `json:"rate_limit_login_per_minute"`
@@ -1190,7 +1190,7 @@ type State struct {
 // CurrentSchemaVersion is bumped with a migration in core/store.
 const CurrentSchemaVersion = 2
 
-// NewState returns an empty state with initialised maps.
+// NewState returns an empty state with initialized maps.
 func NewState() *State {
 	return &State{
 		SchemaVersion:   CurrentSchemaVersion,

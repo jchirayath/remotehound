@@ -1,6 +1,6 @@
 /**
  * Device online/offline alerts: the two switches, the bulk-change body, applying it to a selection
- * and summarising the outcome. Pure: no DOM; the network call is passed in (screens pass api.patch).
+ * and summarizing the outcome. Pure: no DOM; the network call is passed in (screens pass api.patch).
  * Server side: PATCH /api/v1/devices/{id}/alerts {notify_online?, notify_offline?} (device.update).
  */
 

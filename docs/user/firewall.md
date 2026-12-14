@@ -31,32 +31,32 @@ Open the device and go to its **Firewall** tab. It shows the address the device 
 - are removed when the device is deleted;
 - are not applied while the device is disabled.
 
-## Allow new devices automatically (enrolment address)
+## Allow new devices automatically (enrollment address)
 
-In **Settings → Host firewall**, an admin can turn on **Allow the address a device enrols from** (off by default). Each device that enrols from then on gets an allowlist entry for the address it enrolled from:
+In **Settings → Host firewall**, an admin can turn on **Allow the address a device enrolls from** (off by default). Each device that enrolls from then on gets an allowlist entry for the address it enrolled from:
 
-- named **enrolment address**, owned by the device (removed with it, not applied while it is disabled), added by *system*;
-- on the port profile set in **Port profile for enrolment addresses** (default `tunnel`, the device tunnel port);
-- expiring after **Enrolment address stays allowed for** (default 30 days). Edit the entry to keep it longer, or give the device a knock command for when its address changes.
+- named **enrollment address**, owned by the device (removed with it, not applied while it is disabled), added by *system*;
+- on the port profile set in **Port profile for enrollment addresses** (default `tunnel`, the device tunnel port);
+- expiring after **Enrollment address stays allowed for** (default 30 days). Edit the entry to keep it longer, or give the device a knock command for when its address changes.
 
 It is recorded in the audit log as an ordinary `firewall.entry_create` with `by: system`, and admins get the usual *Firewall changes* e-mail. Addresses that are never a remote client (loopback, link-local) are skipped, as are profiles the helper does not have.
 
-**Why it makes enforcing safe:** without it, a machine enrolled after you switch to enforce redeems its code over HTTPS (not a protected port) and then cannot open its tunnel, because its address is on no list. With it on, the address that just proved a valid enrolment code is allowed on the tunnel port before the device dials it, so new enrolments keep working in enforce mode without anyone watching the Firewall screen. The address comes from the server's one client-address rule (`X-Forwarded-For` only from `RH_TRUSTED_PROXIES`), so a caller cannot choose it; it is one address, not a range, and only someone with a valid code can add it.
+**Why it makes enforcing safe:** without it, a machine enrolled after you switch to enforce redeems its code over HTTPS (not a protected port) and then cannot open its tunnel, because its address is on no list. With it on, the address that just proved a valid enrollment code is allowed on the tunnel port before the device dials it, so new enrollments keep working in enforce mode without anyone watching the Firewall screen. The address comes from the server's one client-address rule (`X-Forwarded-For` only from `RH_TRUSTED_PROXIES`), so a caller cannot choose it; it is one address, not a range, and only someone with a valid code can add it.
 
 ## Knocking: let a device open its own new address
 
-A device on a home connection or travelling gets a new address now and then. Rather than editing the allowlist each time, let it knock.
+A device on a home connection or traveling gets a new address now and then. Rather than editing the allowlist each time, let it knock.
 
 ### Installed devices knock by themselves
 
-When knocking is on, every device installed with the enrolment command (or made permanent with the install command of a typed ssh device) gets its **own knock credential**, shown in the Knocking section with an **Auto** badge ("created at enrolment"). Its tunnel then knocks by itself:
+When knocking is on, every device installed with the enrollment command (or made permanent with the install command of a typed ssh device) gets its **own knock credential**, shown in the Knocking section with an **Auto** badge ("created at enrollment"). Its tunnel then knocks by itself:
 
 - when it starts, and before it reconnects after the server could not be reached (connection refused or timed out, for example because its address changed and the firewall now blocks it) — not when the server refused its key;
 - at most once every 30 seconds, waiting 1.5 seconds after each knock before it connects.
 
-Each knock appears as a `knocked` line in the device's log (never the secret). The credential opens only a profile that is exactly the tunnel port (normally `tunnel`), for 8 hours per knock. If the tunnel port shares a profile with other ports, no automatic credential is made (keep the tunnel port in a profile of its own to use auto-knock). Its secret is stored only on the device, next to its key and as private: readable only by root (or Administrators and SYSTEM on Windows) for a system-wide install, or only by the user for a per-user install. A stolen copy lets someone open only *their own* address to the tunnel port; without the device's key they still cannot connect. Deleting an **Auto** credential stops the device knocking by itself until it is enrolled again (which makes a new one). Running the enrolment command again on a machine creates a new device with a new credential; the old device keeps its own until you delete it (deleting a device deletes its credential), so delete the old entry marked **Check identity**. Running a typed device's install command again replaces its credential.
+Each knock appears as a `knocked` line in the device's log (never the secret). The credential opens only a profile that is exactly the tunnel port (normally `tunnel`), for 8 hours per knock. If the tunnel port shares a profile with other ports, no automatic credential is made (keep the tunnel port in a profile of its own to use auto-knock). Its secret is stored only on the device, next to its key and as private: readable only by root (or Administrators and SYSTEM on Windows) for a system-wide install, or only by the user for a per-user install. A stolen copy lets someone open only *their own* address to the tunnel port; without the device's key they still cannot connect. Deleting an **Auto** credential stops the device knocking by itself until it is enrolled again (which makes a new one). Running the enrollment command again on a machine creates a new device with a new credential; the old device keeps its own until you delete it (deleting a device deletes its credential), so delete the old entry marked **Check identity**. Running a typed device's install command again replaces its credential.
 
-Devices enrolled before this (or while knocking was off) do not knock by themselves: re-run the enrolment command on them, or give them a knock command as below. On macOS and Linux the tunnel needs bash and openssl to knock (both built in on macOS); without them it simply does not knock.
+Devices enrolled before this (or while knocking was off) do not knock by themselves: re-run the enrollment command on them, or give them a knock command as below. On macOS and Linux the tunnel needs bash and openssl to knock (both built in on macOS); without them it simply does not knock.
 
 ### Knock commands
 
@@ -77,9 +77,9 @@ Needs bash and openssl on macOS/Linux (both built in on macOS, including 10.9), 
 
 With **Settings → Automatic bans** on (off by default), RemoteHound temporarily blocks source addresses that keep failing, on **every** protected port — like fail2ban:
 
-- too many **failed tunnel logins** from one address in 10 minutes (default 10): a wrong device key, an unknown device or a refused enrolment code over SSH;
-- too many **wrong enrolment codes** from one address in 10 minutes (default 10);
-- a **knock spray** from an address that *also* failed at least 3 tunnel logins or enrolment codes in the same 10 minutes.
+- too many **failed tunnel logins** from one address in 10 minutes (default 10): a wrong device key, an unknown device or a refused enrollment code over SSH;
+- too many **wrong enrollment codes** from one address in 10 minutes (default 10);
+- a **knock spray** from an address that *also* failed at least 3 tunnel logins or enrollment codes in the same 10 minutes.
 
 A ban lasts 1 hour; an address banned again within 7 days is banned for 24 hours (both adjustable). Bans survive a restart and are lifted by the host firewall itself when they run out.
 
@@ -119,7 +119,7 @@ The firewall is an optional helper container, **rh-firewall**. It runs in the ho
 4. Start it with `docker compose --profile firewall up -d --build`. It starts in monitor mode. Use `RH_FIREWALL_TOKEN_FILE` (a compose secret) rather than the plain variable where you can.
 5. If the host also has a cloud firewall (Azure NSG, AWS security group), that firewall must let the protected ports reach the host. The host's own firewall (ufw) must let the remotehound container reach `172.29.0.1:9092`.
 6. For knocking, set `RH_FIREWALL_KNOCK_PORTS` (e.g. `40000-41023`) and let that UDP range through the cloud firewall and the host firewall (ufw).
-7. Turn on **Settings → Host firewall → Allow the address a device enrols from**, so devices enrolled later can connect once you enforce.
+7. Turn on **Settings → Host firewall → Allow the address a device enrolls from**, so devices enrolled later can connect once you enforce.
 8. When monitoring shows nothing unexpected, set `RH_FIREWALL_MODE=enforce` and restart the helper. The runbook describes the rollout and how to undo it.
 
 After a host reboot, the protected ports are open until the helper starts, unless the boot table (`remotehound firewall-render`, see the runbook) is loaded at boot.

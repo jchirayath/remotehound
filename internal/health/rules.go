@@ -348,7 +348,7 @@ func Evaluate(in Input) Report {
 				ft = fix(d, "client.update", map[string]string{}, &set)
 			}
 			add(Issue{Rule: RuleClientOld, Level: lvl, Title: "Client update available", Reason: reason,
-				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom, or a signed version from Settings, Client updates), or re-run the enrol command on the machine.", FixTask: ft})
+				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom, or a signed version from Settings, Client updates), or re-run the enroll command on the machine.", FixTask: ft})
 		}
 	}
 

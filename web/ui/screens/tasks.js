@@ -143,7 +143,7 @@ export default function render(ctx) {
   }
 
   async function stopSchedule(s, done) {
-    const ok = await confirmDialog({ title: `Stop ${s.name || s.task}?`, body: 'No further runs are created and waiting runs are cancelled. Runs already on a device finish.', confirmLabel: 'Stop', tone: 'danger' })
+    const ok = await confirmDialog({ title: `Stop ${s.name || s.task}?`, body: 'No further runs are created and waiting runs are canceled. Runs already on a device finish.', confirmLabel: 'Stop', tone: 'danger' })
     if (!ok) return
     try { await api.del(`/api/v1/tasks/schedules/${encodeURIComponent(s.id)}`); toast('Schedule stopped', { tone: 'success' }); done() } catch (err) { toastError(err) }
   }

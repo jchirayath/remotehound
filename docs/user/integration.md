@@ -24,6 +24,6 @@ The diagram at the bottom of the screen shows the path: **Browser → RemoteHoun
 - **json_auth.roundtrip fails**: the shared secret differs. Set the same value for `RH_GUAC_JSON_SECRET` in RemoteHound and `JSON_SECRET_KEY` in Guacamole, then restart both.
 - **guacd.reachable fails**: the guacd container is not running or not on the internal network. Check `docker compose ps`.
 - **proxy.websocket fails**: a reverse proxy in front of RemoteHound blocks WebSocket upgrades. Allow them for `/guacamole/`.
-- **json_auth.clock warns**: enable time synchronisation (NTP) on the host.
+- **json_auth.clock warns**: enable time synchronization (NTP) on the host.
 
 Checks also run automatically every 30 seconds to drive the Guacamole status on the [Overview](/docs/overview).

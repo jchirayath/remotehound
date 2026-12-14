@@ -1,4 +1,4 @@
-// Package enroll owns enrolment codes and the bootstrap scripts
+// Package enroll owns enrollment codes and the bootstrap scripts
 // (docs/specs/CLIENT_PROTOCOL.md §1–2).
 //
 // Codes are 6 characters from an unambiguous alphabet, made with crypto/rand,
@@ -40,7 +40,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
 
-// Service implements enrolment.
+// Service implements enrollment.
 type Service struct {
 	Store   store.Store
 	Audit   *audit.Log
@@ -51,7 +51,7 @@ type Service struct {
 	// after it, no provisioning pool is trimmed (presence is still unknown);
 	// zero counts as now.
 	StartedAt time.Time
-	// Firewall issues the device's own knock credential at enrolment when the
+	// Firewall issues the device's own knock credential at enrollment when the
 	// host firewall helper has knocking on (ADR-0006 auto-knock). May be nil.
 	Firewall *firewall.Service
 	// AllowHTTP permits an http public_url (development only), as the
@@ -59,10 +59,10 @@ type Service struct {
 	AllowHTTP bool
 	// OnEnrolled runs after a device enrolled (script or ssh), outside any
 	// store transaction, with the address it enrolled from (the firewall's
-	// optional enrolment-address entry). nil = nothing.
+	// optional enrollment-address entry). nil = nothing.
 	OnEnrolled func(ctx context.Context, deviceID, ip string)
 	// OnWrongCode is told the client address of every wrong code (one that
-	// matches no enrolment) — the automatic bans' signal. Throttled callers
+	// matches no enrollment) — the automatic bans' signal. Throttled callers
 	// are not checked, so they are not reported. nil = nothing.
 	OnWrongCode func(ip string)
 
@@ -75,7 +75,7 @@ func (s *Service) hash(code string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// View is the API shape of an enrolment (the code is never included after creation).
+// View is the API shape of an enrollment (the code is never included after creation).
 type View struct {
 	ID        string     `json:"id"`
 	Name      string     `json:"name"`
@@ -166,7 +166,7 @@ func Commands(publicURL, code string, allowHTTP bool) (unix, windows string) {
 // errPublicURL: settings.public_url fails the allow-list (e.g. stored by an
 // older release); nothing that embeds it may be produced until it is fixed.
 var errPublicURL = apierr.Conflict(apierr.CodePublicURLInvalid,
-	"The public address in Settings is not valid, so no enrolment command can be made. An admin fixes it under Settings → Public URL.")
+	"The public address in Settings is not valid, so no enrollment command can be made. An admin fixes it under Settings → Public URL.")
 
 // errSSHHost: settings.ssh_public_host/port cannot go into an ssh command.
 var errSSHHost = apierr.Conflict(apierr.CodePublicURLInvalid,
@@ -195,7 +195,7 @@ func (s *Service) createChecks(x *model.State, a *authz.Actor, groupID, expected
 		}
 	}
 	if !authz.Can(a, authz.EnrollmentCreate, authz.Resource{GroupID: groupID, Global: a.IsAdmin()}) {
-		return "", SSHCommands{}, apierr.Forbidden("You can only enrol devices into your own groups. Pick one of your groups.")
+		return "", SSHCommands{}, apierr.Forbidden("You can only enroll devices into your own groups. Pick one of your groups.")
 	}
 	return groupID, sshCmds, nil
 }
@@ -252,7 +252,7 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 	return res, nil
 }
 
-// List returns enrolments visible to the actor, newest first.
+// List returns enrollments visible to the actor, newest first.
 func (s *Service) List(a *authz.Actor, state string, pageSize int, token string) ([]View, string) {
 	now := time.Now().UTC()
 	var all []*model.Enrollment
@@ -291,7 +291,7 @@ func (s *Service) List(a *authz.Actor, state string, pageSize int, token string)
 	return out, next
 }
 
-// Get returns one enrolment the actor may see.
+// Get returns one enrollment the actor may see.
 func (s *Service) Get(a *authz.Actor, id string) (View, error) {
 	var out *View
 	s.Store.View(func(x *model.State) {
@@ -302,7 +302,7 @@ func (s *Service) Get(a *authz.Actor, id string) (View, error) {
 		}
 	})
 	if out == nil {
-		return View{}, apierr.NotFound(apierr.CodeNotFound, "No enrolment code with that ID.")
+		return View{}, apierr.NotFound(apierr.CodeNotFound, "No enrollment code with that ID.")
 	}
 	return *out, nil
 }
@@ -319,7 +319,7 @@ func (s *Service) Revoke(ctx context.Context, a *authz.Actor, id string) error {
 	err := s.Store.Update(func(x *model.State) error {
 		e, ok := x.Enrollments[id]
 		if !ok || !canDelete(a, e) {
-			return apierr.NotFound(apierr.CodeNotFound, "No enrolment code with that ID.")
+			return apierr.NotFound(apierr.CodeNotFound, "No enrollment code with that ID.")
 		}
 		state = e.State(time.Now().UTC())
 		delete(x.Enrollments, id)
@@ -359,7 +359,7 @@ func (s *Service) Update(ctx context.Context, a *authz.Actor, id string, name, g
 	err := s.Store.Update(func(x *model.State) error {
 		e, ok := x.Enrollments[id]
 		if !ok || !(authz.SeesGroup(a, e.GroupID) || e.CreatedBy == a.UserID) {
-			return apierr.NotFound(apierr.CodeNotFound, "No enrolment code with that ID.")
+			return apierr.NotFound(apierr.CodeNotFound, "No enrollment code with that ID.")
 		}
 		if !canDelete(a, e) {
 			return apierr.Forbidden("You cannot change this code.")
@@ -378,7 +378,7 @@ func (s *Service) Update(ctx context.Context, a *authz.Actor, id string, name, g
 				}
 			}
 			if !authz.Can(a, authz.EnrollmentCreate, authz.Resource{GroupID: g, Global: a.IsAdmin()}) {
-				return apierr.Forbidden("You can only enrol devices into your own groups. Pick one of your groups.")
+				return apierr.Forbidden("You can only enroll devices into your own groups. Pick one of your groups.")
 			}
 			e.GroupID = g
 		}
@@ -433,7 +433,7 @@ func (m *missLimiter) rollLocked() {
 
 // reserve atomically checks the limits for ip and, if not paused, counts a
 // miss in advance (so concurrent wrong codes cannot overshoot the limit). The
-// caller refunds it when the code matches an enrolment.
+// caller refunds it when the code matches an enrollment.
 func (m *missLimiter) reserve(ip string) (missToken, bool) {
 	key := ids.ClientKey(ip)
 	m.mu.Lock()
@@ -451,7 +451,7 @@ func (m *missLimiter) reserve(ip string) (missToken, bool) {
 	tok := missToken{key: key, window: m.window}
 	m.mu.Unlock()
 	if scope != "" {
-		metrics.Default.Inc("remotehound_enroll_throttled_total", "Enrolment lookups and redeems paused by the wrong-code limits.", "scope", scope)
+		metrics.Default.Inc("remotehound_enroll_throttled_total", "Enrollment lookups and redeems paused by the wrong-code limits.", "scope", scope)
 		return missToken{}, false
 	}
 	return tok, true
@@ -481,7 +481,7 @@ func (s *Service) wrongCode(ip string) {
 	}
 }
 
-// Lookup finds the enrolment for code (for script rendering) on behalf of the
+// Lookup finds the enrollment for code (for script rendering) on behalf of the
 // client at ip, counting a miss against it. It does not consume the code.
 // The state is open | used | expired | invalid | throttled.
 func (s *Service) Lookup(code, ip string) (*model.Enrollment, string) {
@@ -525,7 +525,7 @@ type scriptDiag struct {
 // literal in canonical form (IPv4-mapped addresses unmapped, no IPv6 zone), or
 // "" for anything else. Its only characters are [0-9a-f.:], so it is safe in a
 // single-quoted sh or PowerShell literal. ip comes from api.clientIP, which
-// honours X-Forwarded-For only from RH_TRUSTED_PROXIES. A device cannot learn
+// honors X-Forwarded-For only from RH_TRUSTED_PROXIES. A device cannot learn
 // its own public address, so the server tells it (allowlists, support).
 func scriptIP(ip string) string {
 	a, err := netip.ParseAddr(strings.TrimSpace(ip))
@@ -587,7 +587,7 @@ const (
 	invalidDetail  = "RemoteHound: checking the code failed: this code is not valid or has expired (mistyped, revoked or too old). Fix: check it letter by letter, or ask for a new code."
 	expiredDetail  = "RemoteHound: checking the code failed: this code has expired. Fix: ask whoever gave you the command for a new code."
 	usedDetail     = "RemoteHound: checking the code failed: this code was already used. Fix: ask whoever gave you the command for a new code."
-	usedUpDetail   = "RemoteHound: checking the code failed: this provisioning code has reached its limit of enrolments. Fix: ask your RemoteHound admin for a new provisioning code."
+	usedUpDetail   = "RemoteHound: checking the code failed: this provisioning code has reached its limit of enrollments. Fix: ask your RemoteHound admin for a new provisioning code."
 	settingsDetail = "RemoteHound: the public address of the server is not set up correctly, so this command cannot run. Fix: ask your RemoteHound admin to correct the Public URL in Settings."
 )
 
@@ -655,7 +655,7 @@ func (s *Service) Script(code, ip string, ps, byHeader bool) (string, string) {
 			code = ""
 		}
 	}
-	return fillScript(tpl, d.BaseURL, code, clientupdate.EnrolKeys(&st), d), state
+	return fillScript(tpl, d.BaseURL, code, clientupdate.EnrollKeys(&st), d), state
 }
 
 // RedeemRequest is the POST /api/v1/enroll body.
@@ -760,7 +760,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	prov := ids.ValidProvisionCode(code) // a reusable provisioning code (ADR-0011)
 	if !prov && !ids.ValidCode(code) {
 		s.wrongCode(ip)
-		return RedeemResult{}, apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+		return RedeemResult{}, apierr.NotFound(apierr.CodeEnrollInvalid, "This enrollment code is not valid. Ask for a new one.")
 	}
 	if !hostRe.MatchString(req.Hostname) {
 		req.Hostname = "device"
@@ -812,13 +812,13 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	var dev *model.Device
 	var wrongOS bool
 	var warnings []string
-	var inherited *model.Device // a quarantined machine this re-enrols (ADR-0015)
+	var inherited *model.Device // a quarantined machine this re-enrolls (ADR-0015)
 	var hit bool                // the code exists: refund the reserved miss
 	var replaced []string
 	knocked := false
-	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrolment
-	var gone []replacedDevice     // devices this enrolment replaced (provisioning codes with Replace)
-	var trimmed []replacedDevice  // devices this enrolment trimmed from the code's pool (KeepNewest)
+	var pc model.ProvisioningCode // the provisioning code used (prov), as it was after this enrollment
+	var gone []replacedDevice     // devices this enrollment replaced (provisioning codes with Replace)
+	var trimmed []replacedDevice  // devices this enrollment trimmed from the code's pool (KeepNewest)
 	var err error
 	if prov {
 		// A provisioning code lives for months and is refunded like any code
@@ -828,7 +828,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		s.Store.View(func(x *model.State) {
 			p := findProvision(x, h)
 			if p == nil {
-				err = apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+				err = apierr.NotFound(apierr.CodeEnrollInvalid, "This enrollment code is not valid. Ask for a new one.")
 				return
 			}
 			hit, pc = true, *p
@@ -845,7 +845,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		var name, groupID, enrID string
 		if prov {
 			if p = findProvision(x, h); p == nil {
-				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrollment code is not valid. Ask for a new one.")
 			}
 			hit, pc = true, *p
 			var err error
@@ -861,7 +861,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 				}
 			}
 			if e == nil {
-				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrolment code is not valid. Ask for a new one.")
+				return apierr.NotFound(apierr.CodeEnrollInvalid, "This enrollment code is not valid. Ask for a new one.")
 			}
 			hit = true
 			switch e.State(now) {
@@ -895,7 +895,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		}
 		d.Hostname, d.OSVersion, d.ClientVersion, d.Services = req.Hostname, req.OSVersion, req.ClientVersion, services
 		d.InstallScope, d.InstallUser = req.InstallScope, req.InstallUser
-		device.NoteAddress(d, ip, now, true) // the enrolment address: never a "new address" alert
+		device.NoteAddress(d, ip, now, true) // the enrollment address: never a "new address" alert
 		x.Devices[d.ID] = d
 		// Before replace removes the old entry: a re-enrolled quarantined
 		// machine starts at risk.

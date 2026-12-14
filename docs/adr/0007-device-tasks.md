@@ -11,7 +11,7 @@ Implementation notes (where it differs from or sharpens the text below):
 - `user.add` is Linux only: macOS cannot set a password unattended without exposing it on a command
   line (THREAT_MODEL S6). On Linux the password reaches `chpasswd` on stdin.
 - Stop-on-failure-rate is judged once two runs of the occurrence finished (or the only one did);
-  cancelled, missed and not-eligible runs do not count.
+  canceled, missed and not-eligible runs do not count.
 - Schedules use a fixed IANA time zone (default UTC); the device's own time zone is not used yet.
 - Authorization is re-checked at every occurrence, dispatch and fetch (the creator's role, state and
   current groups, and the operators setting), not only when a schedule is made; operators never run
@@ -25,14 +25,14 @@ user, set power settings, restart) to run on devices without opening a desktop s
 password — for one machine, a hand-picked set, a group, or a tag, now or on a schedule.
 
 Today the server can **never** run anything on a device: the tunnel's stdout carries only `ok`, `ping`,
-`reconnect` and `revoked` (CLIENT_PROTOCOL §4), and enrolment consent covers remote *access*, not
+`reconnect` and `revoked` (CLIENT_PROTOCOL §4), and enrollment consent covers remote *access*, not
 unattended execution. Running tasks reverses that, so a RemoteHound compromise could become root on
 every device that accepts tasks. The design therefore puts the device in charge of what it will run.
 
 ## Decision
 ### Consent lives on the device
 - Each device has a **task level**: `off` (default — including every device enrolled before this
-  feature), `catalog`, or `custom`. It is chosen **on the device**: an enrolment flag
+  feature), `catalog`, or `custom`. It is chosen **on the device**: an enrollment flag
   (`--tasks=catalog|custom`) or `remotehound-tasks enable <level>` run as root, written to the
   root-only install folder. The device sends it in its hello (`tasks=<level>`); the server stores it
   for display but **the device enforces it** — a server that asks for more is refused locally.
@@ -67,7 +67,7 @@ every device that accepts tasks. The design therefore puts the device in charge 
   (capped 256 KiB, tail kept). Both are new exec commands on the device's transport only: a security
   change to `internal/tunnel/server.go` with denied-path tests (no other command, no pty, per-device
   run IDs only — fetching another device's run returns not-found).
-- Integrity comes from the pinned SSH host key (as enrolment), so old Macs need no modern TLS.
+- Integrity comes from the pinned SSH host key (as enrollment), so old Macs need no modern TLS.
 
 ### The runner (device side) — error handling and recovery
 - `remotehound-tasks` (sh, shipped with the client, root). One task at a time (lock file with PID and

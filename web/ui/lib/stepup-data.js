@@ -24,7 +24,7 @@ export function actionLabel(id, actions = []) {
 export function passkeyFailure(err) {
   switch (err?.name) {
     case 'NotAllowedError':
-      return { title: 'The passkey prompt was closed', detail: 'It was cancelled or timed out. Try again, and pick a passkey you added to RemoteHound.' }
+      return { title: 'The passkey prompt was closed', detail: 'It was canceled or timed out. Try again, and pick a passkey you added to RemoteHound.' }
     case 'InvalidStateError':
       return { title: 'That passkey is already registered', detail: 'This authenticator already holds a passkey for your account. Use another one, or keep the one you have.' }
     case 'SecurityError':

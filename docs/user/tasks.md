@@ -31,11 +31,11 @@ A task runs as root on the device, so the device, not RemoteHound, decides what 
 
 Use `custom` instead of `catalog` to allow custom scripts too (not on Windows: Windows has no level custom). `disable` turns tasks off again; `pause` and `resume` stop and restart them without changing the level; `status` and `history` show what the device has run. The device reconnects at once and reports its new level.
 
-A device can also be given a level when it is enrolled: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the enrol command, run as root, for example `curl -fsSL https://rh.example.com/e/CODE | sudo sh -s -- --tasks=catalog`. On Windows, set it first in the same Administrator PowerShell: `$env:RH_TASKS = 'catalog'`, then run the enrol command.
+A device can also be given a level when it is enrolled: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the enroll command, run as root, for example `curl -fsSL https://rh.example.com/e/CODE | sudo sh -s -- --tasks=catalog`. On Windows, set it first in the same Administrator PowerShell: `$env:RH_TASKS = 'catalog'`, then run the enroll command.
 
 The console can only **lower** a device's level: on the device's **Tasks** tab, **Pause tasks on this device** stops all tasks from RemoteHound, and **Allow catalog tasks only** stops custom scripts. **Lift the console limit** removes that limit again; the device's own level still applies.
 
-Devices that can never run tasks: typed connections (an `ssh` command typed by hand, until it is made permanent with the install command), one-time sessions, per-user installs (run without `sudo`, or on Windows without Administrator rights), and devices whose client is too old (they need the client from this release; run the enrol command again with `sudo`).
+Devices that can never run tasks: typed connections (an `ssh` command typed by hand, until it is made permanent with the install command), one-time sessions, per-user installs (run without `sudo`, or on Windows without Administrator rights), and devices whose client is too old (they need the client from this release; run the enroll command again with `sudo`).
 
 ## The catalog
 
@@ -49,7 +49,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
 | **Add a user** (`user.add`) | Targeted | Linux: `useradd`, the password on stdin. Not on Macs (macOS cannot set a password unattended without exposing it). Skipped if the user exists. | User name, full name, administrator, password. |
 | **Collect health facts** (`system.inventory`) | Targeted | Reads OS, pending updates, disk, uptime, battery, sleep, encryption, firewall and sharing settings for [Device health](health.md). Reads only; changes nothing. Safe to repeat. | — |
-| **Analyze error logs** (`logs.errors`) | Targeted | Reads the error entries of the last hours and summarises them **on the device** (see [Analyze error logs](#analyze-error-logs)): macOS `log show`, Linux the journal (or `/var/log/syslog`), Windows the System and Application event logs. Reads only; changes nothing. Safe to repeat. Admins only. | Hours to look back: 1 to 168 (default 24). |
+| **Analyze error logs** (`logs.errors`) | Targeted | Reads the error entries of the last hours and summarizes them **on the device** (see [Analyze error logs](#analyze-error-logs)): macOS `log show`, Linux the journal (or `/var/log/syslog`), Windows the System and Application event logs. Reads only; changes nothing. Safe to repeat. Admins only. | Hours to look back: 1 to 168 (default 24). |
 | **Check security posture** (`security.posture`) | Targeted | Reads what the machine's own malware protection and OS settings report (Microsoft Defender on Windows, XProtect on macOS, ClamAV, rkhunter and chkrootkit on Linux; the firewall and disk encryption) for [Device security posture](posture.md). Needs client version 10 (Windows: 6). Reads only; never scans or changes anything. Safe to repeat. | — |
 | **Custom script** | Scripts | An admin's sh script. Needs level custom. | — |
 
@@ -66,7 +66,7 @@ A **user.add** password is sealed on the server, delivered to the device once, a
 
 What it reads: on a Mac the error and fault entries of the unified log (`log show`); on Linux the journal's entries of priority *err* and worse (`journalctl -p err`), or, without a journal, the lines of `/var/log/syslog` (or `/var/log/messages`) that mention an error or failure; on Windows the Critical and Error events of the System and Application logs. At most the newest 10 000 entries are read, and reading stops after 5 minutes; the summary says so when either happens. The task changes nothing, so it is safe to run daily or weekly.
 
-Log entries can name people, computers and addresses, so this task is **for admins only**: operators cannot run it, and they see that a run happened but not what it printed. Like all task output, the summary has passwords and tokens it recognises masked before it is stored, and is kept for the task output retention set in Settings. A device needs client version 4 (this release): an older client refuses the task as unknown; update it with **Update the client** or by running the enrol command again.
+Log entries can name people, computers and addresses, so this task is **for admins only**: operators cannot run it, and they see that a run happened but not what it printed. Like all task output, the summary has passwords and tokens it recognizes masked before it is stored, and is kept for the task output retention set in Settings. A device needs client version 4 (this release): an older client refuses the task as unknown; update it with **Update the client** or by running the enroll command again.
 
 ## Install software
 
@@ -85,7 +85,7 @@ What happens on each kind of device:
 |---|---|---|
 | **Mac** | Homebrew, run as the person signed in at the screen | Uses Homebrew if an administrator installed it; RemoteHound does not install Homebrew (an administrator can install it from brew.sh). Without Homebrew, a run that asks only for Homebrew packages is **skipped**; tools macOS ships (traceroute, lsof, whois) are still checked, and the Homebrew packages are listed as `not available on macos (Homebrew is not installed)`. The person signed in at the screen must be an administrator, and if nobody is signed in, the run is **skipped**. |
 | **Linux** | apt (Debian, Ubuntu), else dnf (Fedora, RHEL) | Non-interactive, after refreshing the package lists. A machine with neither **fails**. |
-| **Windows** | Chocolatey; WhatsApp from the Microsoft Store | With the Windows client's task runner. **WhatsApp** installs for the person signed in to the computer (at the screen or over Remote Desktop), who briefly sees a command window; the run accepts the Store's terms for them. If nobody is signed in it is listed as `not available on windows (nobody is signed in)`, and a run that asks only for WhatsApp is **skipped**: run it again while they are signed in. It needs client version 5; to update a Windows device, run the enrol command on it again as Administrator. |
+| **Windows** | Chocolatey; WhatsApp from the Microsoft Store | With the Windows client's task runner. **WhatsApp** installs for the person signed in to the computer (at the screen or over Remote Desktop), who briefly sees a command window; the run accepts the Store's terms for them. If nobody is signed in it is listed as `not available on windows (nobody is signed in)`, and a run that asks only for WhatsApp is **skipped**: run it again while they are signed in. It needs client version 5; to update a Windows device, run the enroll command on it again as Administrator. |
 
 Packages already installed are left alone, so the task is safe to repeat and can run daily or weekly to keep a set of machines complete. A package that is **not available on a device's OS** (for example Notepad++ on Linux, or Sysinternals on a Mac) is **skipped, not failed**: the output lists it under `not available on <os>:`. The output also lists what was `installed:`, `already present:` and what `failed:`; the run fails only if an available package could not be installed. The time limit is 1 hour.
 
@@ -100,7 +100,7 @@ Packages already installed are left alone, so the task is safe to repeat and can
    - **Daily** or **Weekly**: at a time of day in a time zone, every day or on one day of the week. (Adding a user cannot be recurring.)
    - **Window**: devices that are offline get the task when they reconnect within this time after it starts (a day for one-off tasks, 2 hours for recurring ones, unless you change it). After that their run is **missed**.
 6. Optionally limit the **rollout**: **Devices at a time** runs it on that many devices at once; **Pause if more than this many fail** pauses the schedule when more than that percentage of finished runs failed.
-7. Select **Run task**. If step-up confirmation applies to you, confirm with your passkey (not for read-only tasks such as **Collect health facts** and **Analyze error logs**). Retrying a run and resuming a paused schedule ask too; pausing, stopping and cancelling do not. Adding a script or a new version of one asks as well.
+7. Select **Run task**. If step-up confirmation applies to you, confirm with your passkey (not for read-only tasks such as **Collect health facts** and **Analyze error logs**). Retrying a run and resuming a paused schedule ask too; pausing, stopping and canceling do not. Adding a script or a new version of one asks as well.
 
 Each occurrence creates one **run** per device. Devices that cannot take the task get a run marked **not eligible** with the reason, so nothing is skipped silently.
 
@@ -135,7 +135,7 @@ Admin-written POSIX sh scripts, at most 64 KiB, versioned. Each version has a **
 
 ## Notifications
 
-When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-mail notifications**): the first failure of a schedule is sent at once, further failures are summarised, within the same limit of 20 e-mails an hour as other notifications.
+When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-mail notifications**): the first failure of a schedule is sent at once, further failures are summarized, within the same limit of 20 e-mails an hour as other notifications.
 
 ## Who can do what
 

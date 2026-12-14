@@ -126,7 +126,7 @@ type Brief struct {
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
-// BriefOf summarises p (nil: never reported). incomplete: the latest report
+// BriefOf summarizes p (nil: never reported). incomplete: the latest report
 // could not read the machine's detections (Incomplete), so it cannot say
 // "no threats reported".
 func BriefOf(p *model.DevicePosture) Brief {

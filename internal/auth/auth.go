@@ -170,14 +170,14 @@ func itoa(n int) string {
 //  1. the user who already has this provider identity linked;
 //  2. linkTo (a signed-in user adding another sign-in method) — refused if the
 //     identity already belongs to someone else;
-//  3. a pre-authorised user with the same email, only when the provider says
+//  3. a pre-authorized user with the same email, only when the provider says
 //     the email is VERIFIED and that user has never signed in (no identities) —
 //     so an unverified address can never take over an account;
 //  4. the bootstrap admin (verified email) while no admin exists;
 //  5. just-in-time creation when roles_map grants a role for the identity's groups.
 //
 // Steps 4 and 5 never create a second user with an e-mail another user already
-// has (EMAIL_IN_USE): e-mails pre-authorise, match and attribute people, and an
+// has (EMAIL_IN_USE): e-mails pre-authorize, match and attribute people, and an
 // IdP can supply any preferred_username.
 //
 // Otherwise access is denied (no silent self-registration). A role granted by
@@ -257,7 +257,7 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 				if who == "" {
 					who = "your " + id.Provider + " account"
 				}
-				return apierr.Forbidden("Your account is not authorised for RemoteHound. Ask an admin to add " + who + ".")
+				return apierr.Forbidden("Your account is not authorized for RemoteHound. Ask an admin to add " + who + ".")
 			}
 			if id.Email != "" && !id.EmailVerified && !plainEmail(id.Email) {
 				return apierr.Forbidden("Your " + id.Provider + " account did not send a usable e-mail address. Ask an admin to add you.")

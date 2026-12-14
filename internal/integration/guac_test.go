@@ -183,7 +183,7 @@ func TestGuacamoleTokensAreBoundToTheUser(t *testing.T) {
 		t.Fatalf("other user redeemed a fresh blob minted for someone else: %d", code)
 	}
 
-	// data= is honoured only once, in the body: in the query (where Guacamole
+	// data= is honored only once, in the body: in the query (where Guacamole
 	// would also read it) or twice, the request is refused before Guacamole.
 	other := sealFor(t, h, "dev@localhost")
 	if c, _ := guacDo(t, h, "POST", "/guacamole/api/tokens?data="+url.QueryEscape(other), url.Values{"token": {tok}}); c != 403 {
@@ -371,7 +371,7 @@ func TestDisabledGranteeLosesJoinedSession(t *testing.T) {
 	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Shared"}, 201, &grp)
-	devID := enrolOnline(t, h, grp.Data.ID)
+	devID := enrollOnline(t, h, grp.Data.ID)
 	var u struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "b@example.com", "role": "operator", "group_ids": []string{grp.Data.ID}}, 201, &u)
 	b := h.as(u.Data.ID)
