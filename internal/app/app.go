@@ -144,7 +144,7 @@ func New(cfg *config.Config) (*App, error) {
 		}
 		return country, d.Block
 	}
-	devs := &device.Service{Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
+	devs := &device.Service{StartedAt: time.Now().UTC(), Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
 		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
 		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,

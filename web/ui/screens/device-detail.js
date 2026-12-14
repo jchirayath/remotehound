@@ -43,6 +43,7 @@ import { alertsCard } from './device-alerts.js'
 import { connectionsTab } from './device-connections.js'
 import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
+import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
@@ -64,6 +65,7 @@ export default function render(ctx) {
   const root = h('div', { class: 'page' }, skeleton('detail', 3))
   let device = null
   let gmap = new Map()
+  let loginMoves = { offers: [] } // saved logins on an older entry of this machine (ADR-0017)
   let activeTab = ctx.query?.tab || 'overview'
   let range = ctx.query?.range
 
@@ -80,7 +82,8 @@ export default function render(ctx) {
       const [r, gm] = await Promise.all([api.get(path, null, { signal: ctx.signal }), groupMap(), loadMyCreds()])
       device = r.data
       gmap = gm
-      await loadMyPasskeys()
+      const [, moves] = await Promise.all([loadMyPasskeys(), can('device.connect') ? loadLoginMoves(device, ctx.signal) : null])
+      loginMoves = moves || { offers: [] }
       paint()
     } catch (err) {
       if (err?.name === 'AbortError') return
@@ -344,9 +347,10 @@ export default function render(ctx) {
       'Its tunnel was typed by hand, so it reconnects only when someone at the machine runs the reconnect command it showed when it joined (or a new enrollment command).',
       can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Get a new command', icon: 'domain.nav.enroll', size: 'sm' }) : null))
     else if (!device.online) append(p.body, banner('info', 'This device is not connected',
-      'If the machine is on, RemoteHound may have been removed from it or reinstalled. Register it again: create a code and run the command it shows on the machine. That adds a new entry, so delete this one afterwards.',
+      'If the machine is on, RemoteHound may have been removed from it or reinstalled. Register it again: create a code and run the command it shows on the machine. That adds a new entry: move your saved logins there (its page offers it), then delete this one.',
       can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Get the install command', icon: 'domain.nav.enroll', size: 'sm' }) : null))
     for (const w of device.identity_warnings || []) append(p.body, identityBanner(w))
+    append(p.body, ...loginMoveBanners(device, loginMoves, loadDevice))
     if (atRisk(device)) append(p.body, riskBanner())
     append(p.body, connectBar())
     const t = tabs({
@@ -514,7 +518,7 @@ export default function render(ctx) {
         button({
           label: 'Delete', icon: 'action.delete', variant: 'danger',
           onClick: async () => {
-            const ok = await confirmDialog({ title: `Delete ${device.name}?`, body: 'Its key is revoked, its tunnel closes and its history stays in the audit log. The person at the device must enroll again to come back.', confirmLabel: 'Delete device', tone: 'danger', typed: device.name })
+            const ok = await confirmDialog({ title: `Delete ${device.name}?`, body: 'Its key is revoked, its tunnel closes and its history stays in the audit log. Logins saved for it are deleted too, everyone’s; to keep them after enrolling the machine again, move them on the new entry’s page first. The person at the device must enroll again to come back.', confirmLabel: 'Delete device', tone: 'danger', typed: device.name })
             if (!ok) return
             try {
               await api.del(path)

@@ -79,6 +79,12 @@ func SameMachine(a, b *model.Device) bool {
 	return k != "" && k == hostKey(b)
 }
 
+// sameSerial reports whether a and b report the same serial number, on the same
+// product when both say one (cloned firmware on other hardware repeats serials).
+func sameSerial(a, b *model.Device) bool {
+	return a.Serial != "" && a.Serial == b.Serial && (a.Product == "" || b.Product == "" || a.Product == b.Product)
+}
+
 // endedOneTime: a finished one-time session (ADR-0005). It has no key and can
 // never reconnect; each session is a new device, so these are the machine's
 // session history, not a second enrollment. online is live tunnel presence
@@ -106,9 +112,7 @@ func identityWarnings(d *model.Device, others []*model.Device, online func(strin
 	// enrolled again. The message leaves the serial out (admins only).
 	if d.Serial != "" {
 		for _, o := range others {
-			if o.ID != d.ID && o.Serial == d.Serial && !endedOneTime(o, online) &&
-				(o.Product == "" || d.Product == "" || o.Product == d.Product) && // cloned firmware on other hardware
-
+			if o.ID != d.ID && sameSerial(o, d) && !endedOneTime(o, online) &&
 				(hostKey(d) == "" || hostKey(o) != hostKey(d)) { // else DUPLICATE_HOST said it
 
 				out = append(out, IdentityWarning{Code: "DUPLICATE_SERIAL", OtherDeviceID: o.ID, OtherDeviceName: o.Name,

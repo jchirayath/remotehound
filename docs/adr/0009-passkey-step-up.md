@@ -104,6 +104,8 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
 - creating an enrollment code (`enrollment.create`: it lets a new machine join a group);
 - adding or changing a device's service (`device.service`: the port, the shared login and the options
   — the shared password is sent to whatever answers there);
+- moving saved logins to a machine's new entry after it was enrolled again (`device.logins_move`, ADR-0017:
+  the passwords are sent to the new entry from then on);
 - changing a device's RDP certificate checking or pinned fingerprint (`device.rdp_certificate`,
   admins only);
 - changing who may sign in to a device over SSH with a passkey, or turning that off

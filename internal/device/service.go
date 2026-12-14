@@ -48,6 +48,10 @@ type Service struct {
 	TunnelHost        string // RH_TUNNEL_ADVERTISE_HOST
 	GuacPublicPath    string
 	GuacRecordingPath string
+	// StartedAt: when this server started. Whether a device was connected
+	// before it is unknown, and clients take minutes to come back (MoveQuiet).
+	// Zero counts as now.
+	StartedAt time.Time
 	// OnConnected runs after a device's tunnel login was recorded (device
 	// tasks send waiting runs); nil = nothing.
 	OnConnected func(deviceID string)

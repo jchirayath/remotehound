@@ -263,6 +263,71 @@ paths:
         "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
         "409": { description: "SERVICE_NOT_CONFIGURED: the device has no RDP service" }
+  # Moving saved logins after a re-enrollment (ADR-0017). device.connect on both entries, group-scoped
+  # (another group's device is 404). Usernames only: no answer carries a secret.
+  /api/v1/devices/{id}/login-moves:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    get:
+      tags: [devices]
+      summary: "Older entries of this device's machine (same group; same hostname and OS, or same serial number) with saved logins the caller may move to it: their own, and for admins (device.move_shared_login) the shared ones. Newest entry first; empty when there is nothing to offer."
+      responses:
+        "200":
+          description: older entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [device_id, device_name, created_at, logins]
+                      properties:
+                        device_id: { type: string }
+                        device_name: { type: string }
+                        hostname: { type: string }
+                        last_ip: { type: string }
+                        last_seen_at: { type: string, format: date-time, nullable: true }
+                        created_at: { type: string, format: date-time }
+                        blocked: { type: string, description: "why nothing can move from it now (it is connected or was until a few minutes ago, it kept connecting after this device was enrolled, or an entry is disabled or at risk); absent when a move is possible" }
+                        logins: { type: array, items: { $ref: "#/components/schemas/MoveLogin" } }
+                        new_enrolled_by_you: { type: boolean, description: "the caller created the code this device (the new entry) was enrolled with" }
+                        new_enrolled_by: { type: string, description: "who created it (admins only; absent when not known)" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
+    post:
+      tags: [devices]
+      summary: "Move those logins from an older entry to this device (audited device.logins_move). A login this device already has is kept and the old one stays. Dangerous action (ADR-0009, action device.logins_move): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from]
+              properties:
+                from: { type: string, maxLength: 64, description: "device ID of the older entry" }
+      responses:
+        "200":
+          description: what moved and what stayed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [from_device_id, from_device_name, moved, stayed]
+                    properties:
+                      from_device_id: { type: string }
+                      from_device_name: { type: string }
+                      moved: { type: array, items: { $ref: "#/components/schemas/MoveLogin" } }
+                      stayed: { type: array, items: { $ref: "#/components/schemas/MoveLogin" } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND: either device (also for one in a group you cannot see)" }
+        "409": { description: "LOGIN_MOVE_REFUSED: not an older entry of the same machine in the same group, the older entry is connected or was within the last 10 minutes, one of them is disabled or at risk, or no login can move" }
   /api/v1/devices/{id}/passkey-login:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     put:
@@ -778,6 +843,15 @@ components:
             server: { type: string, enum: [verify, ignore], description: "the rdp_certs setting" }
             effective: { type: string, enum: [verify, ignore], description: "what Connect uses" }
             fingerprint: { type: string, description: "pinned SHA-256 (aa:bb:…), \"\" = none" }
+    MoveLogin:
+      type: object
+      description: "One saved login on an older entry (ADR-0017). Never the secret."
+      required: [service, scope, username]
+      properties:
+        service: { type: string, enum: [ssh, rdp, vnc] }
+        scope: { type: string, enum: [personal, shared], description: "personal = the caller's own" }
+        username: { type: string }
+        stays: { type: string, enum: [NO_SERVICE, HAS_LOGIN, CERTIFICATE, NLA], description: "why it does not move: the new device lacks the service, already has a login, accepts any RDP certificate where the old entry verifies it, or does not require NLA where the old entry does" }
     ServiceUpsert:
       type: object
       properties:
