@@ -47,7 +47,7 @@ This design needs only these things from the geo module:
 | Tunnel profiles (default: the profile holding the tunnel port) | rh-firewall | nft interval sets `geo_v4`, `geo_v6` | break-glass, allowlist, knock openings |
 | Knock UDP range | rh-firewall | the same sets, in a new knock chain | break-glass; all of a blocked country's knocks pass when **knock bypass** is on (below) |
 | Tunnel, when rh-firewall is not running | `internal/tunnel/server.go` | `Country(peer)` on accept, before the SSH handshake | the same three lists |
-| Web console, API, enrolment routes, Guacamole tunnel | RemoteHound middleware | `Country(clientIP)` | break-glass, allowlist, knock openings |
+| Web console, API, enrollment routes, Guacamole tunnel | RemoteHound middleware | `Country(clientIP)` | break-glass, allowlist, knock openings |
 
 - **One pair of country sets**, shared by every profile that opts in. Not per profile: that would multiply the
   memory by the number of profiles.
@@ -96,7 +96,7 @@ Settings screen says which countries make it too big. The Docker nft test measur
 the cap before this is accepted.
 
 ### Lockout and recovery
-An admin travelling must not lock themselves out. In order of how often each one helps:
+An admin traveling must not lock themselves out. In order of how often each one helps:
 1. **The allowlist and knock openings exempt an address everywhere,** including the web console. A personal knock
    credential (ADR-0006, standalone) is the travel kit: knock from the hotel, and that address can reach both the
    tunnel and the console. The Settings screen recommends making one before switching to enforce.
@@ -142,7 +142,7 @@ An admin travelling must not lock themselves out. In order of how often each one
 
 **RemoteHound (web).** The per-IP limits for public routes (30/min) and sign-in (20/min) move from constants into
 Settings (`rate_limit_public_per_minute`, `rate_limit_login_per_minute`, bounded 5–1000), because runtime-tunable
-behaviour belongs there. The per-user limit stays the env key. The per-IP tables keep their size cap and their
+behavior belongs there. The per-user limit stays the env key. The per-IP tables keep their size cap and their
 IPv6 /64 key (`ids.ClientKey`). No new auto-ban from HTTP 429s: console traffic arrives through a proxy on 443, which
 the helper does not filter.
 
@@ -280,4 +280,4 @@ Differences from the decision above, found while building it:
    block the admin's own address or no data is loaded.
 6. **Nothing outside RemoteHound for now:** no Caddy country filter, no Azure DDoS IP Protection. Revisit if betty is
    ever flooded.
-7. **Enrolment follows the same rules** as the web console (`geo_web`): `/e/{code}`, redeem and enrolment over SSH.
+7. **Enrollment follows the same rules** as the web console (`geo_web`): `/e/{code}`, redeem and enrollment over SSH.

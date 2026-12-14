@@ -28,7 +28,7 @@ test('@feature:settings monthOf reads UTC (a file built on the 1st is that month
   assert.equal(monthOf('nonsense'), '')
 })
 
-test('@feature:settings the IP location section credits DB-IP and states the licence', () => {
+test('@feature:settings the IP location section credits DB-IP and states the license', () => {
   const src = readFileSync(join(here, '..', 'screens', 'settings.js'), 'utf8')
   assert.match(src, /k: 'geo_enabled'.*CC BY 4\.0/)
   assert.match(src, /k: 'geo_city'/)

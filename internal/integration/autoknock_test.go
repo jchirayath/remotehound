@@ -1,4 +1,4 @@
-// Auto-knock end to end (ADR-0006 §Knocking, CLIENT_PROTOCOL §11): enrolment
+// Auto-knock end to end (ADR-0006 §Knocking, CLIENT_PROTOCOL §11): enrollment
 // gives the device its own knock credential, and the watchdog's knock.sh (the
 // exact script bootstrap.sh installs) opens the device's address through the
 // real helper listener. Denied paths: old clients, knocking off, other groups.
@@ -92,7 +92,7 @@ func auditDump(t *testing.T, h *harness) string {
 	return string(raw)
 }
 
-func TestAutoKnockAtEnrolmentAndTheWatchdogsKnockOpensTheAddress(t *testing.T) {
+func TestAutoKnockAtEnrollmentAndTheWatchdogsKnockOpensTheAddress(t *testing.T) {
 	h, nft, base := startWithKnocks(t)
 	res, cache := redeemAs(t, h, "2")
 	k := res.Data.Knock
@@ -144,11 +144,11 @@ func TestAutoKnockAtEnrolmentAndTheWatchdogsKnockOpensTheAddress(t *testing.T) {
 		t.Fatalf("a disabled device's opening is still applied: %v", got)
 	}
 
-	// Deleting it in the console just stops auto-knocking; the next enrolment makes a new one.
+	// Deleting it in the console just stops auto-knocking; the next enrollment makes a new one.
 	h.do("DELETE", "/api/v1/firewall/knocks/"+k.ID, nil, 204, nil)
 	res2, _ := redeemAs(t, h, "2")
 	if res2.Data.Knock == nil || res2.Data.Knock.ID == k.ID || res2.Data.Knock.Secret == k.Secret {
-		t.Fatalf("re-enrolment: %+v", res2.Data.Knock)
+		t.Fatalf("re-enrollment: %+v", res2.Data.Knock)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestAutoKnockOnlyForNewClientsAndOnlyWithKnocking(t *testing.T) {
 		t.Fatalf("credentials stored for old clients: %+v", l)
 	}
 
-	// No helper at all, or a helper without knocking: enrolment works, no credential.
+	// No helper at all, or a helper without knocking: enrollment works, no credential.
 	plain := start(t)
 	if res, _ := redeemAs(t, plain, "2"); res.Data.DeviceID == "" || res.Data.Knock != nil {
 		t.Fatalf("no helper: %+v", res.Data)

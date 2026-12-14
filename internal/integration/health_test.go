@@ -71,7 +71,7 @@ func auditAny(h *harness, event string) int {
 func TestHealthInventoryStoredAndHealthComputed(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=2 tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=2 tasks=catalog")
 
 	// Before: tasks on, no inventory, collection off.
 	var rep healthRec
@@ -214,8 +214,8 @@ func TestHealthInventoryStoredAndHealthComputed(t *testing.T) {
 func TestHealthDeniedPaths(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=2 tasks=catalog")
-	lab1 := enrolTaskDevice(t, h, lab, "lab-box", "")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=2 tasks=catalog")
+	lab1 := enrollTaskDevice(t, h, lab, "lab-box", "")
 	var op, viewer struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
 	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{lab}}, 201, &viewer)

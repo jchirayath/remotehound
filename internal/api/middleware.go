@@ -86,7 +86,7 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// clientIP returns the caller's address, honouring X-Forwarded-For only from
+// clientIP returns the caller's address, honoring X-Forwarded-For only from
 // trusted proxies (rightmost untrusted hop).
 func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

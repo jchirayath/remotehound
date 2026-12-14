@@ -332,7 +332,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, evs, &meta{NextPageToken: next, Total: len(evs)})
 }
 
-// csvSafe neutralises spreadsheet formula injection.
+// csvSafe neutralizes spreadsheet formula injection.
 func csvSafe(v string) string {
 	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
 		return "'" + v

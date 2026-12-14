@@ -169,7 +169,7 @@ def main(a):
                 say(e["device_id"])
                 return
             time.sleep(2)
-        fail(f"enrolment {a[1]} not used within {a[2]} s")
+        fail(f"enrollment {a[1]} not used within {a[2]} s")
     elif cmd == "device":
         d, f = data(f"/api/v1/devices/{a[1]}"), flags(a[2:])
         problems = []
@@ -222,7 +222,7 @@ def main(a):
         ok(f"Guacamole accepted the {a[2]} connection (json data source)")
     elif cmd == "enr-state":
         st = data(f"/api/v1/enrollments/{a[1]}")["state"]
-        ok(f"enrolment {a[1]} is {st}") if st == a[2] else fail(f"enrolment {a[1]} is {st}, want {a[2]}")
+        ok(f"enrollment {a[1]} is {st}") if st == a[2] else fail(f"enrollment {a[1]} is {st}, want {a[2]}")
     elif cmd == "no-dup-with":
         ws = [w for w in data(f"/api/v1/devices/{a[1]}")["identity_warnings"] if w.get("other_device_id") == a[2]]
         ok("ended one-time session not flagged as a duplicate") if not ws else fail(f"duplicate warning: {ws}")
@@ -301,7 +301,7 @@ def main(a):
         # openings and the watchdog's knocks then open nothing.
         autos = [k for k in data(f"/api/v1/firewall/knocks?device_id={urllib.parse.quote(a[1])}") if k.get("auto")]
         if not autos:
-            fail(f"device {a[1]} has no auto knock credential (auto-knock not issued at enrolment)")
+            fail(f"device {a[1]} has no auto knock credential (auto-knock not issued at enrollment)")
         for k in autos:
             s, r = mutate("DELETE", f"/api/v1/firewall/knocks/{k['id']}", None)
             if s not in (200, 204):

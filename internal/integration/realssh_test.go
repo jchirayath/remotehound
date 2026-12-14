@@ -156,7 +156,7 @@ func TestInstallCommandWithRealOpenSSH(t *testing.T) {
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "real-install", "expected_os": "macos"}, 201, &r)
 	home := t.TempDir()
 	if out := runTyped(t, home, r.Data.SSH["mac_legacy"], appleOpenSSH62...); !strings.Contains(out, "connected as") {
-		t.Fatalf("typed enrolment: %s", out)
+		t.Fatalf("typed enrollment: %s", out)
 	}
 	devID := getCode(t, h, r.Data.ID).Device
 	var view struct {

@@ -4,7 +4,7 @@
 // and error states (with request ID). Recording itself is covered by internal/integration.
 // @kind:walkthrough
 // @feature:connections
-import { test, expect, open, a11y, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, a11y, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-conn-walk-${Date.now().toString(36)}`
 const H = 3600e3
@@ -35,7 +35,7 @@ async function small(page, scope) {
 }
 
 test('@feature:connections fleet screen: every state, figures, pointing, range in the address, light and dark', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   const ranges = []
   await page.route(u => u.pathname === '/api/v1/connections/timeline', route => {
     ranges.push(new URL(route.request().url()).searchParams.get('range'))
@@ -64,7 +64,7 @@ test('@feature:connections fleet screen: every state, figures, pointing, range i
 })
 
 test('@feature:connections device tab: figures, list with reasons, light and dark', async ({ page, request }, info) => {
-  const id = await enrolDevice(request, { name: `${NAME}-tab`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-tab`, os: 'linux' })
   const a = answer(id)
   await page.route(u => u.pathname === `/api/v1/devices/${id}/timeline`, route => route.fulfill(json(a)))
   await page.route(u => u.pathname === `/api/v1/devices/${id}/connections`, route => route.fulfill(json([
@@ -85,7 +85,7 @@ test('@feature:connections device tab: figures, list with reasons, light and dar
 })
 
 test('@feature:connections device tab: the server\'s own answer for a device that never connected, and the error state', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: `${NAME}-new`, os: 'linux' })
+  const id = await enrollDevice(request, { name: `${NAME}-new`, os: 'linux' })
   await open(page, `/devices/${id}?tab=connections`)
   await expect(page.getByText('No connections recorded yet')).toBeVisible()
   await expect(page.getByRole('img', { name: /last 24 hours/ })).toBeVisible()

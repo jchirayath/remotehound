@@ -38,7 +38,7 @@ test('@feature:help links are restricted to https and relative URLs', () => {
   assert.equal(safeHref('//evil.example/x'), null)
   assert.equal(safeHref('vbscript:x'), null)
   const n = parseInline('[click](javascript:alert(1))')
-  assert.equal(n[0].t, 'em', 'an unsafe link degrades to plain emphasised text')
+  assert.equal(n[0].t, 'em', 'an unsafe link degrades to plain emphasized text')
 })
 
 test('@feature:help slugs for heading anchors', () => {

@@ -1,6 +1,6 @@
 // Package notify sends e-mail notifications to admins (ADR-0008): one e-mail
 // per event for new devices and firewall changes, and a rate-limited security
-// digest (refused knocks, wrong enrolment codes, failed sign-ins, blocked
+// digest (refused knocks, wrong enrollment codes, failed sign-ins, blocked
 // traffic) so a flood or DDoS never becomes an e-mail flood.
 //
 // Events arrive through the audit log's subscriber (every state change is
@@ -86,7 +86,7 @@ func Message(from, to, subject, body, htmlBody string, now time.Time) ([]byte, e
 	b.WriteString("Message-ID: <" + hex.EncodeToString(id) + "@" + domain + ">\r\n")
 	b.WriteString("Auto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n")
 	// Dot-stuffing is net/smtp's job (its DATA writer does it); lines here are
-	// only normalised to CRLF.
+	// only normalized to CRLF.
 	if htmlBody == "" {
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
 		writeCRLF(&b, body)

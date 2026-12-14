@@ -16,11 +16,11 @@ import (
 )
 
 // Auto-knock (ADR-0006 §Knocking): when the helper has knocking on, every
-// enrolment that installs a watchdog (script redeem, install over SSH) gets a
+// enrollment that installs a watchdog (script redeem, install over SSH) gets a
 // device-owned knock credential for the profiles that hold the tunnel port.
 // The watchdog stores it next to its key and knocks before reconnecting after
 // a refused or timed-out connect, so a device whose address changed lets
-// itself back in. A re-enrolment of the same device replaces it.
+// itself back in. A re-enrollment of the same device replaces it.
 
 // DeviceKnock is what the device receives. Every field is allow-listed by
 // PlanAutoKnock before it can reach a response or a script.
@@ -89,17 +89,17 @@ func TunnelProfiles(st Status, sshPort int) []string {
 	return out
 }
 
-// statusWait bounds how long an enrolment waits for a helper status it has
+// statusWait bounds how long an enrollment waits for a helper status it has
 // not cached yet (normally the 60 s sync job has one).
 const statusWait = 3 * time.Second
 
-// statusRetry: after such a status request, enrolments do not ask again for this long.
+// statusRetry: after such a status request, enrollments do not ask again for this long.
 const statusRetry = 30 * time.Second
 
-// PlanAutoKnock returns a new device credential for an enrolment whose watchdog
+// PlanAutoKnock returns a new device credential for an enrollment whose watchdog
 // dials host:sshPort, or ok=false when auto-knock does not apply: no helper,
 // knocking off, no profile holds the tunnel port, a value fails its
-// allow-list, or the secret cannot be sealed. Enrolment goes on either way.
+// allow-list, or the secret cannot be sealed. Enrollment goes on either way.
 func (s *Service) PlanAutoKnock(ctx context.Context, host string, sshPort int) (*AutoKnock, bool) {
 	if !s.Configured() || s.Secrets == nil {
 		return nil, false
@@ -107,7 +107,7 @@ func (s *Service) PlanAutoKnock(ctx context.Context, host string, sshPort int) (
 	snap := s.Snapshot()
 	if snap.StatusAt.IsZero() || snap.StatusErr != nil {
 		// No usable status cached: ask the helper, but at most once per
-		// statusRetry (enrolments must not hammer a helper that is down).
+		// statusRetry (enrollments must not hammer a helper that is down).
 		s.mu.Lock()
 		recent := !s.planStatusAt.IsZero() && s.now().Sub(s.planStatusAt) < statusRetry
 		if !recent {

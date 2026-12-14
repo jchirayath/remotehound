@@ -5,7 +5,7 @@
 // dialog with its eligibility preview (a device that never connected is not eligible, with the reason),
 // a one-off run recorded as not eligible in History, a weekly schedule paused, resumed and stopped, the
 // device list's multi-select, audit events — and the operator's denied path (no Scripts, no Run).
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-tasks-${Date.now().toString(36)}`
 
@@ -24,7 +24,7 @@ async function auditCount(request, event) {
 }
 
 test('@feature:tasks admin runs power.set on a device that cannot take it, and sees why', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   const before = await auditCount(request, 'task.create')
 
   await open(page, '/tasks')
@@ -108,7 +108,7 @@ test('@feature:tasks admin schedules a weekly task, pauses, resumes and stops it
 test('@feature:tasks @feature:devices device list multi-select opens the Run dialog with the devices chosen', async ({ page, request }) => {
   // Its own device: the module (and NAME) is evaluated again when a worker restarts.
   const name = `${NAME}-sel`
-  await enrolDevice(request, { name, os: 'linux' })
+  await enrollDevice(request, { name, os: 'linux' })
   await open(page, '/devices')
   const run = page.getByRole('button', { name: /^Run task/ })
   await expect(run).toBeDisabled()

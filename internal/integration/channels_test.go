@@ -118,7 +118,7 @@ func TestNotificationChannelsLifecycle(t *testing.T) {
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
 	before := d.n()
-	enrolOnline(t, h, grp.Data.ID)
+	enrollOnline(t, h, grp.Data.ID)
 	if err := h.app.Notifier.SendQueued(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestNotificationChannelsLifecycle(t *testing.T) {
 		t.Fatal("delete not audited")
 	}
 	before = d.n()
-	enrolOnlineAs(t, h, grp.Data.ID, "second-box", "linux", "ssh", 22)
+	enrollOnlineAs(t, h, grp.Data.ID, "second-box", "linux", "ssh", 22)
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if d.n() != before { // the remaining ntfy channel takes only security
 		t.Fatalf("a deleted channel still received: %v", d.urls[before:])

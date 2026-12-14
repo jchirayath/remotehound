@@ -9,7 +9,7 @@ Builds on ADR-0007 (task levels), ADR-0009 (step-up) and ADR-0012 (client v6). S
 `client.update` replaces the scripts on an enrolled Mac or Linux device and keeps its key and registration.
 It needs task level `custom`, because the server sends both the script and its SHA-256: whoever controls the
 server chooses what runs as root. Most devices are at `catalog`, as THREAT_MODEL S6 advises, so today a new
-client version means someone with root on the device either raises the level for the update or enrols again.
+client version means someone with root on the device either raises the level for the update or enrolls again.
 
 A second problem is size. The update was the whole `bootstrap.sh`, 194 KB, and enrolled runners refuse more than
 196,608 bytes. The next client feature would not have fitted.
@@ -59,10 +59,10 @@ Three choices differ between servers, so they are the admin's and not fixed in t
 ### What a setting must not be able to do
 The settings are on the server, and the server is what this design does not trust. So:
 - **The server cannot change which keys an enrolled device trusts.** A device gets the public keys once, when it
-  enrols. After that they change only through a manifest signed by a key it already trusts (the `key=` lines replace
+  enrolls. After that they change only through a manifest signed by a key it already trusts (the `key=` lines replace
   its list), or by root on the device. If a setting could replace them, a compromised server would add its own key
   and the signature would mean nothing.
-- **Changing the keys in Settings affects new enrolments only.** Enrolled devices follow when they get an update
+- **Changing the keys in Settings affects new enrollments only.** Enrolled devices follow when they get an update
   signed with the old key that names the new one. The page says so and lists the devices still on the old keys.
 - **The other two settings can only hold updates back.** A compromised server could ignore them, and would still be
   able to send only what was signed.
@@ -124,7 +124,7 @@ and the manifest's SHA-256.
 - **A project release** is refused by CI if the signed copy is not the current `bootstrap.sh`.
 - A version number is signed once. Any later change to the client needs a higher number.
 
-**Builds between releases** offer the newest signed version the settings allow. New enrolments get the build's own
+**Builds between releases** offer the newest signed version the settings allow. New enrollments get the build's own
 script, as now.
 
 **Forks and self-builders** that change the client use their own key, or stay with `custom` or enrolling again.
@@ -142,8 +142,8 @@ without them it changes nothing and says so. Signed updates send the same packed
 - **Stolen signing key:** not enough alone. The thief also needs control of a server the device is enrolled with.
   With both, they have root on every `catalog` device of that server that accepts updates. A key kept in an account
   the server can also reach brings the two together, which is why the settings page warns about it.
-- **Enrolment is unchanged:** `curl … | sh` trusts the server at that moment, and the public keys arrive with that
-  script. A server compromised **before** enrolment can install anything. Signing protects devices enrolled earlier.
+- **Enrollment is unchanged:** `curl … | sh` trusts the server at that moment, and the public keys arrive with that
+  script. A server compromised **before** enrollment can install anything. Signing protects devices enrolled earlier.
 - **`custom` is unchanged:** it already means "this server may run any script as root".
 
 ## Rollout

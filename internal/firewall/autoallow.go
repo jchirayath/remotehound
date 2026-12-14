@@ -11,32 +11,32 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// Enrolment-address entries (Settings → Host firewall, off by default).
+// Enrollment-address entries (Settings → Host firewall, off by default).
 const (
-	AutoAllowLabel   = "enrolment address"
+	AutoAllowLabel   = "enrollment address"
 	AutoAllowBy      = "system"
 	MaxAutoAllowDays = 365
 )
 
-// AllowEnrolment adds an allowlist entry for the address a device enrolled
+// AllowEnrollment adds an allowlist entry for the address a device enrolled
 // from, owned by the device, on the configured profile, expiring after the
 // configured days — when Settings turn it on. It is what makes switching to
-// enforce safe for new devices: the address that just proved an enrolment
+// enforce safe for new devices: the address that just proved an enrollment
 // code can reach the tunnel port when the device dials it. Addresses that are
 // never a remote client (loopback, link-local…) are skipped. Audited as an
 // ordinary firewall.entry_create by the system; the push runs in the
-// background so enrolment never waits for the helper.
-func (s *Service) AllowEnrolment(ctx context.Context, deviceID, ip string) {
+// background so enrollment never waits for the helper.
+func (s *Service) AllowEnrollment(ctx context.Context, deviceID, ip string) {
 	if !s.Configured() {
 		return
 	}
 	var st model.Settings
 	s.Store.View(func(x *model.State) { st = x.Settings })
-	if !st.FirewallAutoAllowEnrolment {
+	if !st.FirewallAutoAllowEnrollment {
 		return
 	}
 	log := func(reason string) {
-		logx.L().InfoContext(ctx, "Enrolment address not allowlisted", logx.Event("firewall.auto_allow"),
+		logx.L().InfoContext(ctx, "Enrollment address not allowlisted", logx.Event("firewall.auto_allow"),
 			slog.String("app.device.id", deviceID), slog.String("client.address", ip), slog.String("app.reason", reason))
 	}
 	p, err := ParseEntryPrefix(ip)
@@ -45,7 +45,7 @@ func (s *Service) AllowEnrolment(ctx context.Context, deviceID, ip string) {
 		return
 	}
 	profile := st.FirewallAutoAllowProfile
-	// Only the cached status: enrolment must never wait for the helper.
+	// Only the cached status: enrollment must never wait for the helper.
 	if snap := s.Snapshot(); !snap.StatusAt.IsZero() && snap.StatusErr == nil {
 		known := false
 		for _, p := range snap.Status.Profiles {
@@ -98,7 +98,7 @@ func (s *Service) AllowEnrolment(ctx context.Context, deviceID, ip string) {
 		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := s.Sync(c); err != nil {
-			logx.L().Warn("Enrolment address saved but not yet applied", logx.Event("firewall.sync"), logx.Err(err))
+			logx.L().Warn("Enrollment address saved but not yet applied", logx.Event("firewall.sync"), logx.Err(err))
 		}
 	}()
 }

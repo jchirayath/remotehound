@@ -1,5 +1,5 @@
 /**
- * Provisioning codes (ADR-0011): reusable enrolment codes for build scripts. Pure helpers for the
+ * Provisioning codes (ADR-0011): reusable enrollment codes for build scripts. Pure helpers for the
  * Enroll screen — no DOM, no network — so node:test can import them.
  * The limits must match internal/enroll/provision.go (a UI test checks them).
  */
@@ -38,7 +38,7 @@ export const PROV_ENV = 'RH_PROVISION_CODE'
 export function validateProvision(f) {
   const e = {}
   const label = String(f.label || '').trim()
-  if (!label) e.label = 'Give it a name you will recognise in e-mails and on devices.'
+  if (!label) e.label = 'Give it a name you will recognize in e-mails and on devices.'
   else if (label.length > 64) e.label = 'Use at most 64 characters.'
   if (!PROV_OS.some(o => o.value === f.os)) e.os = 'Choose the machine type: Linux, Windows or macOS.'
   const n = Number(f.max_uses)
@@ -95,7 +95,7 @@ export function buildScriptExample(os, command) {
       command,
       '$rc = $LASTEXITCODE  # 0 connected, 2 enrolled but not online yet (it keeps trying)',
       `Remove-Item Env:${PROV_ENV}`,
-      "if ($rc -ne 0 -and $rc -ne 2) { throw \"RemoteHound enrolment failed (exit $rc)\" }",
+      "if ($rc -ne 0 -and $rc -ne 2) { throw \"RemoteHound enrollment failed (exit $rc)\" }",
       '"RemoteHound: this machine is enrolled (exit $rc)"',
     ].join('\n')
   }

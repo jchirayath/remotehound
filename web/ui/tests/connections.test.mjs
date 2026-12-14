@@ -41,7 +41,7 @@ test('@feature:connections a drop at the very end is not drawn past the edge, an
   assert.equal(bars({ from: at(0), to: at(24), segments: [{ state: '"><x', start: at(0), end: at(24) }] })[0].state, 'unknown', 'never a class name from the wire')
 })
 
-test('@feature:connections every state has words and its own height, so colour is not the only signal', () => {
+test('@feature:connections every state has words and its own height, so color is not the only signal', () => {
   const heights = Object.values(LINK_STATES).map(s => s.height)
   assert.equal(new Set(heights).size, heights.length)
   assert.match(segmentText(TL.segments[4]), /^Unstable, 7 drops · 2 h · /)

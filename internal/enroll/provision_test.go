@@ -86,7 +86,7 @@ func TestProvisioningCodeStateAndClaim(t *testing.T) {
 	// Its group deleted since: refused, never enrolled into a ghost group.
 	p.ExpiresAt, p.GroupID = now.Add(time.Hour), "grp_gone"
 	if _, err := claimProvision(x, p, "linux", "web-1", now); err == nil {
-		t.Fatal("a code for a deleted group still enrols")
+		t.Fatal("a code for a deleted group still enrolls")
 	}
 }
 
@@ -132,7 +132,7 @@ func TestReplaceOlderOnlyTouchesOfflineProvisionedSameMachine(t *testing.T) {
 }
 
 // Keep newest N (ADR-0011 addendum): the pool is this code's own active
-// devices in its group and OS, ranked by enrolment time with the new device
+// devices in its group and OS, ranked by enrollment time with the new device
 // first; beyond N only offline ones not active in the last PoolRecentGuard go.
 func TestTrimPoolKeepsTheNewestAndOnlyDeletesOldOfflineMembers(t *testing.T) {
 	now := time.Now().UTC()
@@ -195,7 +195,7 @@ func TestTrimPoolKeepsTheNewestAndOnlyDeletesOldOfflineMembers(t *testing.T) {
 	}
 }
 
-// A burst of fresh enrolments (a leaked code) cannot push out a member that
+// A burst of fresh enrollments (a leaked code) cannot push out a member that
 // was enrolled or connected within PoolRecentGuard; one older than that goes.
 func TestTrimPoolRecentGuard(t *testing.T) {
 	now := time.Now().UTC()

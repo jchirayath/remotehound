@@ -61,7 +61,7 @@ const (
 )
 
 // ProvisioningManage: list, create and revoke provisioning codes, the
-// reusable enrolment codes for build scripts (ADR-0011). Admins only.
+// reusable enrollment codes for build scripts (ADR-0011). Admins only.
 const ProvisioningManage = "provisioning.manage"
 
 // DevicePosture: clear a device's quarantine, mark it at risk, and connect to

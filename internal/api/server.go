@@ -172,7 +172,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/tasks/sets", priv(s.createTaskSet))
 	mux.Handle("DELETE /api/v1/tasks/sets/{id}", priv(s.deleteTaskSet))
 
-	// Enrolments.
+	// Enrollments.
 	mux.Handle("GET /api/v1/enrollments", priv(s.listEnrollments))
 	mux.Handle("POST /api/v1/enrollments", priv(s.createEnrollment))
 	mux.Handle("GET /api/v1/enrollments/{id}", priv(s.getEnrollment))

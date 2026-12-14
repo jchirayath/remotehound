@@ -3,10 +3,10 @@
 # from this checkout's HEAD on an Azure VM with the rh-firewall helper, checked
 # from real Windows Server 2019, Windows 11, Ubuntu 22.04 / 18.04 clients and
 # from THIS Mac, through the API, Guacamole and a browser. Covers script and
-# script-free enrolment, the Diagnostics block, the host firewall in monitor
+# script-free enrollment, the Diagnostics block, the host firewall in monitor
 # and enforce mode, knocking from bash and PowerShell, and (when the build has
 # it) e-mail notifications. Creates ONE resource group and always deletes it
-# at the end; the Mac's own test enrolment is always removed too
+# at the end; the Mac's own test enrollment is always removed too
 # (RH_E2E_KEEP=1 keeps the resource group for debugging). See e2e/azure/README.md.
 #
 #   e2e/azure/run.sh            # needs: az (logged in), ssh, python3, git, openssl, curl; Chrome + e2e deps for the browser stage
@@ -64,7 +64,7 @@ tpass() { echo "PASS $*" | tee -a "$OUT/results.txt"; record PASS; }
 # tnotrun <reason>: a stage whose condition is not met; the runner decides, and prints why.
 tnotrun() { echo "NOT RUN $*" | tee -a "$OUT/results.txt"; record "NOT RUN"; }
 
-# ---- the Mac's own test enrolment: always removed --------------------------------
+# ---- the Mac's own test enrollment: always removed --------------------------------
 MAC_DIR=""; MAC_RH_HOME_CREATED=0; MAC_SCRIPT_INSTALLED=0; MAC_LABEL=net.remotehound.tunnel
 MAC_APP_DIR="$HOME/Library/Application Support/RemoteHound"
 MAC_PLIST="$HOME/Library/LaunchAgents/$MAC_LABEL.plist"
@@ -182,7 +182,7 @@ EOF
 srv() { ssh -F "$WORK/ssh_config" rhs "$@"; }
 until srv true 2>/dev/null; do sleep 5; done
 
-# A throwaway CA for the enrolment listener (the server's private and public IP).
+# A throwaway CA for the enrollment listener (the server's private and public IP).
 # The VMs trust it system-wide (they are deleted); this Mac only per command (CURL_CA_BUNDLE).
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=RemoteHound e2e test CA $RUN_ID" \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
@@ -240,10 +240,10 @@ t rh setup "$SERVER_IP"
 t rh integration
 t rh fw-mode monitor 180
 code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/ca.pem" "https://$SRV_PUB:$ENROL_PORT/api/v1/me" || true)
-[ "$code" = 404 ] && tpass "enrolment listener answers only enrolment paths (/api/v1/me -> 404)" || tfail "enrolment listener: /api/v1/me -> $code"
+[ "$code" = 404 ] && tpass "enrollment listener answers only enrollment paths (/api/v1/me -> 404)" || tfail "enrollment listener: /api/v1/me -> $code"
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -k "https://$SRV_PUB/" || true)
 [ "$code" = 000 ] && tpass "admin UI not reachable from outside (443 closed)" || tfail "admin UI answered from outside: $code"
-# From here on, new codes point at the enrolment listener (the VNet address).
+# From here on, new codes point at the enrollment listener (the VNet address).
 t rh settings "https://$SERVER_IP:$ENROL_PORT" "$SERVER_IP"
 
 # ---- Linux clients (run-command runs as root; the commands run as rhadmin) ---------
@@ -621,7 +621,7 @@ mac_leg() {
   t rh wait-online "$MACT" false 60
   t rh device-delete "$MACT"
   rm -rf "$MAC_DIR"; if [ "$MAC_RH_HOME_CREATED" = 1 ]; then rmdir "$HOME/.remotehound" 2>/dev/null || true; fi
-  [ ! -e "$MAC_DIR" ] && tpass "macOS: the typed enrolment's folder is removed" || tfail "macOS: $MAC_DIR left behind"
+  [ ! -e "$MAC_DIR" ] && tpass "macOS: the typed enrollment's folder is removed" || tfail "macOS: $MAC_DIR left behind"
 }
 if [ "$MAC_LEG" = 1 ]; then
   mac_leg

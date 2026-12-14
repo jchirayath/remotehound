@@ -14,7 +14,7 @@ The Devices screen lists every machine you can see. Open one to connect to it, c
 
 Filters are stored in the address bar, so you can bookmark or share a filtered view. Presence refreshes every 20 seconds. **CSV** and **JSON** export the rows currently loaded.
 
-- The **Install** column shows how the enrolment script installed the tunnel: **Permanent** (starts at boot), **Temporary · *user*** (runs only while that user is logged in) or **Not reported** (older script). See [Enroll](enroll.md).
+- The **Install** column shows how the enrollment script installed the tunnel: **Permanent** (starts at boot), **Temporary · *user*** (runs only while that user is logged in) or **Not reported** (older script). See [Enroll](enroll.md).
 
 ## Connecting
 
@@ -71,7 +71,7 @@ The device reports these facts and they are not proven. If two devices report th
 
 The **Overview** tab's **Alerts** card has two switches, both off for a new device:
 
-- **Notify when it comes online** — sent when the device connects again after it had been offline for at least 5 minutes. Its very first connection after enrolment is not announced.
+- **Notify when it comes online** — sent when the device connects again after it had been offline for at least 5 minutes. Its very first connection after enrollment is not announced.
 - **Notify when it goes offline** — sent once the device has stayed offline for 10 minutes. If it reconnects sooner, nothing is sent.
 
 The notice goes to every admin who keeps **Device online/offline** on in their [Profile](profile.md#e-mail-notifications), and to push and chat channels that take that kind ([Settings](settings.md#push-and-chat-notifications)). The e-mail has a button that opens the device. A device that keeps dropping and coming back sends at most one "online" and one "offline" every 30 minutes, and these notices have their own limit of 10 e-mails an hour (the rest are counted in the digest), so a flaky connection cannot flood anyone or crowd out the other notifications. An admin can change the 5 and 10 minutes in **Settings → Notifications: device online/offline**.
@@ -84,7 +84,7 @@ To change several devices at once, tick them in the **Devices** list and select 
 
 The **Overview** tab's **Seen from** table lists the last 20 addresses the device enrolled and connected from: first and last time, how many tunnel connections came from each, and which one it enrolled from. IPv6 addresses count once per /64, because devices change the rest of the address by themselves.
 
-When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** e-mail (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrolment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These e-mails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
+When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** e-mail (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrollment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These e-mails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
 
 ## Connection history
 
@@ -101,7 +101,7 @@ A service is a remote-access port on the device that the tunnel forwards:
 For each service you can set the **Port on the device**, a shared **Username**, and optionally a shared **Password** used by everyone who has no saved login of their own. Passwords are encrypted on the server and never shown again; leave the password empty to be asked at each connection. **Options** depend on the protocol:
 
 - **RDP security mode**: `any` works for most machines; try `nla` for modern Windows.
-- **Colour depth**: fewer colours for slow connections.
+- **Color depth**: fewer colors for slow connections.
 - **Enable file transfer (SFTP)**: drag files in and out of the session.
 - **View only**: watch without sending keyboard or mouse input.
 
@@ -158,15 +158,15 @@ To run a task on several devices, tick them on **Devices** and select **Run task
 ## Danger zone
 
 - **Disable** closes the tunnel immediately and refuses new logins until you **Enable** it again.
-- **Delete** revokes the device's key. You must type the device name to confirm. To bring the machine back, enrol it again.
+- **Delete** revokes the device's key. You must type the device name to confirm. To bring the machine back, enroll it again.
 
 ## Troubleshooting
 
 - **Connect is disabled: service not forwarded.** Add the service, then ask the device to reconnect.
 - **RDP connects then drops.** Try a different security mode and enable *Ignore the RDP server certificate*. Windows Home editions cannot accept RDP.
-- **"This device isn't registered".** The device was deleted, or its enrolment never finished. Select **Register a machine**, create a code, and run the command it shows on the machine: `curl -fsSL https://<your RemoteHound>/e/<code> | sh` on macOS or Linux, `irm https://<your RemoteHound>/e/<code> | iex` in Windows PowerShell. In session history and on the Enroll page, a deleted device shows as "<name> (removed) · register again"; select it to open Enroll with the name filled in.
+- **"This device isn't registered".** The device was deleted, or its enrollment never finished. Select **Register a machine**, create a code, and run the command it shows on the machine: `curl -fsSL https://<your RemoteHound>/e/<code> | sh` on macOS or Linux, `irm https://<your RemoteHound>/e/<code> | iex` in Windows PowerShell. In session history and on the Enroll page, a deleted device shows as "<name> (removed) · register again"; select it to open Enroll with the name filled in.
 - **The device is offline and RemoteHound was removed from it.** Open the device and select **Get the install command**. Enroll opens with the name filled in; run the new command on the machine, then delete the old entry.
-- **"Check identity" / "This may not be the machine its name says".** The machine reports a different OS than its name says (for example a code named *office-linux* run on a Mac). Select **Rename to <hostname>** to name it after the machine it really is, then enrol the intended machine with a new code. Pick a **Machine type** on Enroll to stop this happening.
+- **"Check identity" / "This may not be the machine its name says".** The machine reports a different OS than its name says (for example a code named *office-linux* run on a Mac). Select **Rename to <hostname>** to name it after the machine it really is, then enroll the intended machine with a new code. Pick a **Machine type** on Enroll to stop this happening.
 - **"This machine may be enrolled twice".** Two devices in the group report the same hostname and OS. Open the other entry and delete the one you no longer use. For machines a build script rebuilds, a [provisioning code](/docs/provisioning) with **Replace** removes the old offline entry by itself.
 - **"Enrolled with provisioning code …"** on the device page. A build script enrolled this device with a reusable provisioning code, not a person with a one-time code. If you did not expect it, disable the device and revoke the code on [Enroll](/docs/enroll#provisioning-codes-for-build-scripts).
 - **"No security updates" next to a Mac's OS.** That macOS version no longer gets security fixes from Apple (in practice only the three newest versions do). Everything in RemoteHound still works; plan an upgrade if the Mac's hardware allows. Windows is not marked, because its version number alone does not tell Windows 10 from a still-supported Windows Server.

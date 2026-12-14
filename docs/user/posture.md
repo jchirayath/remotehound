@@ -98,7 +98,7 @@ the device at risk again, but a new one does.
 - **macOS**: Apple does not let other programs read what XProtect found, so on a Mac RemoteHound reports
   the protection's state (XProtect version, when XProtect Remediator last ran, Gatekeeper, System
   Integrity Protection, FileVault, the firewall) but cannot see threats. A Mac is put at risk only by an
-  admin's Mark at risk or a re-enrolment.
+  admin's Mark at risk or a re-enrollment.
 - A machine that is fully compromised can lie. The posture check tells you what the machine's own
   protection reports; it is not proof that a machine is clean.
 - Linux machines report threats only if ClamAV is installed (with a scan log RemoteHound can read).

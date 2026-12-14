@@ -17,19 +17,19 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `INTERNAL` | Something failed on the server. | Retry. If it persists, send the request ID to your admin. |
 | `SERVICE_UNAVAILABLE` | A dependency (e.g. the identity provider) did not answer. | Retry shortly; check the Integration screen. |
 | `DEVICE_NOT_FOUND` | No such device, or it is in a group you are not in. | Check the device list; ask an admin for group access. |
-| `DEVICE_OFFLINE` | The device has no live tunnel. | It reconnects on its own within minutes. If not, check the device's client log and that it has network. Re-running the enrolment command is always safe. |
+| `DEVICE_OFFLINE` | The device has no live tunnel. | It reconnects on its own within minutes. If not, check the device's client log and that it has network. Re-running the enrollment command is always safe. |
 | `DEVICE_DISABLED` | The device is disabled. | Enable it on the device page (Danger zone). |
 | `SERVICE_NOT_CONFIGURED` | The device has no such service (SSH/RDP/VNC). | Add it on the device's **Services** tab. |
 | `SERVICE_NOT_FORWARDED` | The device is online but not forwarding that port. | Turn the service on at the device (Remote Login, Screen Sharing, Remote Desktop) and use **Reconnect**. |
 | `GUAC_UNAVAILABLE` | Guacamole is not answering. | Open **Integration** and run the checks; each failing check says how to fix it. |
-| `ENROLL_CODE_INVALID` | The enrolment code does not exist. | Check for typos or create a new code. |
+| `ENROLL_CODE_INVALID` | The enrollment code does not exist. | Check for typos or create a new code. |
 | `ENROLL_CODE_USED` | The code was already used. | Codes are single use — create a new one. |
 | `PASSKEY_LOGIN_UNAVAILABLE` | You asked to sign in over SSH with a passkey, but the machine has not turned that on, or has not confirmed the account yet. | Connect with a password, or use a machine that has it on. Only an administrator of the machine can turn it on, on the machine itself; after that, wait for it to reconnect. |
 | `CREDENTIALS_REQUIRED` | Mac Screen Sharing, or Remote Desktop with Network Level Authentication, needs a username and password before it starts. | Save them with **Use my own login** on the device page, then connect. |
 | `ENROLL_WRONG_OS` | The code was made for another kind of machine (macOS, Linux or Windows). | Run it on the machine it was made for, or create a code for this OS. The code is still usable. |
 | `ENROLL_WRONG_METHOD` | The code is for a one-time session, and was used with the install script. | Use the ssh command shown with the code. The code is still usable. |
 | `ENROLL_CODE_EXPIRED` | The code expired. | Create a new one (the lifetime is set in Settings). |
-| `SETTINGS_PUBLIC_URL_INVALID` | The stored public address is not a plain https URL (it may predate a stricter check), so no enrolment command can be built from it. | An admin sets **Settings → Public URL** to e.g. `https://rh.example.com` (letters, digits, `. - / _ ~` only), then creates the code again. |
+| `SETTINGS_PUBLIC_URL_INVALID` | The stored public address is not a plain https URL (it may predate a stricter check), so no enrollment command can be built from it. | An admin sets **Settings → Public URL** to e.g. `https://rh.example.com` (letters, digits, `. - / _ ~` only), then creates the code again. |
 | `ENROLL_KEY_INVALID` | The device sent an unusable key. | Re-run the command; it generates a fresh key. |
 | `GROUP_NOT_EMPTY` | The group still has devices. | Move or delete them first. |
 | `GROUP_NOT_FOUND` | The group does not exist. | Pick an existing group. |
@@ -53,7 +53,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
 | `TASK_NOT_FOUND` | No such task schedule, run, script or saved set — it was removed, or it belongs to devices you cannot see. | Reload the Tasks screen. |
-| `TASK_RUN_STATE` | Not possible in this state: a run can be cancelled only before the device fetched it, and retried only after it finished without success; a script an active schedule uses cannot be deleted. | Reload to see the current state; stop the schedule first to delete its script. See [Tasks](tasks.md). |
+| `TASK_RUN_STATE` | Not possible in this state: a run can be canceled only before the device fetched it, and retried only after it finished without success; a script an active schedule uses cannot be deleted. | Reload to see the current state; stop the schedule first to delete its script. See [Tasks](tasks.md). |
 | `CLIENT_UPDATE_STATE` | The keys or signed client versions do not allow this change now. | The message says what to do first, for example add a public key, or raise the version number and sign again. |
 | `CONTROL_ACTION_NOT_ALLOWED` | That action is not allowed for this service — by its container label, or because RemoteHound can only restart itself (stopping it would leave no console to start it again). | Use an allowed action, or change the container's `io.remotehound.control.actions` label. |
-| `CONTROL_TARGET_NOT_FOUND` | No container is labelled for that service. | Add `io.remotehound.control.service=<name>` to the container in compose and recreate it. |
+| `CONTROL_TARGET_NOT_FOUND` | No container is labeled for that service. | Add `io.remotehound.control.service=<name>` to the container in compose and recreate it. |

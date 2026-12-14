@@ -53,11 +53,11 @@ func (d *taskDevice) online(t *testing.T, h *harness, agentLine string) {
 	t.Cleanup(func() { ln.Close() })
 }
 
-// certDevice enrols a Linux device that has turned the feature on for ada and
+// certDevice enrolls a Linux device that has turned the feature on for ada and
 // is online with SSH forwarded. It returns the CA's public key line.
 func certDevice(t *testing.T, h *harness, group, name string) (*taskDevice, string) {
 	t.Helper()
-	d := enrolTaskDevice(t, h, group, name, "")
+	d := enrollTaskDevice(t, h, group, name, "")
 	ca, stderr, err := d.loginCmd(h, "login-ca v1 enable ada")
 	if err != nil {
 		t.Fatalf("enable: %q %v", stderr, err)
@@ -414,13 +414,13 @@ func TestPasskeyLoginRefusalsComeBeforeThePrompt(t *testing.T) {
 	}
 	h.app.API.StepUp.RevokeSession(sessionSID(t, h))
 
-	// enrolTaskDevice creates a code, which is itself a confirmed action.
+	// enrollTaskDevice creates a code, which is itself a confirmed action.
 	setPolicy(t, h, "admins", 200)
-	enrol := func(name string) *taskDevice {
-		h.app.Store.Update(func(st *model.State) error { st.Settings.StepUpPolicy = "off"; return nil }) //nolint:errcheck // checked by the enrolment
-		return enrolTaskDevice(t, h, grp, name, "")
+	enroll := func(name string) *taskDevice {
+		h.app.Store.Update(func(st *model.State) error { st.Settings.StepUpPolicy = "off"; return nil }) //nolint:errcheck // checked by the enrollment
+		return enrollTaskDevice(t, h, grp, name, "")
 	}
-	d := enrol("ada-desk")
+	d := enroll("ada-desk")
 	refused("offline", d.id, 409, "DEVICE_OFFLINE")
 	d.online(t, h, "agent v2 os=linux login=ada")
 	refused("never turned on", d.id, 409, "PASSKEY_LOGIN_UNAVAILABLE")

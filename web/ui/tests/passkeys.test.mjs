@@ -61,7 +61,7 @@ test('@feature:passkeys STEPUP_REQUIRED opens the dialog, then the request is se
   assert.equal(calls[1].init.headers['X-CSRF-Token'], 'csrf-1')
 })
 
-test('@feature:passkeys cancelling the dialog rejects with the step-up error', async () => {
+test('@feature:passkeys canceling the dialog rejects with the step-up error', async () => {
   config.onStepUp = async () => false
   queue.push(stepupProblem())
   await assert.rejects(api.post('/api/v1/firewall/knocks', { label: 'x' }), (e) => e.code === 'STEPUP_REQUIRED' && e.stepup?.challenge_id === 'chl_1')

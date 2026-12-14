@@ -193,10 +193,10 @@ func KeyIDs(s *model.Settings) []string {
 	return out
 }
 
-// EnrolKeys fills __RH_UPDATE_KEYS__ in the script of a new device: the keys,
+// EnrollKeys fills __RH_UPDATE_KEYS__ in the script of a new device: the keys,
 // separated by spaces. Devices get them even while updates are not offered,
 // because a setting cannot give them any later.
-func EnrolKeys(s *model.Settings) string {
+func EnrollKeys(s *model.Settings) string {
 	var out []string
 	for _, k := range configured(s) {
 		der, err := x509.MarshalPKIXPublicKey(k)
@@ -261,7 +261,7 @@ func Offer(s *model.Settings, d *model.Device) (*model.SignedClient, State, stri
 	case d.UpdateKeys == "off":
 		return nil, Off, "signed updates are turned off on the device (as root: remotehound-tasks updates on)"
 	case d.UpdateKeys == "none":
-		return nil, NoKey, "the device has no key to check a signed update with (enrol it again)"
+		return nil, NoKey, "the device has no key to check a signed update with (enroll it again)"
 	}
 	trusts, ids := strings.Split(d.UpdateKeys, ","), KeyIDs(s)
 	for _, v := range Versions(s) {

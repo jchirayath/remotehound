@@ -6,14 +6,14 @@ Listeners, secrets and the identity provider are configured with environment var
 
 ## Public address
 
-- **Public URL**: the https address people and devices use, for example `https://rh.example.com`. Used in enrolment commands.
+- **Public URL**: the https address people and devices use, for example `https://rh.example.com`. Used in enrollment commands.
 - **SSH tunnel host** and **SSH tunnel port**: where devices connect their tunnel (port 2222 by default). The port must be reachable from the internet.
 
-## Enrolment and connections
+## Enrollment and connections
 
-- **Enrolment code lifetime**: default validity of new codes, 5 to 1440 minutes.
+- **Enrollment code lifetime**: default validity of new codes, 5 to 1440 minutes.
 - **Connect link lifetime**: how long a Connect link stays usable, 15 to 600 seconds.
-- **Default group**: group for devices whose enrolment code names none.
+- **Default group**: group for devices whose enrollment code names none.
 - **Allow VNC connections**: turn VNC off if you do not need it.
 
 ## Operator sessions
@@ -40,16 +40,16 @@ Listeners, secrets and the identity provider are configured with environment var
 
 Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper (see [Firewall](firewall.md)); without it they do nothing.
 
-- **Allow the address a device enrols from** (off by default): each new device gets an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port when the firewall enforces.
-- **Enrolment address stays allowed for**: 1–365 days (default 30). The entry then expires; edit it on the device's Firewall tab to keep it.
-- **Port profile for enrolment addresses**: which protected ports the entry opens (default `tunnel`).
+- **Allow the address a device enrolls from** (off by default): each new device gets an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port when the firewall enforces.
+- **Enrollment address stays allowed for**: 1–365 days (default 30). The entry then expires; edit it on the device's Firewall tab to keep it.
+- **Port profile for enrollment addresses**: which protected ports the entry opens (default `tunnel`).
 
 ## Automatic bans
 
 Temporarily block, on every protected port, source addresses that keep failing (needs the rh-firewall helper; see [Firewall](firewall.md#automatic-bans-admins)).
 
 - **Ban sources that keep failing** (off by default).
-- **Failed tunnel logins before a ban** and **Wrong enrolment codes before a ban**: per address, in 10 minutes (3–1000, default 10 each).
+- **Failed tunnel logins before a ban** and **Wrong enrollment codes before a ban**: per address, in 10 minutes (3–1000, default 10 each).
 - **First ban lasts**: 5–1440 minutes (default 60). **Repeat offenders are banned for**: 60–10080 minutes (default 1440 = 24 hours), for an address banned in the last 7 days; it cannot be shorter than the first ban.
 - **Also ban allowlisted and knocked addresses** (off by default): leave it off so your own devices can never be banned.
 - **Ignore knock sprays** (off by default): knock sprays never ban on their own anyway (their source can be forged); when this is off, an address that sprays knocks is banned after 3 failed logins or codes instead of the full count.
@@ -75,7 +75,7 @@ Saving these asks for your passkey if step-up confirmation is on.
 
 ### Keys and versions
 
-**A device gets its keys once, when it enrols.** Changing the keys here affects only devices that enrol afterwards. Enrolled devices change their keys only through an update signed with a key they already trust. So set this up before you enrol many devices.
+**A device gets its keys once, when it enrolls.** Changing the keys here affects only devices that enroll afterwards. Enrolled devices change their keys only through an update signed with a key they already trust. So set this up before you enroll many devices.
 
 To sign versions yourself:
 
@@ -94,9 +94,9 @@ RemoteHound never needs a private key. Never put one on this server.
 |---|---|
 | Update ready | A newer signed version can be sent |
 | Up to date | There is no newer signed version for it |
-| Needs a visit | Its client is older than v7, or tasks are off on it. Enrol it again, or update it at level custom |
-| No key | It enrolled when there was no key to give it. Enrol it again |
-| Other keys | It trusts none of the keys in use now. Send a version signed with a key it has, or enrol it again |
+| Needs a visit | Its client is older than v7, or tasks are off on it. Enroll it again, or update it at level custom |
+| No key | It enrolled when there was no key to give it. Enroll it again |
+| Other keys | It trusts none of the keys in use now. Send a version signed with a key it has, or enroll it again |
 | Turned off on the device | Root ran `remotehound-tasks updates off` on it. Only root can turn it on again |
 | Not offered | The setting above is off |
 
@@ -129,9 +129,9 @@ Refuse, or first just watch, connections from countries you choose. A country ru
 
 - **Country rule**: **Off** (the default), **Monitor** or **Enforce**. Monitor blocks nothing and lists below every address from a listed country, so you can see who would be blocked. Enforce refuses *new* connections from those countries. Tunnels and sessions that are already open are never cut, so a device is refused only at its next reconnect.
 - **Countries to block** starts empty. Add countries from the list; RemoteHound never picks any for you.
-- **Also apply it to the console, API and enrolment** (on by default). Off: only the device tunnel and knocks are covered. Health checks (`/healthz`, `/readyz`) are never blocked. A blocked browser sees *Access from your location is blocked by this server's administrator* with a request ID.
+- **Also apply it to the console, API and enrollment** (on by default). Off: only the device tunnel and knocks are covered. Health checks (`/healthz`, `/readyz`) are never blocked. A blocked browser sees *Access from your location is blocked by this server's administrator* with a request ID.
 - **A correct knock from a blocked country still opens its address** (on by default). A device with automatic knock that moves into a blocked country then lets itself back in, and the knock e-mail says the country was blocked. Off: those knocks are refused and the device stays out until you add an allowlist entry.
-- **Enrolment requests per address** and **Sign-in attempts per address**: how many requests one address may make each minute to the enrolment script and redeem routes (30 by default), and to sign-in (20). Short bursts of a third of the limit (at least 10) are allowed. An IPv6 address counts per /64.
+- **Enrollment requests per address** and **Sign-in attempts per address**: how many requests one address may make each minute to the enrollment script and redeem routes (30 by default), and to sign-in (20). Short bursts of a third of the limit (at least 10) are allowed. An IPv6 address counts per /64.
 
 These are never blocked by a country rule:
 - addresses on the server's break-glass list (`RH_FIREWALL_ALWAYS_ALLOW`, set on the host; the console cannot change it),
@@ -147,7 +147,7 @@ If you are locked out anyway: from an address on the break-glass list you can st
 
 The list under the settings shows the addresses refused (Enforce) or that would have been (Monitor): where (console, tunnel or knock), how often, when last, and the device when the address is one of yours. It is kept in memory, at most 4,096 addresses, and starts again when RemoteHound restarts. A device that connects from a listed country anyway (through an exemption, or in Monitor) shows a warning on its page.
 
-Enrolment over SSH (the one-liner without a script) arrives on the tunnel port, so the tunnel rule covers it whether or not the console option is on. An allowlist entry or knock opening exempts an address on every surface, whichever port profile it was made for. A knock opening of a disabled device no longer counts.
+Enrollment over SSH (the one-liner without a script) arrives on the tunnel port, so the tunnel rule covers it whether or not the console option is on. An allowlist entry or knock opening exempts an address on every surface, whichever port profile it was made for. A knock opening of a disabled device no longer counts.
 
 RemoteHound applies the rule itself: it checks the console and API, and closes a tunnel connection before the SSH handshake. With the host firewall (rh-firewall) it is also applied in the server's packet filter, before a connection reaches RemoteHound at all:
 
@@ -162,12 +162,12 @@ The list below also shows addresses the firewall caught in the last 7 days (**Se
 
 Adds an approximate location to the addresses in **knock** and **new address** e-mails (and the push and chat messages made from them), for example *Berlin, Germany · AS3320 Deutsche Telekom AG*.
 
-- **Download DB-IP Lite and show locations** (off by default). RemoteHound downloads [DB-IP](https://db-ip.com)'s free Lite databases for countries and network operators, about 10 MB, and keeps them in its data folder. It looks addresses up on this server and never sends them to DB-IP or anyone else. The databases are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): by turning this on you accept that licence, and every e-mail that shows a location credits DB-IP.
+- **Download DB-IP Lite and show locations** (off by default). RemoteHound downloads [DB-IP](https://db-ip.com)'s free Lite databases for countries and network operators, about 10 MB, and keeps them in its data folder. It looks addresses up on this server and never sends them to DB-IP or anyone else. The databases are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): by turning this on you accept that license, and every e-mail that shows a location credits DB-IP.
 - **Include the city** uses DB-IP's city database instead (about 60 MB to download, 130 MB on disk), so locations also name a city and region.
 
 DB-IP publishes new files at the start of each month. RemoteHound checks every 6 hours and downloads them once. Until this month's are out, it keeps using last month's. A file that is damaged or isn't the expected database is refused, and the one in use stays. The section shows which month's data is in use and the last download error, if any. If downloads keep failing for 45 days, it warns that the data is old.
 
-Country rules (above) use the same data. Locations are approximate. City results are often tens of kilometres off, and VPNs, mobile networks and cloud servers show the provider's location rather than the person's. Private addresses (home and office networks) are never looked up. Turning the setting off stops using the data; the files stay on disk until it is turned on again.
+Country rules (above) use the same data. Locations are approximate. City results are often tens of kilometers off, and VPNs, mobile networks and cloud servers show the provider's location rather than the person's. Private addresses (home and office networks) are never looked up. Turning the setting off stops using the data; the files stay on disk until it is turned on again.
 
 ## Notifications: device online/offline
 

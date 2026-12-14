@@ -4,7 +4,7 @@
 // WebAuthn domain): register a passkey on Profile, then delete a device — the step-up dialog asks
 // for the passkey, the virtual authenticator answers (user verified), and the delete goes through.
 // The test removes its passkey at the end so later tests run with the admin's usual state.
-import { test, expect, open, api, ADMIN, enrolDevice, auditFor, a11y } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, enrollDevice, auditFor, a11y } from '../fixtures.mjs'
 
 /** A platform authenticator with user verification, answering prompts on its own. */
 async function virtualAuthenticator(page) {
@@ -22,7 +22,7 @@ test('@feature:passkeys register a passkey, then confirm with it to delete a dev
   const { cdp, authenticatorId } = await virtualAuthenticator(page)
   const stamp = Date.now().toString(36)
   const name = `pk-box-${stamp}`
-  const id = await enrolDevice(request, { name })
+  const id = await enrollDevice(request, { name })
   const me = (await api(request, ADMIN, 'GET', '/api/v1/me')).body.data
   expect(me.stepup.policy).toBe('admins') // a new install's default
   expect(me.stepup.passkeys).toBe(0)

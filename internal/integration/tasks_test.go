@@ -37,9 +37,9 @@ type taskDevice struct {
 	client *ssh.Client
 }
 
-// enrolTaskDevice enrols a system-scope Linux device and logs it in with
+// enrollTaskDevice enrolls a system-scope Linux device and logs it in with
 // agentArgs (e.g. "agent v2 os=linux tasks=catalog"); "" leaves it offline.
-func enrolTaskDevice(t *testing.T, h *harness, groupID, name, agentLine string) *taskDevice {
+func enrollTaskDevice(t *testing.T, h *harness, groupID, name, agentLine string) *taskDevice {
 	t.Helper()
 	var settings struct {
 		Data struct {
@@ -180,7 +180,7 @@ func powerSet(devIDs ...string) map[string]any {
 func TestTaskRunsEndToEndOverTheTunnel(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=1 tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=1 tasks=catalog")
 
 	if dv := deviceOf(t, h, ada.id); dv.AgentProtocol != 2 || dv.TaskLevel != "catalog" {
 		t.Fatalf("device level %d %q", dv.AgentProtocol, dv.TaskLevel)
@@ -258,10 +258,10 @@ func deref(s *string) string {
 func TestTaskDeniedPathsAcrossDevicesAndLevels(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
-	bob := enrolTaskDevice(t, h, grp, "lovelace-desk", "agent v2 os=linux tasks=catalog")
-	off := enrolTaskDevice(t, h, grp, "level-off", "agent v2 os=linux tasks=off")
-	old := enrolTaskDevice(t, h, grp, "old-client", "agent v1 os=linux tasks=custom")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	bob := enrollTaskDevice(t, h, grp, "lovelace-desk", "agent v2 os=linux tasks=catalog")
+	off := enrollTaskDevice(t, h, grp, "level-off", "agent v2 os=linux tasks=off")
+	old := enrollTaskDevice(t, h, grp, "old-client", "agent v1 os=linux tasks=custom")
 
 	var sch schedRec
 	h.do("POST", "/api/v1/tasks/schedules", powerSet(ada.id, off.id, old.id), 201, &sch)
@@ -334,8 +334,8 @@ func TestTaskDeniedPathsAcrossDevicesAndLevels(t *testing.T) {
 func TestTaskAuthzOperatorsAndGroups(t *testing.T) {
 	h := start(t)
 	ops, other := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=custom")
-	lab := enrolTaskDevice(t, h, other, "lab-box", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=custom")
+	lab := enrollTaskDevice(t, h, other, "lab-box", "agent v2 os=linux tasks=catalog")
 	var u struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &u)
 	op := h.as(u.Data.ID)
@@ -387,7 +387,7 @@ func TestTaskAuthzOperatorsAndGroups(t *testing.T) {
 func TestTaskUserAddPasswordIsDeliveredOnce(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
 	const pw = "Ada-Lovelace-1815!"
 	body := map[string]any{"task": "user.add", "params": map[string]string{"username": "ada", "full_name": "Ada Lovelace"}, "secret": pw,
 		"target": map[string]any{"device_ids": []string{ada.id}}}
@@ -440,7 +440,7 @@ func TestTaskConcurrencyStopOnFailureCancelRetry(t *testing.T) {
 	var devs []*taskDevice
 	var ids []string
 	for i := 1; i <= 4; i++ {
-		d := enrolTaskDevice(t, h, grp, "ada-"+strconv.Itoa(i), "agent v2 os=linux tasks=catalog")
+		d := enrollTaskDevice(t, h, grp, "ada-"+strconv.Itoa(i), "agent v2 os=linux tasks=catalog")
 		devs, ids = append(devs, d), append(ids, d.id)
 	}
 	body := powerSet(ids...)
@@ -512,7 +512,7 @@ func TestTaskConcurrencyStopOnFailureCancelRetry(t *testing.T) {
 func TestTaskWindowMissedAndRecurring(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	offline := enrolTaskDevice(t, h, grp, "ada-away", "agent v2 os=linux tasks=catalog")
+	offline := enrollTaskDevice(t, h, grp, "ada-away", "agent v2 os=linux tasks=catalog")
 	offline.client.Close()
 	for i := 0; i < 200 && h.app.Tunnel.Online(offline.id); i++ {
 		time.Sleep(10 * time.Millisecond)
@@ -552,8 +552,8 @@ func mustLoc(t *testing.T, name string) *time.Location {
 func TestTaskCustomScriptsNeedLevelCustom(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	cat := enrolTaskDevice(t, h, grp, "ada-catalog", "agent v2 os=linux tasks=catalog")
-	cus := enrolTaskDevice(t, h, grp, "ada-custom", "agent v2 os=linux tasks=custom")
+	cat := enrollTaskDevice(t, h, grp, "ada-catalog", "agent v2 os=linux tasks=catalog")
+	cus := enrollTaskDevice(t, h, grp, "ada-custom", "agent v2 os=linux tasks=custom")
 	script := "#!/bin/sh\n# remotehound: idempotent\necho hello from $(hostname)\n"
 	var sc struct {
 		Data struct {
@@ -613,7 +613,7 @@ func TestTaskCustomScriptsNeedLevelCustom(t *testing.T) {
 func TestTaskDeviceReconnectGetsWaitingRun(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
 	ada.client.Close()
 	for i := 0; i < 200 && h.app.Tunnel.Online(ada.id); i++ {
 		time.Sleep(10 * time.Millisecond)

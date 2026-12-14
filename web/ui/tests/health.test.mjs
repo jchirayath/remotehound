@@ -1,4 +1,4 @@
-// Device health (ADR-0010): level display (never colour alone), the device-list cell and sort, inventory
+// Device health (ADR-0010): level display (never color alone), the device-list cell and sort, inventory
 // fact formatting, the fix's Run dialog options, rule labels matching the server, help and docs wiring,
 // and that the screens reach the health endpoints only through lib/api.js.
 import { test } from 'node:test'
@@ -16,7 +16,7 @@ const root = join(here, '..', '..', '..')
 const read = (...p) => readFileSync(join(root, ...p), 'utf8')
 const registry = JSON.parse(readFileSync(join(here, '..', 'help', 'registry.json'), 'utf8'))
 
-test('@feature:health every level has words and an icon, not only a colour', () => {
+test('@feature:health every level has words and an icon, not only a color', () => {
   for (const [k, v] of Object.entries(HEALTH_LEVELS)) {
     assert.ok(v.label && v.icon && v.tone, k)
   }

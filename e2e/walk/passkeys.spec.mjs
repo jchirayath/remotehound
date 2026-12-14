@@ -62,7 +62,7 @@ test('@feature:passkeys Profile passkeys: error state shows the request ID and r
   await expect(page.getByRole('region', { name: 'Passkeys' }).getByRole('alert')).toHaveCount(0)
 })
 
-test('@feature:passkeys the step-up dialog explains the action and can be cancelled', async ({ page }) => {
+test('@feature:passkeys the step-up dialog explains the action and can be canceled', async ({ page }) => {
   page.allowedErrors = [/status of 403/]
   await listRoute(page, { status: 200, contentType: 'application/json', body: JSON.stringify({ data: [PASSKEY], meta: { total: 1 } }) })
   await page.route(u => u.pathname === '/api/v1/me/passkeys/pk_walk', r => r.fulfill({

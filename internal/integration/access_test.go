@@ -69,7 +69,7 @@ func newAccessFixtureWith(t *testing.T, env map[string]string) accessFixture {
 	h := startWith(t, env)
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
-	devID := enrolOnline(t, h, grp.Data.ID)
+	devID := enrollOnline(t, h, grp.Data.ID)
 	var u struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "owner@example.com", "role": "operator", "group_ids": []string{grp.Data.ID}}, 201, &u)
 	return accessFixture{h: h, grp: grp.Data.ID, devID: devID, uid: u.Data.ID, op: h.as(u.Data.ID)}

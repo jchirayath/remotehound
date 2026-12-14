@@ -82,7 +82,7 @@ test('@feature:firewall auto-knock credentials get a badge, their own delete tex
   assert.equal(knockBadge(null), null)
   const b = knockBadge({ auto: true })
   assert.equal(b.text, 'Auto')
-  assert.match(b.title, /created at enrolment/i)
+  assert.match(b.title, /created at enrollment/i)
   assert.match(knockDeleteBody({ auto: true }), /next time it is enrolled/)
   assert.match(knockDeleteBody({ auto: false }), /commands stop working/)
   const s = registry.screens.firewall

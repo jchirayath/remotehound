@@ -15,7 +15,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/posture"
 )
 
-// InheritPosture puts d at risk when it is a re-enrolment of a quarantined
+// InheritPosture puts d at risk when it is a re-enrollment of a quarantined
 // machine (same serial, or SameMachine), so re-enrolling cannot clear a
 // quarantine (ADR-0015 decision 9). It returns the quarantined device, or nil.
 // Called inside a store transaction: at redeem (before replace removes the

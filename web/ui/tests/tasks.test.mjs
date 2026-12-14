@@ -116,7 +116,7 @@ test('@feature:tasks set parameters mirror the server rules (CLIENT_PROTOCOL §1
   assert.equal(listJoin(['a', 'b'], 'or'), 'a or b')
   assert.equal(listJoin(['macOS']), 'macOS')
   assert.deepEqual(defaultParams(SOFTWARE), {}, 'nothing is chosen by default')
-  // The Run dialog renders a set as a labelled checkbox group (checkList: fieldset + legend, ≥ 44 px .check rows).
+  // The Run dialog renders a set as a labeled checkbox group (checkList: fieldset + legend, ≥ 44 px .check rows).
   const run = readFileSync(join(here, '..', 'screens', 'task-run.js'), 'utf8')
   assert.match(run, /case 'set': return setField\(/)
   assert.match(run, /checkList\(\{ id, label, options/)
@@ -127,10 +127,10 @@ test('@feature:tasks set parameters mirror the server rules (CLIENT_PROTOCOL §1
   for (const rule of css.match(/\.task-set[^{]*\{[^}]*\}/g) || []) assert.ok(!/#[0-9a-f]{3,6}\b|\d+px/i.test(rule), `tokens only: ${rule}`)
 })
 
-test('@feature:tasks status mapping: what can be cancelled or retried', () => {
+test('@feature:tasks status mapping: what can be canceled or retried', () => {
   assert.equal(runStatus('done').tone, 'success')
   assert.ok(runStatus('pending').cancellable && runStatus('sent').cancellable)
-  assert.ok(!runStatus('running').cancellable, 'a fetched run cannot be cancelled')
+  assert.ok(!runStatus('running').cancellable, 'a fetched run cannot be canceled')
   for (const s of ['failed', 'timed_out', 'interrupted', 'expired', 'missed', 'cancelled']) assert.ok(runStatus(s).retryable, s)
   assert.ok(!runStatus('done').retryable && !runStatus('not_eligible').retryable)
   assert.equal(runStatus('weird').label, 'weird')

@@ -291,7 +291,7 @@ var (
 	longB64      = regexp.MustCompile(`[A-Za-z0-9+/_-]{40,}={0,2}`)
 	privKey      = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)`)
 	guacData     = regexp.MustCompile(`([?&]data=)[^&#\s]+`)
-	enrolCode    = regexp.MustCompile(`((?:^|\s|//[^/\s]+)/+e/)[A-Za-z0-9_]{4,64}\b`) // /e/<code> at the start of a path (one-time or provisioning)
+	enrollCode   = regexp.MustCompile(`((?:^|\s|//[^/\s]+)/+e/)[A-Za-z0-9_]{4,64}\b`) // /e/<code> at the start of a path (one-time or provisioning)
 	provCode     = regexp.MustCompile(`(?i)\brhp_[A-Za-z0-9]{8,}`)                    // a provisioning code anywhere (ADR-0011)
 	fingerprint  = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}`)
 	// key=value / key: value / "key":"value" pairs in third-party output
@@ -344,7 +344,7 @@ func redactSecrets(s string) string {
 	s = privKey.ReplaceAllString(s, redacted)
 	s = secretPair.ReplaceAllString(s, "${1}${2}"+redacted)
 	s = guacData.ReplaceAllString(s, "${1}"+redacted)
-	s = enrolCode.ReplaceAllString(s, "${1}"+redacted)
+	s = enrollCode.ReplaceAllString(s, "${1}"+redacted)
 	s = provCode.ReplaceAllString(s, redacted)
 	s = jwtPattern.ReplaceAllString(s, redacted)
 	s = bearer.ReplaceAllString(s, "$1 "+redacted)

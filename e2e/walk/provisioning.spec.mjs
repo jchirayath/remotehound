@@ -43,7 +43,7 @@ test('@feature:provisioning the provisioning form and the list with data, light 
     await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('7 of 10 left')
     await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('keeps newest 3')
     await expect(page.getByRole('spinbutton', { name: 'Keep only the newest machines' })).toHaveValue('') // off by default
-    await expect(list.getByRole('row').filter({ hasText: 'Linux servers' })).toContainText('Used up') // words, not only colour
+    await expect(list.getByRole('row').filter({ hasText: 'Linux servers' })).toContainText('Used up') // words, not only color
     await expect(page.getByRole('combobox', { name: 'Device tasks allowed' }).locator('option')).toHaveText(['Off: no device tasks', 'Catalog: built-in tasks only'])
     await a11y(page)
     expect(await small(page, '.enroll')).toEqual([])

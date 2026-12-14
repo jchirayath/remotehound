@@ -9,21 +9,21 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// NoteAddress records that d came from ip (a tunnel login, or its enrolment
-// when enrol is true) in its bounded history and reports whether this is a
+// NoteAddress records that d came from ip (a tunnel login, or its enrollment
+// when enroll is true) in its bounded history and reports whether this is a
 // NEW address worth an alert: a tunnel login from an address (IPv6: a /64)
 // the device has not used before, by a device that has logged in before.
-// So the first login after enrolment never alerts — that is the enrolment
+// So the first login after enrollment never alerts — that is the enrollment
 // address, or the first address the device ever used. Call it inside the
 // store transaction that updates d, before d.LastIP changes.
-func NoteAddress(d *model.Device, ip string, now time.Time, enrol bool) bool {
+func NoteAddress(d *model.Device, ip string, now time.Time, enroll bool) bool {
 	a, err := netip.ParseAddr(ip)
 	if err != nil {
 		return false
 	}
 	ip = a.Unmap().WithZone("").String()
 	// A device from before this history existed: its last address is known.
-	if len(d.SeenAddrs) == 0 && d.LastIP != "" && !enrol {
+	if len(d.SeenAddrs) == 0 && d.LastIP != "" && !enroll {
 		if la, err := netip.ParseAddr(d.LastIP); err == nil {
 			t := d.LastSeenAt
 			if t.IsZero() {
@@ -41,16 +41,16 @@ func NoteAddress(d *model.Device, ip string, now time.Time, enrol bool) bool {
 		}
 		if ids.ClientKey(s.Addr) == key {
 			s.Addr, s.LastSeen = ip, now
-			if enrol {
-				s.Enrol = true
+			if enroll {
+				s.Enroll = true
 			} else {
 				s.Connects++
 			}
 			return false
 		}
 	}
-	e := model.SeenAddr{Addr: ip, FirstSeen: now, LastSeen: now, Enrol: enrol}
-	if !enrol {
+	e := model.SeenAddr{Addr: ip, FirstSeen: now, LastSeen: now, Enroll: enroll}
+	if !enroll {
 		e.Connects = 1
 	}
 	d.SeenAddrs = append(d.SeenAddrs, e)
@@ -58,7 +58,7 @@ func NoteAddress(d *model.Device, ip string, now time.Time, enrol bool) bool {
 		sort.SliceStable(d.SeenAddrs, func(i, j int) bool { return d.SeenAddrs[i].LastSeen.After(d.SeenAddrs[j].LastSeen) })
 		d.SeenAddrs = d.SeenAddrs[:model.MaxSeenAddrs]
 	}
-	return !enrol && loggedIn
+	return !enroll && loggedIn
 }
 
 // seenView returns the history newest first (a copy).

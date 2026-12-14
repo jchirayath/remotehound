@@ -8,7 +8,7 @@ The Users screen controls who can sign in, what they can do and which devices th
 2. Type the **Email** the person signs in with. The user is linked to their identity provider account the first time they sign in.
 3. Choose a **Role**:
    - **Admin**: full control, including users, settings, logs and debugging.
-   - **Operator**: connect to and manage devices, and enrol new ones, in their groups.
+   - **Operator**: connect to and manage devices, and enroll new ones, in their groups.
    - **Viewer**: read-only access to devices and sessions in their groups.
 4. Tick the **Groups** whose devices they can see. Admins see all groups, so the list is ignored for them.
 5. Select **Add user**.
@@ -17,7 +17,7 @@ The Users screen controls who can sign in, what they can do and which devices th
 
 - **Block sign-in** suspends a user immediately and ends their sessions, but keeps them in the list and in the audit log.
 - **Delete** removes the user. Their audit history is kept. Notification channels, provisioning codes and knock
-  commands they created belong to your organisation and keep working after they go, unless you leave
+  commands they created belong to your organization and keep working after they go, unless you leave
   **Also delete …** ticked in the confirmation (it is ticked when they created any). Untick it if others still use
   them, for example a team chat channel or a provisioning code in a build system.
   Notification channels and knock commands record their creator's e-mail: they are counted only while no other

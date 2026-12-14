@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { countryName, countryOptions, normalise, ruleState, selfWarning, hitRow, firewallSummary, normaliseProfiles } from '../lib/geo-rules.js'
+import { countryName, countryOptions, normalize, ruleState, selfWarning, hitRow, firewallSummary, normalizeProfiles } from '../lib/geo-rules.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -18,8 +18,8 @@ test('@feature:settings country names come from the browser, codes stay as a fal
 })
 
 test('@feature:settings lists are canonical: upper-case, sorted, no duplicates', () => {
-  assert.deepEqual(normalise(['ru', 'CN', 'cn', ' ', 'AT']), ['AT', 'CN', 'RU'])
-  assert.deepEqual(normalise(null), [])
+  assert.deepEqual(normalize(['ru', 'CN', 'cn', ' ', 'AT']), ['AT', 'CN', 'RU'])
+  assert.deepEqual(normalize(null), [])
 })
 
 test('@feature:settings the rule state says what is and is not happening', () => {
@@ -100,5 +100,5 @@ test('@feature:settings host firewall summary', () => {
   const bad = firewallSummary({ supported: true, in_sync: false, profiles: ['tunnel'], geo_error: 'too many ranges', push_error: 'policy: nft failed' })
   assert.equal(bad.tone, 'danger')
   assert.equal(bad.text, 'too many ranges policy: nft failed')
-  assert.deepEqual(normaliseProfiles([' tunnel', 'admin-ssh', 'tunnel', '']), ['admin-ssh', 'tunnel'])
+  assert.deepEqual(normalizeProfiles([' tunnel', 'admin-ssh', 'tunnel', '']), ['admin-ssh', 'tunnel'])
 })

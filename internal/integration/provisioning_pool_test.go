@@ -1,7 +1,7 @@
 package integration
 
 // Keep only the newest N machines (ADR-0011 addendum) end to end: real
-// enrolments with a provisioning code whose machines get a new hostname on
+// enrollments with a provisioning code whose machines get a new hostname on
 // every rebuild (AVD), the oldest offline pool members deleted by the system
 // (audited, e-mailed), online, recently active, other codes' and other
 // groups' devices kept, admin-only creation, validation and step-up.
@@ -19,7 +19,7 @@ import (
 	wt "github.com/jchirayath/remotehound/internal/webauthn/webauthntest"
 )
 
-// backdate moves a device's enrolment and last-seen time into the past, so
+// backdate moves a device's enrollment and last-seen time into the past, so
 // the recent-activity guard (15 minutes) does not apply to it.
 func backdate(t *testing.T, h *harness, id string, d time.Duration) {
 	t.Helper()
@@ -58,26 +58,26 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 		}
 	}
 
-	enrol := func(host string) string {
+	enroll := func(host string) string {
 		t.Helper()
 		st, id, _, body := provRedeem(t, h, c.Data.Code, host, "windows")
 		if st != 201 || id == "" {
-			t.Fatalf("enrol %s: %d %v", host, st, body)
+			t.Fatalf("enroll %s: %d %v", host, st, body)
 		}
 		return id
 	}
 	// Not in the pool: one this code enrolled that an admin moved to another
 	// group, and (below) another live code's device.
-	moved := enrol("avdh7777")
+	moved := enroll("avdh7777")
 	_ = h.app.Store.Update(func(s *model.State) error { s.Devices[moved].GroupID = other; return nil })
 	backdate(t, h, moved, 6*time.Hour)
 	// Three rebuilds, each with a new random hostname; the second is online.
-	d1 := enrol("avdh1a2b")
+	d1 := enroll("avdh1a2b")
 	st, d2, signer, body := provRedeem(t, h, c.Data.Code, "avdh3c4d", "windows")
 	if st != 201 {
-		t.Fatalf("enrol d2: %d %v", st, body)
+		t.Fatalf("enroll d2: %d %v", st, body)
 	}
-	d3 := enrol("avdh5e6f")
+	d3 := enroll("avdh5e6f")
 	backdate(t, h, d1, 3*time.Hour)
 	backdate(t, h, d2, 2*time.Hour)
 	backdate(t, h, d3, time.Hour)
@@ -91,7 +91,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 	}
 
 	// Just after a server start presence is unknown: nothing is trimmed.
-	dr := enrol("avdhrest")
+	dr := enroll("avdhrest")
 	if h.app.Devices.Device(d1) == nil {
 		t.Fatal("a pool member was trimmed within 15 minutes of the server's start")
 	}
@@ -99,7 +99,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 	h.app.Enroll.StartedAt = time.Now().UTC().Add(-time.Hour)
 
 	// The fourth rebuild: pool newest first d4, d3 | d2 (online: kept), d1 (offline: deleted).
-	d4 := enrol("avdh8a9b")
+	d4 := enroll("avdh8a9b")
 	if h.app.Devices.Device(d1) != nil {
 		t.Fatal("the oldest offline pool member was not deleted")
 	}
@@ -154,19 +154,19 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 		t.Fatalf("no e-mail lists the trimmed entry: %+v", m.all())
 	}
 
-	// Recent-activity guard: d5 then d6 enrol back to back; d4 (enrolled
+	// Recent-activity guard: d5 then d6 enroll back to back; d4 (enrolled
 	// moments ago) is beyond N after d6 but kept, while d3 (old) goes at d5.
-	d5 := enrol("avdhc0d1")
+	d5 := enroll("avdhc0d1")
 	if h.app.Devices.Device(d3) != nil {
 		t.Fatal("d3 (old, offline, beyond N) was not deleted")
 	}
-	d6 := enrol("avdhe2f3")
+	d6 := enroll("avdhe2f3")
 	for name, id := range map[string]string{"recently enrolled": d4, "online": d2, "d5": d5, "d6": d6} {
 		if h.app.Devices.Device(id) == nil {
 			t.Errorf("the %s device was deleted", name)
 		}
 	}
-	// Each enrolment still takes one use.
+	// Each enrollment still takes one use.
 	h.do("GET", "/api/v1/provisioning-codes", nil, 200, &list)
 	for _, p := range list.Data {
 		if p["id"] == c.Data.ID && p["uses"].(float64) != 8 {

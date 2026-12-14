@@ -102,7 +102,7 @@ func TestProvisionedDeviceMailNamesTheCodeAndReplacedEntries(t *testing.T) {
 		t.Fatalf("got %d e-mails", len(m.msgs))
 	}
 	b := m.msgs[0].body
-	for _, want := range []string{`provisioning code "AVD hosts"`, "Provisioning code: AVD hosts", "Enrolments left: 4", "Replaced (deleted): avd-0, avd-0 (old)", "revoke the provisioning code"} {
+	for _, want := range []string{`provisioning code "AVD hosts"`, "Provisioning code: AVD hosts", "Enrollments left: 4", "Replaced (deleted): avd-0, avd-0 (old)", "revoke the provisioning code"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("body lacks %q:\n%s", want, b)
 		}
@@ -148,7 +148,7 @@ func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
 	}
 }
 
-// A device's own knock credential (auto-knock) is part of its enrolment: no
+// A device's own knock credential (auto-knock) is part of its enrollment: no
 // mail of its own, so repeated install-over-SSH fetches cannot spend the budget.
 func TestAutoKnockCredentialIsNotMailed(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)

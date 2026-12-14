@@ -5,7 +5,7 @@ argument-hint: <screen-key> <one-line purpose>
 Add the screen `$ARGUMENTS` to the RemoteHound UI following `web/ui/README.md`:
 
 1. `web/ui/screens/<key>.js` using `lib/ui.js` page chrome and the four states (loading/empty/error with
-   request ID/data); data only through `lib/api.js`; icons only through `lib/icons.js`; no raw colours.
+   request ID/data); data only through `lib/api.js`; icons only through `lib/icons.js`; no raw colors.
 2. Register the route in `web/ui/app.js` (and nav, gated by permissions from `/api/v1/me`).
 3. Help: a registry entry in `web/ui/help/registry.json` (purpose, how-to, fields, columns, roles,
    troubleshooting, doc link) and `docs/user/<key>.md`.

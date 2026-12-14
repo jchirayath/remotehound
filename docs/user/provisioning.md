@@ -1,10 +1,10 @@
-# Unattended enrolment from a build script
+# Unattended enrollment from a build script
 
-A build pipeline that rebuilds machines — an Azure Virtual Desktop session host redeployed by a script, a Linux server made from a template — can enrol each new machine in RemoteHound without anyone typing a code. It uses a **provisioning code**: a reusable enrolment code an admin creates once on [Enroll](/docs/enroll#provisioning-codes-for-build-scripts).
+A build pipeline that rebuilds machines — an Azure Virtual Desktop session host redeployed by a script, a Linux server made from a template — can enroll each new machine in RemoteHound without anyone typing a code. It uses a **provisioning code**: a reusable enrollment code an admin creates once on [Enroll](/docs/enroll#provisioning-codes-for-build-scripts).
 
 ## Before you start
 
-1. On **Enroll**, choose **Connection type → Provisioning**. Pick the group, the machine type, how many enrolments it allows and how long it is valid. Turn on **Replace the old entry of a rebuilt machine** so each rebuild removes the machine's previous, offline entry.
+1. On **Enroll**, choose **Connection type → Provisioning**. Pick the group, the machine type, how many enrollments it allows and how long it is valid. Turn on **Replace the old entry of a rebuilt machine** so each rebuild removes the machine's previous, offline entry.
 2. Copy the code (it starts with `rhp_`) into your secret manager, for example an Azure Key Vault secret. It is shown only once.
 3. Give your build the code in the environment variable **`RH_PROVISION_CODE`** — from the secret manager, never written into the script itself.
 
@@ -28,7 +28,7 @@ $env:RH_TASKS = 'catalog'   # leave out to keep device tasks off
 irm -Headers @{ 'X-RemoteHound-Code' = $env:RH_PROVISION_CODE } https://rh.example.com/e | iex
 $rc = $LASTEXITCODE
 Remove-Item Env:RH_PROVISION_CODE
-if ($rc -ne 0 -and $rc -ne 2) { throw "RemoteHound enrolment failed (exit $rc)" }
+if ($rc -ne 0 -and $rc -ne 2) { throw "RemoteHound enrollment failed (exit $rc)" }
 "RemoteHound: this machine is enrolled (exit $rc)"
 ```
 
@@ -88,7 +88,7 @@ Remove-Variable code
 $out = (az vm run-command invoke @vm --scripts '@rh-enrol-run.ps1') -join "`n"
 $out
 # az succeeds even when the script on the machine fails, so look for its last line.
-if ($out -notmatch 'this machine is enrolled \(exit [02]\)') { throw 'RemoteHound enrolment failed' }
+if ($out -notmatch 'this machine is enrolled \(exit [02]\)') { throw 'RemoteHound enrollment failed' }
 ```
 
 **If you used protected parameters before**, as this guide recommended until RemoteHound 0.5.2, or an older RemoteHound, the code is probably in the event logs of the machines it enrolled. Create a new code, store it in place of the old one and revoke the old one. Enrolled machines stay connected.
@@ -110,23 +110,23 @@ The Enroll page shows these commands for your server, ready to copy, when you cr
 
 ## What happens on each rebuild
 
-- The machine enrols as a new device named after its hostname, in the code's group, and takes one use of the code. The device page says **Enrolled with provisioning code "<label>"**.
+- The machine enrolls as a new device named after its hostname, in the code's group, and takes one use of the code. The device page says **Enrolled with provisioning code "<label>"**.
 - With **Replace** on, the machine's older entries are deleted — only those that are offline, not disabled, in the same group, report the same hostname and OS, and were enrolled with the same provisioning code or one since revoked. The first switch from a one-time code needs one manual delete; when you move to a new code, revoke the old one.
 - With **Keep only the newest machines** set, older machines of the code's pool are deleted too (see the next section).
-- Admins get the usual **New device joined** e-mail, naming the provisioning code, the enrolments it has left, and any entry it replaced or removed from the pool.
+- Admins get the usual **New device joined** e-mail, naming the provisioning code, the enrollments it has left, and any entry it replaced or removed from the pool.
 
 ## Machines that get a new name on every rebuild (AVD)
 
 An Azure Virtual Desktop session host usually gets a new random hostname each time it is rebuilt (for example `avdh3f9a`). **Replace** matches the old entry by hostname, so it never finds one, and every rebuild would leave an offline entry behind. For such machines set **Keep only the newest machines** to the size of the pool (1 to 100) when you create the code:
 
-- After each successful enrolment with the code, RemoteHound ranks the machines **this code** enrolled into its group and machine type by enrolment time, newest first, and deletes those beyond the number you chose.
+- After each successful enrollment with the code, RemoteHound ranks the machines **this code** enrolled into its group and machine type by enrollment time, newest first, and deletes those beyond the number you chose.
 - It deletes only machines that are **offline**, **not disabled**, and were **not connected or enrolled in the last 15 minutes**. An online machine is never deleted, so the list can show more machines than you chose for a while: an old host that only just went away is removed at the next rebuild. For 15 minutes after RemoteHound itself restarts nothing is removed, while machines reconnect.
 - Machines enrolled with another code — including a code you have since revoked — a person's one-time code, or moved to another group are never touched. After you move to a new code, delete the old code's leftover entries by hand once.
 - Each deletion is audited as **device.delete** by the system ("pool: kept newest 3 of code AVD pool") and listed in the **New device joined** e-mail under **Removed from the pool (deleted)**.
 - You can turn on **Replace** as well: it runs first (same hostname), then the pool is trimmed.
-- Every rebuild still uses one enrolment. For a long-lived pool allow plenty, for example **100 enrolments** valid for **365 days**, and replace the code before it runs out.
+- Every rebuild still uses one enrollment. For a long-lived pool allow plenty, for example **100 enrollments** valid for **365 days**, and replace the code before it runs out.
 
-If the code leaks, its holder could enrol fake machines to push real, offline ones out of the pool. That is why online machines and those active in the last 15 minutes are kept, and why every deletion is e-mailed: revoke the code if you see enrolments you did not expect.
+If the code leaks, its holder could enroll fake machines to push real, offline ones out of the pool. That is why online machines and those active in the last 15 minutes are kept, and why every deletion is e-mailed: revoke the code if you see enrollments you did not expect.
 
 ## When something goes wrong
 
@@ -134,7 +134,7 @@ If the code leaks, its holder could enrol fake machines to push real, offline on
 |---|---|
 | **RH_PROVISION_CODE is not set** / **does not hold a whole provisioning code** | Windows: the script reads the code from that variable. Set it in the same PowerShell process, under exactly that name. |
 | **this code is not valid or has expired** | The code was revoked, or `RH_PROVISION_CODE` is empty or cut short. Check the secret. |
-| **has reached its limit of enrolments** / **has expired** | Create a new provisioning code, update the secret, revoke the old code. |
+| **has reached its limit of enrollments** / **has expired** | Create a new provisioning code, update the secret, revoke the old code. |
 | **This provisioning code is for … machines, but this one reports …** | The code was made for another machine type. No use was taken. |
 | **RemoteHound is busy** | Too many wrong codes came from this network recently. Wait a minute and run the build step again. |
 | exit status **2** | Enrolled, but the tunnel could not connect within 60 seconds (often an outbound firewall on port 2222). The device keeps trying by itself. |

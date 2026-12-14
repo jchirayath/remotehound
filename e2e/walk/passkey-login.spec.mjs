@@ -4,7 +4,7 @@
 // device's answers are forced with page.route: the real sign-in is covered by internal/integration.
 // @kind:walkthrough
 // @feature:passkeys
-import { test, expect, open, a11y, api, ADMIN, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, a11y, api, ADMIN, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-pklogin-${Date.now().toString(36)}`
 const MIN = 44
@@ -42,7 +42,7 @@ const card = (page) => page.getByRole('region', { name: CARD })
 
 for (const scheme of ['light', 'dark']) {
   test(`@feature:passkeys passkey sign-in card: off shows the command, on shows who and how to stop it (${scheme})`, async ({ page, request }, info) => {
-    const id = await enrolDevice(request, { name: `${NAME}-${scheme}` })
+    const id = await enrollDevice(request, { name: `${NAME}-${scheme}` })
     try {
       await page.emulateMedia({ colorScheme: scheme })
       await fake(page, request, id, { supported: true, state: 'off', account: '', who: 'off', enabled_at: null, ca_fingerprint: '' })
@@ -84,7 +84,7 @@ for (const scheme of ['light', 'dark']) {
 
 test('@feature:passkeys passkey sign-in card: waiting, old client, new passkey, and a failed change with its request ID', async ({ page, request }) => {
   page.allowedErrors = [/500/]
-  const id = await enrolDevice(request, { name: `${NAME}-states` })
+  const id = await enrollDevice(request, { name: `${NAME}-states` })
   try {
     await fake(page, request, id, { ...ON, state: 'waiting' })
     await open(page, `/devices/${id}`)
@@ -117,7 +117,7 @@ test('@feature:passkeys passkey sign-in card: waiting, old client, new passkey, 
 
 test('@feature:passkeys Connect SSH asks for the passkey on this page before any tab opens; the other way sends a password login', async ({ page, request, context }) => {
   page.allowedErrors = [/status of 403/, /status of 409/]
-  const id = await enrolDevice(request, { name: `${NAME}-connect` })
+  const id = await enrollDevice(request, { name: `${NAME}-connect` })
   try {
     await fake(page, request, id, ON)
     const sent = []

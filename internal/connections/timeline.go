@@ -136,7 +136,7 @@ func build(d Device, h *history, runs []run, from, to time.Time) Timeline {
 	online, stopped := onlineIntervals(h, to)
 	known := knownIntervals(online, stopped, runs, later(d.CreatedAt, h.From), to)
 	segs := segments(online, known, from, to)
-	return Timeline{DeviceID: d.ID, From: from, To: to, Summary: summarise(segs), Segments: merge(segs, to.Sub(from)/resolution)}
+	return Timeline{DeviceID: d.ID, From: from, To: to, Summary: summarize(segs), Segments: merge(segs, to.Sub(from)/resolution)}
 }
 
 // onlineIntervals joins touching connections (a replaced tunnel is no drop).
@@ -239,7 +239,7 @@ func dropAt(segs []Segment, i int) bool {
 	return i > 0 && segs[i].State == Offline && segs[i-1].State == Online
 }
 
-func summarise(segs []Segment) Summary {
+func summarize(segs []Segment) Summary {
 	var on, off, unknown, longest time.Duration
 	drops := 0
 	for i, s := range segs {

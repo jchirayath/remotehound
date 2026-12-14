@@ -1,5 +1,5 @@
 /**
- * Settings (/settings) — runtime behaviour stored in the database (public address, enrolment,
+ * Settings (/settings) — runtime behavior stored in the database (public address, enrollment,
  * sessions, recording, logging, retention, role mapping). Infrastructure settings (listeners,
  * secrets, identity provider) are environment config and are not shown here.
  *
@@ -25,16 +25,16 @@ import { relativeTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
-import { geoStatus as geoStatusOf, CREDIT, LICENCE } from '../lib/geo-data.js'
+import { geoStatus as geoStatusOf, CREDIT, LICENSE } from '../lib/geo-data.js'
 import { geoRulesPanel } from './geo-rules.js'
 import { POSTURE_INTERVALS, parseIgnore } from '../lib/posture-data.js'
 
-/** IP location: where the databases stand, with DB-IP's credit and licence. */
+/** IP location: where the databases stand, with DB-IP's credit and license. */
 function geoStatus(geo) {
   const s = geoStatusOf(geo)
   const credit = h('div', { class: 'btn-row' },
     linkButton({ href: CREDIT.href, label: CREDIT.label, icon: 'domain.action.open', variant: 'ghost', size: 'sm', newTab: true }),
-    linkButton({ href: LICENCE.href, label: `Licence: ${LICENCE.label}`, icon: 'domain.action.open', variant: 'ghost', size: 'sm', newTab: true }))
+    linkButton({ href: LICENSE.href, label: `License: ${LICENSE.label}`, icon: 'domain.action.open', variant: 'ghost', size: 'sm', newTab: true }))
   const line = s.tone === 'neutral' ? h('p', { class: 'muted' }, s.text) : banner(s.tone, 'Location data', s.text)
   return h('div', { class: 'geo-status' }, line,
     h('p', { class: 'field__help' }, 'Locations are approximate, and VPNs hide the real one.'), credit)
@@ -47,8 +47,8 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'ssh_public_host', label: 'SSH tunnel host', mono: true, placeholder: 'rh.example.com' },
     { k: 'ssh_public_port', label: 'SSH tunnel port', type: 'number', min: 1, max: 65535, mono: true },
   ]],
-  ['Enrolment and connections', 'Defaults for new devices and for opening sessions.', [
-    { k: 'enrollment_ttl_minutes', label: 'Enrolment code lifetime', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
+  ['Enrollment and connections', 'Defaults for new devices and for opening sessions.', [
+    { k: 'enrollment_ttl_minutes', label: 'Enrollment code lifetime', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
     { k: 'connect_token_ttl_seconds', label: 'Connect link lifetime', type: 'number', min: 15, max: 600, suffix: 'seconds' },
     { k: 'default_group_id', label: 'Default group', type: 'group' },
     { k: 'vnc_enabled', label: 'Allow VNC connections', type: 'checkbox' },
@@ -72,14 +72,14 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'connection_retention_days', label: 'Keep connection history for', type: 'number', min: 7, max: 3650, suffix: 'days' },
   ]],
   ['Host firewall', 'Rules RemoteHound adds to the host firewall by itself. They need the rh-firewall helper.', [
-    { k: 'firewall_auto_allow_enrolment', label: 'Allow the address a device enrols from', type: 'checkbox' },
-    { k: 'firewall_auto_allow_days', label: 'Enrolment address stays allowed for', type: 'number', min: 1, max: 365, suffix: 'days' },
-    { k: 'firewall_auto_allow_profile', label: 'Port profile for enrolment addresses', mono: true, placeholder: 'tunnel' },
+    { k: 'firewall_auto_allow_enrolment', label: 'Allow the address a device enrolls from', type: 'checkbox' },
+    { k: 'firewall_auto_allow_days', label: 'Enrollment address stays allowed for', type: 'number', min: 1, max: 365, suffix: 'days' },
+    { k: 'firewall_auto_allow_profile', label: 'Port profile for enrollment addresses', mono: true, placeholder: 'tunnel' },
   ]],
   ['Automatic bans', 'Temporarily block sources that keep failing, on every protected port (fail2ban-like). Always-allowed addresses are never banned.', [
     { k: 'firewall_auto_ban', label: 'Ban sources that keep failing', type: 'checkbox' },
     { k: 'firewall_ban_tunnel_failures', label: 'Failed tunnel logins before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
-    { k: 'firewall_ban_wrong_codes', label: 'Wrong enrolment codes before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
+    { k: 'firewall_ban_wrong_codes', label: 'Wrong enrollment codes before a ban', type: 'number', min: 3, max: 1000, suffix: 'in 10 minutes' },
     { k: 'firewall_ban_minutes', label: 'First ban lasts', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
     { k: 'firewall_ban_repeat_minutes', label: 'Repeat offenders are banned for', type: 'number', min: 60, max: 10080, suffix: 'minutes' },
     { k: 'firewall_ban_allowlisted', label: 'Also ban allowlisted and knocked addresses', type: 'checkbox' },
@@ -111,9 +111,9 @@ export const SECTIONS = (writable = false, ctx = {}) => [
   ]],
   ['Location and rate limits', 'Refuse or monitor connections from countries you choose, on the device tunnel and (optionally) the console, and set how many requests one address may make. Your allowlist entries, knock openings and the server\'s break-glass addresses are never blocked. Start with Monitor.', [
     { k: 'geo_mode', label: 'Country rule', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: list who would be blocked' }, { value: 'enforce', label: 'Enforce: block the listed countries' }] },
-    { k: 'geo_web', label: 'Also apply it to the console, API and enrolment', type: 'checkbox' },
+    { k: 'geo_web', label: 'Also apply it to the console, API and enrollment', type: 'checkbox' },
     { k: 'geo_knock_bypass', label: 'A correct knock from a blocked country still opens its address', type: 'checkbox' },
-    { k: 'rate_limit_public_per_minute', label: 'Enrolment requests per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
+    { k: 'rate_limit_public_per_minute', label: 'Enrollment requests per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
     { k: 'rate_limit_login_per_minute', label: 'Sign-in attempts per address', type: 'number', min: 5, max: 1000, suffix: 'per minute' },
     { k: 'rate_limit_mode', label: 'Host firewall limits (per address, before the tunnel)', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: count what they would drop' }, { value: 'enforce', label: 'Enforce: drop the excess' }] },
     { k: 'rate_limit_tunnel_new_per_minute', label: 'New tunnel connections per address', type: 'number', min: 10, max: 100000, suffix: 'per minute' },
@@ -121,7 +121,7 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'rate_limit_knock_per_second', label: 'Knock datagrams per address', type: 'number', min: 1, max: 10000, suffix: 'per second' },
   ], (cur, fields, onChange) => geoRulesPanel({ current: cur, fields, writable, signal: ctx.signal, onChange })],
   ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address e-mails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
-    { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 licence)', type: 'checkbox' },
+    { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 license)', type: 'checkbox' },
     { k: 'geo_city', label: 'Include the city (a larger download: about 130 MB on disk instead of 20 MB)', type: 'checkbox' },
   ], cur => geoStatus(cur.geo)],
   ['Notifications: device online/offline', 'When a device with its alerts on counts as back or gone. Each device turns its alerts on in its Overview (or several at once from the Devices list).', [
@@ -132,7 +132,7 @@ export const SECTIONS = (writable = false, ctx = {}) => [
 
 export default function render(ctx) {
   const writable = can('settings.write')
-  const p = page({ title: 'Settings', subtitle: 'Behaviour you can change without restarting the server.', helpKey: 'settings' })
+  const p = page({ title: 'Settings', subtitle: 'Behavior you can change without restarting the server.', helpKey: 'settings' })
   const body = h('div', { class: 'settings' }, skeleton('detail', 4))
   append(p.body, body)
   let current = null

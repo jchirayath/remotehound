@@ -93,7 +93,7 @@ func checkNow(t *testing.T, h *harness, id string) {
 func TestPostureFindingQuarantinesUntilCleared(t *testing.T) {
 	h := start(t)
 	ops := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
 	if rec := postureOf(t, h, ada.id); rec.Data.State != "unknown" || rec.Data.AtRisk {
 		t.Fatalf("before: %+v", rec.Data)
 	}
@@ -233,8 +233,8 @@ func TestPostureFindingQuarantinesUntilCleared(t *testing.T) {
 func TestPostureDeniedPaths(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
-	lab1 := enrolTaskDevice(t, h, lab, "lab-box", "")
+	ada := enrollTaskDevice(t, h, ops, "ada-box", "agent v2 os=linux ver=10 tasks=catalog")
+	lab1 := enrollTaskDevice(t, h, lab, "lab-box", "")
 	var op, viewer struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
 	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &viewer)
@@ -271,13 +271,13 @@ func TestPostureDeniedPaths(t *testing.T) {
 	h.do("PATCH", "/api/v1/settings", map[string]any{"posture_interval_hours": 5}, 400, nil, "If-Match", s.Data.ETag)
 	h.do("PATCH", "/api/v1/settings", map[string]any{"posture_ignore": []string{"/etc/passwd"}}, 400, nil, "If-Match", s.Data.ETag)
 	// Re-enrolling the quarantined machine (same hostname and OS) starts at risk.
-	again := enrolTaskDevice(t, h, ops, "ada-box", "")
+	again := enrollTaskDevice(t, h, ops, "ada-box", "")
 	if rec := postureOf(t, h, again.id); !rec.Data.AtRisk || rec.Data.Findings[0].Reason != "reenrolled" ||
 		!strings.Contains(rec.Data.Findings[0].Note, ada.id) {
 		t.Fatalf("re-enrolled: %+v", rec.Data)
 	}
 	// A different machine does not.
-	bob := enrolTaskDevice(t, h, ops, "bob-box", "")
+	bob := enrollTaskDevice(t, h, ops, "bob-box", "")
 	if rec := postureOf(t, h, bob.id); rec.Data.AtRisk {
 		t.Fatal("an unrelated device started at risk")
 	}

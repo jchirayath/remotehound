@@ -97,7 +97,7 @@ func TestSignedClientUpdateReachesACatalogDevice(t *testing.T) {
 	grp := newGroup(t, h, "Ops")
 	key, line := signKey(t)
 	id := clientupdate.KeyID(&key.PublicKey)
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=7 tasks=catalog updates="+id)
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=7 tasks=catalog updates="+id)
 	update := map[string]any{"task": "client.update", "params": map[string]string{}, "target": map[string]any{"device_ids": []string{ada.id}}}
 	ineligible := func(wantReason string) {
 		t.Helper()
@@ -215,7 +215,7 @@ func TestConsoleLimitEndsAWaitingClientUpdate(t *testing.T) {
 	patchSettings(t, h, map[string]any{"client_updates_offer": true, "client_updates_signer": "own"}, 200)
 	v8, _ := signedClient(t, 8, "release", key)
 	h.do("POST", "/api/v1/client-updates/versions", v8, 201, nil)
-	d := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=7 tasks=custom updates="+id)
+	d := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux ver=7 tasks=custom updates="+id)
 	var sch schedRec
 	h.do("POST", "/api/v1/tasks/schedules", map[string]any{"task": "client.update", "params": map[string]string{}, "target": map[string]any{"device_ids": []string{d.id}}}, 201, &sch)
 	run := d.nextTask(t)
@@ -248,7 +248,7 @@ func TestSignedClientUpdateRespectsTheDevice(t *testing.T) {
 		"old":       {"ver=6 tasks=catalog", "old_client"},
 		"current":   {"ver=8 tasks=catalog updates=" + id, "current"},
 	} {
-		d := enrolTaskDevice(t, h, grp, "dev-"+name, "agent v2 os=linux "+c[0])
+		d := enrollTaskDevice(t, h, grp, "dev-"+name, "agent v2 os=linux "+c[0])
 		want[d.id] = c[1]
 	}
 	for _, d := range getCU(t, h).Data.Devices {
@@ -283,7 +283,7 @@ func TestSignedClientUpdateRespectsTheDevice(t *testing.T) {
 	patchSettings(t, h, map[string]any{"client_updates_offer": true}, 200)
 
 	// A device at custom still gets this server's own client.
-	cust := enrolTaskDevice(t, h, grp, "dev-custom", "agent v2 os=linux ver=7 tasks=custom updates="+id)
+	cust := enrollTaskDevice(t, h, grp, "dev-custom", "agent v2 os=linux ver=7 tasks=custom updates="+id)
 	h.do("POST", "/api/v1/tasks/schedules", map[string]any{"task": "client.update", "params": map[string]string{}, "target": map[string]any{"device_ids": []string{cust.id}}}, 201, nil)
 	for _, d := range getCU(t, h).Data.Devices {
 		if d.ID == cust.id && (d.State != "not_offered" || !strings.Contains(d.Reason, "own client")) {
@@ -302,8 +302,8 @@ func TestSignedClientUpdateRespectsTheDevice(t *testing.T) {
 	script, _ := h.app.Enroll.Script(enr.Data.Code, "192.0.2.1", false, false)
 	var set model.Settings
 	h.app.Store.View(func(st *model.State) { set = st.Settings })
-	if k := clientupdate.EnrolKeys(&set); k == "" || !strings.Contains(script, "RH_UPDATE_KEYS='"+k+"'") {
-		t.Fatal("the enrolment script does not carry the configured keys")
+	if k := clientupdate.EnrollKeys(&set); k == "" || !strings.Contains(script, "RH_UPDATE_KEYS='"+k+"'") {
+		t.Fatal("the enrollment script does not carry the configured keys")
 	}
 	putKeys(t, h, 409) // "own" is chosen: not without a key
 }

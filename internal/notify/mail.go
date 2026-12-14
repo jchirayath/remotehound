@@ -8,20 +8,20 @@ import (
 	"strings"
 )
 
-// Every notification is a message: a kind (which sets its colour, icon and
+// Every notification is a message: a kind (which sets its color, icon and
 // badge), a title, a lead sentence, label/value facts, optional list items, an
 // optional callout and one action link. It renders three ways: the subject,
 // plain text (chat channels and the text/plain part) and HTML (the e-mail's
 // text/html part), so a knock, a new device and a notice look different at a
 // glance in the inbox and in the message.
 
-// kind is how one family of notifications looks. Colours are the light/dark
+// kind is how one family of notifications looks. Colors are the light/dark
 // semantic design tokens (design/tokens; TestMailPaletteMatchesTokens keeps
 // them in step): strong = the strip and button, sub/onSub = badge and callout.
 type kind struct {
 	label, icon        string
 	strong, sub, onSub string // light
-	darkSub, darkOnSub string // dark (clients that honour prefers-color-scheme)
+	darkSub, darkOnSub string // dark (clients that honor prefers-color-scheme)
 	token              string // status token family, for the test
 }
 
@@ -95,7 +95,7 @@ type message struct {
 	url    string // button target (may start with {{URL}})
 	after  string // closing paragraph (digests)
 	owner  string // also sent to this address, whatever its owner opted out of
-	geo    bool   // a fact holds an IP location: credit DB-IP (its licence asks for it)
+	geo    bool   // a fact holds an IP location: credit DB-IP (its license asks for it)
 }
 
 func (m message) k() kind {
@@ -199,7 +199,7 @@ func (m message) text() string {
 }
 
 // html renders the e-mail. Table layout and inline styles (what mail clients
-// honour); every value is escaped — device names and addresses come from
+// honor); every value is escaped — device names and addresses come from
 // devices and the network.
 func (m message) html(footer, footerURL string) string {
 	k := m.k()

@@ -26,7 +26,7 @@ import (
 
 // Surfaces a rule applies to.
 const (
-	SurfaceWeb    = "web"    // console, API, enrolment over HTTPS, Guacamole
+	SurfaceWeb    = "web"    // console, API, enrollment over HTTPS, Guacamole
 	SurfaceTunnel = "tunnel" // the device SSH port, before the handshake
 	SurfaceKnock  = "knock"  // a correct knock that would open its address
 )

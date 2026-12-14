@@ -225,7 +225,7 @@ func TestFlappingIsCappedByTheCooldown(t *testing.T) {
 	r.want(EventOffline, EventOnline, EventOffline, EventOnline)
 }
 
-func TestFirstConnectionAfterEnrolmentIsNotAnnounced(t *testing.T) {
+func TestFirstConnectionAfterEnrollmentIsNotAnnounced(t *testing.T) {
 	r := newRig(t, func(d *model.Device) { d.LastSeenAt = time.Time{} })
 	r.w.Start()
 	r.c.Advance(20 * time.Minute) // past the grace period

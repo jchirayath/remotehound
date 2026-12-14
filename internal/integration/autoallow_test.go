@@ -1,6 +1,6 @@
-// Auto-allow of the enrolment address (Settings → Host firewall) end to end
-// in-process: the real API, enrolment, rh-firewall helper and an in-memory
-// nft. The enrolling client's address comes from X-Forwarded-For, honoured
+// Auto-allow of the enrollment address (Settings → Host firewall) end to end
+// in-process: the real API, enrollment, rh-firewall helper and an in-memory
+// nft. The enrolling client's address comes from X-Forwarded-For, honored
 // because the test server's peer (127.0.0.1) is a trusted proxy.
 //
 // @kind:integration
@@ -42,7 +42,7 @@ func patchSettings(t *testing.T, h *harness, body map[string]any, want int) {
 	h.do("PATCH", "/api/v1/settings", body, want, nil, "If-Match", st.Data.ETag)
 }
 
-// redeemFrom enrols a new device as if the script ran at ip.
+// redeemFrom enrolls a new device as if the script ran at ip.
 func redeemFrom(t *testing.T, h *harness, name, ip string) string {
 	t.Helper()
 	var enr struct{ Data struct{ Code string } }
@@ -58,7 +58,7 @@ func redeemFrom(t *testing.T, h *harness, name, ip string) string {
 	h.do("POST", "/api/v1/enroll", map[string]any{"code": enr.Data.Code, "public_key": string(ssh.MarshalAuthorizedKey(sp)), "hostname": name, "os": "linux"},
 		201, &res, "X-Forwarded-For", ip)
 	if res.Data.ClientIP != ip {
-		t.Fatalf("client_ip = %q, want %q (trusted proxy not honoured?)", res.Data.ClientIP, ip)
+		t.Fatalf("client_ip = %q, want %q (trusted proxy not honored?)", res.Data.ClientIP, ip)
 	}
 	return res.Data.DeviceID
 }
@@ -78,7 +78,7 @@ func entriesOf(t *testing.T, h *harness, devID string) []autoEntry {
 	return list.Data
 }
 
-func TestEnrolmentAddressIsAllowlistedWhenTurnedOn(t *testing.T) {
+func TestEnrollmentAddressIsAllowlistedWhenTurnedOn(t *testing.T) {
 	h, nft := startWithFirewallBehindProxy(t, nil)
 
 	// Off by default: enrolling adds nothing.
@@ -120,9 +120,9 @@ func TestEnrolmentAddressIsAllowlistedWhenTurnedOn(t *testing.T) {
 	}
 
 	// Addresses that are never a remote client are skipped (here: loopback, no proxy header).
-	devLocal := enrolOnline(t, h, "")
+	devLocal := enrollOnline(t, h, "")
 	if got := entriesOf(t, h, devLocal); len(got) != 0 {
-		t.Fatalf("loopback enrolment allowlisted: %+v", got)
+		t.Fatalf("loopback enrollment allowlisted: %+v", got)
 	}
 
 	// A profile the helper does not have: skipped, not stored.
@@ -131,7 +131,7 @@ func TestEnrolmentAddressIsAllowlistedWhenTurnedOn(t *testing.T) {
 		t.Fatalf("entry for an unknown profile: %+v", got)
 	}
 
-	// Deleting the device removes its enrolment-address entry from the host.
+	// Deleting the device removes its enrollment-address entry from the host.
 	h.do("DELETE", "/api/v1/devices/"+dev, nil, 204, nil)
 	h.do("POST", "/api/v1/firewall/sync", nil, 200, nil)
 	waitSet(t, nft, "st_tunnel_v4", []string{})

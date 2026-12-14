@@ -35,6 +35,6 @@ test('@feature:help the version line is muted, small, selectable and uses tokens
   assert.match(rule[1], /color:\s*var\(--color-text-muted\)/)
   assert.match(rule[1], /font-size:\s*var\(--font-size-xs\)/)
   assert.match(rule[1], /user-select:\s*text/)
-  assert.doesNotMatch(rule[1], /#[0-9a-f]{3,8}\b|\d+px/i, 'no raw colours or pixel sizes')
+  assert.doesNotMatch(rule[1], /#[0-9a-f]{3,8}\b|\d+px/i, 'no raw colors or pixel sizes')
   assert.match(css, /\.sidebar-collapsed \.appversion/, 'hidden visually in the collapsed sidebar')
 })

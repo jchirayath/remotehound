@@ -4,7 +4,7 @@
  */
 
 export const CREDIT = { label: 'IP location by DB-IP', href: 'https://db-ip.com' }
-export const LICENCE = { label: 'CC BY 4.0', href: 'https://creativecommons.org/licenses/by/4.0/' }
+export const LICENSE = { label: 'CC BY 4.0', href: 'https://creativecommons.org/licenses/by/4.0/' }
 
 const EDITIONS = { 'country-lite': 'countries', 'city-lite': 'cities', 'asn-lite': 'network operators' }
 

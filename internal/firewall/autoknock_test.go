@@ -1,6 +1,6 @@
 package firewall_test
 
-// Auto-knock (ADR-0006): the device-owned credential made at enrolment.
+// Auto-knock (ADR-0006): the device-owned credential made at enrollment.
 //
 // @feature:firewall
 

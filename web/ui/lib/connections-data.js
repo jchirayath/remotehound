@@ -16,7 +16,7 @@ export const rangeOf = (v) => (RANGES.some(r => r.value === v) ? v : RANGES[0].v
 export const rangeLabel = (v) => RANGES.find(r => r.value === rangeOf(v)).label
 
 /**
- * States, in legend order. `height` (percent of the track) differs per state, so colour is never the
+ * States, in legend order. `height` (percent of the track) differs per state, so color is never the
  * only signal.
  */
 export const LINK_STATES = Object.freeze({

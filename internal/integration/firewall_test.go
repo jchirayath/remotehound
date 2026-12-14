@@ -101,7 +101,7 @@ func TestFirewallDeviceEntriesFollowTheDevice(t *testing.T) {
 	h, nft := startWithFirewall(t)
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
-	devID := enrolOnline(t, h, grp.Data.ID)
+	devID := enrollOnline(t, h, grp.Data.ID)
 
 	h.do("POST", "/api/v1/firewall/entries", map[string]any{"cidr": "192.0.2.44", "profiles": []string{"tunnel"}, "label": "laptop", "device_id": devID}, 201, nil)
 	waitSet(t, nft, "st_tunnel_v4", []string{"192.0.2.44"})

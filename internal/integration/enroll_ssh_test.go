@@ -1,6 +1,6 @@
 package integration
 
-// Script-free enrolment over SSH (ADR-0005), end to end through the real app:
+// Script-free enrollment over SSH (ADR-0005), end to end through the real app:
 // the code is the SSH username, attended codes make keyless one-session
 // devices, persistent codes bind the key the client proves.
 //
@@ -23,7 +23,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-type sshEnrol struct {
+type sshEnroll struct {
 	ID     string `json:"id"`
 	Code   string `json:"code"`
 	Mode   string `json:"mode"`
@@ -51,16 +51,16 @@ func sshReady(t *testing.T, h *harness) {
 		"ssh_public_port": h.app.Tunnel.Addr().(*net.TCPAddr).Port}, 200, nil, "If-Match", st.Data.ETag)
 }
 
-func createCode(t *testing.T, h *harness, body map[string]any) sshEnrol {
+func createCode(t *testing.T, h *harness, body map[string]any) sshEnroll {
 	t.Helper()
-	var r struct{ Data sshEnrol }
+	var r struct{ Data sshEnroll }
 	h.do("POST", "/api/v1/enrollments", body, 201, &r)
 	return r.Data
 }
 
-func getCode(t *testing.T, h *harness, id string) sshEnrol {
+func getCode(t *testing.T, h *harness, id string) sshEnroll {
 	t.Helper()
-	var r struct{ Data sshEnrol }
+	var r struct{ Data sshEnroll }
 	h.do("GET", "/api/v1/enrollments/"+id, nil, 200, &r)
 	return r.Data
 }
@@ -286,7 +286,7 @@ var oldMacConfig = ssh.Config{KeyExchanges: []string{ssh.KeyExchangeDHGEXSHA256}
 // OS X 10.9–10.10 (Apple's OpenSSH 6.2, no ECC) has no ed25519 and no ECDSA:
 // the older-Mac command pins the RSA host key and makes an RSA key. The device
 // keeps it, reports its Mac facts and reconnects with it.
-func TestOlderMacEnrolsWithRSAOverSSH(t *testing.T) {
+func TestOlderMacEnrollsWithRSAOverSSH(t *testing.T) {
 	h := start(t)
 	sshReady(t, h)
 	var r struct {
@@ -357,9 +357,9 @@ func TestOlderMacEnrolsWithRSAOverSSH(t *testing.T) {
 
 // Denied: the scripts always make ed25519 keys, so the HTTP redeem keeps
 // refusing RSA — only a typed login (which proves the key) may bring one.
-func TestScriptEnrolStillRefusesRSA(t *testing.T) {
+func TestScriptEnrollStillRefusesRSA(t *testing.T) {
 	h := start(t)
-	var r struct{ Data sshEnrol }
+	var r struct{ Data sshEnroll }
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "x"}, 201, &r)
 	pub := oldMacSigner(t).PublicKey()
 	var prob struct {
@@ -397,7 +397,7 @@ func TestMacFactsOnlyFromAMac(t *testing.T) {
 	}
 }
 
-func TestSSHEnrolWrongOSDoesNotConsumeTheCode(t *testing.T) {
+func TestSSHEnrollWrongOSDoesNotConsumeTheCode(t *testing.T) {
 	h := start(t)
 	sshReady(t, h)
 	enr := createCode(t, h, map[string]any{"mode": "attended", "expected_os": "windows"})
@@ -469,7 +469,7 @@ func TestSSHCodeLoginsShareTheWrongCodeLimit(t *testing.T) {
 	}
 }
 
-func TestEnrolmentModeIsValidated(t *testing.T) {
+func TestEnrollmentModeIsValidated(t *testing.T) {
 	h := start(t)
 	var prob struct{ Code string }
 	h.do("POST", "/api/v1/enrollments", map[string]any{"mode": "forever"}, 400, &prob)

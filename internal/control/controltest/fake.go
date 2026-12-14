@@ -153,8 +153,8 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Bundle returns the three standard containers labelled like deploy/compose.yml,
-// plus one UNLABELLED container that must never be visible or controllable.
+// Bundle returns the three standard containers labeled like deploy/compose.yml,
+// plus one UNLABELED container that must never be visible or controllable.
 func Bundle() []*Container {
 	return []*Container{
 		{ID: "c-rh", Name: "rh-remotehound-1", Image: "remotehound:test", State: "running", Health: "healthy",

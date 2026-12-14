@@ -11,8 +11,8 @@ export const test = base.extend({
     const problems = []
     page.on('console', m => { if (m.type() === 'error' && !page.allowedErrors?.some(r => r.test(m.text()))) problems.push('console: ' + m.text()) })
     page.on('pageerror', e => problems.push('pageerror: ' + e.message))
-    // ERR_ABORTED is the browser cancelling an in-flight request because the test moved on (navigated,
-    // switched colour scheme). Over a real network (e2e/azure) that is routine; a server failure shows
+    // ERR_ABORTED is the browser canceling an in-flight request because the test moved on (navigated,
+    // switched color scheme). Over a real network (e2e/azure) that is routine; a server failure shows
     // up as an HTTP error status or a connection error instead, which still fails the test.
     page.on('requestfailed', r => {
       const why = r.failure()?.errorText || ''
@@ -43,7 +43,7 @@ export async function open(page, path) {
 
 /**
  * WCAG 2.2 AA scan: no serious or critical violations (TEST-13). It scans a
- * page that has stopped scrolling, because colour contrast is measured
+ * page that has stopped scrolling, because color contrast is measured
  * against whatever is behind the text at that instant (the phone layout's
  * translucent top bar and bottom nav sit over the page), and a failure names
  * its elements so it can be fixed without reproducing it.
@@ -69,10 +69,10 @@ export async function sshPublicKey() {
 }
 
 /**
- * Enrol a device through the real API (it never connects, so it stays offline).
+ * Enroll a device through the real API (it never connects, so it stays offline).
  * Returns the device ID.
  */
-export async function enrolDevice(request, { name, os = 'linux', groupId, services = [{ kind: 'ssh', remote_port: 22 }] }) {
+export async function enrollDevice(request, { name, os = 'linux', groupId, services = [{ kind: 'ssh', remote_port: 22 }] }) {
   const enr = (await api(request, ADMIN, 'POST', '/api/v1/enrollments', { name, ...(groupId ? { group_id: groupId } : {}) })).body.data
   const res = await request.post(ADMIN + '/api/v1/enroll', { ignoreHTTPSErrors: true, data: { code: enr.code, public_key: await sshPublicKey(), hostname: name, os, services } })
   expect(res.status()).toBe(201)

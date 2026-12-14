@@ -4,7 +4,7 @@
 # only transport-level headers are added here.
 #
 # Logs never carry credentials: the Guacamole connect blob (?data=), its
-# session token (?token=) and enrolment codes (/e/<code>, one-time or
+# session token (?token=) and enrollment codes (/e/<code>, one-time or
 # provisioning, and the X-RemoteHound-Code header a build script may send
 # instead, ADR-0011) are live secrets for their lifetime, so they are masked in
 # the access log AND in Caddy's own default log, which records the request

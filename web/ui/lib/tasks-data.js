@@ -20,7 +20,7 @@ export const RUN_STATUS = Object.freeze({
   expired: { label: 'Expired', tone: 'warning', terminal: true, cancellable: false, retryable: true },
   skipped: { label: 'Skipped', tone: 'neutral', terminal: true, cancellable: false, retryable: true },
   missed: { label: 'Missed', tone: 'warning', terminal: true, cancellable: false, retryable: true },
-  cancelled: { label: 'Cancelled', tone: 'neutral', terminal: true, cancellable: false, retryable: true },
+  cancelled: { label: 'Canceled', tone: 'neutral', terminal: true, cancellable: false, retryable: true },
   not_eligible: { label: 'Not eligible', tone: 'neutral', terminal: true, cancellable: false, retryable: false },
 })
 
@@ -79,11 +79,11 @@ export function taskCapability(d) {
   if (d.transport === 'ssh-attended') return { ok: false, reason: 'A one-time session has no task runner: nothing was installed on the machine.', raisable: false }
   if (d.transport === 'ssh-manual') return { ok: false, reason: 'A typed connection has no task runner. Make it permanent with the install command (as an administrator) first.', raisable: false }
   if (d.install_scope === 'user') {
-    return { ok: false, reason: `This is a per-user install. Tasks need a system-wide install (the enrol command run ${admin}), because the task runner runs as ${win ? 'SYSTEM' : 'root'}.`, raisable: false }
+    return { ok: false, reason: `This is a per-user install. Tasks need a system-wide install (the enroll command run ${admin}), because the task runner runs as ${win ? 'SYSTEM' : 'root'}.`, raisable: false }
   }
-  if (d.install_scope !== 'system') return { ok: false, reason: `The device did not report a system-wide install. Run the enrol command again ${admin} to run tasks.`, raisable: false }
+  if (d.install_scope !== 'system') return { ok: false, reason: `The device did not report a system-wide install. Run the enroll command again ${admin} to run tasks.`, raisable: false }
   if (!d.agent_protocol || d.agent_protocol < 2) {
-    return { ok: false, reason: `The client on this device is too old for tasks (or has not connected yet). Update the client: run the enrol command again ${admin}.`, raisable: false }
+    return { ok: false, reason: `The client on this device is too old for tasks (or has not connected yet). Update the client: run the enroll command again ${admin}.`, raisable: false }
   }
   if ((d.task_level || 'off') === 'off') return { ok: false, reason: `Tasks are off on the device. Someone at the device turns them on as ${win ? 'Administrator' : 'root'}.`, raisable: true }
   if (d.task_effective === 'off') return { ok: false, reason: 'Tasks are paused from the console for this device.', raisable: false }

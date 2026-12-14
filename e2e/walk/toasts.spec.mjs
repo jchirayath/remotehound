@@ -4,11 +4,11 @@
 // then). Checked well after the drawer's close animation.
 // @kind:walkthrough
 // @feature:help
-import { test, expect, open, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, enrollDevice } from '../fixtures.mjs'
 
 test('@feature:help toasts raised as a drawer closes outlive the drawer', async ({ page, request }) => {
   const name = `toast-${Date.now()}`
-  await enrolDevice(request, { name })
+  await enrollDevice(request, { name })
   await open(page, '/profile')
   await page.getByRole('button', { name: 'Save a login' }).click()
   const drawer = page.getByRole('dialog', { name: 'Save my own login' })

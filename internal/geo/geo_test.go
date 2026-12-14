@@ -192,7 +192,7 @@ func TestFallsBackToLastMonth(t *testing.T) {
 	}
 }
 
-// A damaged, mislabelled or oversized file is refused and the one in use stays.
+// A damaged, mislabeled or oversized file is refused and the one in use stays.
 func TestBadDownloadsKeepTheOldFile(t *testing.T) {
 	r := newRig(t)
 	r.on = true

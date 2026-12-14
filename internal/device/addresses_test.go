@@ -14,11 +14,11 @@ func TestNoteAddressAlertsOnlyForANewAddressAfterTheFirstLogin(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	d := &model.Device{}
 	if NoteAddress(d, "203.0.113.7", now, true) {
-		t.Fatal("the enrolment address alerted")
+		t.Fatal("the enrollment address alerted")
 	}
-	// First tunnel login, from another address than the enrolment (e.g. IPv6 vs IPv4): no alert.
+	// First tunnel login, from another address than the enrollment (e.g. IPv6 vs IPv4): no alert.
 	if NoteAddress(d, "198.51.100.20", now.Add(time.Minute), false) {
-		t.Fatal("the first login after enrolment alerted")
+		t.Fatal("the first login after enrollment alerted")
 	}
 	// The same addresses again: no alert.
 	if NoteAddress(d, "198.51.100.20", now.Add(2*time.Minute), false) || NoteAddress(d, "203.0.113.7", now.Add(3*time.Minute), false) {
@@ -31,7 +31,7 @@ func TestNoteAddressAlertsOnlyForANewAddressAfterTheFirstLogin(t *testing.T) {
 	if NoteAddress(d, "192.0.2.50", now.Add(5*time.Minute), false) {
 		t.Fatal("the same new address alerted twice")
 	}
-	if len(d.SeenAddrs) != 3 || !d.SeenAddrs[0].Enrol || d.SeenAddrs[0].Connects != 1 || d.SeenAddrs[1].Connects != 2 {
+	if len(d.SeenAddrs) != 3 || !d.SeenAddrs[0].Enroll || d.SeenAddrs[0].Connects != 1 || d.SeenAddrs[1].Connects != 2 {
 		t.Fatalf("history: %+v", d.SeenAddrs)
 	}
 	// Garbage is ignored.

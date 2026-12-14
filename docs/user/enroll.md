@@ -1,12 +1,12 @@
 # Enroll a device
 
-Enrolment adds a machine to RemoteHound with one short command typed on that machine. The usual command downloads a script that uses the operating system's own `ssh`, creates a key on the device, and sets up a background service that keeps the tunnel open. Where scripts are blocked, a command that runs no script is offered too (see below).
+Enrollment adds a machine to RemoteHound with one short command typed on that machine. The usual command downloads a script that uses the operating system's own `ssh`, creates a key on the device, and sets up a background service that keeps the tunnel open. Where scripts are blocked, a command that runs no script is offered too (see below).
 
 ## Create a code
 
 1. Optionally type a **Device name**. If you leave it empty, the hostname the device reports is used.
 2. Pick a **Group**. Only groups that exist can be picked; create one on the [Groups](/docs/groups) screen first if you need it.
-3. Optionally pick the **Machine type** (macOS, Linux or Windows). A machine reporting a different OS is refused and the code stays usable, so a command pasted on the wrong machine cannot enrol it.
+3. Optionally pick the **Machine type** (macOS, Linux or Windows). A machine reporting a different OS is refused and the code stays usable, so a command pasted on the wrong machine cannot enroll it.
 4. Pick the **Connection type**: **Install: stays connected** (the default) or **One-time: nothing installed** (see [No script: type an ssh command](#no-script-type-an-ssh-command)). Admins also see **Provisioning: reusable, for build scripts** (see [Provisioning codes](#provisioning-codes-for-build-scripts)).
 5. Choose how long the **Code valid for** (15 minutes by default).
 6. Select **Create code**.
@@ -26,7 +26,7 @@ The script tells the server which one it ran, and **Devices** shows it in the **
 
 To make a temporary install permanent, open the device and choose **Make it permanent** (or create a new code), then run the permanent command. On macOS and Linux the script removes the per-user install; the old entry shows **Check identity** (enrolled twice) so you can delete it.
 
-### Allowing device tasks at enrolment (macOS and Linux)
+### Allowing device tasks at enrollment (macOS and Linux)
 
 A permanent install can also allow [tasks](tasks.md) (patches, updates, power settings, restarts) from the start. Add `-s -- --tasks=catalog` to the `sh`, for example `curl -fsSL https://rh.example.com/e/k7q2mx | sudo sh -s -- --tasks=catalog`. Use `--tasks=custom` to also allow admin-written scripts. Without the flag tasks are **off**; a temporary install (no `sudo`) ignores the flag and stays off. The person at the machine can change it later with `remotehound-tasks enable|disable` (see the device's **Tasks** tab).
 
@@ -60,7 +60,7 @@ The script prints six numbered steps. After step 1 it prints a short **Diagnosti
 | **Client** | The script's protocol version and the machine's ssh version. Very old versions (for example `OpenSSH_6.2` on OS X 10.9) need the **Older Mac** command. |
 | **Install** | **System-wide** (the permanent install, run with `sudo` or as Administrator) or **this user only** (the temporary install). |
 
-The block never shows the enrolment code or any key.
+The block never shows the enrollment code or any key.
 
 **The failure lines**, and what to do:
 
@@ -68,7 +68,7 @@ The block never shows the enrolment code or any key.
 |---|---|---|
 | **checking the code failed: … not valid or has expired / already used / has expired** | The code was mistyped, revoked, used or too old. | Create a new code. |
 | **Could not reach the server at …** | The machine got no answer from RemoteHound (offline, proxy, firewall or a TLS problem). | Check the machine can open your RemoteHound address in a browser. |
-| **The server refused the enrolment: …** | RemoteHound said no; the reason and its code follow (for example `ENROLL_WRONG_OS`). | Follow the **Fix** on the line. |
+| **The server refused the enrollment: …** | RemoteHound said no; the reason and its code follow (for example `ENROLL_WRONG_OS`). | Follow the **Fix** on the line. |
 | **… SSH port … refused the connection** | RemoteHound's SSH service is not listening there. | Check the service is running and the SSH host and port in **Settings**. |
 | **could not reach the server's SSH port … (timed out or blocked)** | A firewall on the machine's network blocks outgoing connections to the SSH port. | Try another network, or ask that network's admin to allow it. |
 | **… host key mismatch** | The server answered with a different key than the one the machine pinned. | Do not work around it: something may be intercepting the connection, or the server's key changed. |
@@ -117,29 +117,29 @@ Keep the Enroll page open. It shows **Waiting for the device…** and checks eve
 
 ## Provisioning codes (for build scripts)
 
-A **provisioning code** is a reusable enrolment code for build scripts that rebuild machines without anyone watching — an Azure Virtual Desktop session host redeployed with `az vm run-command`, or a Linux server made with a CustomScript extension. Only admins can create, see and revoke them, and creating or revoking one asks for your passkey when [step-up confirmation](/docs/passkeys) is on.
+A **provisioning code** is a reusable enrollment code for build scripts that rebuild machines without anyone watching — an Azure Virtual Desktop session host redeployed with `az vm run-command`, or a Linux server made with a CustomScript extension. Only admins can create, see and revoke them, and creating or revoking one asks for your passkey when [step-up confirmation](/docs/passkeys) is on.
 
 1. Under **Connection type**, pick **Provisioning: reusable, for build scripts**.
-2. Give it a **Label** (it is shown on every device it enrols and in the new-device e-mail), pick the **Group** and the **Machine type** (macOS, Linux or Windows — required).
-3. Choose **Enrolments allowed** (1–100, default 10) and **Valid for** (up to 365 days, default 90).
+2. Give it a **Label** (it is shown on every device it enrolls and in the new-device e-mail), pick the **Group** and the **Machine type** (macOS, Linux or Windows — required).
+3. Choose **Enrollments allowed** (1–100, default 10) and **Valid for** (up to 365 days, default 90).
 4. Choose **Device tasks allowed**: **Off** or **Catalog** (built-in tasks only). This becomes the device's console limit: each device still decides for itself whether to run tasks (`--tasks=` / `RH_TASKS` in the build script), and a reusable code can never allow custom scripts.
 5. Optionally turn on **Replace the old entry of a rebuilt machine**.
 6. Select **Create provisioning code**.
 
 **The code is shown once.** It starts with `rhp_` and is 36 characters long, so it cannot be guessed the way a short code could. **Treat it like a password**: copy it straight into your secret manager (for example Azure Key Vault), give it to the build script in the environment variable `RH_PROVISION_CODE`, and never put it in a script, a repository, a ticket or a log. If it may have leaked, **revoke** it in the list below: it stops working at once, and machines it already enrolled stay.
 
-The page shows two commands. Build scripts should use the **build-script** one: it reads the code from `RH_PROVISION_CODE` and sends it in a header, so the code is not in the address (which ends up in proxy logs and shell history) or in the process list. The other one, with the code in the address, is for trying the code once by hand. On Windows, do not pass the code to the machine as a run-command parameter, not even a protected one: Windows writes it to an event log that signed-in users can read. The guide shows two ways that avoid this. See [Unattended enrolment from a build script](/docs/provisioning) for complete PowerShell and Linux examples.
+The page shows two commands. Build scripts should use the **build-script** one: it reads the code from `RH_PROVISION_CODE` and sends it in a header, so the code is not in the address (which ends up in proxy logs and shell history) or in the process list. The other one, with the code in the address, is for trying the code once by hand. On Windows, do not pass the code to the machine as a run-command parameter, not even a protected one: Windows writes it to an event log that signed-in users can read. The guide shows two ways that avoid this. See [Unattended enrollment from a build script](/docs/provisioning) for complete PowerShell and Linux examples.
 
-**Replace.** A rebuilt machine enrols as a new device. With **Replace** on, that enrolment deletes the machine's older entries — but only entries that are **offline**, **active** (not disabled), in the **same group**, report the **same hostname and operating system**, and were enrolled with **this provisioning code or one you have since revoked**. An online device, a disabled one, another group's, one a person enrolled with a one-time code, or one another (unrevoked) provisioning code enrolled is never deleted. When you replace a code, revoke the old one so the new one takes over its machines. Each deletion is audited (`device.delete` by the system, reason *replaced by …*) and listed in the new-device e-mail. The first time you switch a machine from a one-time code to a provisioning code, delete its old entry by hand once.
+**Replace.** A rebuilt machine enrolls as a new device. With **Replace** on, that enrollment deletes the machine's older entries — but only entries that are **offline**, **active** (not disabled), in the **same group**, report the **same hostname and operating system**, and were enrolled with **this provisioning code or one you have since revoked**. An online device, a disabled one, another group's, one a person enrolled with a one-time code, or one another (unrevoked) provisioning code enrolled is never deleted. When you replace a code, revoke the old one so the new one takes over its machines. Each deletion is audited (`device.delete` by the system, reason *replaced by …*) and listed in the new-device e-mail. The first time you switch a machine from a one-time code to a provisioning code, delete its old entry by hand once.
 
-**Watching the codes.** The **Provisioning codes** list shows each code's uses left, when and from which address it was last used, when it expires and its options. Every enrolment with a provisioning code is e-mailed to admins (category *New devices*) with the code's label, and the device page shows **Enrolled with provisioning code "…"**. A machine you did not expect, or a last-used address you do not recognise, may mean the code leaked: disable the device and revoke the code.
+**Watching the codes.** The **Provisioning codes** list shows each code's uses left, when and from which address it was last used, when it expires and its options. Every enrollment with a provisioning code is e-mailed to admins (category *New devices*) with the code's label, and the device page shows **Enrolled with provisioning code "…"**. A machine you did not expect, or a last-used address you do not recognize, may mean the code leaked: disable the device and revoke the code.
 
 ## Managing codes
 
 The list under the wizard shows every code: *Open* (still usable), *Used* (a device enrolled with it) or *Expired*, and who created it.
 
 - **Edit** an open code to fix the device name, group or machine type before it is used. The code itself stays the same.
-- **Revoke** an open code you no longer need: nobody can enrol with it after that.
+- **Revoke** an open code you no longer need: nobody can enroll with it after that.
 - **Delete** a used or expired code to remove it from the list. A device it enrolled stays.
 - **Clear used & expired** removes every used and expired code you can manage in one go. Open codes stay.
 
@@ -155,7 +155,7 @@ Used and expired codes cannot be edited; create a new code instead.
 - **Waiting never finishes.** The device must reach the SSH tunnel port (2222 by default). Look at the last lines the script printed, then at the device's **Client logs**.
 - **macOS asks for Full Disk Access.** Turning on Remote Login from a script needs it for Terminal. The script prints where to grant it.
 - **"This code is for a … machine, but this one reports …"** (`ENROLL_WRONG_OS`). The code was made for another kind of machine. Run it on the right one, or create a code for this OS. The code was not used up.
-- **"This provisioning code has reached its limit of enrolments" / "has expired".** Create a new provisioning code, replace the old one in your secret manager, and revoke the old one.
+- **"This provisioning code has reached its limit of enrollments" / "has expired".** Create a new provisioning code, replace the old one in your secret manager, and revoke the old one.
 - **The ssh command says "Host key verification failed".** Run the whole command again exactly as copied (its first part saves the server's key). If it still fails, the SSH host or port in Settings does not match where the machine connects.
 - **Windows prints `The ampersand (&) character is not allowed` or `The token '&&' is not a valid statement separator`.** That is PowerShell; nothing was run. Type `cmd`, press Enter, and paste again.
 - **"RemoteHound could not connect this machine: …"** The ssh window shows why (wrong machine type, code used or expired). For a wrong machine type the code is still usable.

@@ -15,7 +15,7 @@ const settings = readFileSync(join(ui, 'screens', 'settings.js'), 'utf8')
 
 const FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99'
 
-test('@feature:devices fingerprints are normalised like the server does', () => {
+test('@feature:devices fingerprints are normalized like the server does', () => {
   const run = FP.replaceAll(':', '')
   for (const v of [FP, FP.toUpperCase(), FP.toUpperCase().replaceAll(':', '-'), run, `  ${run}\n`]) assert.equal(normalizeFingerprint(v), FP, v)
   for (const v of ['', run.slice(0, 62), run + 'aa', 'sha256:' + FP, 'aa-' + FP.slice(3), FP.replaceAll(':', ' '), run.replace('a', 'g'), null, undefined]) {

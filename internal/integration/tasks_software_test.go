@@ -27,7 +27,7 @@ type problem struct {
 func TestTaskSoftwareInstallSetParameters(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")
-	ada := enrolTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
 
 	// The catalog: tab, OS and the set parameters with their choices.
 	var cat struct {
@@ -119,8 +119,8 @@ func TestTaskSoftwareInstallSetParameters(t *testing.T) {
 func TestTaskSoftwareInstallDeniedPaths(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
-	ada := enrolTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=catalog")
-	labDev := enrolTaskDevice(t, h, lab, "lab-box", "agent v2 os=linux tasks=catalog")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	labDev := enrollTaskDevice(t, h, lab, "lab-box", "agent v2 os=linux tasks=catalog")
 	var op, viewer struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
 	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &viewer)

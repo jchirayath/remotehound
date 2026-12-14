@@ -4,7 +4,7 @@
   "screens": {
     "overview": {
       "title": "Overview",
-      "purpose": "See at a glance whether your devices are reachable and whether anything needs attention: offline machines, pending enrolments, a degraded Guacamole or failing background jobs.",
+      "purpose": "See at a glance whether your devices are reachable and whether anything needs attention: offline machines, pending enrollments, a degraded Guacamole or failing background jobs.",
       "how_to": [
         "Check the **Fleet** card: the number of devices online out of all devices. Select a count to open the device list filtered to it.",
         "If **Guacamole** is not healthy, select it to open the Integration screen and run the checks.",
@@ -13,7 +13,7 @@
       "columns": {
         "devices_online": "Devices with a live tunnel right now. Updated every 30 seconds on this screen.",
         "sessions_active": "Remote sessions open at this moment, counted from tunnel connections (accurate even if a browser tab is closed abruptly).",
-        "enrollments_open": "Enrolment codes created but not yet used and not expired. Each can enrol exactly one device.",
+        "enrollments_open": "Enrollment codes created but not yet used and not expired. Each can enroll exactly one device.",
         "guacamole": "Result of the last Guacamole health probe (every 30 seconds). Degraded means sessions may fail to open.",
         "jobs_failing": "Background jobs whose last run failed, such as backups, audit-chain verification or the Guacamole probe. See the Debug screen."
       },
@@ -128,7 +128,7 @@
         "If the device shows **At risk**, its own malware protection reported a threat (or an admin marked it): new sessions are refused. Open **Health → Security posture** to see why. Admins check the machine (tasks still run), then select **Clear…** and confirm with their passkey; in an emergency an admin can use **Connect anyway (passkey)**."
       ],
       "fields": {
-        "transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
+        "transport": "How the device connects. ssh-r: the enrollment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
         "key_fingerprint": "Fingerprint of the device's own ed25519 key. The private key never leaves the device."
       },
       "columns": {
@@ -197,7 +197,7 @@
         "Codes are single use and expire after 15 minutes by default; change the default in **Settings**.",
         "Re-running the command with a new code on an already enrolled machine is safe; it replaces the old registration.",
         "Security software (Defender, EDR) often blocks the install script. The **No script (ssh)** tab and **One-time** codes run only the ssh client the system already has; ssh opening a reverse tunnel can still be flagged, so tell your security team what to expect.",
-        "A **provisioning code** is reusable and long, for build scripts only: store it in a secret manager, never in a script, and revoke it if it leaks. Every machine it enrols is e-mailed to admins with its label."
+        "A **provisioning code** is reusable and long, for build scripts only: store it in a secret manager, never in a script, and revoke it if it leaks. Every machine it enrolls is e-mailed to admins with its label."
       ],
       "troubleshooting": [
         {
@@ -225,14 +225,14 @@
     },
     "groups": {
       "title": "Groups",
-      "purpose": "Organise devices and decide which devices operators and viewers can see. A device belongs to one group; a user can have several.",
+      "purpose": "Organize devices and decide which devices operators and viewers can see. A device belongs to one group; a user can have several.",
       "how_to": [
-        "Select **New group**, type a name, pick a colour and select **Create group**.",
-        "Move devices into the group from each device's page, or set it when you create an enrolment code.",
+        "Select **New group**, type a name, pick a color and select **Create group**.",
+        "Move devices into the group from each device's page, or set it when you create an enrollment code.",
         "Give users access to the group on the **Users** screen."
       ],
       "columns": {
-        "name": "The group name and its colour, used wherever the group appears.",
+        "name": "The group name and its color, used wherever the group appears.",
         "description": "Optional note about what belongs in this group.",
         "device_count": "Devices currently in the group. Select the number to see them.",
         "updated_at": "When the group was last changed."
@@ -313,7 +313,7 @@
           "fix": "You can only join sessions the owner shared with you. Ask them to share it from their **Mine** tab."
         },
         {
-          "problem": "Control is greyed out when sharing",
+          "problem": "Control is grayed out when sharing",
           "fix": "The person is a Viewer; viewers can only watch."
         },
         {
@@ -432,14 +432,14 @@
     },
     "settings": {
       "title": "Settings",
-      "purpose": "Change how RemoteHound behaves without restarting it: its public address, enrolment defaults, sign-in length, recording, logging, retention, role mapping and passkey step-up.",
+      "purpose": "Change how RemoteHound behaves without restarting it: its public address, enrollment defaults, sign-in length, recording, logging, retention, role mapping and passkey step-up.",
       "how_to": [
         "Change values in any section. A bar at the bottom shows how many changes are unsaved.",
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
         "Under **Step-up confirmation**, choose when dangerous actions need a passkey: **Off**, **Admins with a passkey**, or **Required for everyone**. Before Required, check the list of admins who have no passkey yet.",
         "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
-        "Under **Host firewall**, turn on **Allow the address a device enrols from** before switching the firewall to enforce, so new devices can connect.",
+        "Under **Host firewall**, turn on **Allow the address a device enrolls from** before switching the firewall to enforce, so new devices can connect.",
         "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
         "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it.",
         "Under **Client updates**, choose whether devices at task level catalog get signed client versions. With your own key, add its public key (and a spare) under **Client updates: keys and versions** first, then choose **Me, with my own key** and upload each signed version.",
@@ -475,7 +475,7 @@
         },
         {
           "problem": "A device does not get signed client updates",
-          "fix": "Open **Show the devices** under **Client updates: keys and versions**: each device says why. **Needs a visit** means its client is older than v7, or tasks are off. **No key** and **Other keys** mean it enrolled with other keys than the ones in use now: enrol it again, or send a version signed with a key it trusts."
+          "fix": "Open **Show the devices** under **Client updates: keys and versions**: each device says why. **Needs a visit** means its client is older than v7, or tasks are off. **No key** and **Other keys** mean it enrolled with other keys than the ones in use now: enroll it again, or send a version signed with a key it trusts."
         },
         {
           "problem": "I cannot change the public URL",
@@ -532,7 +532,7 @@
     },
     "login": {
       "title": "Sign in",
-      "purpose": "Choose how to sign in to RemoteHound. Your organisation decides which sign-in methods are offered; RemoteHound never sees or stores your password.",
+      "purpose": "Choose how to sign in to RemoteHound. Your organization decides which sign-in methods are offered; RemoteHound never sees or stores your password.",
       "how_to": [
         "Select the button for the account you use at work, for example **Continue with Microsoft Entra** or **Continue with Google**.",
         "Complete the sign-in at that provider. You come back to the page you were trying to open.",
@@ -640,7 +640,7 @@
         "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
         "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error.",
         "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose.",
-        "Devices installed with the enrolment command while knocking is on need no command: they get their own knock credential, marked **Auto**, and knock by themselves when they cannot connect. Deleting an **Auto** credential stops that until the device is enrolled again.",
+        "Devices installed with the enrollment command while knocking is on need no command: they get their own knock credential, marked **Auto**, and knock by themselves when they cannot connect. Deleting an **Auto** credential stops that until the device is enrolled again.",
         "Admins: **Banned now** lists sources that kept failing and are blocked on every protected port for a while (when **Settings → Automatic bans** is on). Select **Unban** to lift a ban at once."
       ],
       "columns": {
@@ -656,7 +656,7 @@
         "addr": "The address a knock opened.",
         "opened_at": "When the knock arrived.",
         "ban_addr": "The banned source address. It cannot reach any protected port until the ban lifts or an admin unbans it.",
-        "ban_reason": "What tripped the ban: failed tunnel logins, wrong enrolment codes, or a knock spray together with failed logins from the same address, with the counts.",
+        "ban_reason": "What tripped the ban: failed tunnel logins, wrong enrollment codes, or a knock spray together with failed logins from the same address, with the counts.",
         "ban_offences": "How many times this address was banned in the last 7 days. A repeat offender is banned for longer.",
         "ban_created_at": "When the ban started.",
         "ban_expires_at": "When the ban lifts by itself."
@@ -669,8 +669,8 @@
         "Addresses on the server's always-allowed (break-glass) list cannot be removed here.",
         "A knock command contains its secret. It is shown once; if it is lost or shared too widely, delete it and create a new one.",
         "An **Auto** credential's secret is stored only on its device, as privately as the device's key. Someone who copies it can only open their own address to the tunnel port; they still need the device's key to connect.",
-        "Settings → Host firewall can allow the address each new device enrols from (an entry named \"enrolment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces.",
-        "A knock spray alone never bans its source: UDP source addresses can be forged, so knock traffic only counts for an address that also fails tunnel logins or enrolment codes over TCP. Always-allowed (break-glass) addresses are never banned, and allowlisted ones only if an admin opts in."
+        "Settings → Host firewall can allow the address each new device enrolls from (an entry named \"enrollment address\", owned by the device, expiring after 30 days by default), so new devices keep working when the firewall enforces.",
+        "A knock spray alone never bans its source: UDP source addresses can be forged, so knock traffic only counts for an address that also fails tunnel logins or enrollment codes over TCP. Always-allowed (break-glass) addresses are never banned, and allowlisted ones only if an admin opts in."
       ],
       "troubleshooting": [
         {
@@ -691,7 +691,7 @@
         },
         {
           "problem": "A device does not knock by itself",
-          "fix": "It needs an Auto credential, made only when it was enrolled (or installed over SSH) while knocking was on, by a current enrolment command. Re-run the enrolment command on the device. Its tunnel.log shows a \"knocked\" line each time it knocks."
+          "fix": "It needs an Auto credential, made only when it was enrolled (or installed over SSH) while knocking was on, by a current enrollment command. Re-run the enrollment command on the device. Its tunnel.log shows a \"knocked\" line each time it knocks."
         },
         {
           "problem": "A device or person was banned",
@@ -721,7 +721,7 @@
         "next_run_at": "When the next occurrence starts.",
         "counts": "Runs of this schedule by status.",
         "device": "The device the run is for.",
-        "status": "Waiting, sent, running, then the result: done, failed, timed out, refused by the device, interrupted, expired, skipped, missed, cancelled or not eligible. The reason is shown underneath.",
+        "status": "Waiting, sent, running, then the result: done, failed, timed out, refused by the device, interrupted, expired, skipped, missed, canceled or not eligible. The reason is shown underneath.",
         "created_at": "When the run was created (its occurrence started).",
         "finished_at": "When the device reported the result.",
         "took": "How long the task ran on the device.",
@@ -744,7 +744,7 @@
       "troubleshooting": [
         {
           "problem": "A device is listed as not eligible",
-          "fix": "Read the reason: tasks off on the device (someone at the device turns them on as root), a per-user or typed install, an old client (run the enrol command again with sudo), Windows (not supported yet), disabled, or paused from the console."
+          "fix": "Read the reason: tasks off on the device (someone at the device turns them on as root), a per-user or typed install, an old client (run the enroll command again with sudo), Windows (not supported yet), disabled, or paused from the console."
         },
         {
           "problem": "A run stays Waiting",
@@ -775,30 +775,30 @@
     },
     "provisioning": {
       "title": "Provisioning codes",
-      "purpose": "Reusable enrolment codes for build scripts that rebuild machines without anyone watching, such as an Azure Virtual Desktop session host or a Linux server made from a template.",
+      "purpose": "Reusable enrollment codes for build scripts that rebuild machines without anyone watching, such as an Azure Virtual Desktop session host or a Linux server made from a template.",
       "how_to": [
-        "On **Enroll**, pick **Connection type → Provisioning**, give the code a **Label**, a **Group** and a **Machine type**, and choose how many enrolments it allows and how long it is valid.",
+        "On **Enroll**, pick **Connection type → Provisioning**, give the code a **Label**, a **Group** and a **Machine type**, and choose how many enrollments it allows and how long it is valid.",
         "Copy the code into your secret manager (for example Azure Key Vault) straight away: it is shown only once.",
         "In the build script, put the code in the environment variable `RH_PROVISION_CODE` and run the build-script command shown. It sends the code in a header, so it is not in a URL. On Windows, never pass the code as a run-command parameter, not even a protected one: Windows logs it. The guide shows how to hand it over.",
         "Turn on **Replace the old entry of a rebuilt machine** so a rebuilt machine does not leave its old, offline entry behind.",
-        "Machines that get a new name on every rebuild (such as AVD session hosts): set **Keep only the newest machines** to the size of the pool instead, and allow enough enrolments for all your rebuilds (for example 100 over 365 days).",
+        "Machines that get a new name on every rebuild (such as AVD session hosts): set **Keep only the newest machines** to the size of the pool instead, and allow enough enrollments for all your rebuilds (for example 100 over 365 days).",
         "Watch **Uses left** and **Last used**; revoke a code you no longer need or that may have leaked."
       ],
       "columns": {
-        "label": "The name you gave the code. It is shown on every device the code enrols and in the new-device e-mail. The last four characters of the code are shown to whoever created it.",
-        "os": "The only machine type the code enrols. A machine reporting another operating system is refused and no use is taken.",
+        "label": "The name you gave the code. It is shown on every device the code enrolls and in the new-device e-mail. The last four characters of the code are shown to whoever created it.",
+        "os": "The only machine type the code enrolls. A machine reporting another operating system is refused and no use is taken.",
         "group": "The group every machine enrolled with this code joins.",
-        "uses_left": "How many more machines the code can enrol. Each successful enrolment takes one.",
-        "last_used_at": "When a machine last enrolled with the code, and the address it came from. An address you do not recognise may mean the code leaked: revoke it.",
+        "uses_left": "How many more machines the code can enroll. Each successful enrollment takes one.",
+        "last_used_at": "When a machine last enrolled with the code, and the address it came from. An address you do not recognize may mean the code leaked: revoke it.",
         "expires_at": "When the code stops working (at most 365 days after it was made).",
-        "state": "Open: it can still enrol machines. Used up: no uses left. Expired: its time ran out.",
-        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrolment deletes the old offline entry of the same machine that this code (or a revoked one) enrolled. Keeps newest N: a new enrolment deletes this code's older offline machines beyond the newest N.",
+        "state": "Open: it can still enroll machines. Used up: no uses left. Expired: its time ran out.",
+        "options": "Device tasks: the most a device enrolled with it may run (off or built-in tasks; never custom scripts). Replaces: a new enrollment deletes the old offline entry of the same machine that this code (or a revoked one) enrolled. Keeps newest N: a new enrollment deletes this code's older offline machines beyond the newest N.",
         "created_at": "When the code was made, and by whom."
       },
       "roles": "Admins only. Creating and revoking a code asks for your passkey when step-up confirmation is on.",
       "tips": [
-        "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enrol machines into its group until then.",
-        "Enrolment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
+        "Use one code per kind of machine and build pipeline, with the fewest uses and the shortest expiry that work: a leaked code can enroll machines into its group until then.",
+        "Enrollment codes in the URL end up in proxy logs and shell history; the build-script command reads the code from `RH_PROVISION_CODE` and sends it in a header instead.",
         "A replaced entry is deleted only when it is offline, active, in the same group, reports the same hostname and operating system, and was enrolled with the same provisioning code or one you have since revoked. A machine a person enrolled, or one another live code enrolled, is never touched.",
         "Keep only the newest machines deletes only this code's own machines in its group and machine type, only when they are offline, not disabled and have not been connected or enrolled in the last 15 minutes. Online machines are never deleted, so the list can show more than the number you chose until the next rebuild. Nothing is removed in the first 15 minutes after RemoteHound restarts."
       ],
@@ -817,7 +817,7 @@
         },
         {
           "problem": "There are more machines than Keep only the newest machines allows",
-          "fix": "Older entries are deleted only when a machine enrols with the code, and only when they are offline and were not connected in the last 15 minutes, so the old machine of a rebuild that just went away is removed at the next rebuild. Machines another code enrolled, including a code you revoked, are never deleted by the pool: delete those by hand once."
+          "fix": "Older entries are deleted only when a machine enrolls with the code, and only when they are offline and were not connected in the last 15 minutes, so the old machine of a rebuild that just went away is removed at the next rebuild. Machines another code enrolled, including a code you revoked, are never deleted by the pool: delete those by hand once."
         }
       ],
       "doc": "/docs/provisioning"
@@ -829,7 +829,7 @@
     "device.group_id": "Decides who can see and connect to this device.",
     "device.tags": "Comma-separated labels to help you search, for example kiosk, floor-2. Up to 20 tags of 32 characters.",
     "device.notes": "Free text for your team: location, owner, quirks. Up to 2000 characters. Never put passwords here.",
-    "device.transport": "How the device connects. ssh-r: the enrolment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
+    "device.transport": "How the device connects. ssh-r: the enrollment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
     "device.key_fingerprint": "Fingerprint of the device's own key (ed25519, or RSA on an older Mac enrolled with the older-Mac command). The private key never leaves the device.",
     "device.install_command": "Run this on the device, in Terminal, to keep it connected after restarts. It asks for an administrator password, fetches the install script over the same pinned ssh connection (no download from the web, so it also works on OS X 10.9 and 10.10), and installs the background service with a new key of its own (the key the typed command made stops working). You can also run it yourself through this device's SSH session; that session drops once and can reconnect when the service takes over.",
     "device.os_support": "This Mac runs a macOS version Apple no longer updates: security holes found since are not fixed on it. Remote access still works, but treat the machine as exposed, and upgrade it if its hardware allows (RemoteHound can help with that remotely).",
@@ -849,7 +849,7 @@
     "device.rdp_certificate": "Whether Guacamole checks this machine's RDP certificate. Verify accepts a CA-valid certificate or the pinned fingerprint and refuses anything else; Ignore accepts any certificate. Only admins can change it, with passkey confirmation.",
     "device.rdp_cert_mode": "Use the server setting (Settings → RDP certificates), or override it for this machine: Verify or Ignore.",
     "device.rdp_cert_fingerprint": "The SHA-256 fingerprint of the machine's RDP certificate. On the Windows machine, run the PowerShell line in Help → Devices and paste the result (colons, dashes or no separators). Leave empty for none.",
-    "device.option_color_depth": "Fewer colours use less bandwidth on slow connections. Default lets the server choose.",
+    "device.option_color_depth": "Fewer colors use less bandwidth on slow connections. Default lets the server choose.",
     "device.option_enable_sftp": "Lets you drag files to and from the device inside the session. Uses the SSH service's credentials.",
     "device.option_read_only": "Watch the screen without sending keyboard or mouse input.",
     "device.client_logs": "The last lines of the tunnel script's log, sent by the device each time it connects. Useful when a device keeps reconnecting.",
@@ -858,30 +858,30 @@
     "device.debug": "Logs every tunnel event for this device at DEBUG level, even when the server log level is higher. Turn off when done.",
     "enroll.name": "Leave empty to use the hostname the device reports. You can rename it later.",
     "enroll.group_id": "The group the device joins. Default uses the default group from Settings.",
-    "enroll.ttl_minutes": "How long the code can be used. It stops working after one successful enrolment either way.",
+    "enroll.ttl_minutes": "How long the code can be used. It stops working after one successful enrollment either way.",
     "enroll.command_unix": "Paste into Terminal; no password needed. The tunnel runs only while you are logged in, and the script cannot turn on SSH or Screen Sharing; it tells you what to switch on. Run the permanent command later to upgrade: it replaces this install.",
     "enroll.command_windows": "Paste into an ordinary PowerShell window. The tunnel runs only while you are logged in, and Remote Desktop cannot be turned on.",
     "enroll.command_windows_system": "Right-click PowerShell, choose 'Run as administrator', then paste. The tunnel starts at boot and keeps running when nobody is logged in, and the script can turn on Remote Desktop for you.",
-    "device.install_scope": "How the enrolment script installed the tunnel. Permanent: it starts at boot and runs when nobody is logged in. Temporary: it runs only while that user is logged in. To make a temporary install permanent, enrol again with the permanent command and delete the old entry.",
+    "device.install_scope": "How the enrollment script installed the tunnel. Permanent: it starts at boot and runs when nobody is logged in. Temporary: it runs only while that user is logged in. To make a temporary install permanent, enroll again with the permanent command and delete the old entry.",
     "enroll_edit.name": "The name the device gets when it joins. Leave empty to use its hostname.",
     "enroll_edit.group_id": "The group the device joins. It decides who can see and connect to it.",
     "enroll_edit.expected_os": "Only a machine of this type can use the code. Any accepts every machine.",
     "enroll.expired": "The code expired, was revoked, or was used by a device you cannot see. Create a new one to try again.",
     "groups.name": "Shown on device pills and in pickers. Up to 64 characters.",
     "groups.description": "Optional: what belongs in this group. Up to 500 characters.",
-    "groups.color": "Helps you recognise the group at a glance. Colours are never the only signal: the name is always shown.",
+    "groups.color": "Helps you recognize the group at a glance. Colors are never the only signal: the name is always shown.",
     "users.email": "The email address the person signs in with at your identity provider. It cannot be changed after the user is created.",
     "users.display_name": "How the name appears in RemoteHound and in the audit log.",
     "users.role": "Admin: full control. Operator: connect to and manage devices in their groups. Viewer: read-only.",
     "users.group_ids": "Which groups' devices the user can see and (as an operator) connect to.",
     "users.disabled": "Blocks sign-in and ends the user's sessions, while keeping their audit history.",
-    "users.revoke_owned": "Notification channels, provisioning codes and knock commands belong to your organisation, so they keep working after the person who made them is deleted. Leave this on to delete them too (each one is in the audit log); turn it off if others still use them.",
-    "settings.public_url": "The https address people and devices use to reach RemoteHound, without a trailing slash. Used in enrolment commands.",
+    "users.revoke_owned": "Notification channels, provisioning codes and knock commands belong to your organization, so they keep working after the person who made them is deleted. Leave this on to delete them too (each one is in the audit log); turn it off if others still use them.",
+    "settings.public_url": "The https address people and devices use to reach RemoteHound, without a trailing slash. Used in enrollment commands.",
     "settings.ssh_public_host": "Host name devices use for their tunnel. Usually the same host as the public URL.",
     "settings.ssh_public_port": "Port devices connect their tunnel to. 2222 by default; must be reachable from the internet.",
-    "settings.enrollment_ttl_minutes": "Default lifetime of new enrolment codes, 5 to 1440 minutes.",
+    "settings.enrollment_ttl_minutes": "Default lifetime of new enrollment codes, 5 to 1440 minutes.",
     "settings.connect_token_ttl_seconds": "How long a Connect link stays valid before it must be used, 15 to 600 seconds. Shorter is safer.",
-    "settings.default_group_id": "Group for new devices when the enrolment code does not name one.",
+    "settings.default_group_id": "Group for new devices when the enrollment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
     "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
     "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
@@ -901,7 +901,7 @@
     "login.small_print": "Signing in means your sign-ins and actions are recorded in RemoteHound's audit log. RemoteHound never sees your provider password.",
     "profile.theme": "Applies everywhere you sign in. System follows your device's light or dark setting.",
     "profile.identities": "Accounts you can sign in with. Link another provider so you are not locked out if one is unavailable.",
-    "profile.identities_managed": "Your organisation's sign-in proxy handles sign-in, so there is nothing to link here.",
+    "profile.identities_managed": "Your organization's sign-in proxy handles sign-in, so there is nothing to link here.",
     "profile.last_method": "You must keep at least one sign-in method. Link another before removing this one.",
     "profile.credentials": "Your own usernames and passwords for devices. Connect uses your own login, so you get your own session; nobody — admins included — can read it.",
     "profile.credential_device": "Devices you can connect to that have at least one service.",
@@ -915,22 +915,22 @@
     "sessions.share_ttl": "The invitation ends by itself after this time.",
     "sessions.all_view_only": "You can see every live session and end one if needed, but you cannot join or watch it unless its owner shares it with you. Ending someone's session is audited.",
     "profile.credential_private_key": "SSH only, instead of a password: paste the whole private key (from -----BEGIN to the END line). If the key has a passphrase, put it in the password box. Stored encrypted for you alone and never shown again; the device must list the matching public key in authorized_keys.",
-    "enroll.expected_os": "Which kind of machine this code is for. A machine reporting a different OS is refused (the code stays usable), so a command pasted on the wrong machine cannot enrol it. Any = no check.",
+    "enroll.expected_os": "Which kind of machine this code is for. A machine reporting a different OS is refused (the code stays usable), so a command pasted on the wrong machine cannot enroll it. Any = no check.",
     "enroll.command_unix_system": "Paste into Terminal and enter your password when sudo asks. The tunnel starts at boot and keeps running when nobody is logged in, and the script can turn on Remote Login (SSH) or Screen Sharing for you.",
     "device.connection_code": "The 4 characters the person at the device sees in their terminal. Ask them to read it out to be sure you are connected to the right machine. Shown only while a typed (no-script) session is live.",
-    "enroll.mode": "Install: the script sets up a tunnel that stays connected, or someone types ssh with a key and can reconnect later. One-time: they type one ssh command; nothing is installed, and the session ends when they close the window. One-time codes cannot run the script. Provisioning (admins): a reusable code for build scripts that enrol machines unattended.",
+    "enroll.mode": "Install: the script sets up a tunnel that stays connected, or someone types ssh with a key and can reconnect later. One-time: they type one ssh command; nothing is installed, and the session ends when they close the window. One-time codes cannot run the script. Provisioning (admins): a reusable code for build scripts that enroll machines unattended.",
     "enroll.ssh_unix": "Paste into Terminal. No script runs and nothing needs sudo: it saves this server's key in ~/.remotehound, then connects with ssh. SSH or Screen Sharing must already be turned on.",
     "enroll.ssh_mac_legacy": "Only for a Mac too old for the command above: OS X 10.9 Mavericks and 10.10 Yosemite, whose ssh has neither ed25519 nor ECDSA. Newer Macs should use the command above (this one relies on older RSA signatures). It pins this server's RSA key, makes an RSA key in ~/.remotehound, keeps the Mac awake while the window is open, and reports the Mac's model, macOS version and who is signed in at the screen.",
     "enroll.ssh_windows": "Paste into Command Prompt (in PowerShell, type cmd and press Enter first). Uses the ssh built into Windows 10 1809+, 11 and Server 2019+. Remote Desktop must already be turned on.",
     "firewall.cidr": "One address (203.0.113.7) or a range (203.0.113.0/24, 2001:db8::/48). Ranges may be at most /16 for IPv4 or /48 for IPv6.",
     "firewall.profiles": "Which protected ports this address may reach. The list comes from the server's firewall configuration.",
-    "firewall.label": "A name you will recognise later, e.g. Ada home or Office. Up to 80 characters.",
+    "firewall.label": "A name you will recognize later, e.g. Ada home or Office. Up to 80 characters.",
     "firewall.note": "Optional: why this address is allowed. Up to 500 characters.",
     "firewall.expires_at": "Optional: the entry stops being applied at this time (your time zone). Leave empty to keep it until removed.",
-    "firewall.knock_label": "A name you will recognise, e.g. the device or the person. Up to 80 characters.",
+    "firewall.knock_label": "A name you will recognize, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarised in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarized in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
     "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
     "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
     "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
@@ -944,22 +944,22 @@
     "settings.step_up_policy": "Off: never ask. Admins with a passkey: admins who have one confirm with it, admins without one are reminded. Required: everyone doing a dangerous action needs a passkey.",
     "settings.step_up_missing": "With Required, these admins cannot do dangerous actions until they add a passkey on their Profile. They can still add one, so nobody is locked out.",
     "settings.step_up_need_own": "Add a passkey on your Profile before switching to Required. Saving asks you to confirm with it, so you cannot switch on a rule you could not meet yourself.",
-    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrolment), admins get a \"connected from a new address\" e-mail, once per address.",
-    "settings.firewall_auto_allow_enrolment": "When a device enrols, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
-    "settings.firewall_auto_allow_days": "How long an enrolment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
-    "settings.firewall_auto_allow_profile": "The protected port profile an enrolment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing.",
-    "settings.firewall_auto_ban": "Temporarily block, on every protected port, source addresses that keep failing: too many failed tunnel logins or wrong enrolment codes in 10 minutes, or a knock spray together with at least 3 such failures. Off by default. Needs the rh-firewall helper. Always-allowed addresses are never banned.",
+    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrollment), admins get a \"connected from a new address\" e-mail, once per address.",
+    "settings.firewall_auto_allow_enrolment": "When a device enrolls, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
+    "settings.firewall_auto_allow_days": "How long an enrollment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
+    "settings.firewall_auto_allow_profile": "The protected port profile an enrollment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing.",
+    "settings.firewall_auto_ban": "Temporarily block, on every protected port, source addresses that keep failing: too many failed tunnel logins or wrong enrollment codes in 10 minutes, or a knock spray together with at least 3 such failures. Off by default. Needs the rh-firewall helper. Always-allowed addresses are never banned.",
     "settings.firewall_ban_tunnel_failures": "Failed tunnel logins (wrong key, unknown device, refused code) from one address in 10 minutes that ban it (3–1000, default 10). A disabled device with its own key does not count.",
-    "settings.firewall_ban_wrong_codes": "Wrong enrolment codes from one address in 10 minutes that ban it (3–1000, default 10).",
+    "settings.firewall_ban_wrong_codes": "Wrong enrollment codes from one address in 10 minutes that ban it (3–1000, default 10).",
     "settings.firewall_ban_minutes": "How long a first ban lasts (5–1440 minutes, default 60).",
     "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
     "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
     "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count.",
     "settings.client_updates_offer": "Devices at task level catalog can then get a new client version with the task Update the RemoteHound client. The device checks the signature itself, so this server cannot send it anything else. Nothing is sent until an admin runs the task.",
     "settings.client_updates_kinds": "Whoever signs a version marks it as a release, an urgent fix or another build.",
-    "settings.client_updates_signer": "Whose versions are sent, and whose keys new devices get when they enrol. Devices that are already enrolled keep their keys: no setting here can change them.",
+    "settings.client_updates_signer": "Whose versions are sent, and whose keys new devices get when they enroll. Devices that are already enrolled keep their keys: no setting here can change them.",
     "settings.client_update_keys": "A device accepts a version signed with any key it has. Keep at least two: one in use, and a spare in another place.",
-    "settings.client_update_spare": "With only one key, losing it means a visit to every device. Devices get the keys when they enrol, so add the spare before you enrol more of them.",
+    "settings.client_update_spare": "With only one key, losing it means a visit to every device. Devices get the keys when they enroll, so add the spare before you enroll more of them.",
     "settings.client_update_key": "The line in the .pub file of your signing key (RSA, 3072 to 4096 bits). Never the private key.",
     "settings.channel_kind": "ntfy push (a topic on ntfy.sh or your own public ntfy server), or an incoming webhook for Slack, Microsoft Teams or Discord.",
     "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
@@ -1009,14 +1009,14 @@
     "device.health_status": "The worst result of this device's health checks: Healthy, Info, Needs attention (warning) or Critical. The server works it out from what it knows (presence, OS, client version) plus the latest inventory.",
     "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
     "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
-    "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address e-mails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 licence, so e-mails with a location credit DB-IP. Off by default.",
+    "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address e-mails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 license, so e-mails with a location credit DB-IP. Off by default.",
     "settings.geo_mode": "Off: no country is blocked. Monitor: nothing is blocked; addresses from the listed countries are counted and listed below, so you can see who would be. Enforce: new tunnel connections, knocks (unless knock bypass is on) and, with the console option, console and API requests from those countries are refused. Open tunnels and sessions are never cut. Unknown addresses are never blocked. Changing it asks for your passkey.",
     "settings.geo_countries": "The countries to block, by their two-letter code. The list starts empty and RemoteHound never picks countries for you. A country rule removes background scanning; VPNs and cloud hosts in other countries walk straight past it, so it is not a replacement for keys and passkeys.",
-    "settings.geo_web": "Also apply the rule to the web console, the API, enrolment and remote sessions in the browser. Off: only the device tunnel and knocks are covered. Health checks (/healthz, /readyz) are never blocked.",
+    "settings.geo_web": "Also apply the rule to the web console, the API, enrollment and remote sessions in the browser. Off: only the device tunnel and knocks are covered. Health checks (/healthz, /readyz) are never blocked.",
     "settings.geo_knock_bypass": "On: a correct knock from a blocked country still opens its address, so a device that moves into a blocked country heals itself, and the knock e-mail says the country was blocked. Off: such knocks are refused and the device stays out until an admin adds an allowlist entry.",
-    "settings.rate_limit_public_per_minute": "Requests per minute one address may make to the public routes (enrolment script and redeem). An IPv6 address counts per /64. Short bursts of a third of this (at least 10) are allowed. 5 to 1000; 30 by default.",
+    "settings.rate_limit_public_per_minute": "Requests per minute one address may make to the public routes (enrollment script and redeem). An IPv6 address counts per /64. Short bursts of a third of this (at least 10) are allowed. 5 to 1000; 30 by default.",
     "settings.rate_limit_login_per_minute": "Sign-in starts and callbacks per minute from one address (IPv6: per /64). 5 to 1000; 20 by default.",
-    "settings.geo_city": "Uses DB-IP's city database instead of the country one, so locations name a city and region too. It is a 60 MB monthly download, about 130 MB on disk. City-level results are often wrong by tens of kilometres.",
+    "settings.geo_city": "Uses DB-IP's city database instead of the country one, so locations name a city and region too. It is a 60 MB monthly download, about 130 MB on disk. City-level results are often wrong by tens of kilometers.",
     "settings.health_collect": "Runs the read-only Collect health facts task every day (04:00 UTC; a device that is off then gets it when it reconnects within 20 hours) on every device whose task level is catalog or custom. It reads facts and changes nothing. Off by default.",
     "settings.health_offline_warn_days": "A device not seen for longer than this is marked Needs attention.",
     "settings.health_offline_crit_days": "A device not seen for longer than this is Critical. Must be more than the warning days.",
@@ -1037,14 +1037,14 @@
     "devices.bulk_alerts": "Choose On or Off for either alert; \"Leave as it is\" keeps each device's current choice. Devices you cannot edit are skipped.",
     "devices.bulk_notify_online": "Turn \"Notify when it comes online\" on or off for every selected device.",
     "devices.bulk_notify_offline": "Turn \"Notify when it goes offline\" on or off for every selected device.",
-    "provisioning.label": "A name you will recognise in e-mails and on device pages, e.g. \"AVD session hosts\". Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
+    "provisioning.label": "A name you will recognize in e-mails and on device pages, e.g. \"AVD session hosts\". Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
     "provisioning.group_id": "Every machine enrolled with this code joins this group. Replacing an old entry only ever happens inside it.",
     "provisioning.os": "Required. Only machines reporting this operating system can use the code; others are refused without taking a use.",
-    "provisioning.max_uses": "How many machines the code may enrol in total (1 to 100). Use the smallest number your rebuilds need.",
+    "provisioning.max_uses": "How many machines the code may enroll in total (1 to 100). Use the smallest number your rebuilds need.",
     "provisioning.ttl_days": "How long the code works (up to 365 days). Plan to replace it in your secret manager before then.",
     "provisioning.task_cap": "The most a device enrolled with this code may run. Each device still decides for itself (RH_TASKS / --tasks= in the build script); custom scripts can never be allowed by a reusable code.",
-    "provisioning.replace": "When a machine enrols, delete older entries of the same machine (same group, operating system and hostname) that are offline and were enrolled with this code or one you have since revoked. Online devices, devices a person enrolled and devices of other live codes are never deleted. Each deletion is audited and mailed to admins.",
-    "provisioning.keep_newest": "Optional, for machines that get a new name on every rebuild (such as AVD session hosts). After a machine enrols with this code, older machines this code enrolled into the same group and machine type beyond the newest N are deleted — only those that are offline, not disabled and were not connected or enrolled in the last 15 minutes. Leave it empty to keep every machine. Each rebuild still uses one enrolment, so allow enough (up to 100).",
+    "provisioning.replace": "When a machine enrolls, delete older entries of the same machine (same group, operating system and hostname) that are offline and were enrolled with this code or one you have since revoked. Online devices, devices a person enrolled and devices of other live codes are never deleted. Each deletion is audited and mailed to admins.",
+    "provisioning.keep_newest": "Optional, for machines that get a new name on every rebuild (such as AVD session hosts). After a machine enrolls with this code, older machines this code enrolled into the same group and machine type beyond the newest N are deleted — only those that are offline, not disabled and were not connected or enrolled in the last 15 minutes. Leave it empty to keep every machine. Each rebuild still uses one enrollment, so allow enough (up to 100).",
     "provisioning.command_unattended": "For build scripts. Put the code in the environment variable RH_PROVISION_CODE (from your secret manager) first; the command sends it in a header, so it is not in the address or in the process list. Run it as root (Linux, macOS) or Administrator/SYSTEM (Windows). On Windows, do not pass the code as a run-command parameter, not even a protected one: Windows logs it.",
     "provisioning.command": "The ordinary command with the code in the address, for trying the code once by hand. Avoid it in scripts: addresses end up in proxy logs and shell history, and Windows may log the whole command.",
     "device.provisioning": "This device enrolled itself with a reusable provisioning code (a build script), not with a one-time code a person typed. If you did not expect it, disable it and revoke the code on Enroll.",
@@ -1068,7 +1068,7 @@
     },
     "devices": {
       "title": "No devices yet",
-      "body": "Enrol your first machine: create a code, then type one short command on it.",
+      "body": "Enroll your first machine: create a code, then type one short command on it.",
       "action": {
         "label": "Enroll a device",
         "href": "/enroll",
@@ -1080,7 +1080,7 @@
     },
     "overview.activity": {
       "title": "No activity yet",
-      "body": "Sign-ins, enrolments and sessions will appear here as they happen.",
+      "body": "Sign-ins, enrollments and sessions will appear here as they happen.",
       "icon": "domain.nav.audit"
     },
     "overview.getting_started": {
@@ -1136,7 +1136,7 @@
     },
     "device.services": {
       "title": "No services",
-      "body": "Add SSH, RDP or VNC so you can connect. The device usually reports these itself when it enrols.",
+      "body": "Add SSH, RDP or VNC so you can connect. The device usually reports these itself when it enrolls.",
       "icon": "domain.object.tunnel"
     },
     "device.sessions": {
@@ -1155,13 +1155,13 @@
       "icon": "domain.action.probe"
     },
     "enroll.codes": {
-      "title": "No enrolment codes",
+      "title": "No enrollment codes",
       "body": "Codes you create appear here so you can see whether they were used, and revoke them.",
       "icon": "domain.nav.enroll"
     },
     "groups": {
       "title": "No groups yet",
-      "body": "Groups organise devices and limit what operators and viewers can see. Without groups, everyone with access sees every device.",
+      "body": "Groups organize devices and limit what operators and viewers can see. Without groups, everyone with access sees every device.",
       "action": {
         "label": "Create a group",
         "href": "/groups",
@@ -1238,7 +1238,7 @@
     },
     "login.intro": {
       "title": "Welcome to RemoteHound",
-      "body": "Sign in with the account your organisation gave you, and your machines are a browser tab away."
+      "body": "Sign in with the account your organization gave you, and your machines are a browser tab away."
     },
     "login.none": {
       "title": "No sign-in methods are set up",
@@ -1246,7 +1246,7 @@
     },
     "profile.identities": {
       "title": "No sign-in methods",
-      "body": "Your organisation has not enabled any providers to link."
+      "body": "Your organization has not enabled any providers to link."
     },
     "profile.credentials": {
       "title": "No saved logins",
@@ -1275,7 +1275,7 @@
     },
     "noaccess.proxy": {
       "title": "Your sign-in did not reach RemoteHound",
-      "body": "You are signed in to your organisation, but RemoteHound did not receive who you are, so it cannot let you in. Try signing in again. If this keeps happening, tell your admin: the sign-in proxy in front of RemoteHound is not passing your identity."
+      "body": "You are signed in to your organization, but RemoteHound did not receive who you are, so it cannot let you in. Try signing in again. If this keeps happening, tell your admin: the sign-in proxy in front of RemoteHound is not passing your identity."
     },
     "device.not_registered": {
       "title": "This device isn't registered",
@@ -1403,7 +1403,7 @@
     },
     "provisioning.codes": {
       "title": "No provisioning codes",
-      "body": "Create one with Connection type → Provisioning when a build script needs to enrol machines unattended.",
+      "body": "Create one with Connection type → Provisioning when a build script needs to enroll machines unattended.",
       "icon": "domain.nav.enroll"
     },
     "device.posture": {
@@ -1425,7 +1425,7 @@
     },
     "DEVICE_OFFLINE": {
       "title": "The device is offline",
-      "fix": "Its tunnel is not connected. Check the machine is on and online; it reconnects on its own. If it stays offline, look at its Client logs or re-run the enrolment command with a new code.",
+      "fix": "Its tunnel is not connected. Check the machine is on and online; it reconnects on its own. If it stays offline, look at its Client logs or re-run the enrollment command with a new code.",
       "doc": "/docs/devices"
     },
     "SERVICE_NOT_FORWARDED": {
@@ -1459,18 +1459,18 @@
       "doc": "/docs/errors"
     },
     "ENROLL_CODE_INVALID": {
-      "title": "That enrolment code is not valid",
+      "title": "That enrollment code is not valid",
       "fix": "Check for typing mistakes, or create a new code.",
       "doc": "/docs/enroll"
     },
     "ENROLL_CODE_EXPIRED": {
-      "title": "That enrolment code has expired",
+      "title": "That enrollment code has expired",
       "fix": "Create a new code; codes last 15 minutes by default.",
       "doc": "/docs/enroll"
     },
     "ENROLL_CODE_USED": {
-      "title": "That enrolment code was already used",
-      "fix": "Each code enrols one device. Create a new code.",
+      "title": "That enrollment code was already used",
+      "fix": "Each code enrolls one device. Create a new code.",
       "doc": "/docs/enroll"
     },
     "GROUP_NOT_EMPTY": {
@@ -1535,7 +1535,7 @@
     },
     "ENROLL_KEY_INVALID": {
       "title": "The device sent an unusable key",
-      "fix": "Re-run the enrolment command with a new code; it generates a fresh key.",
+      "fix": "Re-run the enrollment command with a new code; it generates a fresh key.",
       "doc": "/docs/errors"
     },
     "GROUP_NOT_FOUND": {
@@ -1704,7 +1704,7 @@
     },
     "TASK_RUN_STATE": {
       "title": "Not possible in this state",
-      "fix": "A run can be cancelled only before the device fetched it, and retried only after it finished without success. A script used by an active schedule cannot be deleted. Reload to see the current state.",
+      "fix": "A run can be canceled only before the device fetched it, and retried only after it finished without success. A script used by an active schedule cannot be deleted. Reload to see the current state.",
       "doc": "/docs/tasks"
     },
     "DEVICE_AT_RISK": {

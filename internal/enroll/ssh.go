@@ -1,8 +1,8 @@
 package enroll
 
-// Script-free enrolment over SSH (ADR-0005, docs/specs/CLIENT_PROTOCOL.md §9):
+// Script-free enrollment over SSH (ADR-0005, docs/specs/CLIENT_PROTOCOL.md §9):
 // the commands a person types, and the tunnel.Enroller the SSH server calls
-// when the username is an enrolment code.
+// when the username is an enrollment code.
 
 import (
 	"context"
@@ -246,7 +246,7 @@ func clientBanner(b string) string {
 // RedeemSSH implements tunnel.Enroller: it consumes the code and creates the
 // device in one store transaction, as Redeem does for the scripts. The
 // error's detail is shown in the person's terminal.
-func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.Redeemed, error) {
+func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrollment) (tunnel.Redeemed, error) {
 	ctx := context.Background()
 	method := "ssh-attended"
 	if r.PublicKey != "" {
@@ -264,7 +264,7 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrolment) (tunnel.
 	var out tunnel.Redeemed
 	var dev *model.Device
 	var warnings []string
-	var inherited *model.Device // a quarantined machine this re-enrols (ADR-0015)
+	var inherited *model.Device // a quarantined machine this re-enrolls (ADR-0015)
 	err := s.Store.Update(func(x *model.State) error {
 		e := x.Enrollments[enrollmentID]
 		if e == nil {

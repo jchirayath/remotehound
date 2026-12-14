@@ -7,7 +7,7 @@
 #   SSH on 22), knocking, a break-glass list holding the caller's address (so
 #   the suite cannot lock itself out of its own SSH), and RH_FIREWALL_MODE
 #   taken from the environment: the suite recreates the helper in enforce mode.
-# - An enrolment-only HTTPS listener on 8445 (Caddyfile.azure): /e/* and
+# - An enrollment-only HTTPS listener on 8445 (Caddyfile.azure): /e/* and
 #   /api/v1/enroll* only, no identity headers, the run's own test certificate.
 #   The admin UI stays on the loopback listeners, reached through SSH.
 # - mailpit, an SMTP sink for the notifications stage (no published ports;

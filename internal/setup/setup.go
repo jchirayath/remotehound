@@ -75,8 +75,8 @@ type Options struct {
 // and secret and are added in .env afterwards (docs/AUTH_PROVIDERS.md).
 var Providers = []struct{ ID, Name, Guide string }{
 	{"google", "Google", "Google Cloud console → APIs & Services → Credentials → Create credentials → OAuth client ID.\n" +
-		"  Application type: Web application. Authorised redirect URI:"},
-	{"entra", "Microsoft Entra ID (Microsoft 365 / Azure AD)", "Entra admin centre → App registrations → New registration. Platform: Web. Redirect URI:"},
+		"  Application type: Web application. Authorized redirect URI:"},
+	{"entra", "Microsoft Entra ID (Microsoft 365 / Azure AD)", "Entra admin center → App registrations → New registration. Platform: Web. Redirect URI:"},
 	{"github", "GitHub", "GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. Authorization callback URL:"},
 	{"oidc", "Another OpenID Connect provider (Okta, Keycloak, Authentik, Auth0…)", "In your provider, create a confidential web client with the redirect URI:"},
 }
@@ -285,7 +285,7 @@ func (r *run) ask(ctx context.Context) (map[string]string, error) {
 		if strings.Contains(a.Tenant, "-") { // one tenant: are its directory e-mails verified?
 			if !r.NonInteractive && a.TrustEmail == "" {
 				r.say("\nRemoteHound matches people by a verified e-mail (you, as first admin, included). Entra does not")
-				r.say("mark e-mails verified, so for a tenant only your organisation controls, RemoteHound can trust them.")
+				r.say("mark e-mails verified, so for a tenant only your organization controls, RemoteHound can trust them.")
 				r.say("Say no if guests or others can set an e-mail in this directory; then add people by role mapping.")
 			}
 			def := "yes"

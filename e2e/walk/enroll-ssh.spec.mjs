@@ -1,4 +1,4 @@
-// Script-free enrolment (ADR-0005): both connection types show their ssh
+// Script-free enrollment (ADR-0005): both connection types show their ssh
 // commands in light and dark, pass axe, and a one-time code never offers a
 // script. Screenshots are the THEME-9 evidence.
 // @kind:walkthrough
@@ -58,7 +58,7 @@ test('@feature:enroll revoking the waited-on code from the list stops polling it
   const polls = []
   const onePath = /^\/api\/v1\/enrollments\/enr_[A-Za-z0-9]+$/
   page.on('request', r => { if (r.method() === 'GET' && onePath.test(new URL(r.url()).pathname)) polls.push(Date.now()) })
-  const codes = page.getByRole('region', { name: 'Enrolment codes' }).or(page.locator('section[aria-labelledby=codes-h]'))
+  const codes = page.getByRole('region', { name: 'Enrollment codes' }).or(page.locator('section[aria-labelledby=codes-h]'))
   await codes.getByRole('row').filter({ hasText: name }).first().getByRole('button', { name: 'Revoke' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click()
   await expect(page.getByText('Code revoked')).toBeVisible()

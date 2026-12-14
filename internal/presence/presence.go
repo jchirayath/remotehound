@@ -13,7 +13,7 @@
 //     offline threshold; a reconnect before that cancels it.
 //   - "came online" fires only if the device had been offline at least the
 //     online threshold. A device that never connected before (the first login
-//     after enrolment) does not count.
+//     after enrollment) does not count.
 //   - At most one notice per direction per device per Cooldown (persisted on
 //     the device, so a restart does not reset it).
 //   - After a server start, for the offline threshold (the grace period),
@@ -185,7 +185,7 @@ func (w *Watcher) Connected(id string, prevSeen time.Time) {
 		since = prevSeen // offline since before this process saw it
 	}
 	if since.IsZero() {
-		return // the first connection after enrolment
+		return // the first connection after enrollment
 	}
 	onAfter, _ := w.thresholds()
 	if now.Sub(since) < onAfter {

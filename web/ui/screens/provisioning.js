@@ -1,5 +1,5 @@
 /**
- * Provisioning codes on the Enroll screen (ADR-0011): reusable enrolment codes for build scripts that
+ * Provisioning codes on the Enroll screen (ADR-0011): reusable enrollment codes for build scripts that
  * rebuild machines unattended. Admins only (provisioning.manage); creating and revoking ask for the
  * passkey when step-up is on (api.js handles STEPUP_REQUIRED).
  *
@@ -21,7 +21,7 @@ import {
 /** The "treat it like a password" warning, shown on the form and with the new code. */
 function secretWarning() {
   return banner('warning', 'Treat a provisioning code like a password',
-    `Anyone who has it can enrol machines into its group, unattended, until it is used up or expires. Store it in a secret manager (for example Azure Key Vault) and give it to the build script as ${PROV_ENV}; never put it in a script, a repository, a ticket or a log. If it leaks, revoke it here.`)
+    `Anyone who has it can enroll machines into its group, unattended, until it is used up or expires. Store it in a secret manager (for example Azure Key Vault) and give it to the build script as ${PROV_ENV}; never put it in a script, a repository, a ticket or a log. If it leaks, revoke it here.`)
 }
 
 /**
@@ -33,7 +33,7 @@ export function provisioningForm(o) {
     label: field({ id: 'provisioning.label', label: 'Label', maxlength: 64, required: true, placeholder: 'e.g. AVD session hosts' }),
     group_id: field({ id: 'provisioning.group_id', label: 'Group', type: 'select', options: [{ value: '', label: 'Default group' }] }),
     os: field({ id: 'provisioning.os', label: 'Machine type', type: 'select', required: true, value: '', options: [{ value: '', label: 'Choose…' }, ...PROV_OS] }),
-    max_uses: field({ id: 'provisioning.max_uses', label: 'Enrolments allowed', type: 'number', min: 1, max: PROV_LIMITS.maxUses, value: String(PROV_LIMITS.defaultUses) }),
+    max_uses: field({ id: 'provisioning.max_uses', label: 'Enrollments allowed', type: 'number', min: 1, max: PROV_LIMITS.maxUses, value: String(PROV_LIMITS.defaultUses) }),
     ttl_days: field({ id: 'provisioning.ttl_days', label: 'Valid for', type: 'select', value: String(PROV_LIMITS.defaultDays), options: PROV_EXPIRY.map(([v, l]) => ({ value: String(v), label: l })) }),
     task_cap: field({ id: 'provisioning.task_cap', label: 'Device tasks allowed', type: 'select', value: 'off', options: PROV_TASKS }),
     replace: field({ id: 'provisioning.replace', label: 'Replace the old entry of a rebuilt machine', type: 'checkbox', value: false }),
@@ -44,7 +44,7 @@ export function provisioningForm(o) {
   const msg = h('div', { class: 'form__msg' })
   const form = h('form', { class: 'form', novalidate: true },
     h('h2', { id: 'enroll-h', class: 'card__title' }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, '1'), 'Create a provisioning code'),
-    h('p', { class: 'muted' }, 'A reusable code for build scripts that enrol machines without anyone watching, such as a VM rebuilt from a template. Admins only.'),
+    h('p', { class: 'muted' }, 'A reusable code for build scripts that enroll machines without anyone watching, such as a VM rebuilt from a template. Admins only.'),
     secretWarning(),
     msg,
     h('div', { class: 'form__grid' }, f.label.el, f.group_id.el, f.os.el, f.max_uses.el, f.ttl_days.el, f.task_cap.el, f.keep_newest.el),
@@ -127,7 +127,7 @@ export function provisioningList() {
   })
   async function revoke(p) {
     const ok = await confirmDialog({ title: `Revoke provisioning code “${p.label}”?`,
-      body: 'It stops working at once: every build script that uses it fails to enrol until you give it a new code. Devices it already enrolled stay.', confirmLabel: 'Revoke', tone: 'danger' })
+      body: 'It stops working at once: every build script that uses it fails to enroll until you give it a new code. Devices it already enrolled stay.', confirmLabel: 'Revoke', tone: 'danger' })
     if (!ok) return
     try {
       await api.del(`/api/v1/provisioning-codes/${encodeURIComponent(p.id)}`)

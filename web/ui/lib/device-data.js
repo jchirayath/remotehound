@@ -7,7 +7,7 @@ export function seenRows(device) {
   return [...(device?.seen_addrs || [])].sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)))
 }
 
-/** What an address row is: the enrolment address, the current one, or a past one. */
+/** What an address row is: the enrollment address, the current one, or a past one. */
 export function seenNote(s, device) {
   const parts = []
   if (s.enrol) parts.push('Enrolled from here')
@@ -24,7 +24,7 @@ export const CERT_MODES = [
 ]
 
 /**
- * Normalise a pasted SHA-256 certificate fingerprint exactly as the server does
+ * Normalize a pasted SHA-256 certificate fingerprint exactly as the server does
  * (validate.CertFingerprint): 64 hex digits, run together or as 32 pairs joined by one
  * consistent ':' or '-', any case, surrounding spaces ignored. Returns 'aa:bb:…' or null.
  */

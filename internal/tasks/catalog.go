@@ -163,7 +163,7 @@ var Catalog = []Def{
 	// Read-only (CLIENT_PROTOCOL §12.11): the device reads its own error log
 	// and sends back a summary it worked out itself, never the raw log. Log
 	// lines may name people, so the output is for admins only (AdminOutput).
-	{Name: LogsErrorsTask, Title: "Analyze error logs", Description: "Reads the error and fault entries of the last hours (log show on macOS, the journal or syslog on Linux, the System and Application event logs on Windows) and summarises them on the device: how many, the top sources, the most frequent messages and the latest entries. Reads only; changes nothing. The output is shown to admins only.",
+	{Name: LogsErrorsTask, Title: "Analyze error logs", Description: "Reads the error and fault entries of the last hours (log show on macOS, the journal or syslog on Linux, the System and Application event logs on Windows) and summarizes them on the device: how many, the top sources, the most frequent messages and the latest entries. Reads only; changes nothing. The output is shown to admins only.",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, AdminOutput: true, TimeoutSeconds: 600, Recurring: true,
 		MinClient: map[string]int{"macos": 4, "linux": 4, "windows": 4},
 		Params: []Param{

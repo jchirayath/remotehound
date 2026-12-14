@@ -4,7 +4,7 @@
  * click (Safari needs a user gesture), runs `passkeys.confirm(err.stepup)`.
  *
  * Resolves 'retry' (send the request again: confirmed, or try again with a fresh challenge) or
- * false (cancelled). States: ready → waiting → error (with request ID) or done; no-support.
+ * false (canceled). States: ready → waiting → error (with request ID) or done; no-support.
  */
 import { h, uid, replace } from './dom.js'
 import { icon } from './icons.js'

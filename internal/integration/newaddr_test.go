@@ -1,5 +1,5 @@
 // "Device connected from a new address" alerts end to end in-process: the
-// real enrolment and tunnel login, then later logins through the device
+// real enrollment and tunnel login, then later logins through the device
 // service's tunnel hook with other source addresses (in-process every socket
 // comes from 127.0.0.1).
 //
@@ -19,13 +19,13 @@ func TestNewAddressAlertsOncePerAddress(t *testing.T) {
 	h, m := startWithMail(t)
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
-	devID := enrolOnline(t, h, grp.Data.ID) // enrolment and first login from 127.0.0.1: no alert
+	devID := enrollOnline(t, h, grp.Data.ID) // enrollment and first login from 127.0.0.1: no alert
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if n := len(m.all()); n != 1 { // the "new device" e-mail only
-		t.Fatalf("e-mails after enrolment: %d", n)
+		t.Fatalf("e-mails after enrollment: %d", n)
 	}
 	if auditHas(t, h, "device.new_address", "success") {
-		t.Fatal("the first login after enrolment raised device.new_address")
+		t.Fatal("the first login after enrollment raised device.new_address")
 	}
 
 	// The device roams: a new address alerts once, a repeat does not.
@@ -55,12 +55,12 @@ func TestNewAddressAlertsOncePerAddress(t *testing.T) {
 			SeenAddrs []struct {
 				Addr     string
 				Connects int
-				Enrol    bool
+				Enroll   bool `json:"enrol"`
 			} `json:"seen_addrs"`
 		}
 	}
 	h.do("GET", "/api/v1/devices/"+devID, nil, 200, &dev)
-	if len(dev.Data.SeenAddrs) != 2 || dev.Data.SeenAddrs[0].Addr != "127.0.0.1" || !dev.Data.SeenAddrs[0].Enrol ||
+	if len(dev.Data.SeenAddrs) != 2 || dev.Data.SeenAddrs[0].Addr != "127.0.0.1" || !dev.Data.SeenAddrs[0].Enroll ||
 		dev.Data.SeenAddrs[1].Addr != "198.51.100.5" || dev.Data.SeenAddrs[1].Connects != 2 {
 		t.Fatalf("seen_addrs: %+v", dev.Data.SeenAddrs)
 	}

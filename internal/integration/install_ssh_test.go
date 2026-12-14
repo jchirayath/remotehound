@@ -1,7 +1,7 @@
 package integration
 
 // Making a typed device permanent without HTTPS, end to end through the real
-// app: typed RSA enrolment (older Mac) → `<id>+install` fetches the install
+// app: typed RSA enrollment (older Mac) → `<id>+install` fetches the install
 // script over SSH → the watchdog's `agent v1` makes it a script device.
 //
 // @kind:integration

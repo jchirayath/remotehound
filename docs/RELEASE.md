@@ -72,7 +72,7 @@ server offers the version that is built into it (`client/signed/client.json`), o
 an admin turns that on in **Settings → Client updates**.
 
 The public keys go into the repository as `client/signed/<name>.pub` and are built into the server: that is what new
-devices get at enrolment. Add them **before** the first signed version, in their own reviewed commit. While there are no
+devices get at enrollment. Add them **before** the first signed version, in their own reviewed commit. While there are no
 `.pub` files, servers built from this repository have no project version to offer, and a release needs no signed file.
 
 **The keys, once.** The maintainer makes two on their own computer, one in use and one spare, each with its own strong

@@ -20,7 +20,7 @@ type banView struct {
 	Addr      string    `json:"addr"`
 	Reason    string    `json:"reason"`
 	Counts    string    `json:"counts"`
-	Offences  int       `json:"offences"`
+	Offenses  int       `json:"offences"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -35,7 +35,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 	s.Store.View(func(st *model.State) {
 		for _, b := range st.FirewallBans {
 			if b.Active(now) {
-				out = append(out, banView{ID: b.ID, Addr: b.Addr, Reason: b.Reason, Counts: b.Counts, Offences: b.Offences, CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt})
+				out = append(out, banView{ID: b.ID, Addr: b.Addr, Reason: b.Reason, Counts: b.Counts, Offenses: b.Offenses, CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt})
 			}
 		}
 	})
@@ -44,7 +44,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 }
 
 // unban: DELETE /api/v1/firewall/bans/{id} — lift a ban now and forget the
-// address's offences (an admin decided it is not hostile).
+// address's offenses (an admin decided it is not hostile).
 func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.FirewallWrite) {
 		return

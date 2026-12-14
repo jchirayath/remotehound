@@ -10,7 +10,7 @@
 //     the session ID and their purpose (register | stepup).
 //   - A verified assertion yields a grant: a random token for an HttpOnly,
 //     SameSite=Strict cookie, stored here only as its SHA-256, valid for
-//     Window, and honoured only for the same user and session.
+//     Window, and honored only for the same user and session.
 //   - The RP ID is the public URL's host; the origin must equal the public
 //     URL's origin exactly (internal/webauthn does the checks).
 //   - State: passkeys persist in the store; challenges and grants live in
@@ -89,7 +89,7 @@ const (
 	ActPasskeyLoginPolicy = "device.login_policy"
 )
 
-// Provisioning codes (ADR-0011): a reusable secret that enrols machines
+// Provisioning codes (ADR-0011): a reusable secret that enrolls machines
 // unattended, and revoking one stops every build script that uses it.
 const (
 	ActProvisioningCreate = "provisioning.create"
@@ -135,10 +135,10 @@ var Actions = []Action{
 	{ActTaskRun, "Run, schedule, retry or resume a device task (read-only tasks excepted)"},
 	{ActTaskScript, "Add or change a custom script"},
 	{ActChannelCreate, "Add a notification channel"},
-	{ActEnrollmentCreate, "Create an enrolment code"},
+	{ActEnrollmentCreate, "Create an enrollment code"},
 	{ActDeviceService, "Add or change a device's service (port, shared login or options)"},
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
-	{ActProvisioningCreate, "Create a provisioning code (reusable enrolment for build scripts)"},
+	{ActProvisioningCreate, "Create a provisioning code (reusable enrollment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},
 	{ActClientUpdates, "Change the keys for signed client updates, or add or remove a signed version"},
 	{ActPasskeyLogin, "Sign in to a machine over SSH with your passkey instead of its password (always confirmed)"},

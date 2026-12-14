@@ -1,5 +1,5 @@
 // Passkey step-up (ADR-0009) on device tasks, notification channels,
-// enrolment codes and device services: each is gated, every authorization
+// enrollment codes and device services: each is gated, every authorization
 // and validation refusal comes before the passkey prompt, and read-only
 // catalog tasks are exempt.
 //
@@ -108,7 +108,7 @@ func TestStepUpGatesDeviceTasks(t *testing.T) {
 	}
 }
 
-func TestStepUpGatesChannelsEnrolmentAndServices(t *testing.T) {
+func TestStepUpGatesChannelsEnrollmentAndServices(t *testing.T) {
 	h := start(t)
 	h.app.Notifier.HTTP = &capDoer{}
 	dev := newDevice(t, h, "ada-desk")
@@ -122,11 +122,11 @@ func TestStepUpGatesChannelsEnrolmentAndServices(t *testing.T) {
 	if _, _, action := stepUpChallenge(t, st, b); action != "notify.channel_create" {
 		t.Fatalf("channel action %q", action)
 	}
-	// An enrolment code: an unknown group is refused first.
+	// An enrollment code: an unknown group is refused first.
 	h.do("POST", "/api/v1/enrollments", map[string]any{"name": "x", "group_id": "grp_doesnotexist0001"}, 400, nil)
 	st, b = h.call("POST", "/api/v1/enrollments", map[string]any{"name": "new-laptop"})
 	if _, _, action := stepUpChallenge(t, st, b); action != "enrollment.create" {
-		t.Fatalf("enrolment action %q", action)
+		t.Fatalf("enrollment action %q", action)
 	}
 	// A device service: a bad option and an unknown device are refused first.
 	h.do("PUT", "/api/v1/devices/"+dev+"/services/rdp", map[string]any{"remote_port": 3389, "options": map[string]string{"ignore-cert": "true"}}, 400, nil)
@@ -195,7 +195,7 @@ func TestStepUpDeniedPathsComeBeforeThePrompt(t *testing.T) {
 	st, b = o.call("POST", "/api/v1/tasks/scripts", map[string]any{"name": "x", "body": "#!/bin/sh\n"})
 	wantCode(st, b, 403, "AUTH_FORBIDDEN")
 
-	// Enrolment codes: only into their own groups.
+	// Enrollment codes: only into their own groups.
 	st, b = o.call("POST", "/api/v1/enrollments", map[string]any{"name": "x", "group_id": otherGrp})
 	wantCode(st, b, 403, "AUTH_FORBIDDEN")
 	st, b = o.call("POST", "/api/v1/enrollments", map[string]any{"name": "x", "group_id": myGrp})

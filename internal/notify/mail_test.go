@@ -19,7 +19,7 @@ import (
 )
 
 // A new device, a knock and a notice must be told apart at a glance: their
-// own icon in the subject, badge, and colour in the HTML.
+// own icon in the subject, badge, and color in the HTML.
 func TestMailKindsLookDifferent(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
@@ -42,7 +42,7 @@ func TestMailKindsLookDifferent(t *testing.T) {
 			t.Errorf("subject %d: %q", i, got.subject)
 		}
 		if !strings.Contains(got.html, k.label) || !strings.Contains(got.html, "background:"+k.strong) || got.body == "" {
-			t.Errorf("e-mail %d (%s) lacks its badge or colour", i, w.kind)
+			t.Errorf("e-mail %d (%s) lacks its badge or color", i, w.kind)
 		}
 		seen[k.strong+k.icon] = true
 	}

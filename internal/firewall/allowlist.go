@@ -58,7 +58,7 @@ type Service struct {
 	pushErr    error
 	generation int64
 	// planStatusAt: when PlanAutoKnock last asked the helper for a status it
-	// had not cached (rate limit for enrolments while the helper is down).
+	// had not cached (rate limit for enrollments while the helper is down).
 	planStatusAt time.Time
 	rules        RulesState
 }
@@ -172,7 +172,7 @@ func (s *Service) Sync(ctx context.Context) error {
 	if !s.Configured() {
 		return nil
 	}
-	// Serialised, and each push carries a generation the helper only accepts
+	// Serialized, and each push carries a generation the helper only accepts
 	// if it is newer than the last: a slow sync can never undo a later change.
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()

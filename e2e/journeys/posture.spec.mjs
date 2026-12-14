@@ -6,7 +6,7 @@
 // Health tab (banner, list badge and filter), Clear asking for a passkey every time (the e2e admin has none,
 // so it is refused and the device stays at risk) — and the denied paths (operators cannot mark, clear or
 // connect anyway; another group's device is 404).
-import { test, expect, open, api, ADMIN, OPERATOR, enrolDevice } from '../fixtures.mjs'
+import { test, expect, open, api, ADMIN, OPERATOR, enrollDevice } from '../fixtures.mjs'
 
 const NAME = `e2e-posture-${Date.now().toString(36)}`
 
@@ -55,7 +55,7 @@ test('@feature:posture admin turns on posture checks in Settings; the server sch
 })
 
 test('@feature:posture @feature:devices admin marks a device at risk: banner, badge, filter; Clear needs a passkey', async ({ page, request }) => {
-  const id = await enrolDevice(request, { name: NAME, os: 'linux' })
+  const id = await enrollDevice(request, { name: NAME, os: 'linux' })
   made.push(id)
   await open(page, `/devices/${id}?tab=health`)
   const card = page.getByRole('region', { name: 'Security posture' })
@@ -95,7 +95,7 @@ test('@feature:posture @feature:devices admin marks a device at risk: banner, ba
 
 test('@feature:posture denied paths: operators cannot mark, clear or connect anyway; another group\'s device is 404', async ({ request }) => {
   const e2e = (await api(request, ADMIN, 'GET', '/api/v1/groups')).body.data.find(g => g.name === 'E2E') // the operator's group (global-setup)
-  const own = await enrolDevice(request, { name: `${NAME}-own`, os: 'linux', groupId: e2e.id })
+  const own = await enrollDevice(request, { name: `${NAME}-own`, os: 'linux', groupId: e2e.id })
   made.push(own)
   expect(await call(request, OPERATOR, 'GET', `/api/v1/devices/${own}/posture`)).toBe(200)
   expect(await call(request, OPERATOR, 'POST', `/api/v1/devices/${own}/posture/quarantine`, { note: 'x' })).toBe(403)
@@ -103,7 +103,7 @@ test('@feature:posture denied paths: operators cannot mark, clear or connect any
   expect(await call(request, OPERATOR, 'POST', `/api/v1/devices/${own}/connect`, { service: 'ssh', posture_override: true })).toBe(403)
 
   const grp = (await api(request, ADMIN, 'POST', '/api/v1/groups', { name: `${NAME}-lab` })).body.data
-  const lab = await enrolDevice(request, { name: `${NAME}-lab`, os: 'linux', groupId: grp.id })
+  const lab = await enrollDevice(request, { name: `${NAME}-lab`, os: 'linux', groupId: grp.id })
   made.push(lab)
   expect(await call(request, OPERATOR, 'GET', `/api/v1/devices/${lab}/posture`)).toBe(404)
   expect(await call(request, OPERATOR, 'POST', `/api/v1/devices/${lab}/posture/quarantine`, { note: 'x' })).toBe(404)

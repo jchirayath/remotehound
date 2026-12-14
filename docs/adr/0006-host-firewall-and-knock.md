@@ -43,7 +43,7 @@ Constraints:
 - **Modes:** `monitor` (count and remember what would be dropped; accept everything) and `enforce`.
   A rollout starts in monitor mode until the Firewall screen shows no unexpected would-drops.
 - **Desired state comes from RemoteHound**; the helper replaces every set's contents in one atomic
-  batch on every change and every 60 s. Pushes are serialised and carry a generation (wall-clock
+  batch on every change and every 60 s. Pushes are serialized and carry a generation (wall-clock
   nanoseconds); the helper refuses one older than the last it applied, so a slow sync cannot undo a
   newer change. The API listens on the Docker `edge` network's gateway address and answers only
   `RH_FIREWALL_ALLOW_FROM` (RemoteHound's pinned address) and local addresses, with a bearer token
@@ -98,16 +98,16 @@ Constraints:
   "Create knock command"; the commands are built server-side from allow-listed values only (hex
   secret, ID by regex, the SSH public host by regex, integers).
 - **Auto-knock (the watchdog knocks by itself; CLIENT_PROTOCOL §11, client version 2).** When the
-  helper has knocking on, enrolment that installs a watchdog — the script redeem and `install v1` for a
-  typed device — creates a **device-owned credential** (`auto: true`, "created at enrolment"), for the
+  helper has knocking on, enrollment that installs a watchdog — the script redeem and `install v1` for a
+  typed device — creates a **device-owned credential** (`auto: true`, "created at enrollment"), for the
   profiles holding the tunnel port, default open duration, audited `firewall.knock_create` (no e-mail of
   its own: the new-device mail covers it); `install v1` replaces the device's previous one (a script
-  re-enrolment makes a new device, whose old entry keeps its own until deleted). The device gets `{id, secret, base, range, host}` (all
+  re-enrollment makes a new device, whose old entry keeps its own until deleted). The device gets `{id, secret, base, range, host}` (all
   allow-listed) and stores it as `knock.conf` beside its key, as privately. The watchdog knocks on start
   and before reconnecting after a refused or timed-out connect (not after an auth failure), at most
   once per 30 s window, then waits 1.5 s; macOS/Linux use `knock.sh` (bash for `/dev/udp`, the watchdog
   stays `/bin/sh`), Windows `HMACSHA256` + `UdpClient`. Deleting the credential in the console only
-  stops auto-knocking until the next enrolment. Choices beyond the first sketch, and why:
+  stops auto-knocking until the next enrollment. Choices beyond the first sketch, and why:
   - *Only clients that say they can store it* (`client_version` ≥ 2) get one: a saved older script
     would discard the secret, leaving a live credential nobody uses.
   - *The secret is never on a command line.* The one-liner's `openssl dgst -hmac <secret>` shows the key
@@ -125,22 +125,22 @@ Constraints:
     can never point knocks anywhere else.
   - Plan (status, sealing) happens before the store transaction, only for a code that can be redeemed,
     and storing inside it (re-checking the SSH host and port); a helper that is down is asked at most
-    every 30 s. A missing helper, knocking off or a full table (2000) never fails an enrolment (a full
+    every 30 s. A missing helper, knocking off or a full table (2000) never fails an enrollment (a full
     table is logged and audited as `auto_knock: not_stored`).
 - **Knocking is not authentication.** It only lets an address *try*: the tunnel still needs the device
   key, admin SSH its key, mail its password. It exists to shrink who can reach the port.
 - Inbound mail (25) cannot be knock-gated (senders cannot knock); the profile list refuses it.
 
-### Enrolment address (added 2026-11-29)
-- Setting `firewall_auto_allow_enrolment` (default **off**): after a successful enrolment (script
+### Enrollment address (added 2026-11-29)
+- Setting `firewall_auto_allow_enrolment` (default **off**): after a successful enrollment (script
   redeem or typed ssh), RemoteHound adds an allowlist entry for the address the device enrolled from
   (`client_ip`: the API's one client-address rule, `X-Forwarded-For` only from `RH_TRUSTED_PROXIES`;
   the tunnel's peer address for ssh). The entry is a single address (`ParseEntryPrefix`; loopback,
   link-local and the like are skipped), owned by the device (deleted with it, not applied while it is
-  disabled), labelled `enrolment address`, created by `system`, on `firewall_auto_allow_profile`
+  disabled), labeled `enrollment address`, created by `system`, on `firewall_auto_allow_profile`
   (default `tunnel`; a profile the helper does not report adds nothing) and expires after
   `firewall_auto_allow_days` (default 30, 1–365). Audited as an ordinary `firewall.entry_create`
-  with `by: system`, `reason: enrolment`; the push runs in the background so enrolment never waits
+  with `by: system`, `reason: enrollment`; the push runs in the background so enrollment never waits
   for the helper.
 - **Why:** without it, a device enrolled after the switch to enforce redeems its code over HTTPS (not
   protected) and then cannot open its tunnel. With it, the address that just proved a valid code is
@@ -152,7 +152,7 @@ Constraints:
 - Setting `firewall_auto_ban` (default **off**). A source address that keeps failing gets a temporary
   **deny on every protected port**. Signals, per address, over 10 minutes:
   - **tunnel auth failure**: a tunnel handshake that ended without a login after a credential was
-    refused (wrong key, unknown device, refused enrolment code). Reported by `internal/tunnel`
+    refused (wrong key, unknown device, refused enrollment code). Reported by `internal/tunnel`
     through `Config.OnAuthFailure`, fed by x/crypto's `AuthLogCallback`: it observes, never decides,
     and fires once per failed handshake (an agent that offers a wrong key, then the right one, logs in
     and is not counted). A *correct* key refused by policy (disabled or attended device) is not
@@ -160,10 +160,10 @@ Constraints:
     once, with one exception: a handshake with **exactly one** refused attempt, for the username of
     an **existing device** (a watchdog holding a stale key, retrying forever), carries that device ID
     as a retry key and counts once per window per (address, device), so a fleet cannot ban its own
-    NAT. Any other failure — unknown device IDs, enrolment codes, several attempts or usernames in one
+    NAT. Any other failure — unknown device IDs, enrollment codes, several attempts or usernames in one
     handshake — has no key and always counts; the key is never a free client choice. Threshold
     `firewall_ban_tunnel_failures` (default 10, 3–1000).
-  - **wrong enrolment code**: a code that matches no enrolment, over HTTPS or as an SSH username
+  - **wrong enrollment code**: a code that matches no enrollment, over HTTPS or as an SSH username
     (`enroll.Service.OnWrongCode`), one signal per lookup — an SSH connection can try 3 codes and
     counts 3, plus one tunnel failure for the handshake; paused callers are not checked and not
     counted. Threshold `firewall_ban_wrong_codes` (default 10).
@@ -207,7 +207,7 @@ Constraints:
   whole state); the helper validates them
   (single client address, ≤ `MaxBanTTL`, ≤ 4096 per set) and carries ban sets across a rebuild.
 - **Admin:** Firewall → **Banned now** (admins; `GET /api/v1/firewall/bans`), **Unban**
-  (`DELETE /api/v1/firewall/bans/{id}`, which also forgets the offences). Audited `firewall.ban`
+  (`DELETE /api/v1/firewall/bans/{id}`, which also forgets the offenses). Audited `firewall.ban`
   (system; addr, reason, counts, offences, minutes, expires_at) and `firewall.unban`; bans are a line in
   the security digest (always worth an e-mail), never an instant e-mail.
 - IPv6: a ban is one address, not the /64; an attacker rotating inside its /64 is slowed only by the

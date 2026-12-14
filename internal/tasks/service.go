@@ -116,11 +116,11 @@ func Eligible(d *model.Device, def *Def, set *model.Settings) (bool, string) {
 	case d.Status != model.DeviceActive:
 		return false, "the device is disabled"
 	case d.Transport == model.TransportManual || d.Transport == model.TransportAttended:
-		return false, "typed connection: no task runner (install the client with the enrol command to run tasks)"
+		return false, "typed connection: no task runner (install the client with the enroll command to run tasks)"
 	case d.InstallScope == "user":
 		return false, "installed for one user only: tasks need a system-wide (sudo) install"
 	case d.InstallScope != "system":
-		return false, "the install type is not reported as system-wide (re-run the enrol command with sudo to run tasks)"
+		return false, "the install type is not reported as system-wide (re-run the enroll command with sudo to run tasks)"
 	case d.OS == "":
 		return false, "the device has not reported its operating system"
 	case d.AgentProtocol < 2:
@@ -752,23 +752,23 @@ func (s *Service) Resume(ctx context.Context, a *authz.Actor, id string, operato
 	return out, err
 }
 
-// Stop ends a schedule: no more occurrences, pending runs cancelled.
+// Stop ends a schedule: no more occurrences, pending runs canceled.
 func (s *Service) Stop(ctx context.Context, a *authz.Actor, id string, operatorsRun bool) error {
-	cancelled := 0
+	canceled := 0
 	_, err := s.mutateSchedule(a, id, operatorsRun, func(st *model.State, sch *model.TaskSchedule) error {
 		now := s.now()
 		sch.Finished, sch.Paused, sch.NextRunAt, sch.SealedSecret = true, false, nil, ""
 		for _, r := range st.TaskRuns {
 			if r.ScheduleID == id && (r.Status == model.RunPending || r.Status == model.RunSent) {
-				r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunCancelled, "the task was stopped", &now, ""
+				r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunCanceled, "the task was stopped", &now, ""
 				r.Touch(now)
-				cancelled++
+				canceled++
 			}
 		}
 		return nil
 	})
 	if err == nil {
-		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+id, map[string]any{"cancelled_runs": cancelled})
+		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+id, map[string]any{"cancelled_runs": canceled})
 	}
 	return err
 }
@@ -807,10 +807,10 @@ func (s *Service) Cancel(ctx context.Context, a *authz.Actor, id string, operato
 	var out model.TaskRun
 	err := s.mutateRun(a, id, operatorsRun, func(_ *model.State, r *model.TaskRun) error {
 		if r.Status != model.RunPending && r.Status != model.RunSent {
-			return apierr.Conflict(apierr.CodeTaskRunState, "Only runs the device has not fetched yet can be cancelled (this one is "+r.Status+").")
+			return apierr.Conflict(apierr.CodeTaskRunState, "Only runs the device has not fetched yet can be canceled (this one is "+r.Status+").")
 		}
 		now := s.now()
-		r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunCancelled, "cancelled by "+a.Email, &now, ""
+		r.Status, r.Reason, r.FinishedAt, r.SealedSecret = model.RunCanceled, "canceled by "+a.Email, &now, ""
 		r.Touch(now)
 		out = *r
 		return nil
@@ -825,7 +825,7 @@ func (s *Service) Cancel(ctx context.Context, a *authz.Actor, id string, operato
 // Retryable reports whether a finished run may be retried.
 func Retryable(status string) bool {
 	switch status {
-	case model.RunFailed, model.RunTimedOut, model.RunInterrupted, model.RunExpired, model.RunMissed, model.RunCancelled, model.RunRefused, model.RunSkipped:
+	case model.RunFailed, model.RunTimedOut, model.RunInterrupted, model.RunExpired, model.RunMissed, model.RunCanceled, model.RunRefused, model.RunSkipped:
 		return true
 	}
 	return false
@@ -909,7 +909,7 @@ func (s *Service) Output(runID string) string {
 
 // ---- the scheduler ---------------------------------------------------------------------
 
-// Tick materialises due occurrences, ends runs whose window passed, applies
+// Tick materializes due occurrences, ends runs whose window passed, applies
 // stop-on-failure-rate, and sends `task` lines to online devices (within each
 // schedule's concurrency cap). Job task-scheduler, every 30 s; also after a
 // device connects, a result arrives, or a "now" schedule is created.
@@ -970,13 +970,13 @@ func (s *Service) Tick(ctx context.Context) error {
 				}
 				if def.HasSecret() {
 					if secret == "" {
-						r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "the password could not be read", &now
+						r.Status, r.Reason, r.FinishedAt = model.RunCanceled, "the password could not be read", &now
 						continue
 					}
 					sealed, err := s.Secrets.Seal(secret, runAAD(r.ID))
 					if err != nil {
 						sealErr = err
-						r.Status, r.Reason, r.FinishedAt = model.RunCancelled, "the password could not be sealed", &now
+						r.Status, r.Reason, r.FinishedAt = model.RunCanceled, "the password could not be sealed", &now
 						continue
 					}
 					r.SealedSecret = sealed
@@ -1034,7 +1034,7 @@ func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) (changed b
 			continue
 		}
 		switch r.Status {
-		case model.RunNotEligible, model.RunCancelled, model.RunMissed:
+		case model.RunNotEligible, model.RunCanceled, model.RunMissed:
 			continue // never ran: not part of the rate
 		}
 		a := counts[r.ScheduleID]
@@ -1191,7 +1191,7 @@ func (s *Service) revalidateLocked(st *model.State, now time.Time) (changed bool
 		switch r.Status {
 		case model.RunPending, model.RunSent:
 			if _, ok := st.Devices[r.DeviceID]; !ok {
-				end(model.RunCancelled, "the device was deleted")
+				end(model.RunCanceled, "the device was deleted")
 				continue
 			}
 			sch := st.TaskSchedules[r.ScheduleID]
@@ -1889,7 +1889,7 @@ const (
 // line with Settings (read in the same transaction, so concurrent toggles
 // cannot leave one behind): on = one live schedule targeting every device
 // that can run it (the first occurrence now); off = no live one (pending runs
-// cancelled). byUserID is who changed the Setting (shown, not used for
+// canceled). byUserID is who changed the Setting (shown, not used for
 // authorization). Audited when it creates or stops one.
 func (s *Service) EnsureHealthSchedule(ctx context.Context, byUserID string) error {
 	return s.ensureSystemSchedule(ctx, byUserID, systemSpec{system: model.SystemHealth, task: InventoryTask,
@@ -1926,7 +1926,7 @@ func (s *Service) ensureSystemSchedule(ctx context.Context, byUserID string, spe
 	now := s.now()
 	var created, stopped string
 	var when model.TaskWhen
-	cancelled := 0
+	canceled := 0
 	err := s.Store.Update(func(st *model.State) error {
 		on, w := spec.want(&st.Settings)
 		when = w
@@ -1963,9 +1963,9 @@ func (s *Service) ensureSystemSchedule(ctx context.Context, byUserID string, spe
 			stopped = sch.ID
 			for _, r := range st.TaskRuns {
 				if r.ScheduleID == sch.ID && (r.Status == model.RunPending || r.Status == model.RunSent) {
-					r.Status, r.Reason, r.FinishedAt = model.RunCancelled, spec.off, &now
+					r.Status, r.Reason, r.FinishedAt = model.RunCanceled, spec.off, &now
 					r.Touch(now)
-					cancelled++
+					canceled++
 				}
 			}
 		}
@@ -1994,7 +1994,7 @@ func (s *Service) ensureSystemSchedule(ctx context.Context, byUserID string, spe
 		_ = s.Tick(ctx) // the first occurrence now, like a "now" schedule
 	}
 	if stopped != "" {
-		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+stopped, map[string]any{"system": spec.system, "cancelled_runs": cancelled})
+		s.Audit.Record(ctx, "task.delete", audit.Success, "task:"+stopped, map[string]any{"system": spec.system, "cancelled_runs": canceled})
 	}
 	return nil
 }
