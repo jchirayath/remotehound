@@ -9,6 +9,7 @@ const NAME = `e2e-move-walk-${Date.now().toString(36)}`
 const SOURCE = {
   device_id: 'dev_e2eoldentry001', device_name: 'studio-old', hostname: 'studio.local', last_ip: '203.0.113.7',
   last_seen_at: new Date(Date.now() - 3 * 86400e3).toISOString(), created_at: new Date(Date.now() - 90 * 86400e3).toISOString(),
+  new_enrolled_by_you: false, new_enrolled_by: 'bob@example.com',
   logins: [
     { service: 'ssh', scope: 'personal', username: 'ada' },
     { service: 'ssh', scope: 'shared', username: 'svc', stays: 'HAS_LOGIN' },
@@ -41,6 +42,7 @@ test('@feature:devices Move saved logins: offer and dialog, light and dark, targ
     await go.click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog).toContainText('203.0.113.7')
+    await expect(dialog).toContainText('bob@example.com enrolled the new entry, not you.')
     await expect(dialog.getByRole('list', { name: 'Logins that stay' }).getByRole('listitem')).toHaveCount(2)
     for (const b of await dialog.getByRole('button').all()) await expect.poll(async () => (await b.boundingBox()).height).toBeGreaterThanOrEqual(43.5) // the dialog scales in
     await a11y(page)

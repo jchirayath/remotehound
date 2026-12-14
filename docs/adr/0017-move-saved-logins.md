@@ -12,7 +12,7 @@ deleted the old entry.
 ## Decision
 - **A person moves them; nothing is automatic.** The new entry's page offers the logins of an older entry of the
   same machine. The dialog shows both entries (name, hostname, address, when last seen and when enrolled) and
-  which logins move. It is a dangerous action (ADR-0009, `device.logins_move`), because the passwords are
+  which logins move, and warns when someone else enrolled the new entry (admins see who). It is a dangerous action (ADR-0009, `device.logins_move`), because the passwords are
   from then on sent to the new entry; whether a passkey is asked for follows the step-up policy.
 - **What moves.** The caller's **own** personal logins, and for **admins** (`device.move_shared_login`) the
   **shared** ones. Operators may use a shared login but never read it, and they can enroll a machine of their

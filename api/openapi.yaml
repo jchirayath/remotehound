@@ -292,6 +292,8 @@ paths:
                         created_at: { type: string, format: date-time }
                         blocked: { type: string, description: "why nothing can move from it now (it is connected or was until a few minutes ago, it kept connecting after this device was enrolled, or an entry is disabled or at risk); absent when a move is possible" }
                         logins: { type: array, items: { $ref: "#/components/schemas/MoveLogin" } }
+                        new_enrolled_by_you: { type: boolean, description: "the caller created the code this device (the new entry) was enrolled with" }
+                        new_enrolled_by: { type: string, description: "who created it (admins only; absent when not known)" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
     post:

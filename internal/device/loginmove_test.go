@@ -141,6 +141,33 @@ func TestMoveLoginsPicks(t *testing.T) {
 	}
 }
 
+func TestMoveLoginsSayWhoEnrolled(t *testing.T) {
+	st := &model.State{
+		Enrollments:       map[string]*model.Enrollment{"enr_1": {CreatedBy: "usr_a"}},
+		ProvisioningCodes: map[string]*model.ProvisioningCode{"prv_1": {CreatedBy: "usr_a"}},
+		Users:             map[string]*model.User{"usr_a": {Email: "ada@example.com"}},
+	}
+	ada, bob := &authz.Actor{UserID: "usr_a", Role: model.RoleOperator}, &authz.Actor{UserID: "usr_b", Role: model.RoleOperator}
+	admin := &authz.Actor{UserID: "usr_c", Role: model.RoleAdmin}
+	for _, tc := range []struct {
+		what  string
+		actor *authz.Actor
+		d     model.Device
+		you   bool
+		name  string
+	}{
+		{"own code", ada, model.Device{EnrollmentID: "enr_1"}, true, ""},
+		{"own provisioning code", ada, model.Device{ProvisioningCodeID: "prv_1"}, true, ""},
+		{"someone else's", bob, model.Device{EnrollmentID: "enr_1"}, false, ""},
+		{"someone else's, as admin", admin, model.Device{EnrollmentID: "enr_1"}, false, "ada@example.com"},
+		{"a code deleted since", ada, model.Device{EnrollmentID: "enr_gone"}, false, ""},
+	} {
+		if you, name := enrolledBy(st, tc.actor, &tc.d); you != tc.you || name != tc.name {
+			t.Errorf("%s: %v %q", tc.what, you, name)
+		}
+	}
+}
+
 // A login never moves to an RDP service that would hand the password to a
 // machine the old one would have refused.
 func TestMoveLoginsKeepsRDPSecurity(t *testing.T) {

@@ -2,7 +2,7 @@
 // @feature:devices
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { enrolledTwice, loginText, moveOffers, movedSummary } from '../lib/login-move-data.js'
+import { enrolledNote, enrolledTwice, loginText, moveOffers, movedSummary } from '../lib/login-move-data.js'
 
 test('only a machine that looks enrolled twice asks for logins to move', () => {
   assert.equal(enrolledTwice({ identity_warnings: [{ code: 'DUPLICATE_HOST' }] }), true)
@@ -24,6 +24,12 @@ test('a login says whose it is and why it stays', () => {
   assert.equal(loginText({ service: 'rdp', scope: 'shared', username: '' }), 'RDP · no username (shared by everyone)')
   assert.match(loginText({ service: 'ssh', scope: 'shared', username: 'svc', stays: 'HAS_LOGIN' }), /already has a login$/)
   assert.match(loginText({ service: 'ssh', scope: 'shared', username: 'svc', stays: 'SOMETHING_NEW' }), /: cannot move$/)
+})
+
+test('the dialog warns when someone else enrolled the new entry', () => {
+  assert.equal(enrolledNote({ new_enrolled_by_you: true }), '')
+  assert.match(enrolledNote({ new_enrolled_by: 'bob@example.com' }), /^bob@example\.com enrolled the new entry/)
+  assert.match(enrolledNote({}), /^You did not enroll/)
 })
 
 test('the result names the count and the old entry', () => {

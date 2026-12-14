@@ -42,7 +42,7 @@ A machine you enroll again gets a new entry, and the logins saved on the old one
 
 Your own logins move. When an admin does this, the shared logins move too; operators cannot move those. Other people who saved their own login on the old entry see the same offer and move theirs, so wait for them before you delete it.
 
-Continue only if you enrolled the machine again yourself: from then on, RemoteHound sends those passwords to the new entry.
+Continue only if it is the same machine: from then on, RemoteHound sends those passwords to the new entry. If someone else enrolled it, the dialog says so; ask them first.
 
 **Why a login stays or the button is missing**
 

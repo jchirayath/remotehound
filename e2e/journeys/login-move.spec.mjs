@@ -40,6 +40,7 @@ test('@feature:devices a machine enrolled again takes over the saved logins of i
   await offer.getByRole('button', { name: 'Move saved logins' }).click()
   const dialog = page.getByRole('alertdialog')
   await expect(dialog.getByRole('list', { name: 'Logins that move' }).getByRole('listitem')).toHaveText(['SSH · ada (your own)', 'SSH · svc (shared by everyone)'])
+  await expect(dialog).not.toContainText('Enrolled by someone else') // this admin made the code
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   expect((await api(request, ADMIN, 'GET', `/api/v1/devices/${newId}/login-moves`)).body.data).toHaveLength(1)
 

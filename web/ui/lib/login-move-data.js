@@ -27,6 +27,12 @@ export function loginText(l) {
   return `${serviceLabel(l.service)} · ${l.username || 'no username'} (${who})${why}`
 }
 
+/** What to know when someone else (or nobody on record) enrolled the new entry; "" when you did. */
+export function enrolledNote(src) {
+  if (src?.new_enrolled_by_you) return ''
+  return `${src?.new_enrolled_by ? `${src.new_enrolled_by} enrolled the new entry, not you.` : 'You did not enroll the new entry, as far as RemoteHound knows.'} Ask whoever did before you continue: another machine can claim the same name.`
+}
+
 /** The toast after a move. */
 export function movedSummary(r) {
   const n = r?.moved?.length || 0

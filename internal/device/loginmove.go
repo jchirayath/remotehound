@@ -60,6 +60,10 @@ type MoveSource struct {
 	CreatedAt  time.Time   `json:"created_at"`
 	Blocked    string      `json:"blocked,omitempty"` // a sentence: why nothing can move from it now
 	Logins     []MoveLogin `json:"logins"`
+	// Who enrolled the NEW entry: a machine someone else enrolled is the one to
+	// ask about first. The name is for admins; "" also when it is not known.
+	EnrolledByYou bool   `json:"new_enrolled_by_you"`
+	EnrolledBy    string `json:"new_enrolled_by,omitempty"`
 }
 
 // MoveResult is what a move did.
@@ -219,18 +223,35 @@ func (s *Service) LoginMoves(a *authz.Actor, id string) ([]MoveSource, error) {
 		if to == nil {
 			return
 		}
+		byYou, by := enrolledBy(st, a, to)
 		for _, from := range groupPeers(st, to.GroupID) {
 			if !olderEntry(from, to) || !authz.Can(a, authz.DeviceConnect, authz.Resource{GroupID: from.GroupID}) {
 				continue
 			}
 			if logins := movableLogins(st, a, from, to); len(logins) > 0 {
 				out = append(out, MoveSource{DeviceID: from.ID, DeviceName: from.Name, Hostname: from.Hostname, LastIP: from.LastIP,
-					LastSeenAt: timePtr(from.LastSeenAt), CreatedAt: from.CreatedAt, Blocked: s.moveBlocked(st, from, to, time.Now()), Logins: logins})
+					LastSeenAt: timePtr(from.LastSeenAt), CreatedAt: from.CreatedAt, Blocked: s.moveBlocked(st, from, to, time.Now()), Logins: logins,
+					EnrolledByYou: byYou, EnrolledBy: by})
 			}
 		}
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+// enrolledBy says whether a created the code d was enrolled with, and for
+// admins who did. A code that was deleted since is nobody's.
+func enrolledBy(st *model.State, a *authz.Actor, d *model.Device) (you bool, name string) {
+	id := ""
+	if e := st.Enrollments[d.EnrollmentID]; e != nil {
+		id = e.CreatedBy
+	} else if p := st.ProvisioningCodes[d.ProvisioningCodeID]; p != nil {
+		id = p.CreatedBy
+	}
+	if u := st.Users[id]; u != nil && a.IsAdmin() {
+		name = u.Email
+	}
+	return id != "" && id == a.UserID, name
 }
 
 // moveGate finds both devices and what would move, or why not: 404 when the

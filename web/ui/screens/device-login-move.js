@@ -8,7 +8,7 @@ import { h } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { absoluteTime, relativeTime } from '../lib/format.js'
 import { banner, button, confirmDialog, describeError, kv, toast, toastError } from '../lib/ui.js'
-import { enrolledTwice, loginText, moveOffers, movedSummary } from '../lib/login-move-data.js'
+import { enrolledNote, enrolledTwice, loginText, moveOffers, movedSummary } from '../lib/login-move-data.js'
 
 /** The older entries with logins to move. Asks the server only where a machine looks enrolled twice. */
 export async function loadLoginMoves(device, signal) {
@@ -45,6 +45,7 @@ async function move(device, src, onMoved, btn) {
   const list = (items, label) => h('ul', { class: 'health-issues', 'aria-label': label }, items.map(l => h('li', null, loginText(l))))
   const moving = src.logins.filter(l => !l.stays)
   const staying = src.logins.filter(l => l.stays)
+  const note = enrolledNote(src)
   const ok = await confirmDialog({
     title: `Move saved logins to ${device.name}?`,
     body: [
@@ -54,7 +55,8 @@ async function move(device, src, onMoved, btn) {
         ['Moves', list(moving, 'Logins that move')],
         staying.length ? ['Stays', list(staying, 'Logins that stay')] : null,
       ]),
-      h('p', null, 'Continue only if you enrolled this machine again yourself. From now on these passwords are sent to the new entry when someone connects.'),
+      note ? banner('warning', 'Enrolled by someone else', note) : null,
+      h('p', null, 'Continue only if this is the same machine, enrolled again. From now on these passwords are sent to the new entry when someone connects.'),
     ],
     confirmLabel: 'Move logins',
   })
