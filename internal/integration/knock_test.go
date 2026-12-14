@@ -244,6 +244,18 @@ func TestKnockFromABlockedCountry(t *testing.T) {
 	if len(aud.Data) != 1 || aud.Data[0].Attrs["country"] != "CN" || aud.Data[0].Attrs["geo_blocked"] != true {
 		t.Fatalf("open record: %+v", aud.Data)
 	}
+	// Every knock is recorded; the record says whether the address is new (only
+	// then is it e-mailed). Another knock command from the same place is not.
+	if aud.Data[0].Attrs["known_addr"] != false {
+		t.Fatalf("the first knock from an address: %+v", aud.Data[0].Attrs)
+	}
+	var third knockCreated
+	h.do("POST", "/api/v1/firewall/knocks", map[string]any{"label": "Ada tablet", "profiles": []string{"tunnel"}}, 201, &third)
+	knock(third)
+	h.do("GET", "/api/v1/audit?page_size=5&event=firewall.knock_open", nil, 200, &aud)
+	if len(aud.Data) != 2 || aud.Data[0].Attrs["known_addr"] != true {
+		t.Fatalf("open records: %+v", aud.Data)
+	}
 }
 
 func TestKnockDeniedPaths(t *testing.T) {

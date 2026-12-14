@@ -40,12 +40,11 @@ const (
 )
 
 const (
-	maxQueue          = 500           // instant e-mails waiting (beyond: counted into the digest)
-	instantPerHour    = 20            // instant e-mails per hour, all kinds without a budget of their own (beyond: digest)
-	statusPerHour     = 10            // device online/offline e-mails per hour, a budget of their own (beyond: digest)
-	posturePerHour    = 10            // "device at risk" e-mails per hour, a budget of their own (beyond: digest)
-	knockOpenQuiet    = 6 * time.Hour // one e-mail per (credential, address) opening
-	taskFailQuiet     = time.Hour     // one e-mail per task schedule per hour; more failures go into the digest
+	maxQueue          = 500       // instant e-mails waiting (beyond: counted into the digest)
+	instantPerHour    = 20        // instant e-mails per hour, all kinds without a budget of their own (beyond: digest)
+	statusPerHour     = 10        // device online/offline e-mails per hour, a budget of their own (beyond: digest)
+	posturePerHour    = 10        // "device at risk" e-mails per hour, a budget of their own (beyond: digest)
+	taskFailQuiet     = time.Hour // one e-mail per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
 	DigestInterval    = 15 * time.Minute
 	topSourcesPerKind = 5
@@ -90,7 +89,7 @@ type Notifier struct {
 	catTimes   map[string][]time.Time
 	keyTimes   map[string][]time.Time // the same per account ("owner:…") or device ("login:…"), see takeKeyLocked
 	loginTimes []time.Time            // the same for "passkey sign-in turned on", which devices trigger
-	knockSeen  map[string]time.Time
+	taskSeen   map[string]time.Time
 	dg         digest
 	prev       Counters
 	stats      Stats
@@ -400,15 +399,10 @@ func (n *Notifier) OnAudit(e audit.Event) {
 				factOf("Ports", e.Attrs["profiles"]), factOf("By", e.UserEmail)),
 			action: "Open the firewall", url: urlRef("/firewall")})
 	case "firewall.knock_open":
+		if known, _ := e.Attrs["known_addr"].(bool); known {
+			return // an address seen before: the audit log has it, nobody is told
+		}
 		addr, _ := e.Attrs["addr"].(string)
-		key := e.Resource + "|" + addr
-		if t, ok := n.knockSeen[key]; ok && n.now().Sub(t) < knockOpenQuiet {
-			return // the same opening again (a repeat knock extends it)
-		}
-		n.knockSeen[key] = n.now()
-		if len(n.knockSeen) > 4096 {
-			n.knockSeen = map[string]time.Time{key: n.now()}
-		}
 		// One credential knocking from address after address (a copied knock
 		// command) gets perSourceHour of the shared budget, not all of it.
 		if !n.takeKeyLocked("knock_open:"+e.Resource, perSourceHour, n.now()) {
@@ -486,11 +480,14 @@ func ownerRef(attrs map[string]any) string {
 func (n *Notifier) taskFailedLocked(e audit.Event) {
 	sch, _ := e.Attrs["schedule_id"].(string)
 	key := "task|" + sch
-	if t, ok := n.knockSeen[key]; ok && n.now().Sub(t) < taskFailQuiet {
+	if t, ok := n.taskSeen[key]; ok && n.now().Sub(t) < taskFailQuiet {
 		n.countLocked(taskFailKind, fmt.Sprint(e.Attrs["task"]))
 		return
 	}
-	n.knockSeen[key] = n.now()
+	n.taskSeen[key] = n.now()
+	if len(n.taskSeen) > 4096 {
+		n.taskSeen = map[string]time.Time{key: n.now()}
+	}
 	dev, _ := e.Attrs["device_id"].(string)
 	n.queueLocked("device:"+dev, CatTasks, message{kind: kindTask, title: fmt.Sprintf("Task %v %v on {{DEVICE}}", e.Attrs["task"], e.Attrs["status"]),
 		lead: "A device task did not succeed.",
@@ -581,8 +578,8 @@ func (n *Notifier) link(path string) string {
 }
 
 func (n *Notifier) initLocked() {
-	if n.knockSeen == nil {
-		n.knockSeen = map[string]time.Time{}
+	if n.taskSeen == nil {
+		n.taskSeen = map[string]time.Time{}
 	}
 	if n.dg.counts == nil {
 		n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}

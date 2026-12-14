@@ -128,23 +128,30 @@ func TestProvisionedDeviceMailNamesTrimmedPoolEntries(t *testing.T) {
 	}
 }
 
-func TestKnockOpeningIsMailedOncePerAddress(t *testing.T) {
+// Only a knock from a new address is mailed; the firewall says which ones are
+// known. However long ago it was, a known address stays quiet.
+func TestOnlyAKnockFromANewAddressIsMailed(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
-	ev := audit.Event{Event: "firewall.knock_open", Outcome: audit.Success, Resource: "knock:kn_ada", Attrs: map[string]any{"addr": "198.51.100.5", "profiles": []string{"tunnel"}}}
-	n.OnAudit(ev)
-	n.OnAudit(ev) // the device knocks again: same opening, extended
-	now = now.Add(time.Hour)
-	n.OnAudit(ev)
-	_ = n.SendQueued(context.Background())
+	knock := func(addr string, known bool) {
+		n.OnAudit(audit.Event{Event: "firewall.knock_open", Outcome: audit.Success, Resource: "knock:kn_ada",
+			Attrs: map[string]any{"addr": addr, "profiles": []string{"tunnel"}, "known_addr": known}})
+		_ = n.SendQueued(context.Background())
+	}
+	knock("198.51.100.5", false)
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "198.51.100.5") {
 		t.Fatalf("e-mails: %+v", m.msgs)
 	}
-	now = now.Add(7 * time.Hour)
-	n.OnAudit(ev)
-	_ = n.SendQueued(context.Background())
-	if len(m.msgs) != 2 {
-		t.Fatal("a later opening was not mailed")
+	for i := 0; i < 10; i++ {
+		now = now.Add(7 * time.Hour)
+		knock("198.51.100.5", true)
+	}
+	if len(m.msgs) != 1 {
+		t.Fatalf("a known address was mailed: %+v", m.msgs[1:])
+	}
+	knock("203.0.113.9", false)
+	if len(m.msgs) != 2 || !strings.Contains(m.msgs[1].subject, "203.0.113.9") {
+		t.Fatalf("a new address was not mailed: %+v", m.msgs)
 	}
 }
 

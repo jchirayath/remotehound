@@ -21,6 +21,7 @@ Client version 11 for macOS and Linux, signed with the project key (`client-1`),
 - **Request limits in Settings.** The per-address limits on enrollment (30 a minute) and sign-in (20 a minute) were fixed; they are now **Enrollment requests per address** and **Sign-in attempts per address** under Settings → Location and rate limits (5 to 1000).
 
 ### Changed
+- **Knock e-mails only for new addresses.** A knock from an address that a knock or a device came from before is recorded in the audit log and no longer e-mailed, whichever device it is. Until now the same address was mailed again after 6 hours or a restart. Audit records of `firewall.knock_open` carry `known_addr`.
 - **American spelling throughout** the console, messages, e-mails and documentation (*enrollment*, *Organize*, *canceled*). Settings, API fields, statuses and log names are unchanged, so nothing that reads them needs to change. The install scripts follow with the next client version, because the current one is signed.
 
 ### Fixed
