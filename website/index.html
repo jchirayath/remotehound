@@ -271,9 +271,12 @@ irm https://your-server/e/CODE | iex</pre>
       <div class="card"><h3><span class="dot" aria-hidden="true">&gt;_</span>SSH, RDP and VNC</h3><p>A terminal for Linux and macOS, a full Windows desktop over Remote Desktop, and macOS Screen Sharing over VNC.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">0</span>Nothing to install</h3><p>No agent. The script uses the SSH client built into macOS, Linux and Windows 10 and later, plus the machine's own SSH, RDP or VNC server.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">↑</span>No inbound ports</h3><p>The machine dials out, so it works from behind home routers and NAT. Each one has its own key, and its tunnel can only forward its own services.</p></div>
-      <div class="card"><h3><span class="dot" aria-hidden="true">2+</span>Made for several people</h3><p>Everyone keeps their own saved logins. Invite someone to watch or take control of a live session; admins can see and end sessions but not join them.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">2+</span>Made for several people</h3><p>Everyone keeps their own saved logins, and can move them over when a machine is enrolled again. Invite someone to watch or take control of a live session; admins can see and end sessions but not join them.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">✓</span>Checks and fixes itself</h3><p>Tunnels reconnect on their own. The Services screen shows each part's health, ports and recent errors, and admins can restart them from there.</p></div>
-      <div class="card"><h3><span class="dot" aria-hidden="true">#</span>Every action recorded</h3><p>Sign-ins, enrollments, connections and changes go into a tamper-evident audit log. Sign in with Microsoft Entra ID, Google, GitHub or any OpenID provider.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">#</span>Every action recorded</h3><p>Sign-ins, enrollments, connections and changes go into a tamper-evident audit log, and a timeline shows when each machine was connected over the last 90 days.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">+</span>Health and posture</h3><p>Read-only checks report pending updates, low disks and the machine's own malware protection. A machine whose protection reports a threat is held back from new sessions until an admin clears it.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">@</span>Alerts that matter</h3><p>E-mail when a new machine joins, one goes at risk, or a knock comes from an address never seen before. The rest waits for a short digest, so a flood of events never becomes a flood of mail.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">⇡</span>Tasks and updates</h3><p>Schedule updates, restarts and checks on your machines. Each machine decides on its own side what it accepts, and takes a new client only if it is signed with a key it already trusts.</p></div>
     </div>
   </div>
 </section>
@@ -283,14 +286,14 @@ irm https://your-server/e/CODE | iex</pre>
     <h2>Security and controls</h2>
     <p class="sub">RemoteHound hands out access to computers, so the design starts from what a stolen piece could do and limits each one. Every control below is written down in the <a href="https://github.com/jchirayath/remotehound/blob/main/docs/THREAT_MODEL.md">threat model</a> and covered by tests.</p>
     <div class="grid">
-      <div class="card"><h3><span class="dot" aria-hidden="true">ID</span>Sign-in you control</h3><p>Microsoft Entra ID, Google, GitHub or any OpenID provider, verified with PKCE and signed tokens, or your own sign-in proxy behind a shared secret. Sessions are signed, HttpOnly cookies with idle and absolute timeouts.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">ID</span>Sign-in you control</h3><p>Microsoft Entra ID, Google, GitHub or any OpenID provider, verified with PKCE and signed tokens, or your own sign-in proxy behind a shared secret. Dangerous actions can ask for your passkey, and SSH sessions can use it instead of the machine's password.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">◇</span>Deny by default</h3><p>Admin, operator and viewer roles. Operators see only their own groups' devices; others don't exist for them. Removing someone's access ends their live sessions, and the last admin can't be removed.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">⇄</span>A device key does one thing</h3><p>Each machine makes its own ed25519 key. It can hold open only the forwards that machine declared: no shell on the server, no commands, no reaching other machines or the server's network.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">60</span>One-time session tickets</h3><p>Each Connect gets a sealed ticket for one connection that lives 60 seconds and works only for the person it was made for. Guacamole has no users or database of its own and can't be reached from outside.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">✱</span>Passwords sealed, never shown</h3><p>Saved logins are encrypted with AES-256-GCM, separately for each person and device. The API never returns them, and the logs and audit trail redact them.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">#</span>Tamper-evident audit</h3><p>Every sign-in, enrollment, connection and change is recorded once, with who, when and from where, in an append-only log chained with SHA-256 and checked every six hours.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">▣</span>Hardened containers</h3><p>The server runs non-root in a distroless image with a read-only filesystem and every capability dropped. Guacamole and guacd sit on an internal network with no published ports and no route to the internet.</p></div>
-      <div class="card"><h3><span class="dot" aria-hidden="true">≤</span>Limits on abuse</h3><p>Enrollment codes are single-use, expire in 15 minutes by default and are stored hashed; wrong guesses are rate-limited. The tunnel port caps and times out unauthenticated handshakes, and the API limits requests per address and per user.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">≤</span>Limits on abuse</h3><p>Enrollment codes are single-use, expire in 15 minutes by default and are stored hashed; wrong guesses are rate-limited. The tunnel port caps and times out unauthenticated handshakes, and the API limits requests per address and per user. Optionally, a host firewall lets in only known addresses, and countries can be monitored or blocked.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">✓</span>Supply chain</h3><p>One external Go module. Images pinned by digest, CI actions pinned to commits, secret scanning over the whole history, and govulncheck and Trivy on every change.</p></div>
     </div>
     <p class="note"><strong>Known limits, stated openly.</strong> Whoever holds a device's key could pose as that device's services, so prefer each person's own login over a shared password. guacd's upstream image is built on an Alpine release that no longer gets updates; it runs without privileges on an internal network until a supported build exists. The full list is in the <a href="https://github.com/jchirayath/remotehound/blob/main/docs/THREAT_MODEL.md">threat model</a>. Found a problem? <a href="https://github.com/jchirayath/remotehound/blob/main/SECURITY.md">Report it privately</a>.</p>
@@ -338,21 +341,15 @@ irm https://your-server/e/CODE | iex</pre>
           <li><strong>A Linux server, VM or cloud instance</strong> with Docker and Docker Compose. A small one is enough for a handful of machines.</li>
           <li><strong>A DNS name</strong> pointing at it, with ports 80 and 443 open for the console.</li>
           <li><strong>TCP port 2222</strong> reachable by the machines you enroll, for their outbound tunnels.</li>
-          <li><strong>A sign-in provider:</strong> Microsoft Entra ID, Google, GitHub, any OpenID provider, or your own sign-in proxy.</li>
+          <li><strong>A sign-in provider:</strong> Microsoft Entra ID, Google, GitHub, any OpenID provider, or your own sign-in proxy. The installer tells you the address to register and where to click.</li>
         </ol>
       </div>
       <div class="lane lane--admin">
         <p class="lane__who">About ten minutes</p>
         <h3>Start the bundle</h3>
-        <pre class="cmd">git clone https://github.com/jchirayath/remotehound
-cd remotehound/deploy
-cp .env.example .env &amp;&amp; chmod 600 .env
-docker run --rm ghcr.io/jchirayath/remotehound \
-  gen-secret &gt;&gt; .env
-<b># your domain, sign-in and first admin</b>
-$EDITOR .env
-docker compose up -d</pre>
-        <p>Then open your own address, sign in as the first admin, check that <em>Integration</em> is all green and enroll your first machine. The <a href="https://github.com/jchirayath/remotehound/blob/main/docs/RUNBOOK.md">setup guide</a> covers sign-in providers, backups and upgrades.</p>
+        <pre class="cmd">curl -fsSL https://raw.githubusercontent.com/jchirayath/remotehound/main/deploy/install.sh | sh</pre>
+        <p>One command. It checks Docker (and offers to install it) and ports 80 and 443, asks for your domain, your e-mail and your sign-in provider's client ID and secret, generates every other secret and starts the bundle. No git clone, no file to edit.</p>
+        <p>Then open your own address and sign in as the first admin: a checklist on the Overview takes you through enrolling your first machine, adding a passkey and turning on e-mail alerts. The <a href="https://github.com/jchirayath/remotehound/blob/main/docs/RUNBOOK.md">setup guide</a> covers the manual way, backups and upgrades.</p>
       </div>
     </div>
   </div>

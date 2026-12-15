@@ -1549,6 +1549,11 @@
       "fix": "Refresh the Users list.",
       "doc": "/docs/errors"
     },
+    "EMAIL_IN_USE": {
+      "title": "That e-mail belongs to another user",
+      "fix": "This sign-in is not linked to any RemoteHound user, and its e-mail already belongs to one. Sign in the way you usually do, then link this sign-in method from your profile, or ask an admin.",
+      "doc": "/docs/errors"
+    },
     "USER_EXISTS": {
       "title": "That email is already a user",
       "fix": "Find the existing user in the list and edit them instead.",
