@@ -294,6 +294,7 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 	if err != nil {
 		return ConnectResult{}, apierr.Internal(err)
 	}
+	s.recordJoin(ss.GuacConnID, now.Add(ttl+30*time.Second))
 	s.Audit.Record(ctx, "session.join", audit.Success, "session:"+sessionID, map[string]any{"mode": mode, "owner": ss.UserID})
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: now.Add(ttl), ConnectionName: name}, nil
 }

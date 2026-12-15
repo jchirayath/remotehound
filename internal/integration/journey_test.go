@@ -31,6 +31,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/app"
 	"github.com/jchirayath/remotehound/internal/core/config"
 	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/model"
 )
 
 type harness struct {
@@ -525,7 +526,9 @@ func (h *harness) as(userID string) *harness { return h.asGen(userID, 0) }
 // asGen is as() for a user whose session generation is gen.
 func (h *harness) asGen(userID string, gen int) *harness {
 	rec := httptest.NewRecorder()
-	h.app.API.Auth.Sessions.Issue(rec, userID, gen)
+	if err := h.app.API.Auth.StartSession(rec, &model.User{Meta: model.Meta{ID: userID}, SessionGen: gen}); err != nil {
+		h.t.Fatalf("start session: %v", err)
+	}
 	jar, _ := cookiejar.New(nil)
 	u, _ := url.Parse(h.srv.URL)
 	jar.SetCookies(u, rec.Result().Cookies())

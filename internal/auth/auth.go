@@ -61,13 +61,23 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 		return nil, nil
 	}
 	var actor *authz.Actor
+	refuse, forged, claimed := false, false, ""
 	a.Store.View(func(s *model.State) {
 		u, ok := s.Users[sess.UserID]
+		if ok {
+			claimed = u.Email
+		}
+		if refuse, forged = ledgerVerdict(s, sess, a.Sessions.now()); refuse {
+			return // not a session RemoteHound holds (ADR-0018)
+		}
 		if !ok || u.Disabled || u.SessionGen != sess.Gen {
 			return
 		}
 		actor = actorOf(u)
 	})
+	if forged {
+		a.signalForged(r.Context(), sess, claimed)
+	}
 	if actor == nil {
 		a.Sessions.Clear(w)
 		return nil, nil

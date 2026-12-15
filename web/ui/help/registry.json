@@ -931,7 +931,7 @@
     "firewall.knock_label": "A name you will recognize, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarized in the digest). The security digest comes at most every 15 minutes, and only when something happened.",
+    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarized in the digest). The security digest comes at most every 15 minutes, and only when something happened. Integrity alerts (a connection nobody asked for, a forged sign-in or link, the server's files edited, a restart with changes) always come and cannot be turned off.",
     "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
     "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
     "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",

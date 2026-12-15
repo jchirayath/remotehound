@@ -15,6 +15,11 @@ import (
 	"github.com/jchirayath/remotehound/internal/posture"
 )
 
+// ErrNotMinted: a link that opened with the Guacamole key but that this server
+// run never minted (ADR-0018 signals it). A join into a session that has since
+// gone is refused with guac.ErrBadBlob too, but was minted here: not signaled.
+var ErrNotMinted = fmt.Errorf("%w: connection not minted by this server run", guac.ErrBadBlob)
+
 // InheritPosture puts d at risk when it is a re-enrollment of a quarantined
 // machine (same serial, or SameMachine), so re-enrolling cannot clear a
 // quarantine (ADR-0015 decision 9). It returns the quarantined device, or nil.
@@ -158,7 +163,7 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 				// Fail closed: a link this server run did not mint (or one past
 				// its life) cannot be checked, so it is refused.
 				s.pendMu.Unlock()
-				return fmt.Errorf("%w: connection not minted by this server run", guac.ErrBadBlob)
+				return ErrNotMinted
 			}
 			ws = append(ws, want{device: m.deviceID, override: m.postureOverride})
 		}
@@ -168,7 +173,7 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 		return nil
 	}
 	var name string
-	unknownJoin, lost := false, false
+	unknownJoin, lost := "", false
 	now := time.Now()
 	s.Store.View(func(st *model.State) {
 		for _, w := range ws {
@@ -182,7 +187,7 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 					}
 				}
 				if sess == nil { // fail closed: a join into no known session
-					unknownJoin = true
+					unknownJoin = w.join
 					return
 				}
 				id = sess.DeviceID
@@ -204,8 +209,11 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 			}
 		}
 	})
-	if unknownJoin {
-		return fmt.Errorf("%w: join into an unknown session", guac.ErrBadBlob)
+	if unknownJoin != "" {
+		if s.joinMinted(unknownJoin, now) {
+			return fmt.Errorf("%w: join into an unknown session", guac.ErrBadBlob) // minted here; its session is gone
+		}
+		return ErrNotMinted
 	}
 	if lost {
 		return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")

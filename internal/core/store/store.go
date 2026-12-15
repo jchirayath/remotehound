@@ -14,6 +14,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -44,6 +47,17 @@ type FileStore struct {
 	path      string
 	state     *model.State
 	recovered string
+	// lastSum: SHA-256 of the bytes state.json last held as far as this
+	// process knows (read at Open, or written by persist). DiskChanged
+	// compares the file with it (ADR-0018).
+	lastSum [32]byte
+	// mac: when set (SetMAC), each write also writes state.json.mac, a keyed
+	// checksum that VerifyMAC checks at the next start.
+	mac func([]byte) []byte
+	// reported, reportedGone: the external change DiskChanged reported last,
+	// so each is reported once.
+	reported     [32]byte
+	reportedGone bool
 }
 
 // Open loads (or initializes) the store in dir. init seeds a fresh state.
@@ -55,6 +69,9 @@ func Open(dir string, init func(s *model.State)) (*FileStore, error) {
 	st, from, err := fs.loadWithFallback()
 	if err != nil {
 		return nil, err
+	}
+	if b, err := os.ReadFile(fs.path); err == nil && from == "" { // #nosec G304 -- data dir
+		fs.lastSum = sha256.Sum256(b)
 	}
 	if st == nil {
 		st = model.NewState()
@@ -244,7 +261,29 @@ func (fs *FileStore) persist(s *model.State) error {
 			return err
 		}
 	}
-	return os.Rename(tmp, fs.path)
+	if err := os.Rename(tmp, fs.path); err != nil {
+		return err
+	}
+	fs.lastSum = sha256.Sum256(b)
+	if fs.mac != nil {
+		// After the rename: a crash in between leaves a checksum that does not
+		// match, which the next start reports (and says may be a crash). The
+		// state is already written, so a failure here is logged, not returned:
+		// returning it would tell the caller its change failed while the disk
+		// holds it.
+		if err := writeFileAtomic(fs.path+".mac", []byte(hex.EncodeToString(fs.mac(b))+"\n")); err != nil {
+			logx.L().Error("Could not write the state checksum", logx.Event("store.mac_write"), logx.Err(err))
+		}
+	}
+	return nil
+}
+
+func writeFileAtomic(p string, b []byte) error {
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 func copyFile(src, dst string) error {

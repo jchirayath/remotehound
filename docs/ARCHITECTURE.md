@@ -126,6 +126,10 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
 19. **Moving saved logins after a re-enrollment** ([ADR-0017](adr/0017-move-saved-logins.md)): only on
     request, from an older entry of the same machine that has been offline 10 minutes, re-sealed for the
     new entry in one store update; shared logins by admins only.
+20. **Integrity signals** ([ADR-0018](adr/0018-integrity-signals.md)): RemoteHound notices what only an
+    intruder or a leaked secret should cause (a connection nobody asked for, a forged connect link or
+    session, its state file or audit log edited, a restart with changes) and sends an e-mail that cannot be
+    turned off. A sign-in ledger makes forged session cookies detectable; it does not stop root on the host.
 
 ## 4. Components inside the binary
 
@@ -160,6 +164,7 @@ internal/clientupdate/      which signed client version a catalog device is offe
 internal/sshca/             per-device SSH CA and short-lived certificates for passkey sign-in (ADR-0012)
 internal/webauthn/          passkey registration and assertion checks, standard library only (ADR-0009)
 internal/stepup/            which actions need a passkey, challenges, and the step-up policy (ADR-0009)
+internal/integrity/         integrity signals (audit, log, metric) and the keyed configuration fingerprint (ADR-0018)
 internal/notify/            e-mail and push/chat channels, per-event mails, budgets and the security digest (ADR-0008)
 internal/firewall/          rh-firewall (nftables), its client, the allowlist and knock service (ADR-0006)
 internal/geo/               IP location from DB-IP Lite, downloaded monthly, read locally (ADR-0014)
@@ -217,6 +222,8 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | `device_health`, `device_posture` | the latest inventory and posture report per device, history, at-risk state | ADR-0010, ADR-0015. |
 | `provisioning_codes` | hashed reusable code, OS, group, maximum uses, expiry, task-level cap | ADR-0011. |
 | `settings` (singleton) | see §8 | ETag-protected; every change is audited. |
+| `sign_ins` | the sign-in ledger: hashed session ID → user, issued at; per-user eviction marks | ADR-0018. Newest 50 sessions per user; pruned past the absolute session limit. |
+| `last_start` | version and keyed per-setting fingerprints of the previous start | ADR-0018. Compared at start; names only in the audit record, never values. |
 | connection history (blob store `connections/`) | per device: connected, closed, why, address; the server's own running times | ADR-0016. Beside `state.json`, not in it; kept 90 days by default. |
 | IP location (blob store `geo/`) | DB-IP Lite country/ASN (and optional city) databases | ADR-0014. Downloaded monthly once turned on. |
 | audit (append-only file) | OTel-shaped record + `prev_hash`, `hash` | Hash chain verified by the `audit-verify` job. |
@@ -311,7 +318,7 @@ providers by their user API over TLS. Users may link several identities; matchin
 | Port listener | port taken | Allocator skips busy ports and records the new one; the next connect uses it (connections are minted per click, so nothing stale exists in Guacamole). |
 | Guacamole / guacd down | crash, OOM | Compose `restart: unless-stopped` + healthchecks; `guac-health` job probes every 30 s behind a circuit breaker; UI shows "Guacamole degraded" instead of failing per click. |
 | RemoteHound crash | panic in a job or handler | Panics are recovered per request and per job run (logged as `ERROR`, job backs off); compose restarts the process; devices reconnect on their own. |
-| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy; boot falls back to the newest valid backup and raises a banner. Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
+| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy; boot falls back to the newest valid backup and raises a banner (and `integrity.state_changed`). A keyed checksum (`state.json.mac`) is checked at start, and the file on disk against the last write every minute (ADR-0018). Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
 | Audit chain | tampered / truncated | `audit-verify` job recomputes the chain and reports the first bad record. |
 
 ## 8. Runtime settings (UI-managed)
@@ -375,6 +382,9 @@ one does is in the user guide's [Settings](user/settings.md) page.
 - Optional **country rules** and per-address limits, in RemoteHound and in the host firewall (ADR-0014);
   knocks reopen a device's changed address without widening what its key can do (ADR-0006).
 - Saved logins never move between device entries by themselves (ADR-0017).
+- Forged sessions and connect links, edits to the state file or audit log, connections nobody asked for and
+  restarts with changes raise **integrity e-mails** that cannot be turned off (ADR-0018). Root on the host
+  is caught from outside it (RUNBOOK, "If the server is compromised").
 
 ## 11. Optional client (later)
 

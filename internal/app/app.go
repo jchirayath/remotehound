@@ -77,6 +77,8 @@ type App struct {
 	Geo      *geo.Service
 	API      *api.Server
 	Handler  http.Handler
+
+	auditBroken auditBroken // ADR-0018: each broken audit chain reported once
 }
 
 // New builds the app from cfg without starting listeners.
@@ -104,6 +106,13 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	if from := st.RecoveredFrom(); from != "" {
 		logx.L().Error("State recovered from backup", logx.Event("store.recovered"), slog.String("app.file", from))
+	}
+	// ADR-0018: check state.json against the checksum the last write left
+	// before anything writes it, then keep the checksum on every write.
+	sessions := &auth.Sessions{Key: sec.SessionKey.Bytes(), Secure: cfg.PublicURL.Scheme == "https"}
+	verified := st.VerifyMAC(stateMAC(sessions))
+	if err := st.SetMAC(stateMAC(sessions)); err != nil {
+		return nil, fmt.Errorf("store: %w", err)
 	}
 	// Settings added since this state file was created get their defaults.
 	fill := false
@@ -145,7 +154,8 @@ func New(cfg *config.Config) (*App, error) {
 		return country, d.Block
 	}
 	devs := &device.Service{StartedAt: time.Now().UTC(), Store: st, Audit: aud, Secrets: sec, PortMin: cfg.TunnelPortMin, PortMax: cfg.TunnelPortMax,
-		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath}
+		TunnelHost: cfg.TunnelAdvertiseHost, GuacPublicPath: cfg.GuacPublicPath, GuacRecordingPath: cfg.GuacRecordingPath,
+		GuacdAddrs: guacdAddrs(cfg.GuacdAddr)}
 	tun, err := tunnel.New(tunnel.Config{ListenAddr: cfg.SSHAddr, BindHost: cfg.TunnelBind,
 		HostKeyPath: filepath.Join(cfg.DataDir, "ssh_host_ed25519_key"), Hooks: devs,
 		OnAuthFailure: func(ip, retryKey string) { fw.SignalTunnelFailure(ip, retryKey) },
@@ -182,7 +192,6 @@ func New(cfg *config.Config) (*App, error) {
 			return on
 		}}
 
-	sessions := &auth.Sessions{Key: sec.SessionKey.Bytes(), Secure: cfg.PublicURL.Scheme == "https"}
 	authn := &auth.Authenticator{Mode: cfg.AuthMode, Store: st, Audit: aud, Sessions: sessions, BootstrapAdmin: cfg.BootstrapAdmin,
 		TrustedProxies: cfg.TrustedProxies, ProxyEmail: cfg.ProxyEmailHeader, ProxyName: cfg.ProxyNameHeader,
 		ProxyGroups: cfg.ProxyGroupsHeader, ProxySubject: cfg.ProxySubjectHeader, ProxySecret: sec.ProxySecret.Bytes()}
@@ -259,6 +268,11 @@ func New(cfg *config.Config) (*App, error) {
 		return gs.Describe(addr)
 	}
 	aud.Subscribe(nt.OnAudit)
+	// After the notifier subscribed, so these reach e-mail (ADR-0018).
+	if err := startIntegrity(st, aud, verified, configMAC(sessions), version+" ("+Commit+")",
+		map[string][]byte{"guacamole key (resolved)": sec.GuacJSONKey.Bytes(), "proxy secret (resolved)": sec.ProxySecret.Bytes()}); err != nil {
+		return nil, fmt.Errorf("integrity: %w", err)
+	}
 	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Posture: pst, Presence: pres, History: hist}
 	a.registerJobs()
 

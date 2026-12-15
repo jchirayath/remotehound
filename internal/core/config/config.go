@@ -216,6 +216,19 @@ type Config struct {
 	Version             string
 }
 
+// Names lists every documented environment key.
+func Names() []string {
+	out := make([]string, len(Keys))
+	for i, k := range Keys {
+		out[i] = k.Name
+	}
+	return out
+}
+
+// Lookup reads one environment key as the process sees it (for the start
+// fingerprint, ADR-0018: values are fingerprinted there, never kept).
+func Lookup(name string) (string, bool) { return os.LookupEnv(name) }
+
 // Development reports whether the process runs in development mode.
 func (c *Config) Development() bool { return c.Env == "development" }
 

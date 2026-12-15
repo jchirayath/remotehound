@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jchirayath/remotehound/internal/model"
 )
 
 // auditCount is how many audit events named event exist for resource.
@@ -111,7 +113,9 @@ func TestUserCRUDAuditsEachChangeOnce(t *testing.T) {
 	}
 	// A blocked user cannot use the API even with a session cookie minted the way login does.
 	rec := httptest.NewRecorder()
-	h.app.API.Auth.Sessions.Issue(rec, id, 0)
+	if err := h.app.API.Auth.StartSession(rec, &model.User{Meta: model.Meta{ID: id}}); err != nil {
+		t.Fatalf("start session: %v", err)
+	}
 	req, _ := http.NewRequest("GET", h.srv.URL+"/api/v1/devices", nil)
 	for _, c := range rec.Result().Cookies() {
 		req.AddCookie(c)

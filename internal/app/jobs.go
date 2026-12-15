@@ -159,12 +159,18 @@ func (a *App) registerJobs() {
 		},
 	})
 	a.Jobs.Register(jobs.Job{
+		Name: StateIntegrityJob, Description: "Checks that state.json is what RemoteHound last wrote (ADR-0018).",
+		Interval: time.Minute, Timeout: 30 * time.Second,
+		Run: func(ctx context.Context) error { return checkStateFile(ctx, a.Store, a.Audit) },
+	})
+	a.Jobs.Register(jobs.Job{
 		Name: "audit-verify", Description: "Recomputes the audit hash chain and reports the first edited or missing record.",
 		Interval: 6 * time.Hour, Timeout: 5 * time.Minute,
 		Run: func(ctx context.Context) error {
 			n, err := a.Audit.Verify()
 			if err != nil {
 				logx.L().ErrorContext(ctx, "Audit chain verification failed", logx.Event("audit.verify"), logx.Err(err))
+				a.auditBroken.report(ctx, a.Audit, err) // ADR-0018: e-mailed, once per problem
 				return err
 			}
 			logx.L().InfoContext(ctx, "Audit chain verified", logx.Event("audit.verify"), slog.Int("app.records", n))

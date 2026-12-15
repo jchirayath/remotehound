@@ -100,17 +100,37 @@ func (s *Sessions) verify(v string) ([]byte, error) {
 }
 
 // Issue sets a fresh session for userID (new SID: session fixation defense).
-func (s *Sessions) Issue(w http.ResponseWriter, userID string, gen int) string {
+// Issue writes a new session cookie and returns its session ID and issue time
+// (to the second, as the cookie carries it), which the sign-in ledger records.
+func (s *Sessions) Issue(w http.ResponseWriter, userID string, gen int) (string, time.Time) {
 	now := s.now().Unix()
 	c := claims{UserID: userID, Gen: gen, IssuedAt: now, LastSeen: now, SID: ids.Hex(16)}
 	s.write(w, c, 0)
-	return c.SID
+	return c.SID, time.Unix(now, 0).UTC()
 }
 
 func (s *Sessions) write(w http.ResponseWriter, c claims, maxAge int) {
 	b, _ := json.Marshal(c) // plain struct
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: s.sign(append([]byte("sess:"), b...)), Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 	http.SetCookie(w, &http.Cookie{Name: CSRFCookie, Value: s.CSRFToken(c.SID), Path: "/", HttpOnly: false, Secure: s.Secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
+}
+
+// MAC is a keyed hash for integrity checks (ADR-0018): the state file's
+// checksum and the start fingerprint. The "mac:<purpose>:" prefix keeps it apart
+// from the cookie ("sess:", "flow:") and CSRF ("csrf:") signatures made with the
+// same key, so no MAC can ever be used as one of those.
+func (s *Sessions) MAC(purpose string, b []byte) []byte {
+	m := hmac.New(sha256.New, s.Key)
+	m.Write([]byte("mac:" + purpose + ":"))
+	m.Write(b)
+	return m.Sum(nil)
+}
+
+// SignInKey is the ledger key of a session ID (ADR-0018): a hash, so the
+// state file never holds a usable session ID.
+func SignInKey(sid string) string {
+	h := sha256.Sum256([]byte("signin:" + sid))
+	return hex.EncodeToString(h[:16])
 }
 
 // CSRFToken derives the CSRF token for a session ID.
