@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +152,18 @@ func dialListener(t *testing.T, h *harness, devID, kind string) {
 // is not; a connection from an address that is not guacd's always is.
 func TestIntegrityUnclaimedSessionSignaled(t *testing.T) {
 	h := start(t)
+	// Set before any tunnel goroutine reads it; flipped later through the atomic.
+	var notGuacd atomic.Bool
+	realAddrs := h.app.Devices.GuacdAddrs
+	h.app.Devices.GuacdAddrs = func() []string {
+		if notGuacd.Load() {
+			return []string{"10.9.9.9"}
+		}
+		if realAddrs == nil {
+			return nil
+		}
+		return realAddrs()
+	}
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
 	devID := enrollOnline(t, h, grp.Data.ID)
@@ -167,7 +180,7 @@ func TestIntegrityUnclaimedSessionSignaled(t *testing.T) {
 		t.Fatalf("a reconnect after a real session was signaled: %d", n)
 	}
 	// Something other than guacd reaches the listener: signaled even now.
-	h.app.Devices.GuacdAddrs = func() []string { return []string{"10.9.9.9"} }
+	notGuacd.Store(true)
 	dialListener(t, h, devID, "ssh")
 	if n := auditCountOutcome(h, integrity.SessionUnclaimed, "failure"); n != 2 {
 		t.Fatalf("connection from a non-guacd address: %d signals, want 2", n)
