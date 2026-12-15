@@ -143,7 +143,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
-		s.Auth.Sessions.Issue(w, u.ID, u.SessionGen)
+		if err := s.Auth.StartSession(w, u); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		http.Redirect(w, r, rd, http.StatusFound)
 	case "proxy":
 		// The proxy authenticates. If it let this request through WITHOUT an
@@ -243,7 +246,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	if linkTo != "" {
 		s.Audit.Record(ctx, "auth.identity_link", audit.Success, "user:"+u.ID, map[string]any{"provider": p.ID()})
 	} else {
-		s.Auth.Sessions.Issue(w, u.ID, u.SessionGen)
+		if err := s.Auth.StartSession(w, u); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		s.Audit.Record(ctx, "auth.login", audit.Success, "user:"+u.ID, map[string]any{"provider": p.ID()})
 	}
 	http.Redirect(w, r, auth.FlowReturn(f), http.StatusFound)

@@ -38,6 +38,7 @@ const (
 	kindOnline       = "online"        // a watched device came online
 	kindOffline      = "offline"       // a watched device went offline
 	kindPosture      = "posture"       // a device was quarantined (ADR-0015)
+	kindIntegrity    = "integrity"     // a sign that the server's secrets or files are misused (ADR-0018)
 	kindNotice       = "notice"        // tests and anything else
 )
 
@@ -63,6 +64,7 @@ var kinds = map[string]kind{
 	kindOnline:       withLabel(success, "Online", "🟢"),
 	kindOffline:      withLabel(danger, "Offline", "🔴"),
 	kindPosture:      withLabel(danger, "At risk", "⚠️"),
+	kindIntegrity:    withLabel(danger, "Integrity", "🛑"),
 	kindNotice:       withLabel(info, "Notice", "ℹ️"),
 }
 

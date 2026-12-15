@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -76,7 +77,10 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			checked := berr == nil && s.Devices != nil
 			if checked {
 				if err := s.Devices.BlobAllowed(blob, a); err != nil {
-					if errors.Is(err, guac.ErrBadBlob) { // not minted by this server run: cannot be checked
+					if errors.Is(err, guac.ErrBadBlob) { // not minted by this server run, or its session is gone
+						if errors.Is(err, device.ErrNotMinted) {
+							s.signalForgedLink(r.Context(), blob, now)
+						}
 						s.guacDenied(w, r, err)
 						return
 					}

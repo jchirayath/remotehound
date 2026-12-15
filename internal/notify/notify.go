@@ -28,6 +28,10 @@ const (
 	// CatPosture: a device was quarantined because its own protection
 	// reported a threat, or an admin marked it (ADR-0015).
 	CatPosture = "posture"
+	// CatIntegrity: signs that the server's secrets or files are misused
+	// (ADR-0018). Not in Categories, so nobody can opt out of it on their
+	// Profile and a channel can only get it by taking every category.
+	CatIntegrity = "integrity"
 )
 
 // Categories lists them in display order.
@@ -44,6 +48,7 @@ const (
 	instantPerHour    = 20        // instant e-mails per hour, all kinds without a budget of their own (beyond: digest)
 	statusPerHour     = 10        // device online/offline e-mails per hour, a budget of their own (beyond: digest)
 	posturePerHour    = 10        // "device at risk" e-mails per hour, a budget of their own (beyond: digest)
+	integrityPerHour  = 10        // integrity signals per hour, a budget of their own (beyond: digest)
 	taskFailQuiet     = time.Hour // one e-mail per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
 	DigestInterval    = 15 * time.Minute
@@ -250,6 +255,10 @@ func (n *Notifier) OnAudit(e audit.Event) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.initLocked()
+	if strings.HasPrefix(e.Event, "integrity.") {
+		n.integrityLocked(e)
+		return
+	}
 	if kind, ok := securityKinds[e.Event+"|"+e.Outcome]; ok {
 		src := e.ClientAddress
 		if ip, ok := e.Attrs["client_ip"].(string); ok && ip != "" {
@@ -657,7 +666,7 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 
 // ownBudget: categories with an hourly e-mail budget of their own (see
 // queueLocked).
-var ownBudget = map[string]int{CatDeviceStatus: statusPerHour, CatPosture: posturePerHour}
+var ownBudget = map[string]int{CatDeviceStatus: statusPerHour, CatPosture: posturePerHour, CatIntegrity: integrityPerHour}
 
 // loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
 const loginPerDeviceHour = 3

@@ -61,6 +61,9 @@ type Service struct {
 	// History records every tunnel login and logout (connection history,
 	// internal/connections); nil = nothing.
 	History HistorySink
+	// GuacdAddrs lists guacd's current addresses, the only peer that should
+	// reach a tunnel listener (ADR-0018); nil or empty = not checked.
+	GuacdAddrs func() []string
 
 	logMu      sync.Mutex
 	clientLogs map[string][]LogLine
@@ -72,6 +75,10 @@ type Service struct {
 	// removes an entry, so BlobAllowed can always tell which device a link is
 	// for (ADR-0015).
 	minted map[string]pendingConnect
+	// mintedJoins: join links this server run minted (guac connection ID →
+	// end of life). A join into an unknown session is signaled as forged
+	// unless it is one of these whose session has since gone (ADR-0018).
+	mintedJoins map[string]time.Time
 }
 
 // LogLine is one client log line kept in memory.
@@ -301,6 +308,7 @@ func (s *Service) Disconnected(deviceID, reason string) {
 
 // SessionOpened implements tunnel.Hooks.
 func (s *Service) SessionOpened(deviceID, kind, clientAddr string) string {
+	clicked := s.anyPending(deviceID, kind)
 	userID, connID := s.claimPending(deviceID, kind)
 	sess := &model.Session{Meta: model.Meta{ID: ids.New("ses"), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Version: 1},
 		DeviceID: deviceID, Service: kind, UserID: userID, GuacConnID: connID, StartedAt: time.Now().UTC(), ClientAddress: clientAddr, Shares: []model.Share{}}
@@ -310,6 +318,9 @@ func (s *Service) SessionOpened(deviceID, kind, clientAddr string) string {
 	}
 	logx.L().Info("Session started", logx.Event("session.start"), slog.String("app.session.id", sess.ID),
 		slog.String("app.device.id", deviceID), slog.String("app.service", kind), slog.String("user.id", userID))
+	if !clicked {
+		s.checkUnclaimed(sess)
+	}
 	return sess.ID
 }
 

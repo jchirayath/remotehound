@@ -1187,7 +1187,44 @@ type State struct {
 	DevicePosture map[string]*DevicePosture `json:"device_posture"`
 	// ProvisioningCodes (ADR-0011), keyed by ID; added like the task maps.
 	ProvisioningCodes map[string]*ProvisioningCode `json:"provisioning_codes"`
-	Settings          Settings                     `json:"settings"`
+	// SignIns: the sign-in ledger (ADR-0018). Nil until the first start of a
+	// version that keeps it (or after an older binary dropped it).
+	SignIns *SignInLedger `json:"sign_ins,omitempty"`
+	// LastStart: version and configuration fingerprint of the previous start
+	// (ADR-0018), compared at each start.
+	LastStart *StartRecord `json:"last_start,omitempty"`
+	Settings  Settings     `json:"settings"`
+}
+
+// SignInLedger records the session cookies RemoteHound issued (ADR-0018), so a
+// correctly signed cookie it never issued (RH_SECRET_KEY misused) is refused.
+// Cookies issued before Since cannot be checked and are accepted until they
+// expire. Keyed by a hash of the session ID: the ID itself is never stored.
+type SignInLedger struct {
+	Since   time.Time         `json:"since"`
+	Entries map[string]SignIn `json:"entries"`
+	// Evicted: per user, the issue time of the newest session dropped to keep
+	// that user within their cap. Their sessions issued up to then are ended,
+	// not forged.
+	Evicted map[string]time.Time `json:"evicted,omitempty"`
+	// RestoredAt: the start that found the state restored, recovered or edited
+	// (ADR-0018). Sessions issued before it that the ledger lacks were lost
+	// with the restore: refused, not signaled as forged.
+	RestoredAt time.Time `json:"restored_at,omitempty"`
+}
+
+// SignIn is one issued session.
+type SignIn struct {
+	UserID   string    `json:"user_id"`
+	IssuedAt time.Time `json:"issued_at"`
+}
+
+// StartRecord is what a start looked like (ADR-0018): the version and, per
+// environment key, a keyed fingerprint of its value (never the value).
+type StartRecord struct {
+	At      time.Time         `json:"at"`
+	Version string            `json:"version"`
+	Config  map[string]string `json:"config"`
 }
 
 // CurrentSchemaVersion is bumped with a migration in core/store.

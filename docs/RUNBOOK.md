@@ -60,17 +60,19 @@ Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .
 # restore
 docker compose stop remotehound
-docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine sh -c 'rm -rf /d/* && tar xzf /b/rh-data-<date>.tgz -C /d'
+docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine sh -c 'rm -rf /d/* && tar xzf /b/rh-data-<date>.tgz -C /d && rm -f /d/state.json.mac'
 docker compose start remotehound
 ```
-Restore test each quarter: restore into a scratch project (`docker compose -p rh-restore …`) and check
+Removing `state.json.mac` tells RemoteHound the state was restored: it sends one "State file checksum was
+deleted" e-mail (expected) and quietly signs out whoever signed in after the backup, instead of reporting
+their sessions as forged (ADR-0018). Restore test each quarter: restore into a scratch project (`docker compose -p rh-restore …`) and check
 the device list and `audit-verify`.
 
 ## Rotate secrets
 
 | Secret | How | Effect |
 |---|---|---|
-| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. |
+| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it). |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
 | SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enroll** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
@@ -110,7 +112,8 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `job.*` failing repeatedly | Debug → Jobs shows the last error; Run now after fixing. |
 | `audit.verify` failed | Treat as SEV1 security incident: preserve `/data`, compare with backups, rotate `RH_SECRET_KEY`. |
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
-| Suspected compromise | Disable affected users (sessions end immediately), disable devices, rotate `RH_GUAC_JSON_SECRET` and `RH_SECRET_KEY`, export the audit CSV. |
+| Suspected compromise | Follow **If the server is compromised** below. |
+| An "Integrity" e-mail (`integrity.*` in Audit) | See **Integrity e-mails** below: each one names what only an intruder or a leaked secret should cause. |
 | "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enroll it after checking the machine. |
 | `firewall.ban` in Audit / bans in the digest | Firewall → **Banned now**: the reason and counts. A device or person of yours: **Unban**, allowlist the address, fix the failing key or code. Otherwise nothing to do; it lifts by itself. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
@@ -120,6 +123,66 @@ host and HTTP status (401/403/404: the webhook was revoked or the token is wrong
 again with a new URL; "resolves to a private address": the URL points inside your network, which is
 refused by design). A webhook URL that leaked: delete the channel, revoke the webhook at the service,
 add a new one. Channel URLs are sealed with `RH_SECRET_KEY`; rotating that key means re-adding them.
+
+## If the server is compromised
+
+RemoteHound is the root of trust for every enrolled machine, so treat any of these as **SEV1**: an
+unexplained integrity e-mail, someone who should not have root on the host, or a leaked `.env`.
+
+**What each kind of access gives** (THREAT_MODEL, the secrets table):
+
+| Access | What it gives | What RemoteHound notices (ADR-0018) |
+|---|---|---|
+| Root on the host | Everything below: the `.env` secrets, `state.json` and the saved logins in it, direct connections to every device's tunnel listener, the program itself. It can also stop RemoteHound or its e-mail. | Edits to `state.json`, a restart with another version or configuration, and connections nobody asked for, **unless** root silences RemoteHound first. Root must be caught from outside the host: the host's own monitoring and the cloud provider's activity log. |
+| `RH_SECRET_KEY` | Signed-in sessions as anyone; with a copy of `state.json`, the saved logins, stored service passwords and channel URLs. | A forged session is refused (`integrity.session_forged`). Reading a stolen copy of the state leaves no mark. |
+| `RH_GUAC_JSON_SECRET` | Guacamole connections to any device, outside RemoteHound's permissions. | Through the proxy: refused (`integrity.guac_link_forged`). From inside the host's network: `integrity.session_unclaimed`, unless someone used that device and service in the last 12 hours. |
+| A device's key | That device's tunnel only. | Firewall bans and "new address" e-mails. |
+
+**Steps, in this order:**
+
+1. **Contain.** If root on the host is possible, take the host off the network first (cloud firewall or
+   network security group: inbound 443 and 2222 closed), because secrets rotated on a host the intruder
+   still controls are read again at once. Only a leaked secret, the host itself clean: skip to step 3.
+2. **Keep the evidence.** Snapshot the disk, or at least copy the data volume and the host logs (`auth.log`
+   or `journalctl`, `docker events --since 72h`, `docker ps -a`). Export the audit CSV. Run `audit-verify`
+   (Debug → Jobs).
+3. **Rebuild, or rotate.** Root was possible: build a new host and restore the data volume from a backup
+   taken **before** the earliest suspicious audit record. Then rotate on the clean host (**Rotate secrets**
+   above), in this order:
+   1. `RH_SECRET_KEY`. This signs everyone out, makes the saved logins unreadable, and ends forged
+      sessions.
+   2. `RH_GUAC_JSON_SECRET`.
+   3. `RH_PROXY_SECRET` (proxy mode), the OIDC client secret, the SMTP password, and the push/chat webhooks
+      (revoke them at each service).
+   4. The SSH host keys (both of them). Every device must re-enroll.
+4. **Fix the devices.** The saved logins were readable by whoever had the key and the state: **change
+   those passwords on the devices themselves**; re-entering them in RemoteHound is not enough. On each
+   device someone may have used, look for new local accounts, remote-access tools and scheduled tasks.
+5. **Review RemoteHound.** In Audit: `integrity.*`, `user.*` (new admins, role changes), `passkey.*`,
+   `device.*` (enrolled or re-enabled), `firewall.*` (allowlisted addresses), and `session.open` on
+   devices nobody used. Check the Settings page for changes you did not make.
+6. **Review the host** (when it was not rebuilt): who signed in and when; `sudo` use; `docker exec` into
+   RemoteHound's containers; `authorized_keys`, cron and systemd units; containers or images you do not
+   run; the running image digests against the released ones; and the modification times of `.env`,
+   `compose.yml` and the data folder.
+7. **Write it up** (blameless postmortem, REL-4), including how the access was gained.
+
+### Integrity e-mails
+
+They go to every admin and to the channels that take every category, and cannot be turned off
+(ADR-0018). Each one names what to do; in short:
+
+| E-mail | Expected when | Otherwise |
+|---|---|---|
+| Connection nobody asked for | Rarely: a Guacamole reconnect long after the session started. | End it on the Sessions screen; then steps 1–3 (`RH_GUAC_JSON_SECRET`, or a process on the internal network). |
+| Forged connect link refused | Never. | Rotate `RH_GUAC_JSON_SECRET`; find out how it leaked (steps 1–3). |
+| Forged sign-in refused | Never (sign-ins lost with a restore or a key rotation are refused without it). | Rotate `RH_SECRET_KEY`; steps 1–3. |
+| State file changed while stopped / checksum deleted | You restored a backup or copied the data folder by hand. | Review users, roles, devices and firewall entries (step 5); steps 1–3. |
+| State file changed by something other than RemoteHound | Never. RemoteHound kept the edited file as `state.json.changed-<time>`: compare it with `state.json`. | Steps 1–3. |
+| State file holds sign-in times in the future | Never. | Steps 1–3. |
+| Started from a backup of its state | A full disk or a crash during a write. | Check the disk; then as above. |
+| Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
+| Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 
 ## Device tasks (ADR-0007)
 
