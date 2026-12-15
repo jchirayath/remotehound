@@ -75,8 +75,9 @@ macOS Screen Sharing, from desktop or mobile browsers.
 <td valign="top">
 
 ### 👥 Built for teams
-Each operator saves their own device logins and gets their own OS session. Invite a colleague to
-**view** or **control** a live session for a set time. Groups scope who sees what.
+Each operator saves their own device logins and gets their own OS session — and keeps them when a machine
+is enrolled again. Invite a colleague to **view** or **control** a live session for a set time. Groups
+scope who sees what.
 
 </td>
 <td valign="top">
@@ -89,8 +90,31 @@ behind your own authenticating proxy. Roles: admin, operator, viewer.
 <td valign="top">
 
 ### 📜 Every action on the record
-Hash-chained audit log, structured redacted logs with live tail, Prometheus metrics, health and
-integration checks, and self-healing jobs on both server and devices.
+Hash-chained audit log, structured redacted logs with live tail, a timeline of when each device was
+connected, e-mail alerts, Prometheus metrics, and self-healing jobs on both server and devices.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🩺 Health and posture
+Read-only checks report each machine's updates, disks and its own malware protection. A device whose
+protection reports a threat is put **at risk** and refuses new sessions until an admin clears it.
+
+</td>
+<td valign="top">
+
+### 🔑 Passkeys where it matters
+Dangerous actions can ask for your passkey, and SSH sessions can sign in with it instead of the
+machine's password. Client updates are signed, and a device checks the signature itself.
+
+</td>
+<td valign="top">
+
+### 🧱 Firewall, knocks and countries
+An optional host firewall lets in only known addresses; a device whose address changes reopens it with
+a knock. Block or monitor countries, and cap connections per address.
 
 </td>
 </tr>
@@ -236,12 +260,13 @@ Threats and mitigations: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Found som
 | [AUTH_PROVIDERS](docs/AUTH_PROVIDERS.md) | setting up Entra ID, Google, Apple, Facebook, GitHub, OIDC, proxies |
 | [CLIENT_PROTOCOL](docs/specs/CLIENT_PROTOCOL.md) | the contract with every enrolled device |
 | [THREAT_MODEL](docs/THREAT_MODEL.md) | what we defend against, and how |
+| [CHANGELOG](CHANGELOG.md) | what changed in each release, and what is on `main` but not released yet |
 | [OBSERVABILITY](docs/OBSERVABILITY.md) · [SLO](docs/SLO.md) | logs, metrics, audit events, objectives |
 | [User guide](docs/user/) | the in-app help, one page per screen |
 
 ## 🧪 Status
 
-**v0.1 — foundation.** See the [CHANGELOG](CHANGELOG.md).
+**v0.7.0** (2026-12-04), with more on `main` since: see *Unreleased* in the [CHANGELOG](CHANGELOG.md).
 
 <details>
 <summary><b>What is verified, and what isn't yet</b></summary>
@@ -267,14 +292,17 @@ Threats and mitigations: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Found som
 
 | Path | What |
 |---|---|
-| `cmd/remotehound` | the binary (`serve`, `healthcheck`, `gen-secret`, `config-doc`, `client-sign`, `client-verify`, `version`) |
+| `cmd/remotehound` | the binary (`serve`, `setup`, `healthcheck`, `gen-secret`, `config-doc`, `control`, `firewall`, `client-sign`, `client-verify`, `version`) |
 | `internal/core/*` | platform core — the ONLY implementation of config, secrets, logging, audit, authz, outbound HTTP, errors, store, validation, jobs |
 | `internal/tunnel` | embedded SSH tunnel server |
 | `internal/guac` | Guacamole JSON-auth sealing + integration checks |
 | `internal/{device,enroll,auth,api,web,app}` | domain services, auth, HTTP layer, assembly |
+| `internal/{tasks,health,posture,connections}` | device tasks, health and posture, connection history |
+| `internal/{firewall,geo,geoblock,notify,stepup,webauthn,sshca,clientupdate}` | host firewall and knocks, country rules, alerts, passkeys, signed client updates |
+| `internal/setup` | the first-run wizard behind `install.sh` |
 | `web/ui` | the SPA (vanilla ES modules, generated tokens, icon registry, help registry) |
 | `client/` | bootstrap scripts for sh and PowerShell |
-| `deploy/` | compose bundle, Caddyfile, env template |
+| `deploy/` | compose bundle, Caddyfile, env template, `install.sh` |
 | `design/` | design tokens (one source) and icon names |
 | `website/` | the one-page project site |
 | `docs/` | architecture, ADRs, threat model, runbook, SLOs, observability, user docs |

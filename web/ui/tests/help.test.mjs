@@ -85,6 +85,17 @@ test('@feature:help required error codes map to fix text (HELP-3)', () => {
   assert.equal(errorHelp('SOMETHING_NEW').title, registry.errors.INTERNAL.title)
 })
 
+test('@feature:help every error code the server can return has fix text and a row in docs/user/errors.md (HELP-3)', () => {
+  const src = readFileSync(join(repo, 'internal', 'core', 'apierr', 'apierr.go'), 'utf8')
+  const codes = [...src.matchAll(/^\s+Code\w+\s*=\s*"([A-Z][A-Z_]+)"/gm)].map(m => m[1])
+  assert.ok(codes.length > 40, `expected the server's error codes, found ${codes.length}`)
+  const page = readFileSync(join(repo, 'docs', 'user', 'errors.md'), 'utf8')
+  const noHelp = codes.filter(c => !registry.errors[c]?.title || !registry.errors[c]?.fix)
+  const noRow = codes.filter(c => !page.includes('`' + c + '`'))
+  assert.deepEqual(noHelp, [], 'error codes without help in registry.json')
+  assert.deepEqual(noRow, [], 'error codes missing from docs/user/errors.md')
+})
+
 test('@feature:help help search finds screens and error fixes', () => {
   assert.equal(searchHelp('enroll code')[0].key, 'enroll')
   assert.ok(searchHelp('last admin').some(r => r.kind === 'error' && r.key === 'LAST_ADMIN'))

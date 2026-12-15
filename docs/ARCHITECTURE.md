@@ -47,6 +47,8 @@ Status: v0.1 design + foundation. Built to the
 | `guacamole` | `guacamole/guacamole:1.6.0` | The HTML5 client web app. **JSON auth only** — it has no users and no database of its own. | `guac` (internal) |
 | `guacd` | `guacamole/guacd:1.6.0` | Protocol engine (FreeRDP, libvncclient, libssh2). Connects to the tunnel listeners. Writes recordings. | `guac` (internal) |
 | `vector` *(profile `logs`)* | `timberio/vector` | Optional: collects every container's stdout into one JSONL file RemoteHound shows in the UI. | — |
+| `rh-control` + `rh-docker-proxy` *(profile `control`)* | this repo's image (`remotehound control`) + a socket proxy | Optional: start, stop, restart and read the logs of the bundle's own labeled containers for the **Services** screen ([ADR-0004](adr/0004-rh-control.md)). Only rh-control talks to Docker, through the proxy. | `control` (internal) |
+| `rh-firewall` *(profile `firewall`)* | `remotehound-firewall` (`remotehound firewall`) | Optional: owns one nftables table on the host (host network, `NET_ADMIN` only): allowlist, knock openings, blocked countries and per-address limits ([ADR-0006](adr/0006-host-firewall-and-knock.md), [ADR-0014](adr/0014-geo-blocking-and-rate-limits.md)). | host |
 
 `guac` is an **internal** network: guacamole and guacd have no route to the internet and nothing
 publishes their ports. The only published ports are 443 (caddy) and the SSH tunnel port (2222 by
@@ -84,21 +86,52 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
    plain `ssh -R` command: *attended* codes (no key, one session, nothing installed) or *persistent*
    codes with a key the person generated (reconnects only when they rerun the printed command).
 9. **Host firewall through a separate helper: per-device IP allowlist and knocking**
-   ([ADR-0006](adr/0006-host-firewall-and-knock.md), in progress). Optional **rh-firewall** container
+   ([ADR-0006](adr/0006-host-firewall-and-knock.md)). Optional **rh-firewall** container
    (host network, NET_ADMIN only) owns one nftables table that filters configured ports (the tunnel
    port, admin SSH, …) before Docker's DNAT. RemoteHound holds the desired state (allowlist entries,
    knock credentials) and pushes it; devices whose address changes reopen it with a time-based UDP
    knock. Knocking narrows who can *reach* a port; it never replaces the key.
-10. **Device tasks with consent on the device** ([ADR-0007](adr/0007-device-tasks.md), planned).
+10. **Device tasks with consent on the device** ([ADR-0007](adr/0007-device-tasks.md); macOS and Linux,
+    Windows for part of the catalog).
     Scheduled and one-off maintenance (patch, update software, add user, power settings, restart,
     custom scripts) delivered over the tunnel (`agent v2`). Each device's task level (`off` / `catalog`
     / `custom`) is set on the device and enforced there; the console can only lower it. Catalog tasks
     are code inside the client — the server sends a name and checked parameters, not commands.
+11. **E-mail notifications** ([ADR-0008](adr/0008-email-notifications.md)). One SMTP sender
+    (`internal/notify`) and per-user channels: one e-mail per event that needs action (new device, firewall
+    change, a knock from a **new** address, a device at risk), and a rate-limited security digest for
+    the rest, so a flood never becomes a flood of mail. Each device and knock command has its own budget.
+12. **Passkey step-up for dangerous actions** ([ADR-0009](adr/0009-passkey-step-up.md)). WebAuthn,
+    verified with the standard library only (`internal/webauthn`). Actions listed in `internal/stepup`
+    (settings, users, firewall, moving logins, clearing a device at risk, …) need a fresh, user-verified
+    assertion bound to the user and session, when the policy says so.
+13. **Device health and posture** ([ADR-0010](adr/0010-device-health.md),
+    [ADR-0015](adr/0015-device-posture.md)). Read-only catalog tasks report an inventory and the machine's
+    own malware and OS protections; the server never trusts them as sent, evaluates its own rules, and a
+    reported threat puts the device **at risk**: new sessions are refused until an admin clears it with
+    a passkey.
+14. **Provisioning codes** ([ADR-0011](adr/0011-provisioning-codes.md)): reusable, bounded codes for
+    unattended enrollment from build scripts.
+15. **SSH sign-in with a passkey** ([ADR-0012](adr/0012-ssh-passkey-sign-in.md)): a per-device CA
+    (`internal/sshca`) signs a key that lasts minutes, for one connection; the machine's root turns it on.
+16. **Signed client updates** ([ADR-0013](adr/0013-signed-client-updates.md)): a device at task level
+    `catalog` accepts a new client only if it is signed with a key it got at enrollment; the private key
+    never touches a server (`remotehound client-sign`), and a version that doesn't connect rolls back.
+17. **Country rules and per-address limits** ([ADR-0014](adr/0014-geo-blocking-and-rate-limits.md)).
+    Locations come from DB-IP's Lite databases, downloaded monthly and read locally (`internal/geo`);
+    `internal/geoblock` decides per address for the console, the tunnel and knocks (monitor or enforce),
+    and rh-firewall applies the same list and the limits in the packet filter.
+18. **Connection history** ([ADR-0016](adr/0016-connection-history.md)): every tunnel connection and the
+    server's own running times, kept 90 days by default, drawn as timelines and uptime.
+19. **Moving saved logins after a re-enrollment** ([ADR-0017](adr/0017-move-saved-logins.md)): only on
+    request, from an older entry of the same machine that has been offline 10 minutes, re-sealed for the
+    new entry in one store update; shared logins by admins only.
 
 ## 4. Components inside the binary
 
 ```
-cmd/remotehound/            main: subcommands serve | version | healthcheck | gen-secret | setup | enroll
+cmd/remotehound/            main: subcommands serve | version | healthcheck | gen-secret | config-doc | setup |
+                           control (rh-control) | firewall (rh-firewall) | client-sign | client-verify
 internal/core/              ── platform core (§1 of the standard), the ONLY implementations ──
   config/   CORE-1          typed env config, validated at boot, documented keys
   secrets/  CORE-2          data-encryption key, AES-GCM seal/open, guac JSON key
@@ -118,6 +151,21 @@ internal/enroll/            enrollment codes, script rendering (sh / ps1), redee
 internal/device/            device service: CRUD, services, credentials (sealed), probes
                            moving saved logins to a machine's new entry (loginmove.go, ADR-0017)
 internal/connections/       connection history: records per device, server running times, timelines and uptime (ADR-0016)
+internal/presence/          device came online / went offline notices for devices that ask for them
+internal/health/            device health: inventory parsing, health and posture rules, fleet summary (ADR-0010)
+internal/posture/           security posture reports, policy and the at-risk (quarantine) state machine (ADR-0015)
+internal/tasks/             device tasks: catalog, schedules, runs, the broker for task-fetch over the tunnel (ADR-0007)
+internal/clientsign/        signing and checking a client version (`client-sign`, `client-verify`; ADR-0013)
+internal/clientupdate/      which signed client version a catalog device is offered (ADR-0013)
+internal/sshca/             per-device SSH CA and short-lived certificates for passkey sign-in (ADR-0012)
+internal/webauthn/          passkey registration and assertion checks, standard library only (ADR-0009)
+internal/stepup/            which actions need a passkey, challenges, and the step-up policy (ADR-0009)
+internal/notify/            e-mail and push/chat channels, per-event mails, budgets and the security digest (ADR-0008)
+internal/firewall/          rh-firewall (nftables), its client, the allowlist and knock service (ADR-0006)
+internal/geo/               IP location from DB-IP Lite, downloaded monthly, read locally (ADR-0014)
+internal/geoblock/          country rules for the console, the tunnel and knocks (ADR-0014)
+internal/control/           rh-control: start, stop, restart and logs of labeled containers (ADR-0004)
+internal/services/          the Services screen: one card per part of the bundle
 internal/api/               HTTP handlers (/api/v1), middleware (request id, logging, authz, rate limit, CSRF)
 internal/web/               server assembly, security headers, static UI, Guacamole reverse proxy
 internal/setup/             first-run wizard (`remotehound setup`): questions → .env + bundle files, checked by config.Load
@@ -145,7 +193,7 @@ docs/                       this file, ADRs, threat model, runbook, SLOs, observ
 | CORE-11 UI primitives | `web/ui/lib/ui.js` (grid, page chrome, states) | hand-rolled tables |
 | CORE-12 Data fetch | `web/ui/lib/api.js` | `fetch(` anywhere else in the UI |
 | CORE-13 Tokens/icons | `design/` → `web/ui/tokens.css`, `web/ui/lib/icons.js` | raw hex, inline SVG outside the registry |
-| CORE-14 Notifications | — (none in v0.1; webhooks planned) | |
+| CORE-14 Notifications | `internal/notify` (SMTP + channels, budgets, digest) | sending mail or channel messages anywhere else |
 | CORE-15 Flags | settings `features.*` in the store | `if env == "prod"` branches |
 | CORE-16 Help | `web/ui/help/registry.json` + `docs/user/` | help text in screen code |
 
@@ -161,7 +209,16 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | `groups` (`grp_…`) | `name`, `description`, `color` (domain token name) | Device scoping for operators/viewers. |
 | `users` (`usr_…`) | `subject` (IdP `sub` or proxy identity), `email`, `display_name`, `role` (`admin`/`operator`/`viewer`), `group_ids[]`, `disabled`, `last_login_at` | Admin sees all groups. |
 | `sessions` (`ses_…`) | `device_id`, `service`, `user_id`, `started_at`, `ended_at`, `bytes_in`, `bytes_out`, `client_address`, `recording` | Derived from tunnel-listener connections — so it is true even if the browser lies. |
+| `credentials` | per user, device and service: `credential_sealed` (AAD `cred/<user>/<device>/<kind>`) | Each person's own saved login; moved only on request (ADR-0017). |
+| `passkeys`, `step_up_recoveries` | WebAuthn credential ID, public key, sign count, owner | ADR-0009. Recovery values are stored hashed and work once. |
+| `firewall_entries`, `knock_credentials`, `knock_openings`, `firewall_bans` | allowlist entries; knock keys (sealed) with their last and recently known addresses; addresses a knock opened, until they expire; temporary bans | ADR-0006. |
+| `notify_channels` | push/chat channels: kind, categories, URL and token sealed | ADR-0008. |
+| `task_schedules`, `task_runs`, `task_scripts`, `task_sets` | catalog or custom task, targets, schedule; one run per occurrence × device | ADR-0007. |
+| `device_health`, `device_posture` | the latest inventory and posture report per device, history, at-risk state | ADR-0010, ADR-0015. |
+| `provisioning_codes` | hashed reusable code, OS, group, maximum uses, expiry, task-level cap | ADR-0011. |
 | `settings` (singleton) | see §8 | ETag-protected; every change is audited. |
+| connection history (blob store `connections/`) | per device: connected, closed, why, address; the server's own running times | ADR-0016. Beside `state.json`, not in it; kept 90 days by default. |
+| IP location (blob store `geo/`) | DB-IP Lite country/ASN (and optional city) databases | ADR-0014. Downloaded monthly once turned on. |
 | audit (append-only file) | OTel-shaped record + `prev_hash`, `hash` | Hash chain verified by the `audit-verify` job. |
 
 ## 6. Flows
@@ -265,6 +322,12 @@ providers by their user API over TLS. Users may link several identities; matchin
 `roles.claim` (e.g. `groups`) + `roles.map` (claim value → role), `default_group_id`,
 `features.vnc_enabled`, `features.client_logs`, `retention.audit_days` (365), `retention.sessions_days` (90).
 
+Later features added their own sections to the same singleton: connection history retention (90 days),
+host firewall and automatic bans, device tasks, client updates, device health, security posture,
+location and rate limits, IP location, online/offline notices and step-up confirmation. The full list,
+with defaults and limits, is the `Settings` schema in [api/openapi.yaml](../api/openapi.yaml); what each
+one does is in the user guide's [Settings](user/settings.md) page.
+
 ## 9. Observability and debugging
 
 - **One logger** (`logx`): JSON on stdout in the OTel log data model (LOG-1), redacted at the logger
@@ -306,6 +369,12 @@ providers by their user API over TLS. Users may link several identities; matchin
 - Tunnel listeners bind on the internal `guac` network only — a device's desktop is reachable only by guacd.
 - Connect tokens live 60 s, carry one connection, and are scoped to the requesting user.
 - Every connect, enroll, revoke, setting change and debug action is audited with actor + role + IP.
+- Dangerous actions can require a **passkey** (step-up, ADR-0009); a few always do (clearing a device
+  at risk, Connect anyway, SSH sign-in with a passkey).
+- A device whose own protection reports a threat is **at risk** and refuses new sessions (ADR-0015).
+- Optional **country rules** and per-address limits, in RemoteHound and in the host firewall (ADR-0014);
+  knocks reopen a device's changed address without widening what its key can do (ADR-0006).
+- Saved logins never move between device entries by themselves (ADR-0017).
 
 ## 11. Optional client (later)
 
