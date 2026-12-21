@@ -40,7 +40,7 @@ deleted the old entry.
 ## Alternatives
 - *Carry logins over at enrollment.* Refused: it hands passwords to whoever claims a hostname.
 - *Re-enroll in place*, proven by the old device key. Stronger, since the machine proves who it is, but it needs
-  a new signed client and cannot help a wiped machine, which has lost the key. It can still be added later.
+  a new signed client and cannot help a wiped machine, which has lost the key. Added later for macOS and Linux, without a new client: ADR-0019.
 
 ## Consequences
 - The old entry has to exist: deleting it first deletes its logins (the delete dialog says so), and so does a

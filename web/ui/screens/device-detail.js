@@ -44,6 +44,7 @@ import { connectionsTab } from './device-connections.js'
 import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
+import { reinstallCard } from './device-reinstall.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
@@ -410,7 +411,7 @@ export default function render(ctx) {
         `This device last connected from ${countryName(device.geo_country)}, which is on the blocked list. It got in through an allowlist entry, a knock or Monitor mode. Travel is common; check it if the place is unexpected.`))
     }
     append(panel, h('div', { class: 'split' }, facts, editCard()), alertsCard(device),
-      passkeyCard(device, { passkeys: myPasskeys, onSaved: async (d) => { device = d; await loadMyPasskeys(); paint() } }), installCard(), seenCard(), dangerZone())
+      passkeyCard(device, { passkeys: myPasskeys, onSaved: async (d) => { device = d; await loadMyPasskeys(); paint() } }), installCard(), reinstallCard(device), seenCard(), dangerZone())
   }
 
   /** Where the device enrolled and connected from (newest first); a new one raises an alert. */

@@ -184,6 +184,36 @@ func (p *AutoKnock) Apply(st *model.State, deviceID, deviceName string, now time
 	return replaced, true
 }
 
+// KeepAutoKnock turns the plan into the credential deviceID already has, so a
+// reinstall (ADR-0019) hands out the same one: a run that stops half way must
+// not leave the device with a dead secret. False (p unchanged): it has none for
+// these profiles, or its secret cannot be opened.
+func (s *Service) KeepAutoKnock(p *AutoKnock, deviceID string) bool {
+	var cur *model.KnockCredential
+	s.Store.View(func(st *model.State) {
+		for _, kc := range st.KnockCreds {
+			if kc.Auto && kc.DeviceID == deviceID {
+				c := *kc
+				cur = &c
+			}
+		}
+	})
+	if cur == nil || !slices.Equal(cur.Profiles, p.Profiles) {
+		return false
+	}
+	secret, err := s.Secrets.Open(cur.Sealed, KnockAAD(cur.ID))
+	if err != nil {
+		return false
+	}
+	k := p.Knock
+	k.ID, k.Secret = cur.ID, secret
+	if !k.Valid() {
+		return false
+	}
+	p.Knock, p.Sealed = k, cur.Sealed
+	return true
+}
+
 // Record audits the creation (firewall.knock_create, auto). Never the secret.
 func (p *AutoKnock) Record(ctx context.Context, a *audit.Log, deviceID string, replaced []string) {
 	if a == nil {

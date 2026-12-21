@@ -16,31 +16,32 @@ import (
 
 // Stable error codes. Add, never rename.
 const (
-	CodeValidation       = "VALIDATION_FAILED"
-	CodeBadJSON          = "REQUEST_MALFORMED"
-	CodeUnauthenticated  = "AUTH_REQUIRED"
-	CodeForbidden        = "AUTH_FORBIDDEN"
-	CodeCSRF             = "AUTH_CSRF_FAILED"
-	CodeNotFound         = "NOT_FOUND"
-	CodePrecondition     = "PRECONDITION_FAILED"
-	CodePreconditionReq  = "PRECONDITION_REQUIRED"
-	CodeRateLimited      = "RATE_LIMITED"
-	CodeInternal         = "INTERNAL"
-	CodeUnavailable      = "SERVICE_UNAVAILABLE"
-	CodeDeviceNotFound   = "DEVICE_NOT_FOUND"
-	CodeDeviceOffline    = "DEVICE_OFFLINE"
-	CodeDeviceDisabled   = "DEVICE_DISABLED"
-	CodeLoginMoveRefused = "LOGIN_MOVE_REFUSED" // saved logins cannot move between these entries (ADR-0017)
-	CodeDeviceAtRisk     = "DEVICE_AT_RISK"     // quarantined by a posture finding (ADR-0015)
-	CodeNotAtRisk        = "DEVICE_NOT_AT_RISK" // clearing a device that is not quarantined
-	CodeServiceMissing   = "SERVICE_NOT_CONFIGURED"
-	CodeServiceNotFwd    = "SERVICE_NOT_FORWARDED"
-	CodeGuacUnavailable  = "GUAC_UNAVAILABLE"
-	CodeEnrollInvalid    = "ENROLL_CODE_INVALID"
-	CodeEnrollUsed       = "ENROLL_CODE_USED"
-	CodeEnrollExpired    = "ENROLL_CODE_EXPIRED"
-	CodeEnrollWrongOS    = "ENROLL_WRONG_OS"
-	CodeEnrollKeyInvalid = "ENROLL_KEY_INVALID"
+	CodeValidation           = "VALIDATION_FAILED"
+	CodeBadJSON              = "REQUEST_MALFORMED"
+	CodeUnauthenticated      = "AUTH_REQUIRED"
+	CodeForbidden            = "AUTH_FORBIDDEN"
+	CodeCSRF                 = "AUTH_CSRF_FAILED"
+	CodeNotFound             = "NOT_FOUND"
+	CodePrecondition         = "PRECONDITION_FAILED"
+	CodePreconditionReq      = "PRECONDITION_REQUIRED"
+	CodeRateLimited          = "RATE_LIMITED"
+	CodeInternal             = "INTERNAL"
+	CodeUnavailable          = "SERVICE_UNAVAILABLE"
+	CodeDeviceNotFound       = "DEVICE_NOT_FOUND"
+	CodeDeviceOffline        = "DEVICE_OFFLINE"
+	CodeDeviceDisabled       = "DEVICE_DISABLED"
+	CodeLoginMoveRefused     = "LOGIN_MOVE_REFUSED"    // saved logins cannot move between these entries (ADR-0017)
+	CodeReinstallUnsupported = "REINSTALL_UNSUPPORTED" // this device's client cannot be reinstalled in place (ADR-0019)
+	CodeDeviceAtRisk         = "DEVICE_AT_RISK"        // quarantined by a posture finding (ADR-0015)
+	CodeNotAtRisk            = "DEVICE_NOT_AT_RISK"    // clearing a device that is not quarantined
+	CodeServiceMissing       = "SERVICE_NOT_CONFIGURED"
+	CodeServiceNotFwd        = "SERVICE_NOT_FORWARDED"
+	CodeGuacUnavailable      = "GUAC_UNAVAILABLE"
+	CodeEnrollInvalid        = "ENROLL_CODE_INVALID"
+	CodeEnrollUsed           = "ENROLL_CODE_USED"
+	CodeEnrollExpired        = "ENROLL_CODE_EXPIRED"
+	CodeEnrollWrongOS        = "ENROLL_WRONG_OS"
+	CodeEnrollKeyInvalid     = "ENROLL_KEY_INVALID"
 	// CodeEnrollWrongMethod: an attended code used with a script (ADR-0005); not consumed.
 	CodeEnrollWrongMethod = "ENROLL_WRONG_METHOD"
 	CodeGroupNotEmpty     = "GROUP_NOT_EMPTY"

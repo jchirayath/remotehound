@@ -309,6 +309,21 @@ func (s *Server) putPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// reinstallDevice opens a reinstall in place and returns the command to run on
+// the device (ADR-0019). The command holds no secret: only the device's key works.
+func (s *Server) reinstallDevice(w http.ResponseWriter, r *http.Request) {
+	if s.Enroll == nil {
+		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "This server does not enroll devices."))
+		return
+	}
+	out, err := s.Enroll.OpenReinstall(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
 // loginMoves lists older entries of this device's machine whose saved logins
 // the caller may move to it (ADR-0017). Usernames, never secrets.
 func (s *Server) loginMoves(w http.ResponseWriter, r *http.Request) {

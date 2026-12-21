@@ -263,6 +263,30 @@ paths:
         "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
         "409": { description: "SERVICE_NOT_CONFIGURED: the device has no RDP service" }
+  /api/v1/devices/{id}/reinstall:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    post:
+      tags: [devices]
+      summary: "Open a reinstall of the client in place (ADR-0019) for one hour and return the command to run on the device. Needs device.update; audited device.reinstall. The command holds no secret: it logs in with the key already on the device. Calling it again starts a new hour."
+      responses:
+        "200":
+          description: the command
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [command, expires_at]
+                    properties:
+                      command: { type: string }
+                      user: { type: string, description: "A per-user install: the account that has to run it. Absent for a system-wide install (sudo)." }
+                      user_command: { type: string, description: "Only when the device never reported how it is installed: the command for a per-user install." }
+                      expires_at: { type: string, format: date-time }
+        "403": { description: FORBIDDEN }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "409": { description: "REINSTALL_UNSUPPORTED (not a macOS or Linux device enrolled with the install script, or the server's SSH address is invalid), DEVICE_DISABLED" }
   # Moving saved logins after a re-enrollment (ADR-0017). device.connect on both entries, group-scoped
   # (another group's device is 404). Usernames only: no answer carries a secret.
   /api/v1/devices/{id}/login-moves:

@@ -111,6 +111,11 @@ RH_ADOPT_PORT='__RH_ADOPT_PORT__'
 RH_ADOPT_KH='__RH_ADOPT_KH__'
 RH_ADOPT_FWD='__RH_ADOPT_FWD__'
 RH_ADOPT_KEY='__RH_ADOPT_KEY__'
+# 1: reinstall in place (protocol section 10a). The device's existing key, in
+# the install folder, stays its key; nothing is bound, only rewritten.
+RH_ADOPT_REINSTALL='__RH_ADOPT_REINSTALL__'
+# (reinstall only) the public key the server knows this device by: the key found here must be it.
+RH_ADOPT_PUB='__RH_ADOPT_PUB__'
 # ---- this device's own knock credential (protocol section 11) ---------------
 # Filled only in the install script of section 10 (empty: the server's firewall
 # does not use knocking). A downloaded script gets it in the stage 3 answer.
@@ -124,15 +129,15 @@ RH_KNOCK_HOST='__RH_KNOCK_HOST__'
 # system install and restarts the tunnel; no code, no HTTPS, nothing else.
 RH_UPDATE='__RH_UPDATE__'
 # ---- the public keys that may sign new client versions (section 12.12) -------
-# 0 to 4, separated by spaces. Written once, at enrolment: an enrolled device
-# never takes keys from the server again.
+# 0 to 4, separated by spaces. Written when this script is run by a person with
+# root (enrolment, reinstall): no update or task ever takes keys from the server.
 RH_UPDATE_KEYS='__RH_UPDATE_KEYS__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=11                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=12                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -143,6 +148,7 @@ RH_CLIENT_VERSION=11                     # 2: the watchdog knocks by itself (sec
                                          # 10: security.posture, what the machine's own protection knows (section 12.13)
                                          # 11: posture names a journal it could not read and a ClamAV with no readable
                                          #     log; encryption is the root device's; clamd/firewalld errors are unknown
+                                         # 12: this script can reinstall in place (section 10a); the installed files are those of 11
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -478,6 +484,17 @@ stage1() {
     esac
   fi
 
+  # Reinstall: the services the server already has for this device; nothing is
+  # looked for or turned on (exact matches: the values are checked in stage 3).
+  if [ "$RH_ADOPT_REINSTALL" = 1 ]; then
+    for rh_s in ssh:22 rdp:3389 vnc:5900; do
+      rh_port=${rh_s#*:}
+      case " $RH_ADOPT_FWD " in *" $rh_port:localhost:$rh_port "*) rh_add_service "$rh_s" ;; esac
+    done
+    ok "Services stay as they are"
+    return 0
+  fi
+
   # Which services are listening already? (localhost only, 1 s timeout)
   if [ "$RH_TEST" = 1 ] && [ -n "${RH_TEST_SERVICES:-}" ]; then
     for rh_s in $RH_TEST_SERVICES; do
@@ -575,6 +592,7 @@ rh_user_home() {
 # as that user can read it; stage 3 uses it once, to bind this new key in its
 # place (`rekey v1`), and the server stops accepting it.
 stage2_adopt() {
+  if [ "$RH_ADOPT_REINSTALL" = 1 ]; then stage2_reinstall; return; fi
   step 2 "Creating this device's own key"
   mkdir -p "$RH_DIR" && chmod 700 "$RH_DIR" || die "Could not create $RH_DIR. Fix: run the command again with '| sudo sh' (an administrator's password), or free some disk space."
   rh_home=${HOME:-}
@@ -602,6 +620,25 @@ stage2_adopt() {
   # OpenSSH before 6.8 prints MD5 fingerprints: shown, never compared.
   RH_FPR=$(rh_clean "$(ssh-keygen -l -f "$RH_NEWKEY.pub" 2>/dev/null | awk '{ print $2 }')" 'A-Za-z0-9+/=:' 120)
   ok "New ${rh_t} key${RH_FPR:+ $RH_FPR} (the private key stays on this computer)"
+}
+
+# Reinstall mode: the key that fetched this script is the one that stays.
+stage2_reinstall() {
+  step 2 "Checking this device's key"
+  RH_KEYFILE=$RH_ADOPT_KEY
+  [ -f "$RH_DIR/$RH_KEYFILE" ] && [ -r "$RH_DIR/$RH_KEYFILE" ] \
+    || die "This device's key is not in $RH_DIR. Nothing was changed. Fix: run the command exactly as shown on the device's page (with or without sudo, as it says); if the key is gone, enroll this computer again."
+  # Read from the private key: the .pub file may be missing or wrong.
+  RH_PUBKEY=$(ssh-keygen -y -P '' -f "$RH_DIR/$RH_KEYFILE" </dev/null 2>/dev/null | awk '{ print $1 " " $2 }') || RH_PUBKEY=""
+  rh_match '^(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*$' "$RH_PUBKEY" \
+    || die "This device's key in $RH_DIR cannot be read. Nothing was changed. Fix: enroll this computer again."
+  # Another device's key (say, a per-user install's command run with sudo): writing
+  # this device's name next to it would break both.
+  [ "$RH_PUBKEY" = "$RH_ADOPT_PUB" ] \
+    || die "The key in $RH_DIR belongs to another RemoteHound device than this command. Nothing was changed. Fix: run the command exactly as shown on the device's page, with or without sudo as it says."
+  printf '%s remotehound\n' "$RH_PUBKEY" >"$RH_TMP/key.pub"
+  RH_FPR=$(rh_clean "$(ssh-keygen -l -f "$RH_TMP/key.pub" 2>/dev/null | awk '{ print $2 }')" 'A-Za-z0-9+/=:' 120)
+  ok "Keeping this device's key${RH_FPR:+ $RH_FPR}"
 }
 
 # =============================================================================
@@ -718,7 +755,7 @@ stage3_adopt() {
     || die "This script carries an invalid host key line; stopping. Fix: nothing on this computer; tell the person helping you (their server or something in between sent it)."
   RH_DEVICE_NAME=$RH_DEVICE_ID; RH_DIAG_SSH="$RH_SSH_HOST:$RH_SSH_PORT"
   rh_knock_check
-  ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding $RH_FORWARDS"
+  ok "Device $RH_DEVICE_ID, tunnel $RH_SSH_HOST:$RH_SSH_PORT, forwarding ${RH_FORWARDS:-nothing yet}"
   rh_knock_note
 }
 
@@ -797,13 +834,17 @@ stage4() {
 stage5() {
   step 5 "Installing the tunnel"
   RH_LOGSTART=$({ wc -l <"$RH_DIR/tunnel.log"; } 2>/dev/null | tr -d ' ')   # stage 6 reads only newer lines
-  if [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
+  if [ "$RH_ADOPT_REINSTALL" = 1 ]; then
+    # A session that came in through this device's tunnel drops when it stops: finish anyway.
+    trap 'exec >/dev/null 2>&1' HUP
+    cat "$RH_TMP/key.pub" >"$RH_DIR/$RH_KEYFILE.pub"
+  elif [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
   # A signed update would put its files over the new ones: none runs until .installing is deleted below.
   # Not before the step above, which can fail: the update's runner may be what brings this computer back.
   if [ -f "$RH_DIR/remotehound-tasks" ]; then /bin/sh "$RH_DIR/remotehound-tasks" _stop-update </dev/null >/dev/null 2>&1 || :; fi
   rh_stop_existing
   rh_login_reset
-  rh_retire_user_install
+  [ "$RH_ADOPT_REINSTALL" = 1 ] || rh_retire_user_install
   if [ -n "$RH_NEWKEY" ]; then
     rm -f "$RH_DIR/id_ed25519" "$RH_DIR/id_ed25519.pub" "$RH_DIR/id_rsa" "$RH_DIR/id_rsa.pub"   # one key per install
     mv -f "$RH_NEWKEY" "$RH_DIR/$RH_KEYFILE"
@@ -811,7 +852,8 @@ stage5() {
     RH_NEWKEY=""
   fi
   chmod 600 "$RH_DIR/$RH_KEYFILE"; chmod 644 "$RH_DIR/$RH_KEYFILE.pub"
-  printf '%s\n' "$RH_KNOWN_HOSTS" >"$RH_DIR/known_hosts"
+  # Never half written: a reinstall reads its server key from this file.
+  printf '%s\n' "$RH_KNOWN_HOSTS" >"$RH_DIR/known_hosts.tmp"; mv -f "$RH_DIR/known_hosts.tmp" "$RH_DIR/known_hosts"
   # Every value was validated in stage 1/3; the watchdog validates them again.
   {
     printf 'RH_BASE_URL=%s\n' "$RH_BASE_URL"
@@ -827,7 +869,9 @@ stage5() {
   mv -f "$RH_DIR/device.conf.tmp" "$RH_DIR/device.conf"
   # The knock secret: private like the key (the folder is 700; root-only for a
   # system install). Validated in stage 3; knock.sh validates it again.
-  rm -f "$RH_DIR/knock.conf" "$RH_DIR/knock.conf.tmp" "$RH_DIR/.knock_window"
+  # A reinstall that brings none (the firewall did not answer) keeps the one here.
+  rm -f "$RH_DIR/knock.conf.tmp" "$RH_DIR/.knock_window"
+  if [ -z "$RH_KNOCK_ID" ] && [ "$RH_ADOPT_REINSTALL" != 1 ]; then rm -f "$RH_DIR/knock.conf"; fi
   rh_files="key, known_hosts, device.conf"
   if [ -n "$RH_KNOCK_ID" ]; then
     : >"$RH_DIR/knock.conf.tmp"; chmod 600 "$RH_DIR/knock.conf.tmp"
@@ -4703,6 +4747,7 @@ main() {
   case $RH_ADOPT_ID$RH_ADOPT_HOST$RH_ADOPT_PORT$RH_ADOPT_KH$RH_ADOPT_FWD$RH_ADOPT_KEY in *__RH_*) ;; *) RH_ADOPT=1 ;; esac
   if [ "$RH_ADOPT" = 1 ]; then
     case $RH_BASE_URL in *__RH_*) die "This script has to come from your RemoteHound server (its settings are not filled in)." ;; esac
+    case $RH_ADOPT_REINSTALL in 1) ;; *) RH_ADOPT_REINSTALL=0 ;; esac
     case $RH_ADOPT_KEY in id_ed25519|id_rsa) ;; *) die "The key name in this script looks wrong." ;; esac
     rh_match '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' "$RH_ADOPT_HOST" && rh_match '^[0-9]{1,5}$' "$RH_ADOPT_PORT" \
       || die "The tunnel address in this script looks wrong."

@@ -126,6 +126,9 @@ type Device struct {
 	// InstallRekeyedAt: the install script bound its fresh root-owned key in
 	// place of the typed one; only then may its watchdog log in.
 	InstallRekeyedAt *time.Time `json:"install_rekeyed_at,omitempty"`
+	// ReinstallUntil: someone opened a reinstall in place (ADR-0019); until
+	// then this device's own key may fetch the install script.
+	ReinstallUntil *time.Time `json:"reinstall_until,omitempty"`
 	// AgentProtocol is the agent line version the watchdog last logged in
 	// with (1 or 2; 0 = typed hello or never connected). TaskLevel is the task
 	// level that line reported (ADR-0007: set on the device by root; "" = off).

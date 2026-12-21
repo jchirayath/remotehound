@@ -134,6 +134,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /api/v1/devices/{id}/services/rdp/certificate", priv(s.putRDPCertificate))
 	mux.Handle("GET /api/v1/devices/{id}/login-moves", priv(s.loginMoves))
 	mux.Handle("POST /api/v1/devices/{id}/login-moves", priv(s.moveLogins))
+	mux.Handle("POST /api/v1/devices/{id}/reinstall", priv(s.reinstallDevice))
 	mux.Handle("PUT /api/v1/devices/{id}/passkey-login", priv(s.putPasskeyLogin))
 	mux.Handle("POST /api/v1/devices/{id}/connect", s.requireAuth(s.limit(connect, http.HandlerFunc(s.connectDevice))))
 	mux.Handle("POST /api/v1/devices/{id}/reconnect", priv(s.reconnectDevice))

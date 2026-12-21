@@ -449,6 +449,29 @@ came in through it drops once. Afterwards the typed reconnect command is refused
 **Watchdog** (all installs): `RH_KEYFILE` (the ed25519 key by default, or `id_rsa`) picks the key,
 and `-o HostKeyAlgorithms=<type of the known_hosts line>` names the pinned host key type.
 
+## 10a. Reinstalling the client in place (ADR-0019)
+
+For a script device (`ssh-r`) on macOS or Linux whose client is broken but whose install folder still holds its key
+and `known_hosts`. A person opens it (`POST /api/v1/devices/{id}/reinstall`), which sets a one-hour window on
+the device and returns a command that, inside the install folder, knocks if there is a `knock.conf`, then runs
+```sh
+ssh -T -F /dev/null -i <id_ed25519|id_rsa> -o UserKnownHostsFile=known_hosts … <device_id>+install@<host> install v1 | sh
+```
+as root (a system install) or as the install's own account (a user install). It is the install login of §10 with
+these differences:
+- `install v1` is answered only while the window is open; the script may be fetched more than once in it.
+- `rekey v1` stays refused: the device keeps its key, so an interrupted run can always be repeated.
+- The forwards are exactly the device's declared services (the server refuses a script device any other, and one
+  refusal ends the connection). Stage 1 takes `RH_SERVICES` from them; no service is probed or turned on.
+- The script has `RH_ADOPT_REINSTALL=1` and the device's public key in `RH_ADOPT_PUB`. Stage 2 derives the public key
+  from the key in the install folder; a missing, unreadable or different key stops it with nothing changed. Stage 5
+  binds nothing, leaves a per-user install alone, and rewrites the other files and the service entry. `tasks.conf`
+  and `login.conf` stay; `update-keys` is written again.
+- `RH_KNOCK_*` is the knock credential the device already has (a new one only if it has none). With none in the
+  script, an existing `knock.conf` stays.
+
+It needs no particular client version on the device. (Client version 12 is the script with this mode; the files it installs work like those of 11.)
+
 ## 11. The watchdog knocks by itself (client version 2; ADR-0006)
 
 When the server's host firewall helper has knocking on, an installed device's tunnel port may be closed
