@@ -33,6 +33,7 @@ import (
 
 var (
 	deviceIDRe  = regexp.MustCompile(`^dev_[a-z0-9]{6,40}$`)
+	publicKeyRe = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]+=*$`)
 	scriptURLRe = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$`) // bootstrap.sh's own check
 )
 
@@ -74,6 +75,10 @@ type adoptValues struct {
 	Knock *firewall.DeviceKnock
 	// UpdateKeys: the keys that sign client updates (clientupdate.EnrollKeys).
 	UpdateKeys string
+	// Reinstall: rewrite the client in place and keep the device's key, which
+	// must be PublicKey ("type base64").
+	Reinstall bool
+	PublicKey string
 }
 
 // renderInstallScript fills the template; every value is allow-listed first
@@ -84,7 +89,8 @@ func renderInstallScript(v adoptValues) (string, bool) {
 		kh = legacyKnownHostsRe
 	}
 	if !scriptURLRe.MatchString(v.BaseURL) || !deviceIDRe.MatchString(v.DeviceID) || !validate.HostnameOK(v.Host) ||
-		v.Port < 1 || v.Port > 65535 || !kh.MatchString(v.KnownHosts) || (v.KeyFile != "id_rsa" && v.KeyFile != "id_ed25519") || len(v.Forwards) == 0 {
+		v.Port < 1 || v.Port > 65535 || !kh.MatchString(v.KnownHosts) || (v.KeyFile != "id_rsa" && v.KeyFile != "id_ed25519") ||
+		(len(v.Forwards) == 0 && !v.Reinstall) || (v.Reinstall && !publicKeyRe.MatchString(v.PublicKey)) {
 		return "", false
 	}
 	fw := make([]string, 0, len(v.Forwards))
@@ -102,7 +108,13 @@ func renderInstallScript(v adoptValues) (string, bool) {
 		kid, ksecret, khost = v.Knock.ID, v.Knock.Secret, v.Knock.Host
 		kbase, krange = strconv.Itoa(v.Knock.Base), strconv.Itoa(v.Knock.Range)
 	}
+	reinstall, pub := "0", ""
+	if v.Reinstall {
+		reinstall, pub = "1", v.PublicKey
+	}
 	return strings.NewReplacer(
+		"__RH_ADOPT_REINSTALL__", reinstall,
+		"__RH_ADOPT_PUB__", pub,
 		"__RH_KNOCK_ID__", kid,
 		"__RH_KNOCK_SECRET__", ksecret,
 		"__RH_KNOCK_BASE__", kbase,
@@ -120,7 +132,8 @@ func renderInstallScript(v adoptValues) (string, bool) {
 }
 
 // InstallScript implements tunnel.Enroller: the install script for a typed
-// macOS/Linux device, recorded as fetched (which lets its watchdog log in).
+// macOS/Linux device, recorded as fetched (which lets its watchdog log in), or
+// for a script device while a reinstall is open (reinstall.go).
 // Errors are shown in the person's terminal.
 func (s *Service) InstallScript(deviceID string) (string, error) {
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
@@ -137,7 +150,11 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 			d, found = *p, true
 		}
 	})
-	if !found || !installable(&d) {
+	reinstall := found && reinstallable(&d)
+	if reinstall && !reinstallOpen(&d, time.Now()) {
+		return fail("no_reinstall", "no reinstall is open for this device. Select Reinstall client on its page in RemoteHound, then run the command shown there within the hour.")
+	}
+	if !found || !(reinstall || installable(&d)) {
 		return fail("not_installable", "only a device connected with the typed ssh command on macOS or Linux can be installed this way. Use the install command from the Enroll page instead.")
 	}
 	kt := keyType(d.PublicKey)
@@ -145,7 +162,12 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	if kt == ssh.KeyAlgoRSA {
 		kh = s.Tunnel.LegacyKnownHostsLine(st.SSHPublicHost, st.SSHPublicPort)
 	}
-	ports := forwardsFor(d.OS)
+	// A script device may forward only what it declared, and one refused forward
+	// ends its watchdog's connection: the usual ports are for typed devices.
+	var ports []int
+	if !reinstall {
+		ports = forwardsFor(d.OS)
+	}
 	for _, sv := range d.Services {
 		if !slices.Contains(ports, sv.RemotePort) {
 			ports = append(ports, sv.RemotePort)
@@ -156,7 +178,8 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	if !knock.For(st.SSHPublicHost, st.SSHPublicPort) {
 		knock = nil
 	}
-	av := adoptValues{UpdateKeys: clientupdate.EnrollKeys(&st), BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
+	keep := reinstall && knock != nil && s.Firewall.KeepAutoKnock(knock, d.ID)
+	av := adoptValues{Reinstall: reinstall, PublicKey: bareKey(d.PublicKey), UpdateKeys: clientupdate.EnrollKeys(&st), BaseURL: strings.TrimRight(st.PublicURL, "/"), DeviceID: d.ID, Host: st.SSHPublicHost,
 		Port: st.SSHPublicPort, KnownHosts: kh, KeyFile: keyFile(kt), Forwards: ports}
 	if knock != nil {
 		k := knock.Knock
@@ -172,15 +195,21 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	record := func() error {
 		return s.Store.Update(func(x *model.State) error {
 			p := x.Devices[deviceID]
-			if p == nil || !installable(p) {
+			if p == nil || p.PublicKey != d.PublicKey || (reinstall && !reinstallOpen(p, now)) || (!reinstall && !installable(p)) {
 				return errors.New("gone")
 			}
-			if knock != nil {
+			if keep {
+				if x.KnockCreds[knock.Knock.ID] == nil {
+					return errors.New("gone")
+				}
+			} else if knock != nil {
 				if replaced, knocked = knock.Apply(x, p.ID, p.Name, now); !knocked {
 					return errKnockFull
 				}
 			}
-			p.InstallFetchedAt = &now
+			if !reinstall { // a reinstall binds no key
+				p.InstallFetchedAt = &now
+			}
 			p.Touch(now)
 			return nil
 		})
@@ -198,7 +227,7 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 	if err != nil {
 		return fail("not_installable", "this device changed while installing. Try again.")
 	}
-	detail := map[string]any{"step": "fetch", "os": d.OS, "key_type": kt}
+	detail := map[string]any{"step": "fetch", "os": d.OS, "key_type": kt, "reinstall": reinstall}
 	if knocked {
 		detail["auto_knock"] = knock.Knock.ID
 	} else if skipped {
@@ -209,6 +238,12 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 		knock.Record(ctx, s.Audit, deviceID, replaced)
 	}
 	return script, nil
+}
+
+// bareKey is an authorized_keys line without its comment.
+func bareKey(authorizedKey string) string {
+	f := strings.Fields(authorizedKey)
+	return strings.Join(f[:min(2, len(f))], " ")
 }
 
 // errKnockFull: the knock credential table is full (enrollment goes on without one).

@@ -30,6 +30,18 @@ Viewers cannot connect; Operators and Admins can.
 
 Below each Connect button, **Use my own login** opens a form for your personal username and password for that service. Once saved, Connect signs you in as yourself and the button shows *your login*. Your login is encrypted for you alone: nobody else — admins included — can read or use it. Manage all your saved logins on your [Profile](/docs/profile).
 
+## Reinstalling the client
+
+When a Mac or Linux device no longer connects because its RemoteHound client is broken, reinstall it in place. The device keeps its entry, its key and everyone's saved logins.
+
+1. Open the device and, on **Overview**, select **Reinstall client…**. You need to be an Operator or Admin.
+2. Run the command shown on the device, in a terminal, within the hour. For a system-wide install it asks for an administrator password; for a per-user install, run it as the account named.
+3. Wait for *Connected*. If it stops half way, run it again.
+
+The command works only on that machine, because it logs in with the key stored there. Task level and passkey sign-in stay as they were set on the device, and SSH, screen sharing and remote desktop are neither turned on nor off. If the server's firewall requires knocking and the command cannot connect, ask an admin to allow the machine's address on the **Firewall** screen first.
+
+Reinstalling does not help when the machine's RemoteHound folder is gone (a wiped disk, or the client was uninstalled) and is not available for Windows. Enroll the machine again and move the logins, as below. If you think someone copied the device's key, do not reinstall: delete the device and enroll it again, because a reinstall keeps the key.
+
 ## Moving saved logins after enrolling again
 
 A machine you enroll again gets a new entry, and the logins saved on the old one do not follow by themselves: any machine could claim that name. Move them yourself:

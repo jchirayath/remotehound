@@ -833,6 +833,7 @@
     "device.transport": "How the device connects. ssh-r: the enrollment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
     "device.key_fingerprint": "Fingerprint of the device's own key (ed25519, or RSA on an older Mac enrolled with the older-Mac command). The private key never leaves the device.",
     "device.install_command": "Run this on the device, in Terminal, to keep it connected after restarts. It asks for an administrator password, fetches the install script over the same pinned ssh connection (no download from the web, so it also works on OS X 10.9 and 10.10), and installs the background service with a new key of its own (the key the typed command made stops working). You can also run it yourself through this device's SSH session; that session drops once and can reconnect when the service takes over.",
+    "device.reinstall": "For a client that is broken or no longer connects. The device keeps its entry, its key and everyone's saved logins, because it proves itself with the key it already has. Needs someone at the device. If its RemoteHound folder is gone (a wiped disk), enroll it again and move the logins instead.",
     "device.os_support": "This Mac runs a macOS version Apple no longer updates: security holes found since are not fixed on it. Remote access still works, but treat the machine as exposed, and upgrade it if its hardware allows (RemoteHound can help with that remotely).",
     "device.product": "The machine's product name (for example Mac Studio (2025), or the maker and model of a Linux PC), as the device reported it at its last connect. Needs client version 9; it is not proven.",
     "device.serial": "The machine's serial number, as the device reported it at its last connect (needs client version 9). Only admins see it. It is not proven; a device reporting the same serial as another raises an \"enrolled twice\" warning.",
@@ -1721,6 +1722,11 @@
     "LOGIN_MOVE_REFUSED": {
       "title": "These logins cannot move",
       "fix": "Saved logins move only from an older entry of the same machine, in the same group, once that entry has been offline for 10 minutes, and while neither entry is disabled or at risk. Only admins can move shared logins. Otherwise, save the login again on the new entry with Use my own login.",
+      "doc": "/docs/devices"
+    },
+    "REINSTALL_UNSUPPORTED": {
+      "title": "This client cannot be reinstalled in place",
+      "fix": "Only macOS and Linux devices enrolled with the install script can be. Enroll the machine again, then select Move saved logins… on its new entry before you delete this one.",
       "doc": "/docs/devices"
     },
     "DEVICE_NOT_AT_RISK": {
