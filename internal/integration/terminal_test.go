@@ -430,7 +430,9 @@ func TestTerminalAccessEndsOnPasskeyReset(t *testing.T) {
 	waitClosed(t, c, "passkey reset")
 	var keys int
 	var open bool
-	h.app.Store.View(func(st *model.State) { keys, open = len(st.Users[boID].SSHKeys), st.Users[boID].TerminalOpen(time.Now()) })
+	h.app.Store.View(func(st *model.State) {
+		keys, open = len(st.Users[boID].SSHKeys), st.Users[boID].TerminalOpen(time.Now())
+	})
 	if keys != 0 || open {
 		t.Fatalf("after reset: %d keys, open=%v", keys, open)
 	}
