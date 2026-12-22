@@ -21,7 +21,10 @@ import {
 } from '../lib/ui.js'
 import { serviceLabel, bytes, duration, between, absoluteTime, SHARE_DURATIONS, shareDuration, shareModeLabel } from '../lib/format.js'
 
-const svc = (s) => h('span', { class: 'os' }, icon(`domain.service.${['ssh', 'rdp', 'vnc'].includes(s.service) ? s.service : 'ssh'}`, { size: 'sm' }), serviceLabel(s.service))
+// via (ADR-0020): "terminal" = the person's own SSH client through the jump login, "web" = a device web page.
+const VIA = { terminal: 'from a terminal', web: 'web page' }
+const svc = (s) => h('span', { class: 'os' }, icon(`domain.service.${['ssh', 'rdp', 'vnc'].includes(s.service) ? s.service : 'ssh'}`, { size: 'sm' }), serviceLabel(s.service),
+  VIA[s.via] ? h('span', { class: 'muted' }, ` · ${VIA[s.via]}`) : null)
 const device = (s) => deviceLink(s)
 const traffic = (s) => `${bytes(s.bytes_in)} in · ${bytes(s.bytes_out)} out`
 

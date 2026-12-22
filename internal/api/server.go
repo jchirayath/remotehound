@@ -226,6 +226,12 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PATCH /api/v1/me/passkeys/{id}", priv(s.renamePasskey))
 	mux.Handle("DELETE /api/v1/me/passkeys/{id}", priv(s.deletePasskey))
 	mux.Handle("POST /api/v1/me/stepup", pk(s.verifyStepUp))
+	// Terminal access (ADR-0020 §4).
+	mux.Handle("GET /api/v1/me/terminal", priv(s.myTerminal))
+	mux.Handle("POST /api/v1/me/terminal", priv(s.openTerminal))
+	mux.Handle("DELETE /api/v1/me/terminal", priv(s.closeTerminal))
+	mux.Handle("POST /api/v1/me/ssh-keys", priv(s.addSSHKey))
+	mux.Handle("DELETE /api/v1/me/ssh-keys/{id}", priv(s.deleteSSHKey))
 	mux.Handle("DELETE /api/v1/users/{id}/passkeys", priv(s.resetUserPasskeys))
 	mux.Handle("GET /api/v1/recordings", priv(s.listRecordings))
 	mux.Handle("GET /api/v1/recordings/{name}", priv(s.getRecording))

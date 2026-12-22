@@ -14,6 +14,7 @@
  * Notification channels (ntfy, webhooks): channel-form.js. Keys and versions of signed client updates
  * (ADR-0013): client-updates-form.js. Country rules (ADR-0014): the plain fields are below; the state,
  * country picker (geo_countries, an array: compared by value) and blocked list are geo-rules.js.
+ * Terminal access (ADR-0020 §4): terminal_access, a boolean; turning it on may ask for a passkey.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -59,6 +60,9 @@ export const SECTIONS = (writable = false, ctx = {}) => [
   ]],
   ['Remote desktop', 'How Guacamole checks the certificate of RDP machines. Admins can override it per device.', [
     { k: 'rdp_certs', label: 'RDP certificates', type: 'select', options: [{ value: 'ignore', label: 'Ignore: accept any certificate' }, { value: 'verify', label: 'Verify: CA-valid or the pinned fingerprint' }] },
+  ]],
+  ['Terminal access', 'Let admins reach devices from their own SSH client, through RemoteHound, with an SSH key and a window of up to 12 hours they open on their Profile (ADR-0020). Turning it on may ask for your passkey; turning it off ends every open terminal login at once.', [
+    { k: 'terminal_access', label: 'Allow terminal access (admins only)', type: 'checkbox' },
   ]],
   ['Recording', 'Screen recordings of remote sessions, written by guacd.', [
     { k: 'recording_enabled', label: 'Record sessions', type: 'checkbox' },

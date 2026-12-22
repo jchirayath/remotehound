@@ -235,6 +235,25 @@ contract. Differences from §2:
 - **Not built:** per-request audit (by design), the SLO latency budget measurement beyond the request metrics
   (`http_server_request_duration_seconds{http_route="WEB"}` carries it), and Windows `remotehound-services`.
 
+### Phase 3 as built (2026-12-22)
+Terminal access (§4); THREAT_MODEL E11 is the contract. Differences from §4:
+- **Its own setting:** Settings `terminal_access`, off by default; turning it on is a security setting (step-up
+  `settings.security`), turning it off ends every open jump login.
+- **Targets** are `<device ID>.rh` at one of the device's own service ports (`dev_….rh:22`) as well as
+  `<service ID>.rh` at an added service's identity port, so a device's primary SSH is reachable too. Kinds `ssh`,
+  `rdp` and `vnc` (the last two with `-L`); web pages are refused (they keep the proxy of §2). There is no `tcp`
+  kind yet, so "databases through `-L`" waits for one.
+- **Confirmation:** adding a key and opening the window are always confirmed with a passkey; opening needs one at
+  least 24 hours old. As everywhere, one confirmation covers dangerous actions from that browser for 5 minutes.
+- **Checks:** sign-in, every 15 seconds and before every channel: terminal access on, an enabled admin, the window
+  open, the key still listed. Close, sign out, any access change, removing a key and the setting going off also
+  end open logins at once. At most 4 logins per person and 16 connections per login.
+- **Sessions** carry `via: terminal` (web-page sign-ins now carry `via: web`); neither can be shared.
+- **No new Go module and no device change:** connections ride `forwarded-tcpip` on the device's existing forward
+  (`dialService`, as phase 2), so clients and CLIENT_PROTOCOL are unchanged. I1 stays true and is tested with
+  terminal access on.
+- **Not built:** the downloadable short-lived SSH certificate for `ssh -i` (a follow-up, as §4 said).
+
 Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
 Windows `remotehound-services`.
 

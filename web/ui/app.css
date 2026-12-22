@@ -911,6 +911,8 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .passkey__sub { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .passkeys__add { display: flex; gap: var(--space-sm); align-items: flex-end; flex-wrap: wrap; margin-top: var(--space-md); }
 .passkeys__add .field { flex: 1 1 calc(var(--space-xxxl) * 4); margin: 0; }
+/* Profile → Terminal access (ADR-0020 §4): the open window's line. */
+.terminal__row { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; min-height: var(--touch); }
 .stepup-policy { display: flex; flex-direction: column; gap: var(--space-sm); border: 0; margin: 0; padding: 0; }
 .stepup-policy__opt { display: flex; gap: var(--space-sm); align-items: flex-start; min-height: var(--touch); padding: var(--space-sm) var(--space-md); border: var(--hairline); border-radius: var(--radius-md); cursor: pointer; }
 .stepup-policy__opt input { margin-top: var(--space-xxs); width: var(--space-lg); height: var(--space-lg); flex: none; }

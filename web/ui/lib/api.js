@@ -21,6 +21,7 @@
  *    on their click; it resolves 'retry' to send the request again (a fresh one, so a used challenge
  *    gets a new one), anything else to give up with the original error. At most 3 rounds.
  *    navigator.credentials.* is called ONLY here (passkeys.register / passkeys.confirm).
+ *  - Named calls for terminal access (`terminal`, ADR-0020 §4) wrap the verbs above.
  *
  * This module has no DOM dependencies at import time so it can be unit-tested in Node with a
  * stubbed `globalThis.fetch` (tests/api.test.mjs).
@@ -313,6 +314,23 @@ export const api = {
 
   /** Absolute same-origin URL for links (CSV export). */
   url: (path, query) => buildUrl(path, query),
+}
+
+/* ───────────────────────── terminal access (ADR-0020 §4) ───────────────────────── */
+
+/**
+ * Your SSH keys and terminal window (admins, while Settings → Terminal access is on). Every call
+ * resolves to the same view: {enabled, allowed, open, until, login, host, port, keys[]}. Adding a key
+ * and opening the window always ask for a passkey; request() runs that prompt (STEPUP_REQUIRED).
+ */
+export const terminal = {
+  get: (opts = {}) => request('GET', '/api/v1/me/terminal', opts),
+  /** @param {string} name 1–60 characters @param {string} publicKey one authorized_keys line */
+  addKey: (name, publicKey) => request('POST', '/api/v1/me/ssh-keys', { body: { name, public_key: publicKey } }),
+  removeKey: (id) => request('DELETE', `/api/v1/me/ssh-keys/${encodeURIComponent(id)}`),
+  /** @param {number} hours 1–12 */
+  open: (hours) => request('POST', '/api/v1/me/terminal', { body: { hours } }),
+  close: () => request('DELETE', '/api/v1/me/terminal'),
 }
 
 /* ───────────────────────── passkeys (WebAuthn, ADR-0009) ───────────────────────── */

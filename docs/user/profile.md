@@ -25,6 +25,58 @@ A passkey (Touch ID, Windows Hello, your phone or a security key) confirms **dan
 
 Whether you are asked depends on **Settings → Step-up confirmation**. If it is *Admins with a passkey* and you are an admin without one, a reminder appears at the top of the screen. If it is *Required*, dangerous actions are blocked for you until you add one. Full details, including what to do if you lose your passkey: [Passkeys](/docs/passkeys).
 
+## Terminal access
+
+*Admins only, and only when an admin has turned on **Settings → Terminal access** (it is off by default).*
+
+Terminal access lets you reach devices from your own SSH client instead of the browser: `ssh` and `scp` to a machine's SSH service, or an RDP or VNC app through a port forward. RemoteHound is the jump host. Your client signs in to it as `<your user ID>+jump` with an SSH key you added here, and only while your terminal window is open. Each connection is checked like **Connect** (your access to the device's group, the device enabled, not at risk, the service approved and forwarded), is a session in the device's connection history, and **End** in the console closes it. Web pages on devices open only from the console.
+
+You need OpenSSH 7.3 or later (`ssh -V`), which has `-J`.
+
+### SSH keys
+
+1. Paste one line from your client's public key file (for example `id_ed25519.pub` in your `.ssh` folder) into **Public key**, give it a **Name**, and select **Add key**. Never paste the private key.
+2. Confirm with your passkey: adding a key always asks, whatever the step-up policy.
+
+Keys must be ed25519, or RSA of 3072 bits or more. You can have up to 5. **Remove** (the bin icon) takes a key away at once and ends your open terminal logins.
+
+### The window
+
+Choose how long (1, 2, 4, 8 or 12 hours; 8 by default) and select **Open terminal access**. It always asks for your passkey, and only a passkey you added **at least 24 hours ago** counts (`PASSKEY_TOO_NEW` otherwise), so a passkey somebody else slipped onto your account cannot open it. You need at least one SSH key (`NO_SSH_KEY`).
+
+While it is open the card says **Open until** a time. It closes, and your open terminal logins end at once, when the time runs out, when you select **Close**, when you sign out of RemoteHound, or when your role changes. Removing an SSH key, or an admin turning terminal access off in Settings, also ends your open terminal logins at once.
+
+### The commands
+
+To a device's own SSH service (port 22):
+
+```
+ssh -J usr_xxxx+jump@rh.example.com:2222 ACCOUNT@dev_xxxx.rh
+```
+
+- `usr_xxxx+jump` is your jump login, and `rh.example.com:2222` is the server's SSH tunnel host and port; the card shows yours.
+- `dev_xxxx.rh` is the device's ID (on its **Overview** tab) followed by `.rh`. `ACCOUNT` is your user name on the machine.
+- If the machine's SSH listens on another port, add `-p <port>`.
+- A service **added on the device** is reached by its own ID and its identity port: `ssh -J … -p 10003 ACCOUNT@svc_xxxx.rh`.
+
+For RDP or VNC, forward a local port through the jump login and leave the command running:
+
+```
+ssh -p 2222 -N -L 13389:dev_xxxx.rh:3389 usr_xxxx+jump@rh.example.com
+```
+
+Then point your Remote Desktop app at `localhost:13389` (or your VNC app at `localhost:15900` with `…:15900:dev_xxxx.rh:5900`).
+
+You do not have to build these by hand: each device's **Services** tab has a **From your own SSH client** section with the exact command for every SSH, RDP and VNC service on it.
+
+Before your first connection, copy the **Server host key** line from the card into `~/.ssh/known_hosts`, so your client checks it is really RemoteHound instead of asking you to trust whatever answers. The device's own host key is still asked for the first time.
+
+If your SSH agent holds several keys (a password manager, several `id_*` files), add `-i ~/.ssh/<the key you added> -o IdentitiesOnly=yes`: the server stops after two keys that are not yours.
+
+Everyone with an admin account is e-mailed when you add a key or open terminal access, and so are you, so one added by someone else is noticed. Session recording does not cover terminal access: RemoteHound records each connection and its size, not what is typed.
+
+The jump login can only forward to `<ID>.rh` targets: it gives no shell on the RemoteHound server, and `-R`, agent forwarding and X11 are refused.
+
 ## My saved logins
 
 A saved login is your own username and password for one service (SSH, RDP or VNC) on one device.

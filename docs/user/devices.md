@@ -197,6 +197,24 @@ Web pages need the server to have a **service domain** (`RH_SERVICE_DOMAIN`, a d
 RemoteHound's own, with wildcard DNS). Without one, web pages show **Web pages are off on this server** and cannot be
 approved or opened.
 
+### From your own SSH client
+
+Admins who use [terminal access](/docs/profile) (turned on in Settings, then opened on their Profile) see a
+**From your own SSH client** section at the bottom of the **Services** tab. It has a ready-made command for each
+SSH, RDP and VNC service on the device, its own and approved added ones, with a copy button:
+
+- **SSH**: `ssh -J <you>+jump@<host>:<port> [-p <port>] <account>@<ID>.rh`. The device's own services use the
+  device ID and the port on the device; an added service uses its own ID and its identity port (10000–10999).
+  The account is your saved login's user name, or the service's shared one; without either, ssh uses your local
+  user name.
+- **RDP** and **VNC**: `ssh -p <port> -N -L <local port>:<ID>.rh:<port> <you>+jump@<host>`. Leave it running and
+  point your Remote Desktop or VNC app at `localhost:<local port>` (13389 for RDP, 15900 for VNC, the identity for an
+  added service).
+
+The section says whether your terminal window is open; if it is closed, open it on your Profile first. Web pages are
+not listed: they open only with **Open**. Each connection is checked like **Connect** and is a session in connection
+history. You need OpenSSH 7.3 or later.
+
 ### RDP certificate
 
 The RDP service shows **Certificate** (whether Guacamole checks the machine's RDP certificate) and the **Pinned fingerprint**:

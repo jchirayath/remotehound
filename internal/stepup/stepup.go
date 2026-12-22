@@ -115,6 +115,13 @@ const (
 // policy: it opens a path to a machine that is not enrolled.
 const ActServiceApproveNetwork = "device.service_approve_network"
 
+// Terminal access (ADR-0020 §4). Both always confirmed, whatever the policy;
+// opening the window needs a passkey at least a day old, like a shell.
+const (
+	ActSSHKeyAdd    = "user.ssh_key_add"
+	ActTerminalOpen = "user.terminal_open"
+)
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -135,7 +142,7 @@ var Actions = []Action{
 	{ActUserDelete, "Delete a user"},
 	{ActUserPasskeysReset, "Remove another user's passkeys"},
 	{ActRecordingDownload, "Download a session recording"},
-	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, signed client updates, or the step-up policy"},
+	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, signed client updates, the step-up policy, or turn terminal access on"},
 	{ActPasskeyRegister, "Add a passkey when you already have one"},
 	{ActPasskeyDelete, "Delete a passkey"},
 	{ActTaskRun, "Run, schedule, retry or resume a device task (read-only tasks excepted)"},
@@ -154,6 +161,8 @@ var Actions = []Action{
 	{ActPostureOverride, "Connect to a device that is at risk (always confirmed)"},
 	{ActPostureMark, "Mark a device at risk"},
 	{ActServiceApproveNetwork, "Approve a service that reaches another machine on a device's network (always confirmed)"},
+	{ActSSHKeyAdd, "Add an SSH key for terminal access (always confirmed)"},
+	{ActTerminalOpen, "Open terminal access from your own SSH client (always confirmed)"},
 }
 
 // Known reports whether id is a step-up action.
@@ -187,7 +196,8 @@ type grant struct {
 	userID  string
 	sid     string
 	expires time.Time
-	settled bool // made with a settled passkey (see settled)
+	settled bool   // made with a settled passkey (see settled)
+	action  string // the action the challenge was made for
 }
 
 // Service implements the contract above.
@@ -317,8 +327,15 @@ func needsSettled(action string) bool {
 	// Waving a device at risk through (ADR-0015) is as sensitive as an SSH
 	// shell: a passkey a stolen session just added must not do it.
 	// So is opening a path to a machine on a device's network (ADR-0020).
-	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork
+	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork ||
+		action == ActTerminalOpen
 }
+
+// needsOwnConfirmation: actions a confirmation made for another action does
+// not cover, even within its 5 minutes. Opening terminal access gives a key
+// a way in that outlives the browser session, so a stolen session with a
+// fresh grant must still face the passkey for this action itself.
+func needsOwnConfirmation(action string) bool { return action == ActTerminalOpen }
 
 // CanConfirm reports whether the user has a passkey that can confirm action.
 func (s *Service) CanConfirm(userID, action string) bool {
