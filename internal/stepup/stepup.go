@@ -110,6 +110,11 @@ const (
 	ActPostureMark     = "device.posture_mark"
 )
 
+// ActServiceApproveNetwork: approve a service a device added whose target is
+// another machine on its network (ADR-0020). Always confirmed, whatever the
+// policy: it opens a path to a machine that is not enrolled.
+const ActServiceApproveNetwork = "device.service_approve_network"
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -148,6 +153,7 @@ var Actions = []Action{
 	{ActPostureClear, "Clear a device that is at risk (always confirmed)"},
 	{ActPostureOverride, "Connect to a device that is at risk (always confirmed)"},
 	{ActPostureMark, "Mark a device at risk"},
+	{ActServiceApproveNetwork, "Approve a service that reaches another machine on a device's network (always confirmed)"},
 }
 
 // Known reports whether id is a step-up action.
@@ -310,7 +316,8 @@ func (s *Service) settled(p *model.Passkey) bool {
 func needsSettled(action string) bool {
 	// Waving a device at risk through (ADR-0015) is as sensitive as an SSH
 	// shell: a passkey a stolen session just added must not do it.
-	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride
+	// So is opening a path to a machine on a device's network (ADR-0020).
+	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork
 }
 
 // CanConfirm reports whether the user has a passkey that can confirm action.

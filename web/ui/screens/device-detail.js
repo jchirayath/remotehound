@@ -45,6 +45,8 @@ import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { reinstallCard } from './device-reinstall.js'
+import { extraServicesSection } from './device-extra-services.js'
+import { connectEntries, labelFor } from '../lib/extra-services-data.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
 import { runStatus, levelLabel, capLabel, capChoices, taskCapability, raiseCommand } from '../lib/tasks-data.js'
@@ -162,18 +164,19 @@ export default function render(ctx) {
   }
   const planFor = (kind) => connectPlan({ kind, device, mine: myCreds.get(kind), passkeys: myPasskeys, isAllowed: can })
 
+  /** kind: a service key — ssh, rdp, vnc, or an added service's ID (ADR-0020). */
   function connect(kind, btn, body = planFor(kind).body) {
     return openSession(() => api.post(`${path}/connect`, body), {
-      what: `${serviceLabel(kind)} to ${device.name}`, button: btn, askFirst: body.login === 'passkey',
+      what: `${labelFor(device, kind)} to ${device.name}`, button: btn, askFirst: body.login === 'passkey',
       // RDP with NLA and Mac Screen Sharing need a login up front: ask for it here, then offer Connect.
       onError: (err) => {
         if (err?.code !== 'CREDENTIALS_REQUIRED' || !can('device.connect')) return false
         openCredentialForm({
-          deviceId: id, service: kind,
-          intro: { title: `${serviceLabel(kind)} needs a login first`, body: err.detail || 'Save the username and password for this machine, then connect.' },
+          deviceId: id, service: kind, serviceName: labelFor(device, kind),
+          intro: { title: `${labelFor(device, kind)} needs a login first`, body: err.detail || 'Save the username and password for this machine, then connect.' },
           onSaved: async () => {
             await loadMyCreds(); paint()
-            toast('Login saved', { tone: 'success', detail: `Connect to open ${serviceLabel(kind)} with it.`, action: { label: 'Connect', onClick: () => connect(kind) } })
+            toast('Login saved', { tone: 'success', detail: `Connect to open ${labelFor(device, kind)} with it.`, action: { label: 'Connect', onClick: () => connect(kind) } })
           },
         })
         return true
@@ -181,35 +184,37 @@ export default function render(ctx) {
     })
   }
   /** Services that cannot start without a login (the server refuses them; see missingLogin in Go). */
-  const needsLogin = (s) => !myCreds.get(s.kind) && !s.has_credential &&
-    ((s.kind === 'vnc' && device.os === 'macos') || (s.kind === 'rdp' && ['', 'any', 'nla', 'nla-ext'].includes(s.options?.security || '')))
+  const needsLogin = (e) => !myCreds.get(e.key) && !e.has_credential &&
+    ((e.kind === 'vnc' && e.local && device.os === 'macos') || (e.kind === 'rdp' && ['', 'any', 'nla', 'nla-ext'].includes(e.options?.security || '')))
 
   function connectBar() {
-    const svcs = device.services || []
-    if (!svcs.length) return h('div', { class: 'connect connect--empty' }, h('p', { class: 'muted' }, 'No services configured. Add one in the Services tab to connect.'))
+    // The primary SSH/RDP/VNC, then approved services added on the device (ADR-0020).
+    const entries = connectEntries(device)
+    if (!entries.length) return h('div', { class: 'connect connect--empty' }, h('p', { class: 'muted' }, 'No services configured. Add one in the Services tab to connect.'))
     const allowed = can('device.connect')
-    return h('div', { class: 'connect', role: 'group', 'aria-label': 'Connect' }, svcs.map(s => {
+    return h('div', { class: 'connect', role: 'group', 'aria-label': 'Connect' }, entries.map(e => {
       const offlineWhy = device.status === 'disabled' ? 'The device is disabled'
-        : !device.online ? 'The device is offline' : !s.forwarded ? `${serviceLabel(s.kind)} is not being forwarded by the device` : ''
+        : !device.online ? 'The device is offline' : !e.forwarded ? `${e.label} is not being forwarded by the device` : ''
       const reason = !allowed ? 'Your role cannot open sessions' : offlineWhy || (atRisk(device) ? 'The device is at risk' : '')
-      const mine = myCreds.get(s.kind)
-      const plan = planFor(s.kind)
-      const b = h('button', { type: 'button', class: ['connect__btn', !reason && 'is-ready'], disabled: !!reason, title: reason || `Open ${serviceLabel(s.kind)} in a new tab` },
-        h('span', { class: 'connect__icon' }, icon(`domain.service.${s.kind}`, { size: 'lg' })),
+      const mine = myCreds.get(e.key)
+      const plan = planFor(e.key)
+      const where = e.extra ? e.target : `port ${e.remote_port}`
+      const b = h('button', { type: 'button', class: ['connect__btn', !reason && 'is-ready'], disabled: !!reason, title: reason || `Open ${e.label} in a new tab` },
+        h('span', { class: 'connect__icon' }, icon(`domain.service.${e.kind}`, { size: 'lg' })),
         h('span', { class: 'connect__text' },
-          h('span', { class: 'connect__label' }, `Connect ${serviceLabel(s.kind)}`),
-          h('span', { class: 'connect__sub' }, reason || (plan.login === 'passkey' ? `as ${plan.account}, with your passkey` : mine ? `your login${mine.username ? ` · ${mine.username}` : ''}` : needsLogin(s) ? (device.os === 'macos' && s.kind === 'vnc' ? 'asks for your macOS login first' : 'asks for a login first') : `port ${s.remote_port}${s.username ? ` · ${s.username}` : ''}`))))
-      b.addEventListener('click', () => connect(s.kind, b))
+          h('span', { class: 'connect__label' }, `Connect ${e.label}`),
+          h('span', { class: 'connect__sub' }, reason || (plan.login === 'passkey' ? `as ${plan.account}, with your passkey` : mine ? `your login${mine.username ? ` · ${mine.username}` : ''}` : needsLogin(e) ? (device.os === 'macos' && e.kind === 'vnc' && e.local ? 'asks for your macOS login first' : 'asks for a login first') : `${where}${e.username ? ` · ${e.username}` : ''}`))))
+      b.addEventListener('click', () => connect(e.key, b))
       const own = allowed ? h('button', { type: 'button', class: 'connect__own', onClick: () => openCredentialForm({
-        deviceId: id, service: s.kind, existing: mine ? { ...mine, device_name: device.name } : undefined,
+        deviceId: id, service: e.key, serviceName: e.label, existing: mine ? { ...mine, device_name: device.name } : undefined,
         onSaved: async () => { await loadMyCreds(); paint() },
       }) }, icon('domain.object.credential', { size: 'sm' }), mine ? `Using my own login · change` : 'Use my own login') : null
-      const other = plan.other && !reason ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(s.kind, ev.currentTarget, connectBody(plan.other)) },
+      const other = plan.other && !reason ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(e.key, ev.currentTarget, connectBody(plan.other)) },
         icon(plan.other === 'passkey' ? 'object.lock' : 'domain.service.ssh', { size: 'sm' }),
         plan.other === 'passkey' ? `Connect as ${plan.account} with my passkey` : 'Connect with a password instead') : null
       // ADR-0015: an admin may connect to a device at risk anyway, with a passkey every time.
       const anyway = allowed && !offlineWhy && atRisk(device) && can('device.posture')
-        ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(s.kind, ev.currentTarget, plan.body.login ? { service: plan.body.service, login: plan.body.login, posture_override: true } : { service: plan.body.service, posture_override: true }) },
+        ? h('button', { type: 'button', class: 'connect__own', onClick: (ev) => connect(e.key, ev.currentTarget, plan.body.login ? { service: plan.body.service, login: plan.body.login, posture_override: true } : { service: plan.body.service, posture_override: true }) },
           icon('status.warning', { size: 'sm' }), 'Connect anyway (passkey)') : null
       return h('div', { class: 'connect__item' }, b, anyway, atRisk(device) ? null : other, own)
     }))
@@ -310,9 +315,9 @@ export default function render(ctx) {
       load: () => api.get('/api/v1/sessions', { device_id: device.id, active: true, page_size: 50 }, { signal: ctx.signal }).then(r => r.data || []),
       isEmpty: (list) => !list.length, emptyKey: 'device.posture_sessions',
       render: (list) => h('ul', { class: 'health-issues', 'aria-label': 'Open sessions' }, list.map(s => h('li', { class: 'health-issue' },
-        h('div', { class: 'health-issue__head' }, h('strong', null, `${serviceLabel(s.service)} · ${s.user_email || 'unattributed'}`), h('span', { class: 'muted' }, ' started ', relTime(s.started_at))),
+        h('div', { class: 'health-issue__head' }, h('strong', null, `${s.service_name || serviceLabel(s.service)} · ${s.user_email || 'unattributed'}`), h('span', { class: 'muted' }, ' started ', relTime(s.started_at))),
         s.can_terminate ? button({ label: 'End', icon: 'domain.action.disable', variant: 'danger', size: 'sm', onClick: async () => {
-          if (!await confirmDialog({ title: `End ${s.user_email || 'this'} session?`, body: `This ends the ${serviceLabel(s.service)} session on ${device.name} now, for everyone joined to it. It is recorded in the audit log.`, confirmLabel: 'End session', tone: 'danger' })) return
+          if (!await confirmDialog({ title: `End ${s.user_email || 'this'} session?`, body: `This ends the ${s.service_name || serviceLabel(s.service)} session on ${device.name} now, for everyone joined to it. It is recorded in the audit log.`, confirmLabel: 'End session', tone: 'danger' })) return
           try {
             await api.post(`/api/v1/sessions/${encodeURIComponent(s.id)}/terminate`)
             toast('Session ended', { tone: 'success' })
@@ -558,7 +563,8 @@ export default function render(ctx) {
           ['Options', Object.keys(s.options || {}).length ? h('span', { class: 'chips' }, Object.entries(s.options).map(([k, v]) => h('span', { class: 'chip' }, `${k}: ${v}`))) : null],
           ...(s.kind === 'rdp' && s.certificate ? certRows(s) : []),
         ]))))
-        : emptyState('device.services', { action: editable ? button({ label: 'Add SSH', icon: 'action.add', variant: 'primary', onClick: () => serviceForm('ssh', null) }) : null }))
+        : emptyState('device.services', { action: editable ? button({ label: 'Add SSH', icon: 'action.add', variant: 'primary', onClick: () => serviceForm('ssh', null) }) : null }),
+      extraServicesSection(device, { options: SERVICE_OPTIONS, onChanged: (d) => { device = keepSingle(d) || device; activeTab = 'services'; paint() } }))
   }
 
   /** RDP certificate rows: how it is checked, the pin, and (admins) the button to change them. */

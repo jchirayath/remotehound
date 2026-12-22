@@ -21,6 +21,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `DEVICE_DISABLED` | The device is disabled. | Enable it on the device page (Danger zone). |
 | `SERVICE_NOT_CONFIGURED` | The device has no such service (SSH/RDP/VNC). | Add it on the device's **Services** tab. |
 | `SERVICE_NOT_FORWARDED` | The device is online but not forwarding that port. | Turn the service on at the device (Remote Login, Screen Sharing, Remote Desktop) and use **Reconnect**. |
+| `SERVICE_NOT_APPROVED` | Someone with root on the device added this service, and nobody has approved it yet (or it was refused). | An operator or admin of the device's group approves it on the device's **Services** tab. |
 | `GUAC_UNAVAILABLE` | Guacamole is not answering. | Open **Integration** and run the checks; each failing check says how to fix it. |
 | `ENROLL_CODE_INVALID` | The enrollment code does not exist. | Check for typos or create a new code. |
 | `ENROLL_CODE_USED` | The code was already used. | Codes are single use — create a new one. |

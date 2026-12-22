@@ -789,7 +789,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	var services []model.Service
 	seen := map[string]bool{}
 	for _, rs := range req.Services {
-		if _, ok := model.DefaultRemotePort[rs.Kind]; !ok || seen[rs.Kind] || rs.RemotePort < 1 || rs.RemotePort > 65535 || len(services) >= 8 {
+		if _, ok := model.DefaultRemotePort[rs.Kind]; !ok || seen[rs.Kind] || rs.RemotePort < 1 || rs.RemotePort > 65535 || model.ExtraIdentity(rs.RemotePort) || len(services) >= 8 {
 			continue
 		}
 		seen[rs.Kind] = true

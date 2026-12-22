@@ -13,7 +13,7 @@
 #     machine, recovery, output cap, timeout, lock, the agent v2 line)
 # (c) functional: bootstrap.sh in RH_TEST_MODE against fake_server.py: files,
 #     permissions, the JSON it sent, hostile hostname, hostile server answers,
-#     refused code, re-enrolment, uninstall dry run; the diagnostics block and
+#     refused code, re-enrollment, uninstall dry run; the diagnostics block and
 #     the failure lines (code refused, server unreachable, SSH port refused or
 #     blocked, host key mismatch, forward refused, key refused, Mac with
 #     Screen Sharing off)
@@ -30,6 +30,7 @@
 # (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
+# (j) more services (services.sh): remotehound-services, the watchdog's svc= and -R
 # Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
 set -u
 LC_ALL=C; export LC_ALL
@@ -69,6 +70,7 @@ extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
 . "$HERE/inventory.sh"                                 # inventory_setup, inventory_suite (@feature:health)
 . "$HERE/logs.sh"                                      # logs_setup, logs_suite (logs.errors)
 . "$HERE/posture.sh"                                   # posture_setup, posture_suite (security.posture)
+. "$HERE/services.sh"                                  # services_setup_stubs, services_suite (@feature:services)
 
 # wait_pid PID TENTHS: wait for a background job with a timeout; returns its status
 wait_pid() {
@@ -103,6 +105,7 @@ extract "$BS" RH_UNINSTALL_EOF >"$WORK/uninstall.sh"
 extract "$BS" RH_KNOCK_EOF >"$WORK/knock.sh"
 extract "$BS" RH_TASKS_EOF >"$WORK/remotehound-tasks"
 extract "$BS" RH_LOGIN_EOF >"$WORK/remotehound-login"
+extract "$BS" RH_SERVICES_EOF >"$WORK/remotehound-services"
 check "syntax: tunnel.sh heredoc extracted" test -s "$WORK/tunnel.sh"
 check "syntax: knock.sh heredoc extracted" test -s "$WORK/knock.sh"
 for b in bash /bin/bash; do   # /bin/bash is 3.2 on macOS (as on OS X 10.9)
@@ -111,8 +114,9 @@ done
 check "syntax: uninstall.sh heredoc extracted" test -s "$WORK/uninstall.sh"
 tcheck "syntax: remotehound-tasks heredoc extracted" test -s "$WORK/remotehound-tasks"
 lcheck "syntax: remotehound-login heredoc extracted" test -s "$WORK/remotehound-login"
+scheck "syntax: remotehound-services heredoc extracted" test -s "$WORK/remotehound-services"
 for s in $SHELLS; do
-  for f in "$BS" "$HERE/../update-unpack.sh" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login"; do
+  for f in "$BS" "$HERE/../update-unpack.sh" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login" "$WORK/remotehound-services"; do
     check "syntax: $s -n $(basename "$f")" $(shcmd "$s") -n "$f"
   done
 done
@@ -137,6 +141,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: knock.sh" shellcheck -s bash -S warning "$WORK/knock.sh"
   tcheck "shellcheck: remotehound-tasks" shellcheck -s sh -S warning "$WORK/remotehound-tasks"
   lcheck "shellcheck: remotehound-login" shellcheck -s sh -S warning "$WORK/remotehound-login"
+  scheck "shellcheck: remotehound-services" shellcheck -s sh -S warning "$WORK/remotehound-services"
 fi
 
 # The knock receiver (stands in for rh-firewall's UDP listener) and the test
@@ -260,7 +265,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "12" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "13" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -308,6 +313,7 @@ REAL_SSH=$(command -v ssh); export REAL_SSH
 tasks_setup
 updates_setup
 login_setup_stubs
+services_setup_stubs
 inventory_setup
 logs_setup
 posture_setup
@@ -329,7 +335,7 @@ for s in $RUNSHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=12' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=13' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -357,7 +363,7 @@ for s in $RUNSHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v12, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v13, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -369,7 +375,7 @@ gets=[json.loads(l) for l in open(sys.argv[1]) if '\"GET\"' in l]
 q=[g['query'] for g in gets if g['query'].get('device_id')==sys.argv[2]]
 assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV" "$(fp_of "$D/id_ed25519.pub")"
 
-  # -- re-enrolment with a new code: same folder, new key, new device ----------
+  # -- re-enrollment with a new code: same folder, new key, new device ----------
   FP1=$(fp_of "$D/id_ed25519.pub")
   runbs "$s" k7q2my "$T" "$O.2"
   FP2=$(fp_of "$D/id_ed25519.pub")
@@ -397,12 +403,12 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
       test $RC = 1 && grep -q 'Could not start: Unknown option' '$O.tf4' && test ! -e '$WORK/$s tflag2' && ! grep -q ';id' '$O.tf4'"
   done
 
-  # -- failures must leave the working enrolment untouched ----------------------
+  # -- failures must leave the working enrollment untouched ----------------------
   cp "$D/device.conf" "$WORK/conf.before"; cp "$D/id_ed25519" "$WORK/key.before"
   runbs "$s" usedzz "$T" "$O.used"
   check "[$s] used code: exit 1" test "$RC" = 1
   check "[$s] used code: one line with the step, the server's reason and the fix" has "$O.used" \
-    "Step 3 of 6 (registering) failed: The server refused the enrolment: This code has already been used (ENROLL_CODE_USED). Fix: ask whoever gave you the command for a new code."
+    "Step 3 of 6 (registering) failed: The server refused the enrollment: This code has already been used (ENROLL_CODE_USED). Fix: ask whoever gave you the command for a new code."
   check "[$s] used code: diagnostics block follows the error" sh -c "
     awk '/failed: The server refused/ { e = NR } /Diagnostics \(read these out/ { d = NR }
          END { exit !(e && d > e) }' '$O.used' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O.used'"
@@ -449,7 +455,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   unset RH_TEST_SHARING
   # -- a hostile client_ip in the redeem answer is ignored -------------------------
   runbs "$s" badxpz "$WORK/$s badxpz" "$O.badxpz"
-  check "[$s] hostile client_ip: ignored, enrolment still works" sh -c "
+  check "[$s] hostile client_ip: ignored, enrollment still works" sh -c "
     test $RC = 0 && ! grep -q 'touch' '$O.badxpz' && grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O.badxpz'"
   # -- a provisioning code (ADR-0011, @feature:provisioning): the long reusable
   # code is accepted and sent, and never printed or written anywhere ------------
@@ -462,7 +468,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   for badc in rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz0 RHP_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab rhq_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab; do
     runbs "$s" "$badc" "$WORK/$s provbad" "$O.provbad"
     check "[$s] malformed provisioning code ${badc%"${badc#????????}"}…: refused before anything is sent" sh -c "
-      test $RC = 1 && grep -qF 'The enrolment code in this script looks wrong' '$O.provbad' &&
+      test $RC = 1 && grep -qF 'The enrollment code in this script looks wrong' '$O.provbad' &&
       ! grep -qF '$badc' '$WORK/requests.jsonl'"
   done
   for bad in badzzz badfwd badhst; do
@@ -483,10 +489,10 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   check "[$s] knock: the secret is never printed or logged (screen, diagnostics, tunnel.log)" sh -c "
     ! grep -qF '$KSECRET' '$O.knock' && ! grep -qF '$KSECRET' '$KD/tunnel.log' && ! grep -qF '$KSECRET' '$KD/device.conf'"
   runbs "$s" knbad2 "$WORK/$s knockbad" "$O.knockbad"
-  check "[$s] knock: a hostile credential is dropped, enrolment still works, nothing injected" sh -c "
+  check "[$s] knock: a hostile credential is dropped, enrollment still works, nothing injected" sh -c "
     test $RC = 0 && test ! -e '$WORK/$s knockbad/remotehound/knock.conf' && test ! -e /tmp/rh-pwned &&
     grep -qF 'unusable knock credential; this device will not knock by itself' '$O.knockbad' && ! grep -qF 'touch' '$O.knockbad'"
-  # re-enrolment with an older server's answer removes the old credential
+  # re-enrollment with an older server's answer removes the old credential
   runbs "$s" k7q2mz "$WORK/$s knock" "$O.knock2"
   check "[$s] knock: re-enrolling without a credential removes knock.conf" sh -c "test $RC = 0 && test ! -e '$KD/knock.conf'"
 
@@ -549,7 +555,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=12' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=13' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -826,8 +832,8 @@ EOF
   packupd "$WORK/update-$s.full" >"$WORK/update-$s.sh"
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
-  tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v12); (test mode) would restart the tunnel.\$' '$O.upd' &&
+  tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrollment steps" sh -c "
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v13); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
@@ -877,6 +883,11 @@ EOF
   # (i) security posture: the read-only security.posture task (posture.sh)
   # ---------------------------------------------------------------------------
   posture_suite "$s"
+
+  # ---------------------------------------------------------------------------
+  # (j) more services: remotehound-services and the watchdog's svc= (services.sh)
+  # ---------------------------------------------------------------------------
+  services_suite "$s"
 done
 
 echo

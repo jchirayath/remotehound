@@ -149,6 +149,11 @@ func TestReinstallKeepsTheEntryAndItsLogins(t *testing.T) {
 		t.Error("another key fetched the install script")
 	}
 	// The reinstalled client connected: the window closed without waiting for the hour.
+	// Online comes before the agent line's store update, so wait for it.
+	for i := 0; i < 200 && d.ReinstallUntil != nil; i++ {
+		time.Sleep(20 * time.Millisecond)
+		d = deviceOf(t, h, id)
+	}
 	if d.ReinstallUntil != nil {
 		t.Errorf("the window is still open after the reinstalled client connected: %v", d.ReinstallUntil)
 	}
