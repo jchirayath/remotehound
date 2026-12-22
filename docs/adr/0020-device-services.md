@@ -1,7 +1,7 @@
 # ADR-0020 — Device services: web pages, machines on the device's network, terminal access and public links
 
-Status: **proposed** (2026-12-21). Nothing is built. Two questions are decided (see "Decisions"); the maintainer answers the rest before
-any phase starts. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
+Status: **accepted** (2026-12-21; the maintainer's answers are under "Decisions"). Nothing is built yet; each phase
+starts with its own threat-model entries. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
 step-up), ADR-0012 (SSH certificates) and ADR-0015 (posture gate).
 
 ## Context
@@ -69,7 +69,12 @@ which is left as a follow-up below.
 
 ### 2. Web pages: an authenticating proxy on a separate origin
 - The server proxies `http` and `https` services on their own origin. Each service gets a host name under
-  `RH_SERVICE_DOMAIN`, a new environment key, for example `svc.rh.example.com`. The label is `<random 10>` and
+  `RH_SERVICE_DOMAIN`, a new environment key. It must be a **separate registrable domain** from the console,
+  for example `rh-services.net` for a console at `rh.example.com`. That way service pages are another *site*:
+  `SameSite` cookies, the cookie jar and HSTS never cross between a device's page and the console. Config
+  refuses a service domain that equals the console's host, or sits under it or under its parent domain. That
+  check is an approximation (there is no public-suffix list, by ADR-0002), so the docs state the rule too. The
+  label is `<random 10>` and
   stays fixed for the service's life, so links in bookmarks keep working. Device-supplied names never form part
   of a DNS label. Wildcard DNS points at the server. The bundled Caddy gets the certificates with **on-demand
   TLS** and asks RemoteHound first (`GET /internal/tls-ask?domain=`, internal network only), so it never
@@ -168,7 +173,7 @@ which is left as a follow-up below.
 - **A device root can expose its network.** That was already true of anyone with root on it. The new part is
   that RemoteHound users in the device's group can reach what root exposed, only after an approval and only
   through RemoteHound's checks. Admins should treat approving a LAN target like adding a device.
-- **Operators need wildcard DNS** for web pages and public links. Without `RH_SERVICE_DOMAIN`, the `http` and
+- **Operators need a second domain with wildcard DNS** for web pages and public links. Without `RH_SERVICE_DOMAIN`, the `http` and
   `https` kinds stay hidden and nothing else changes.
 - **Client v13** (macOS and Linux) for `remotehound-services`, `services.conf` and the `svc=` fact.
   `docs/specs/CLIENT_PROTOCOL.md` and `client/test/run.sh` change together. It goes out as a signed update
@@ -201,10 +206,7 @@ Windows `remotehound-services`.
 1. **Passkey confirmation:** only for approving a target on the device's network and for public links. A
    `localhost` service is approved without one (§1).
 2. **Terminal access:** admins only (§4).
-
-## Open questions for the maintainer
-1. Public links: in scope at all, or dropped until someone asks for them?
-2. Is 16 services per device and the 10000–10999 identity range enough?
-3. Should the docs recommend a subdomain of the console's domain for `RH_SERVICE_DOMAIN`, or a separate
-   registrable domain? A separate one keeps service pages out of the console's site for cookies and
-   `SameSite`, at the cost of a second domain.
+3. **Public links** stay in scope, as phase 4 (§5).
+4. **16 services per device** and identities 10000–10999 (§1).
+5. **`RH_SERVICE_DOMAIN` must be a separate registrable domain** from the console, enforced in config as far
+   as it can be without a public-suffix list (§2).

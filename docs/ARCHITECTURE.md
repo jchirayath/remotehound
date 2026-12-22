@@ -133,6 +133,11 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
 21. **Reinstalling the client in place** ([ADR-0019](adr/0019-reinstall-in-place.md)): a person opens one hour,
     in which the device's existing key may fetch the install script over SSH; the device's first connection after
     the fetch closes it early. Entry, key and saved logins stay.
+22. **Device services** ([ADR-0020](adr/0020-device-services.md); accepted, not built yet): named services that
+    root on the device adds and a person approves (with a passkey for a target on the device's network). Web
+    pages are served through an authenticating proxy on a separate registrable domain. Admins get terminal
+    access through a passkey-opened `+jump` login, and expiring public links are off by default. Every byte
+    still goes through the server: no direct device-to-device paths.
 
 ## 4. Components inside the binary
 
