@@ -107,6 +107,12 @@ func TestPublicLinkFlow(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "device page" {
 		t.Fatalf("proxied: %d %s", w.Code, w.Body)
 	}
+	p.mu.Lock()
+	reuse := !p.pub[pubLabel].transport.DisableKeepAlives
+	p.mu.Unlock()
+	if reuse {
+		t.Fatal("visitors share connections to the device")
+	}
 	if gotCookie != "app=1" || gotXFF != "198.51.100.7" {
 		t.Fatalf("the device got Cookie %q, X-Forwarded-For %q", gotCookie, gotXFF)
 	}
@@ -234,9 +240,18 @@ func TestPublicRateLimitPerAddress(t *testing.T) {
 	if limited != 2 {
 		t.Fatalf("%d of %d requests limited, want 2", limited, PublicPerMinute)
 	}
-	// Wrong keys count too, so they cannot be guessed quickly.
-	if w := do(p, "GET", pubURL(SharePath+"?k=x"), nil); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("a guess over the limit: %d", w.Code)
+	// Requests without the key never take a place in the table (and a
+	// 256-bit key cannot be guessed): a flood of them cannot lock visitors out.
+	if w := do(p, "GET", pubURL(SharePath+"?k=x"), nil); w.Code != http.StatusNotFound {
+		t.Fatalf("a wrong key: %d", w.Code)
+	}
+	before := len(p.rate)
+	h.pmu.Lock()
+	h.visitIP = "203.0.113.50"
+	h.pmu.Unlock()
+	do(p, "GET", pubURL("/"), nil)
+	if len(p.rate) != before {
+		t.Fatal("a request without the key took a place in the rate table")
 	}
 	h.pmu.Lock()
 	h.visitIP = "198.51.100.8"

@@ -167,6 +167,10 @@ func (p *Proxy) publicGrant(pt PublicTarget, label string, now time.Time) *grant
 	}
 	g := p.newGrantWith(Owner{}, pt.Target, label, pt.Expires, now, PublicMaxConns, p.publicCookie())
 	g.publicID = pt.LinkID
+	// Visitors share this proxy, so no connection to the device is reused
+	// between requests: a page that signs in per connection (NTLM,
+	// Negotiate) would otherwise hand one visitor's sign-in to the next.
+	g.transport.DisableKeepAlives = true
 	clean := g.proxy.ModifyResponse
 	g.proxy.ModifyResponse = func(res *http.Response) error {
 		if err := clean(res); err != nil {
@@ -279,32 +283,43 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		gone()
 		return
 	}
+	// The key first: in the link (the banner), the banner's form (Continue)
+	// or the cookie (everything else). A 256-bit key cannot be guessed, so a
+	// request without it is answered like a host that does not exist and
+	// never takes a place in the rate table that visitors depend on.
+	key := ""
+	share := r.URL.Path == SharePath && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	switch {
+	case share:
+		key = r.URL.Query().Get("k")
+	case r.URL.Path == ContinuePath:
+		if r.Method == http.MethodPost && sameOrigin(r) {
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+			if err := r.ParseForm(); err == nil {
+				key = r.PostForm.Get("k")
+			}
+		}
+	default:
+		if c, err := r.Cookie(p.publicCookie()); err == nil {
+			key = c.Value
+		}
+	}
+	if !keyMatches(key, pt.KeyHash) {
+		gone()
+		return
+	}
 	if !p.allow(label, p.Hooks.ClientIP(r), now) {
 		countPublic("rate_limited")
 		w.Header().Set("Retry-After", "60")
 		p.publicPage(w, http.StatusTooManyRequests, "Too many requests", "Wait a minute, then reload the page.")
 		return
 	}
-	if r.URL.Path == SharePath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		if !keyMatches(r.URL.Query().Get("k"), pt.KeyHash) {
-			gone()
-			return
-		}
-		p.banner(w, pt, r.URL.Query().Get("k"))
+	switch {
+	case share:
+		p.banner(w, pt, key)
 		return
-	}
-	if r.URL.Path == ContinuePath {
-		if r.Method != http.MethodPost || !sameOrigin(r) {
-			gone() // without the key, a live link answers like a dead one
-			return
-		}
-		p.continuePublic(w, r, pt)
-		return
-	}
-	// Everything else needs the cookie the banner set: without it, the host
-	// looks exactly like one that does not exist.
-	if c, err := r.Cookie(p.publicCookie()); err != nil || !keyMatches(c.Value, pt.KeyHash) {
-		gone()
+	case r.URL.Path == ContinuePath:
+		p.continuePublic(w, r, pt, key)
 		return
 	}
 	if !sameOrigin(r) { // a sibling page under the service domain, riding the cookie
@@ -354,17 +369,7 @@ func (p *Proxy) banner(w http.ResponseWriter, pt PublicTarget, key string) {
 
 // continuePublic checks the key again, keeps it in a host-only cookie and
 // sends the browser to the page.
-func (p *Proxy) continuePublic(w http.ResponseWriter, r *http.Request, pt PublicTarget) {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	key := ""
-	if err := r.ParseForm(); err == nil {
-		key = r.PostForm.Get("k")
-	}
-	if !keyMatches(key, pt.KeyHash) {
-		countPublic("bad_key")
-		p.publicPage(w, http.StatusNotFound, "This link has ended", "This shared page is no longer available. Ask the person who shared it for a new link.")
-		return
-	}
+func (p *Proxy) continuePublic(w http.ResponseWriter, r *http.Request, pt PublicTarget, key string) {
 	maxAge := int(pt.Expires.Sub(p.now()).Seconds())
 	if maxAge > publicCookieMaxSecs {
 		maxAge = publicCookieMaxSecs
