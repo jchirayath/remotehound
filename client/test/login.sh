@@ -363,7 +363,7 @@ EOF
   lcheck "[$s] watchdog, revoked: our line and login.conf are removed, logged, other keys stay" sh -c "
     test ! -e '$L/login.conf' && test \"\$(cat '$AKF')\" = 'ssh-rsa AAAAB3Nza ada@laptop' && grep -q 'Passkey sign-in for ada was removed' '$L/tunnel.log' && test \"\$(cat '$L/state')\" = revoked"
 
-  # -- uninstall, enrolment and update ---------------------------------------------------------------
+  # -- uninstall, enrollment and update ---------------------------------------------------------------
   lreset; lrun enable ada; extract "$BS" RH_UNINSTALL_EOF >"$L/uninstall.sh"
   RH_TEST_MODE=1 $(shcmd "$s") "$L/uninstall.sh" >"$LO/last" 2>&1
   lcheck "[$s] uninstall: removes the line before the folder" sh -c "
@@ -389,7 +389,7 @@ EOF
     grep -q ' remotehound:$ED\$' '$AKF' && grep -qx 'RH_LOGIN_READY=1' '$E/login.conf'"
   lbs k7q2my 1
   lcheck "[$s] enrolled again as another device: the old line is removed and it is off" sh -c "
-    test $RC = 0 && grep -q 'Passkey sign-in of the earlier enrolment turned off' '$LO/last' && ! grep -q remotehound '$AKF' && test ! -e '$E/login.conf'"
+    test $RC = 0 && grep -q 'Passkey sign-in of the earlier enrollment turned off' '$LO/last' && ! grep -q remotehound '$AKF' && test ! -e '$E/login.conf'"
   lreset; echo denied >"$LO/mode"; lbs k7q2mx 1 --ssh-login=ada
   lcheck "[$s] --ssh-login with a server that does not support it: enrolled, says how to do it later" sh -c "
     test $RC = 0 && grep -q 'the server does not support it' '$LO/last' && grep -q \"remotehound-login' enable ada\" '$LO/last' && test ! -e '$AKF'"

@@ -74,6 +74,9 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 			if action == stepup.ActPostureClear || action == stepup.ActPostureOverride {
 				msg = "A passkey can clear a device at risk, or connect to one anyway, 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask another admin."
 			}
+			if action == stepup.ActServiceApproveNetwork {
+				msg = "A passkey can approve a service that reaches another machine on a device's network 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask someone else in the group."
+			}
 			s.fail(w, r, apierr.New(http.StatusForbidden, apierr.CodePasskeyTooNew, msg))
 			return false
 		}

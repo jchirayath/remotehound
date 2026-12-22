@@ -82,7 +82,53 @@ type Service struct {
 	// admins only (PUT .../services/rdp/certificate), never by the options.
 	CertMode        string `json:"cert_mode,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`
+
+	// Extra services only (Device.ExtraServices, ADR-0020): root on the device
+	// added them (CLIENT_PROTOCOL §14) and a person decides. RemotePort is
+	// the identity (10000–10999); the target is the device's own claim, and
+	// the device, not the server, forwards to it. ID is fresh for every new
+	// entry and every change of target, so nothing tied to an old target
+	// (saved logins) carries over to a new one.
+	ID         string     `json:"id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	TargetHost string     `json:"target_host,omitempty"`
+	TargetPort int        `json:"target_port,omitempty"`
+	State      string     `json:"state,omitempty"`
+	DecidedBy  string     `json:"decided_by,omitempty"` // user ID
+	DecidedAt  *time.Time `json:"decided_at,omitempty"`
+	ReportedAt *time.Time `json:"reported_at,omitempty"` // first reported by the device
 }
+
+// Key names the service in API paths, saved logins and their sealing AAD:
+// the kind for the primary SSH/RDP/VNC services (what it always was), the ID
+// for an extra one.
+func (s *Service) Key() string {
+	if s.ID != "" {
+		return s.ID
+	}
+	return s.Kind
+}
+
+// Extra-service states (ADR-0020).
+const (
+	ServiceWaiting  = "waiting"
+	ServiceApproved = "approved"
+	ServiceRefused  = "refused"
+)
+
+// Extra-service limits (CLIENT_PROTOCOL §14).
+const (
+	ExtraIdentityMin   = 10000
+	ExtraIdentityMax   = 10999
+	MaxExtraServices   = 16
+	ExtraServicePrefix = "svc"
+)
+
+// ExtraIdentity reports whether port is in the extra-service identity range.
+func ExtraIdentity(port int) bool { return port >= ExtraIdentityMin && port <= ExtraIdentityMax }
+
+// LocalTarget reports whether an extra service forwards to the device itself.
+func (s *Service) LocalTarget() bool { return s.TargetHost == "" || s.TargetHost == "localhost" }
 
 // RDP certificate checking (Settings.RDPCertMode and Service.CertMode).
 const (
@@ -104,7 +150,12 @@ type Device struct {
 	PublicKey      string    `json:"public_key"`
 	KeyFingerprint string    `json:"key_fingerprint"`
 	Services       []Service `json:"services"`
-	ClientVersion  string    `json:"client_version"`
+	// ExtraServices (ADR-0020): what root on the device added beyond SSH, RDP
+	// and VNC, waiting, approved or refused. A field of its own, not part of
+	// Services: an older binary drops it on its next write (a rollback loses
+	// these services) instead of treating a waiting one as declared.
+	ExtraServices []Service `json:"extra_services,omitempty"`
+	ClientVersion string    `json:"client_version"`
 	// InstallScope is how the enrollment script installed the tunnel, as the
 	// script reported it: "system" (sudo / Administrator; starts at boot) or
 	// "user" (one user's login only). Empty for scripts older than this field.
@@ -199,6 +250,11 @@ func LoginAccountAllowed(name string) bool {
 
 // LoginSupported reports whether this device can have certificate sign-in at
 // all: a system-wide script install on macOS or Linux.
+// ExtraSupported reports whether the device may offer services added on
+// the device (ADR-0020): the same installs as LoginSupported, where only
+// root holds the device key.
+func (d *Device) ExtraSupported() bool { return d.LoginSupported() }
+
 func (d *Device) LoginSupported() bool {
 	return d.Transport == TransportScript && d.InstallScope == "system" && (d.OS == "macos" || d.OS == "linux")
 }
@@ -233,6 +289,38 @@ func (d *Device) Service(kind string) *Service {
 	for i := range d.Services {
 		if d.Services[i].Kind == kind {
 			return &d.Services[i]
+		}
+	}
+	return nil
+}
+
+// ServiceByKey finds a primary service by kind or an extra one by ID (any
+// state), or nil.
+func (d *Device) ServiceByKey(key string) *Service {
+	if s := d.Service(key); s != nil {
+		return s
+	}
+	return d.ExtraService(key)
+}
+
+// ExtraService finds an extra service by ID, or nil.
+func (d *Device) ExtraService(id string) *Service {
+	if id == "" {
+		return nil
+	}
+	for i := range d.ExtraServices {
+		if d.ExtraServices[i].ID == id {
+			return &d.ExtraServices[i]
+		}
+	}
+	return nil
+}
+
+// ExtraByIdentity finds an extra service by its identity port, or nil.
+func (d *Device) ExtraByIdentity(port int) *Service {
+	for i := range d.ExtraServices {
+		if d.ExtraServices[i].RemotePort == port {
+			return &d.ExtraServices[i]
 		}
 	}
 	return nil

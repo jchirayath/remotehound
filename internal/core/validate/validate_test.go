@@ -81,3 +81,31 @@ func TestCertFingerprint(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceTargetRefusesHexLabels(t *testing.T) {
+	for _, h := range []string{"0x8.0x8.0x8.0x8", "0x08080808", "nas.0xa", "0X7f.1"} {
+		if ServiceTarget(h) {
+			t.Errorf("%q passed: inet_aton reads it as a public address", h)
+		}
+	}
+	if !ServiceTarget("x0.lan") {
+		t.Error("an ordinary name was refused")
+	}
+}
+
+func TestServiceTarget(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost": true, "192.168.1.20": true, "10.0.0.1": true, "172.16.0.9": true, "172.31.255.254": true,
+		"169.254.1.1": true, "nas": true, "nas.lan": true, "printer-2.home.arpa": true,
+		"127.0.0.1": false, // the client writes loopback as localhost
+		"8.8.8.8":   false, "172.32.0.1": false, "172.15.0.1": false, "0.0.0.0": false, "255.255.255.255": false,
+		"192.168.1": false, "192.168.1.256": false, "010.0.0.1": false, "fd00::1": false, "::1": false,
+		"": false, "-nas": false, "nas-": false, "nas..lan": false, "nas_lan": false, "nas lan": false,
+		"1.2.3.4.example":       true, // a name; the device checks what it resolves to
+		strings.Repeat("a", 64): false, strings.Repeat("a", 63): true,
+	} {
+		if got := ServiceTarget(host); got != want {
+			t.Errorf("ServiceTarget(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

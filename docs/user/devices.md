@@ -144,6 +144,30 @@ After adding a service, use **Diagnostics → Ask device to reconnect** so the d
 
 Adding or changing a service asks for your passkey when step-up confirmation applies to you (see [Passkeys](/docs/passkeys)): the shared password is sent to whatever answers on that port.
 
+### Services added on the device
+
+Besides SSH, RDP and VNC, someone with root on a Mac or Linux machine (client version 13 or later, installed
+for the whole machine) can add up to 16 more services there: another port on the machine itself, or a
+machine on its own network that is not enrolled, such as a NAS or a Windows PC next to it.
+
+```
+sudo sh /etc/remotehound/remotehound-services add rdp 192.168.1.20:3389
+```
+
+On a Mac the folder is `"/Library/Application Support/RemoteHound"`. `list` shows what is there and `remove
+<identity>` takes one away. Only private addresses (192.168.x.x, 10.x.x.x, 172.16–31.x.x, 169.254.x.x) and
+names that resolve to them are accepted.
+
+The service then shows under **Added on the device**, **waiting for approval**. Nothing can reach it until an
+operator or admin of the device's group selects **Approve**. Approving one that leads to another machine always
+asks for your passkey, made at least a day ago, whatever the step-up setting. **Refuse** closes it again and ends
+sessions through it. Approved services appear in the Connect bar under their name; **Edit** renames them and
+sets a shared login.
+
+The console can never add a service or change where it leads. If the device changes one (another address, port
+or protocol), it becomes a new service that waits for approval again, and everyone's saved logins for the old
+one are deleted. If the device stops reporting it, it disappears.
+
 ### RDP certificate
 
 The RDP service shows **Certificate** (whether Guacamole checks the machine's RDP certificate) and the **Pinned fingerprint**:

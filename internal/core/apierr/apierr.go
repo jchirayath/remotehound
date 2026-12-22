@@ -36,6 +36,7 @@ const (
 	CodeNotAtRisk            = "DEVICE_NOT_AT_RISK"    // clearing a device that is not quarantined
 	CodeServiceMissing       = "SERVICE_NOT_CONFIGURED"
 	CodeServiceNotFwd        = "SERVICE_NOT_FORWARDED"
+	CodeServiceNotApproved   = "SERVICE_NOT_APPROVED" // an extra service still waiting or refused (ADR-0020)
 	CodeGuacUnavailable      = "GUAC_UNAVAILABLE"
 	CodeEnrollInvalid        = "ENROLL_CODE_INVALID"
 	CodeEnrollUsed           = "ENROLL_CODE_USED"

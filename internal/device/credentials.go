@@ -35,13 +35,15 @@ func (s *Service) userCredential(userID, deviceID, kind string) *model.Credentia
 
 // CredentialView never includes the secret.
 type CredentialView struct {
-	DeviceID      string    `json:"device_id"`
-	DeviceName    string    `json:"device_name"`
-	DeviceDeleted bool      `json:"device_deleted,omitempty"`
-	Service       string    `json:"service"`
-	Username      string    `json:"username"`
-	Auth          string    `json:"auth"` // password | key
-	UpdatedAt     time.Time `json:"updated_at"`
+	DeviceID      string `json:"device_id"`
+	DeviceName    string `json:"device_name"`
+	DeviceDeleted bool   `json:"device_deleted,omitempty"`
+	Service       string `json:"service"`
+	// ServiceName: "SSH", "RDP", "VNC", or an added service's name (ADR-0020).
+	ServiceName string    `json:"service_name,omitempty"`
+	Username    string    `json:"username"`
+	Auth        string    `json:"auth"` // password | key
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func authKind(c *model.Credential) string {
@@ -70,6 +72,7 @@ func (s *Service) MyCredentials(a *authz.Actor) []CredentialView {
 			v := CredentialView{DeviceID: c.DeviceID, Service: c.Service, Username: c.Username, Auth: authKind(c), UpdatedAt: c.UpdatedAt, DeviceName: "(deleted device)", DeviceDeleted: true}
 			if d := st.Devices[c.DeviceID]; d != nil {
 				v.DeviceName, v.DeviceDeleted = d.Name, false
+				v.ServiceName = serviceLabel(d, c.Service)
 			}
 			out = append(out, v)
 		}
@@ -80,9 +83,25 @@ func (s *Service) MyCredentials(a *authz.Actor) []CredentialView {
 
 // SaveCredential stores the caller's own login for a device they can connect
 // to: a password, or (ssh only) a private key with an optional passphrase.
-func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, kind, username, password, privateKey string) (CredentialView, error) {
-	if _, ok := model.DefaultRemotePort[kind]; !ok {
-		return CredentialView{}, apierr.BadRequest(apierr.CodeValidation, "Service must be ssh, rdp or vnc.")
+//
+// svcKey names the service: ssh, rdp or vnc, or an approved extra service's
+// ID (ADR-0020); the login is sealed for that key.
+func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, svcKey, username, password, privateKey string) (CredentialView, error) {
+	_, primary := model.DefaultRemotePort[svcKey]
+	if !primary && !strings.HasPrefix(svcKey, model.ExtraServicePrefix+"_") {
+		return CredentialView{}, apierr.BadRequest(apierr.CodeValidation, "Service must be ssh, rdp, vnc or one of the device's added services.")
+	}
+	d, err := s.Load(a, authz.DeviceConnect, deviceID)
+	if err != nil {
+		return CredentialView{}, err
+	}
+	kind := svcKey
+	if !primary {
+		ex := d.ExtraService(svcKey)
+		if ex == nil || ex.State != model.ServiceApproved {
+			return CredentialView{}, apierr.NotFound(apierr.CodeServiceMissing, "This device has no approved service with that ID.")
+		}
+		kind = ex.Kind
 	}
 	privateKey = strings.TrimSpace(privateKey)
 	switch {
@@ -93,11 +112,7 @@ func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, 
 	case privateKey == "" && password == "":
 		return CredentialView{}, apierr.Validation([]apierr.FieldError{{Pointer: "/password", Code: "REQUIRED", Detail: "Enter the password (or, for SSH, paste a private key)."}})
 	}
-	d, err := s.Load(a, authz.DeviceConnect, deviceID)
-	if err != nil {
-		return CredentialView{}, err
-	}
-	aad := credentialAAD(a.UserID, deviceID, kind)
+	aad := credentialAAD(a.UserID, deviceID, svcKey)
 	sealed, sealedKey := "", ""
 	if password != "" {
 		if sealed, err = s.Secrets.Seal(password, aad); err != nil {
@@ -110,12 +125,17 @@ func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, 
 		}
 	}
 	now := time.Now().UTC()
-	key := model.CredentialKey(a.UserID, deviceID, kind)
+	ck := model.CredentialKey(a.UserID, deviceID, svcKey)
 	err = s.Store.Update(func(st *model.State) error {
-		c, ok := st.Credentials[key]
+		if !primary { // the service may have changed or gone since Load
+			if dd := st.Devices[deviceID]; dd == nil || dd.ExtraService(svcKey) == nil {
+				return apierr.NotFound(apierr.CodeServiceMissing, "This device has no approved service with that ID.")
+			}
+		}
+		c, ok := st.Credentials[ck]
 		if !ok {
-			c = &model.Credential{Meta: model.Meta{ID: ids.New("crd"), CreatedAt: now, Version: 0}, UserID: a.UserID, DeviceID: deviceID, Service: kind}
-			st.Credentials[key] = c
+			c = &model.Credential{Meta: model.Meta{ID: ids.New("crd"), CreatedAt: now, Version: 0}, UserID: a.UserID, DeviceID: deviceID, Service: svcKey}
+			st.Credentials[ck] = c
 		}
 		c.Username, c.Sealed, c.SealedKey = strings.TrimSpace(username), sealed, sealedKey
 		c.Touch(now)
@@ -128,8 +148,9 @@ func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, 
 	if sealedKey != "" {
 		auth = "key"
 	}
-	s.Audit.Record(ctx, "credential.save", audit.Success, "device:"+deviceID, map[string]any{"service": kind, "auth": auth})
-	return CredentialView{DeviceID: deviceID, DeviceName: d.Name, Service: kind, Username: strings.TrimSpace(username), Auth: auth, UpdatedAt: now}, nil
+	s.Audit.Record(ctx, "credential.save", audit.Success, "device:"+deviceID, map[string]any{"service": svcKey, "auth": auth})
+	return CredentialView{DeviceID: deviceID, DeviceName: d.Name, Service: svcKey, ServiceName: serviceLabel(d, svcKey), Username: strings.TrimSpace(username),
+		Auth: auth, UpdatedAt: now}, nil
 }
 
 // DeleteCredential removes the caller's own saved login.

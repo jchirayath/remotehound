@@ -154,7 +154,7 @@ paths:
   /api/v1/me/credentials:
     get: { tags: [auth], summary: My saved device logins (never returns secrets), responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/CredentialView" } } } } } } } } }
   /api/v1/me/credentials/{device_id}/{service}:
-    parameters: [ { name: device_id, in: path, required: true, schema: { type: string } }, { name: service, in: path, required: true, schema: { type: string, enum: [ssh, rdp, vnc] } } ]
+    parameters: [ { name: device_id, in: path, required: true, schema: { type: string } }, { name: service, in: path, required: true, schema: { type: string, pattern: "^(ssh|rdp|vnc|svc_[a-z0-9]{1,60})$", description: "ssh, rdp, vnc, or the ID of an approved service added on the device (ADR-0020)" } } ]
     put: { tags: [auth], summary: Save my own login for a device I can connect to (sealed to me), requestBody: { required: true, content: { application/json: { schema: { type: object, required: [password], properties: { username: { type: string, maxLength: 128 }, password: { type: string, maxLength: 512, writeOnly: true } } } } } }, responses: { "200": { description: saved, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/CredentialView" } } } } } } } }
     delete: { tags: [auth], responses: { "204": { description: deleted } } }
   # Passkeys and step-up (ADR-0009). WebAuthn binary fields are base64url without padding.
@@ -242,6 +242,51 @@ paths:
     delete:
       tags: [devices]
       responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } } }
+  /api/v1/devices/{id}/extra-services/{svc}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string, pattern: "^svc_[a-z0-9]{1,60}$" } }
+    put:
+      tags: [devices]
+      summary: "Rename an approved or waiting service added on the device (ADR-0020), set its shared login or its options (allow-listed by its protocol, as for ServiceUpsert). Never its protocol, identity or target: those are the device's. Needs device.update (viewers 403, another group's device or an unknown service 404). Dangerous action (ADR-0009, action device.service): after every other check, may answer 403 STEPUP_REQUIRED. Audited device.service.upsert."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 64 }
+                username: { type: string, maxLength: 128 }
+                password: { type: string, maxLength: 512, writeOnly: true, description: "\"\" removes the stored password; omitted keeps it" }
+                options: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+  /api/v1/devices/{id}/extra-services/{svc}/approve:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [devices]
+      summary: "Approve a service root added on the device (ADR-0020, CLIENT_PROTOCOL §14). The server then binds its listener on the live tunnel; nothing reconnects. Needs device.update (viewers 403; another group's device or an unknown service 404, before any passkey prompt). A target that is not the device itself always needs a passkey confirmation made with a passkey added at least 24 hours ago (action device.service_approve_network), whatever the step-up policy: 403 STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW. Approving an approved service changes nothing. Audited device.service_approve."
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+  /api/v1/devices/{id}/extra-services/{svc}/refuse:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [devices]
+      summary: "Refuse a service root added on the device (ADR-0020). Closes its listener and every connection through it. It stays refused while the device keeps reporting it. Needs device.update; no passkey. Audited device.service_refuse."
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
   /api/v1/devices/{id}/services/rdp/certificate:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     put:
@@ -385,7 +430,7 @@ paths:
               type: object
               required: [service]
               properties:
-                service: { type: string, enum: [ssh, rdp, vnc] }
+                service: { type: string, pattern: "^(ssh|rdp|vnc|svc_[a-z0-9]{1,60})$", description: "ssh, rdp, vnc, or the ID of an approved service added on the device (ADR-0020)" }
                 posture_override: { type: boolean, default: false, description: "ADR-0015: connect to a device that is at risk anyway. Admins only (others 403 AUTH_FORBIDDEN); a passkey confirmation (action device.posture_override) whatever the step-up policy; audited on session.open as posture_override." }
                 login: { type: string, enum: [auto, passkey, password], default: auto, description: "auto: your own saved login, else a certificate (SSH, when the device's passkey_login is on, you may use it and you have a passkey added at least 24 hours ago), else the shared login, else a prompt. passkey (ssh only): a certificate or an error, never a password. password: never a certificate." }
       responses:
@@ -393,7 +438,7 @@ paths:
         "400": { description: "VALIDATION_FAILED (e.g. login passkey for rdp or vnc)" }
         "403": { description: "AUTH_FORBIDDEN (your role, or login passkey on a device that allows admins only), STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW" }
         "404": { description: "DEVICE_NOT_FOUND (also for a device in a group you cannot see)" }
-        "409": { description: "DEVICE_AT_RISK (quarantined by its posture, ADR-0015; audited session.open failure), DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, PASSKEY_LOGIN_UNAVAILABLE (login passkey, but the device has not turned it on or not confirmed the account), RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "409": { description: "DEVICE_AT_RISK (quarantined by its posture, ADR-0015; audited session.open failure), DEVICE_OFFLINE, SERVICE_NOT_APPROVED (an added service that waits or was refused, ADR-0020), SERVICE_NOT_FORWARDED, CREDENTIALS_REQUIRED, PASSKEY_LOGIN_UNAVAILABLE (login passkey, but the device has not turned it on or not confirmed the account), RDP_CERT_UNVERIFIABLE (certificate checking is on and the RDP security mode is rdp) …", content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
   /api/v1/devices/{id}/reconnect:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post: { tags: [devices], summary: Ask the device to drop and re-establish its tunnel, responses: { "202": { description: accepted } } }
@@ -883,6 +928,25 @@ components:
         username: { type: string, maxLength: 128 }
         password: { type: string, maxLength: 512, writeOnly: true, description: "sealed at rest, never returned; empty string clears" }
         options: { type: object, additionalProperties: { type: string }, description: "allow-listed: security (rdp: any, nla, nla-ext, tls, rdp, vmconnect, exactly), color-depth, enable-sftp, read-only, resize-method, domain. Not ignore-cert: certificate checking is PUT …/services/rdp/certificate (admins)." }
+    ExtraService:
+      type: object
+      description: "A service root added on the device (ADR-0020, CLIENT_PROTOCOL §14). Protocol, identity and target are the device's own claims."
+      properties:
+        id: { type: string, description: "svc_…; new whenever the device changes the protocol or target" }
+        name: { type: string }
+        kind: { type: string, enum: [ssh, rdp, vnc] }
+        identity: { type: integer, minimum: 10000, maximum: 10999 }
+        target_host: { type: string, description: "localhost, a private IPv4 address, or a host name the device resolved to one" }
+        target_port: { type: integer }
+        local: { type: boolean, description: "the target is the device itself" }
+        state: { type: string, enum: [waiting, approved, refused] }
+        forwarded: { type: boolean, description: "approved and its listener is bound now" }
+        username: { type: string }
+        has_credential: { type: boolean }
+        options: { type: object, additionalProperties: { type: string } }
+        reported_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+        decided_by: { type: string, description: "user ID" }
     Device:
       type: object
       properties:
@@ -901,6 +965,7 @@ components:
         transport: { type: string, enum: [ssh-r, ssh-manual, ssh-attended, agent], description: "ssh-r: the script's watchdog; ssh-manual: typed ssh with a key; ssh-attended: typed ssh without a key, one session (ADR-0005)" }
         key_fingerprint: { type: string }
         services: { type: array, items: { $ref: "#/components/schemas/Service" } }
+        extra_services: { type: array, maxItems: 16, items: { $ref: "#/components/schemas/ExtraService" }, description: "ADR-0020: services root added on the device, in any state" }
         client_version: { type: string }
         install_scope: { type: string, enum: ["system", "user", ""], description: "How the enrollment script installed the tunnel; empty when an older script did not say." }
         install_user: { type: string, description: "The account a user-scope install runs as." }

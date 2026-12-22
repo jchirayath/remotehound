@@ -1,7 +1,7 @@
 # ADR-0020 — Device services: web pages, machines on the device's network, terminal access and public links
 
-Status: **accepted** (2026-12-21; the maintainer's answers are under "Decisions"). Nothing is built yet; each phase
-starts with its own threat-model entries. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
+Status: **accepted** (2026-12-21; the maintainer's answers are under "Decisions"). Phase 1 is built (client version 13,
+see "Phase 1 as built"); each later phase starts with its own threat-model entries. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
 step-up), ADR-0012 (SSH certificates) and ADR-0015 (posture gate).
 
 ## Context
@@ -62,7 +62,7 @@ which is left as a follow-up below.
   passkey confirmation: root on the device already chose to expose it, and the device's own desktop is
   reachable anyway. A target on the device's network (§3) always needs one, whatever the step-up policy
   (ADR-0009), and so does every public link (§5). The forward binds only after approval.
-  Until then the tunnel refuses it, as it refuses any undeclared port now. Removing it on either side removes
+  Until then nothing listens for it (as built, the tunnel accepts and holds the request: see "Phase 1 as built"). Removing it on either side removes
   it. A server-side delete sends `reconnect`, so the forward is cancelled.
 - Approval does not mean everyone can use it: opening a service uses the same `device.connect` check as a
   desktop (other groups get 404), and the posture gate (ADR-0015) applies to every new connection.
@@ -198,6 +198,23 @@ Each phase ships alone, behind its own setting, with its own threat-model entrie
 2. **Web pages** (§2) and LAN targets (§3) for `http`/`https`.
 3. **Terminal access** (§4).
 4. **Public links** (§5).
+
+### Phase 1 as built (2026-12-22)
+Built as §1 describes, with these differences; CLIENT_PROTOCOL §14 and THREAT_MODEL E9 are the contract.
+- **Held, not refused.** The tunnel answers `-R` for an identity in 10000–10999 with success even before approval
+  and keeps the request, binding a listener only once the service is approved. Refusing it would end the whole
+  tunnel (the watchdog runs with `ExitOnForwardFailure`). Approving, refusing or removing binds or closes the
+  listener on the live connection (`tunnel.SyncExtra`), so nothing reconnects and other sessions stay up.
+- **The first three services are not migrated.** SSH, RDP and VNC keep their kind as their key; only added
+  services get a `svc_…` ID, kept in a separate `extra_services` field so an older server drops them on rollback
+  instead of exposing a waiting one.
+- **A changed target is a new service.** Another kind, host or port gets a new ID, waits again, and everyone's
+  saved logins for the old one are deleted, so a password never reaches another machine.
+- **Refuse** is a state, not a delete: the console cannot remove what the device reports; root removes it.
+- **Not built in phase 1:** `--name` on the device (people name it in the console), `--service=` at
+  enrollment, and a separate setting: root on the device and a person's approval are both required already.
+- A network target's approval needs a passkey at least 24 hours old (`device.service_approve_network`), so a
+  stolen session cannot add its own passkey and approve.
 
 Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
 Windows `remotehound-services`.

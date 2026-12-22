@@ -42,7 +42,7 @@ send() {
     "$1" "${SEND_PARAMS:-}" "${SEND_TIMEOUT:-120}" "$(tb64 <"$SG/m")" "$(tb64 <"$SG/m.rsa")" "$(tb64 <"$SG/m.sig")" "$(gzip -9c "$2" | tb64)" >"$TP/$1.json"
 }
 
-# updates_enrol SHELL: the public keys come with the enrolment script, once. Uses
+# updates_enrol SHELL: the public keys come with the enrollment script, once. Uses
 # run.sh's TF (a system install made just before), O and mkbs.
 updates_enrol() {
   s=$1
@@ -332,7 +332,7 @@ EOF
   lp=$(cat "$R/tasks/lock/pid"); trun _stop-update; : >"$SG/answer"; wait "$tp" 2>/dev/null; sleep 2
   tcheck "[$s] enrol or uninstall while the server holds its answer back: that runner ends too" sh -c "! kill -0 $lp 2>/dev/null && test ! -e '$R/restarts'"
   send run_sgheld02 "$SG/v8.sh"; trun run run_sgheld02; trun flush
-  tcheck "[$s] ... no runner does anything until enrolment is done" sh -c "! grep -q 'fetch run_sgheld02' '$TO/calls' && test ! -e '$R/restarts'"
+  tcheck "[$s] ... no runner does anything until enrollment is done" sh -c "! grep -q 'fetch run_sgheld02' '$TO/calls' && test ! -e '$R/restarts'"
   rm -f "$R/.installing"; tcheck "[$s] ... and nothing was changed" same
   rm -rf "$R/tasks/inbox"
   rm -f "$SG/answer"; RH_TEST_FETCH_MAX=2; export RH_TEST_FETCH_MAX; send run_sgheld03 "$SG/v8.sh"
@@ -361,7 +361,7 @@ EOF
   tcheck "[$s] a stopped tunnel: the runner asks the server for nothing more" sh -c "! grep -q 'fetch run_sgstpd03' '$TO/calls' && test -e '$R/tasks/inbox/run_sgstpd03'"
   unset RH_TEST_SU_STOPPED; rm -rf "$R/tasks/inbox"
 
-  # Enrolment leaves another task alone, also one that runs again after a crash.
+  # Enrollment leaves another task alone, also one that runs again after a crash.
   lvl custom; i=run_sgother9; mkdir -p "$R/tasks/runs/$i/work"; rm -f "$SG/ran" "$SG/go"
   printf '# remotehound: idempotent\n: >"%s/ran"; while [ ! -e "%s/go" ]; do sleep 1; done; echo finished\n' "$SG" "$SG" >"$R/tasks/runs/$i/script.sh"
   printf 'task=script\ndeadline_unix=2000\n' >"$R/tasks/runs/$i/payload.kv"; echo running >"$R/tasks/runs/$i/state"; echo boot0 >"$R/tasks/runs/$i/boot"

@@ -4,7 +4,11 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **11** for macOS and Linux, **7** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **13** for macOS and Linux, **7** for Windows.
+Version 13 adds more services, added on the device with `remotehound-services`, and the `svc=` fact (§14).
+Version 12 is the script that can reinstall a client in place (§10a); the files it installs work like those of 11.
+Version 11 makes the posture probes name a probe that failed instead of reading it as "no threats" or "off" (§12.13).
+Version 10 adds `security.posture` (§12.13).
 Version 9 adds the hardware facts `product=` and `serial=` to the agent line (§4); nothing else changes.
 Version 8 is the first signed version and otherwise the same as 7.
 Version 7 adds signed client versions at level `catalog`: the task `client.signed`, the trusted keys and the
@@ -1496,3 +1500,87 @@ Made for each connection, after the person confirmed with a passkey: an ed25519 
 = the device ID, key ID `rh:<user ID>:<connection ID>`, extension `permit-pty` only, valid from 5 minutes
 ago until 2 minutes after the connect token expires (3 minutes by default). The device's sshd checks it
 when the person signs in, and logs the key ID and serial. A clock more than that far off refuses it.
+
+## 14. More services, added on the device (ADR-0020 phase 1)
+
+Client v13 (`remotehound-services`, written next to `tunnel.sh`) and the server from the same release. A server
+before it refuses an agent line longer than 1024 bytes, so a v13 client needs this server; the server offers v13
+only once it understands it.
+
+macOS and Linux, **system-scope script installs only** (`ssh-r`, root). A device keeps the SSH, RDP and VNC
+services of §2 exactly as before (identities 22, 3389, 5900, target `localhost`). This section adds up to **16
+more**, each with its own **identity port** in **10000–10999** and a target the device chooses: the device
+itself or a machine on its own network. The server never chooses or changes a target; it only approves or
+refuses what root on the device added.
+
+### 14.1 `remotehound-services` (root)
+
+```
+sudo sh "<dir>/remotehound-services" add <ssh|rdp|vnc> <host>:<port>
+sudo sh "<dir>/remotehound-services" remove <identity>
+sudo sh "<dir>/remotehound-services" list
+```
+- Only root, only a system-scope install (the install folder is `/etc/remotehound` or
+  `/Library/Application Support/RemoteHound`; the script is written only there). Anything else stops with the reason and
+  changes nothing.
+- `<host>` is one of:
+  - `localhost`, or an IPv4 address in `127.0.0.0/8` (written as `localhost`);
+  - an IPv4 address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `169.254.0.0/16`;
+  - a host name, `^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`, at
+    most 63 characters in all, that resolves on the device (`getent ahostsv4` on Linux, `dscacheutil -q host -a
+    name` on macOS) **only** to addresses of the two lines above. A name that does not resolve, or resolves to any
+    other address, is refused.
+  IPv6 targets are not offered in this version. `<port>` is 1–65535.
+- `add` refuses a second entry with the same kind, host and port, and a 17th entry. It takes the lowest identity
+  from 10000 that the file does not use, appends the line, and prints the identity and "waiting for approval in
+  the console".
+- `remove` takes an identity from the file; an unknown one stops with the reason.
+- `list` prints the file (identity, kind, target). It does not need root itself, but the file is root's, so
+  without root it says to run it with `sudo`.
+- `add` and `remove` then make the tunnel reconnect (as `remotehound-login` does: the watchdog's `ssh` child is
+  stopped and the watchdog connects again), so the server sees the change within seconds.
+
+`services.conf` (600, root, in the install folder): one entry per line, `<identity> <kind> <host> <port>`, for
+example `10000 rdp 192.168.1.20 3389`. A loopback target is always written `localhost`. The watchdog re-reads
+and re-checks it at every connect and skips (and logs) any line that is not valid by the rules above (a
+`127.x` address in the file is not), a second line for the same identity and any line after the 16th. A name
+is resolved again at every connect, by the same rule as `add`, and `-R` gets its first IPv4 address, never the
+name, so `ssh` connects only to an address that was checked (never an IPv6 or a later answer). A name that does
+not resolve to the device's network at that moment is still reported in `svc=` (its service and saved logins
+stay) but gets no `-R`, and the watchdog logs it. `client.update`,
+`client.signed` and a reinstall in place (§10a) keep it. Enrolling again starts without it. `uninstall.sh`
+removes it.
+
+### 14.2 The tunnel and the agent line: `svc=`
+
+For each valid entry the watchdog adds `-R <identity>:<address>:<port>` to the §4 command, after the §2 forwards
+(`<address>` is `localhost`, the IPv4 address, or the address a name resolved to just now, §14.1),
+and the `agent v2` line gets one more fact, **always** sent by a v13 root install:
+
+```
+svc=<identity>:<kind>:<host>:<port>[,<identity>:<kind>:<host>:<port>…]      e.g. svc=10000:rdp:192.168.1.20:3389
+svc=none                                                                   (no entries)
+```
+
+The server reads it from `agent v2` only, from active `ssh-r` macOS/Linux devices only, checks every entry by
+the same rules (identity 10000–10999, at most 16, kind `ssh|rdp|vnc`, the host shape above, port 1–65535, no
+identity twice), drops any entry that fails and keeps the rest. A missing `svc=` (an older client, a user-scope
+install) changes nothing.
+
+### 14.3 What the server does with it
+
+- An entry the server does not have becomes a service **waiting for approval**: nothing is reachable through it.
+- A person with `device.update` in the device's group **approves** or **refuses** it in the console. A target
+  that is not `localhost` needs a passkey confirmation, whatever the step-up policy (ADR-0020).
+- An approved entry whose kind, host or port changes goes back to waiting, and its listener is closed.
+- An entry missing from `svc=` is removed on the server (approved, waiting or refused).
+- A refused entry stays refused while the device keeps reporting it, and is not offered again.
+- `-R` for an identity in 10000–10999 is **answered with success** whether or not that service is approved, so
+  `ExitOnForwardFailure=yes` does not take the tunnel down while a service waits. The server binds a listener
+  only for an approved service; for any other, nothing listens and no connection can reach the target. At most
+  16 such forwards per connection; the 17th is refused. A connection's added forwards are held, approved or
+  not, until its own `svc=` has been applied: a target root changed while the device was offline becomes a new,
+  waiting service first, so the old approval never reaches it.
+- On approval the server binds the listener for the forward the device already asked for, on the live
+  connection: no `reconnect`, so sessions open on the device's other services go on. Refusing or removing an
+  approved service closes its listener and the connections through it.

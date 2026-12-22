@@ -833,6 +833,11 @@
     "device.transport": "How the device connects. ssh-r: the enrollment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
     "device.key_fingerprint": "Fingerprint of the device's own key (ed25519, or RSA on an older Mac enrolled with the older-Mac command). The private key never leaves the device.",
     "device.install_command": "Run this on the device, in Terminal, to keep it connected after restarts. It asks for an administrator password, fetches the install script over the same pinned ssh connection (no download from the web, so it also works on OS X 10.9 and 10.10), and installs the background service with a new key of its own (the key the typed command made stops working). You can also run it yourself through this device's SSH session; that session drops once and can reconnect when the service takes over.",
+    "device.extra_name": "What this service is called in the console and in Guacamole's tab title, for example \"NAS admin\". Up to 64 characters. Only the name changes; where it leads is set on the device.",
+    "device.extra_identity": "The port number the device asks the tunnel for (10000 to 10999). It only names the service; nothing listens on it on the device.",
+    "device.extra_add": "Someone with root on the machine runs this. Name the protocol (ssh, rdp or vnc) and where it leads: localhost and a port for another port on the machine itself, or the address and port of a machine on its network (private addresses only). The service then waits here until someone approves it. The console can never add one.",
+    "device.extra_target_local": "The device forwards this to a port on itself. Approving it needs no passkey.",
+    "device.extra_target_network": "The device forwards this to another machine on its own network, which is not enrolled in RemoteHound. Approving it always asks for your passkey. That machine's own login still applies.",
     "device.reinstall": "For a client that is broken or no longer connects. The device keeps its entry, its key and everyone's saved logins, because it proves itself with the key it already has. Needs someone at the device. If its RemoteHound folder is gone (a wiped disk), enroll it again and move the logins instead.",
     "device.os_support": "This Mac runs a macOS version Apple no longer updates: security holes found since are not fixed on it. Remote access still works, but treat the machine as exposed, and upgrade it if its hardware allows (RemoteHound can help with that remotely).",
     "device.product": "The machine's product name (for example Mac Studio (2025), or the maker and model of a Linux PC), as the device reported it at its last connect. Needs client version 9; it is not proven.",
@@ -1433,6 +1438,11 @@
     "SERVICE_NOT_FORWARDED": {
       "title": "That service is not being forwarded",
       "fix": "The device is online but did not forward this port. Add the service on the Services tab, then use Diagnostics → Ask device to reconnect.",
+      "doc": "/docs/devices"
+    },
+    "SERVICE_NOT_APPROVED": {
+      "title": "That service is waiting for approval",
+      "fix": "Someone with root on the device added this service. An operator or admin of the device's group approves it on the device's Services tab, then it can be opened.",
       "doc": "/docs/devices"
     },
     "GUAC_UNAVAILABLE": {

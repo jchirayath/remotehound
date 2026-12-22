@@ -114,8 +114,23 @@ func (s *Service) ForgetLinks(deviceID string, lost map[string]bool) int {
 // from Guacamole's home page) from opening a new connection: the gate only
 // sees the link once.
 func (s *Service) AdmitSession(deviceID, kind string) bool {
-	var risk bool
-	s.Store.View(func(st *model.State) { risk = posture.AtRisk(st, deviceID) })
+	var risk, refused bool
+	s.Store.View(func(st *model.State) {
+		risk = posture.AtRisk(st, deviceID)
+		// An added service (ADR-0020) admits only while it is approved: a
+		// token minted before a refusal or a target change cannot ride on.
+		if strings.HasPrefix(kind, model.ExtraServicePrefix+"_") {
+			d := st.Devices[deviceID]
+			ex := (*model.Service)(nil)
+			if d != nil {
+				ex = d.ExtraService(kind)
+			}
+			refused = ex == nil || ex.State != model.ServiceApproved
+		}
+	})
+	if refused {
+		return false
+	}
 	if !risk {
 		return true
 	}

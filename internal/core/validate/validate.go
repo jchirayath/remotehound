@@ -8,6 +8,7 @@ package validate
 
 import (
 	"net/mail"
+	"net/netip"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -91,6 +92,49 @@ var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9
 // HostnameOK reports whether v is a non-empty DNS-ish hostname (ASCII letters,
 // digits, dots and hyphens only: safe inside a shell command).
 func HostnameOK(v string) bool { return hostnameRe.MatchString(v) }
+
+// serviceNameRe: a host name as CLIENT_PROTOCOL §14.1 allows it (labels of
+// letters, digits and inner hyphens), at most 63 characters in all.
+var serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+
+// privateV4 are the networks an extra service may forward to (ADR-0020):
+// RFC 1918 and link-local. Loopback is written "localhost" by the client.
+var privateV4 = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("169.254.0.0/16"),
+}
+
+// ServiceTarget reports whether host is a target an extra service may name
+// (CLIENT_PROTOCOL §14.1): "localhost", a private or link-local IPv4 address,
+// or a host name (which the device, not the server, resolves and checks).
+// Anything that looks like an IPv4 address must be one of the private ones.
+func ServiceTarget(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	if len(host) > 63 || !serviceNameRe.MatchString(host) {
+		return false
+	}
+	for _, l := range strings.Split(host, ".") {
+		if len(l) > 1 && l[0] == '0' && (l[1] == 'x' || l[1] == 'X') {
+			return false // inet_aton reads 0x… as a number: 0x8.0x8.0x8.0x8 is 8.8.8.8
+		}
+	}
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if strings.Trim(last, "0123456789") != "" {
+		return true // a name: its last label is not a number
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil || !a.Is4() {
+		return false
+	}
+	for _, p := range privateV4 {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 // Hostname checks a DNS-ish hostname (empty passes).
 func (c *Collector) Hostname(p, v string) bool {
