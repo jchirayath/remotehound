@@ -263,6 +263,9 @@ func (s *Server) decideExtraService(decision string) http.HandlerFunc {
 		if needsPasskey && !s.stepUpGate(w, r, stepup.ActServiceApproveNetwork, true) {
 			return
 		}
+		if !needsPasskey && decision == device.DecisionApprove && !s.stepUpGate(w, r, stepup.ActDeviceService, false) {
+			return
+		}
 		out, err := s.Devices.DecideExtra(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), decision)
 		if err != nil {
 			s.fail(w, r, err)

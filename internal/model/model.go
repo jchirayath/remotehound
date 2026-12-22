@@ -250,6 +250,11 @@ func LoginAccountAllowed(name string) bool {
 
 // LoginSupported reports whether this device can have certificate sign-in at
 // all: a system-wide script install on macOS or Linux.
+// ExtraSupported reports whether the device may offer services added on
+// the device (ADR-0020): the same installs as LoginSupported, where only
+// root holds the device key.
+func (d *Device) ExtraSupported() bool { return d.LoginSupported() }
+
 func (d *Device) LoginSupported() bool {
 	return d.Transport == TransportScript && d.InstallScope == "system" && (d.OS == "macos" || d.OS == "linux")
 }

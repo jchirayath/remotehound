@@ -13,7 +13,7 @@
 #     machine, recovery, output cap, timeout, lock, the agent v2 line)
 # (c) functional: bootstrap.sh in RH_TEST_MODE against fake_server.py: files,
 #     permissions, the JSON it sent, hostile hostname, hostile server answers,
-#     refused code, re-enrolment, uninstall dry run; the diagnostics block and
+#     refused code, re-enrollment, uninstall dry run; the diagnostics block and
 #     the failure lines (code refused, server unreachable, SSH port refused or
 #     blocked, host key mismatch, forward refused, key refused, Mac with
 #     Screen Sharing off)
@@ -375,7 +375,7 @@ gets=[json.loads(l) for l in open(sys.argv[1]) if '\"GET\"' in l]
 q=[g['query'] for g in gets if g['query'].get('device_id')==sys.argv[2]]
 assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV" "$(fp_of "$D/id_ed25519.pub")"
 
-  # -- re-enrolment with a new code: same folder, new key, new device ----------
+  # -- re-enrollment with a new code: same folder, new key, new device ----------
   FP1=$(fp_of "$D/id_ed25519.pub")
   runbs "$s" k7q2my "$T" "$O.2"
   FP2=$(fp_of "$D/id_ed25519.pub")
@@ -403,12 +403,12 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
       test $RC = 1 && grep -q 'Could not start: Unknown option' '$O.tf4' && test ! -e '$WORK/$s tflag2' && ! grep -q ';id' '$O.tf4'"
   done
 
-  # -- failures must leave the working enrolment untouched ----------------------
+  # -- failures must leave the working enrollment untouched ----------------------
   cp "$D/device.conf" "$WORK/conf.before"; cp "$D/id_ed25519" "$WORK/key.before"
   runbs "$s" usedzz "$T" "$O.used"
   check "[$s] used code: exit 1" test "$RC" = 1
   check "[$s] used code: one line with the step, the server's reason and the fix" has "$O.used" \
-    "Step 3 of 6 (registering) failed: The server refused the enrolment: This code has already been used (ENROLL_CODE_USED). Fix: ask whoever gave you the command for a new code."
+    "Step 3 of 6 (registering) failed: The server refused the enrollment: This code has already been used (ENROLL_CODE_USED). Fix: ask whoever gave you the command for a new code."
   check "[$s] used code: diagnostics block follows the error" sh -c "
     awk '/failed: The server refused/ { e = NR } /Diagnostics \(read these out/ { d = NR }
          END { exit !(e && d > e) }' '$O.used' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O.used'"
@@ -455,7 +455,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   unset RH_TEST_SHARING
   # -- a hostile client_ip in the redeem answer is ignored -------------------------
   runbs "$s" badxpz "$WORK/$s badxpz" "$O.badxpz"
-  check "[$s] hostile client_ip: ignored, enrolment still works" sh -c "
+  check "[$s] hostile client_ip: ignored, enrollment still works" sh -c "
     test $RC = 0 && ! grep -q 'touch' '$O.badxpz' && grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O.badxpz'"
   # -- a provisioning code (ADR-0011, @feature:provisioning): the long reusable
   # code is accepted and sent, and never printed or written anywhere ------------
@@ -468,7 +468,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   for badc in rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz rhp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz0 RHP_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab rhq_k7q2mxk7q2mxk7q2mxk7q2mxk7q2mxab; do
     runbs "$s" "$badc" "$WORK/$s provbad" "$O.provbad"
     check "[$s] malformed provisioning code ${badc%"${badc#????????}"}…: refused before anything is sent" sh -c "
-      test $RC = 1 && grep -qF 'The enrolment code in this script looks wrong' '$O.provbad' &&
+      test $RC = 1 && grep -qF 'The enrollment code in this script looks wrong' '$O.provbad' &&
       ! grep -qF '$badc' '$WORK/requests.jsonl'"
   done
   for bad in badzzz badfwd badhst; do
@@ -489,10 +489,10 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   check "[$s] knock: the secret is never printed or logged (screen, diagnostics, tunnel.log)" sh -c "
     ! grep -qF '$KSECRET' '$O.knock' && ! grep -qF '$KSECRET' '$KD/tunnel.log' && ! grep -qF '$KSECRET' '$KD/device.conf'"
   runbs "$s" knbad2 "$WORK/$s knockbad" "$O.knockbad"
-  check "[$s] knock: a hostile credential is dropped, enrolment still works, nothing injected" sh -c "
+  check "[$s] knock: a hostile credential is dropped, enrollment still works, nothing injected" sh -c "
     test $RC = 0 && test ! -e '$WORK/$s knockbad/remotehound/knock.conf' && test ! -e /tmp/rh-pwned &&
     grep -qF 'unusable knock credential; this device will not knock by itself' '$O.knockbad' && ! grep -qF 'touch' '$O.knockbad'"
-  # re-enrolment with an older server's answer removes the old credential
+  # re-enrollment with an older server's answer removes the old credential
   runbs "$s" k7q2mz "$WORK/$s knock" "$O.knock2"
   check "[$s] knock: re-enrolling without a credential removes knock.conf" sh -c "test $RC = 0 && test ! -e '$KD/knock.conf'"
 
@@ -832,7 +832,7 @@ EOF
   packupd "$WORK/update-$s.full" >"$WORK/update-$s.sh"
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
-  tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrolment steps" sh -c "
+  tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrollment steps" sh -c "
     test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v13); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "

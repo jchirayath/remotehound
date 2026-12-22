@@ -36,6 +36,9 @@ func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []
 	var changes []extraChange
 	byID := map[int]model.Service{}
 	for _, r := range reported {
+		if d.ServiceByRemotePort(r.RemotePort) != nil {
+			continue // a first SSH/RDP/VNC service already uses this port (set before ADR-0020)
+		}
 		byID[r.RemotePort] = r
 	}
 	kept := make([]model.Service, 0, len(reported))
@@ -82,7 +85,7 @@ func extraName(r model.Service) string {
 
 // applyExtraReport runs inside Connected's store update.
 func applyExtraReport(d *model.Device, reported []model.Service, now time.Time) []extraChange {
-	if d.Transport != model.TransportScript || (d.OS != "macos" && d.OS != "linux") {
+	if !d.ExtraSupported() {
 		return nil
 	}
 	ch := reconcileExtra(d, reported, now)

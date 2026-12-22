@@ -82,6 +82,17 @@ func TestCertFingerprint(t *testing.T) {
 	}
 }
 
+func TestServiceTargetRefusesHexLabels(t *testing.T) {
+	for _, h := range []string{"0x8.0x8.0x8.0x8", "0x08080808", "nas.0xa", "0X7f.1"} {
+		if ServiceTarget(h) {
+			t.Errorf("%q passed: inet_aton reads it as a public address", h)
+		}
+	}
+	if !ServiceTarget("x0.lan") {
+		t.Error("an ordinary name was refused")
+	}
+}
+
 func TestServiceTarget(t *testing.T) {
 	for host, want := range map[string]bool{
 		"localhost": true, "192.168.1.20": true, "10.0.0.1": true, "172.16.0.9": true, "172.31.255.254": true,

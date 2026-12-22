@@ -96,6 +96,8 @@ add rdp 192.168.01.1:3389|is not a private IPv4 address
 add rdp fd00::1:3389|IPv6 targets are not offered
 add rdp [fd00::1]:3389|IPv6 targets are not offered
 add rdp a_b.lan:3389|is not a host name
+add rdp 0x8.0x8.0x8.0x8:3389|is not a host name
+add rdp 0x08080808:3389|is not a host name
 add rdp -oProxyCommand=x:3389|is not a host name
 add rdp aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.lan:22|is not a host name
 add rdp evil.lan:3389|resolves to 93.184.216.34
@@ -152,11 +154,11 @@ EOF
   # A line written by hand (or tampered with) is checked like the command would.
   { printf '10003 rdp 8.8.8.8 3389\n10004 rdp 192.168.1.20 3389 extra\n10005 http 10.0.0.2 80\n'
     printf '99999 ssh 10.0.0.2 22\n11000 ssh 10.0.0.2 22\n10006 ssh 10.0.0.2 0\n10007 ssh a;id 22\n10008 ssh 127.0.0.1 22\n'
-    printf '10000 ssh 10.0.0.9 22\n10009 ssh -oProxyCommand=x 22\n\n10010 vnc 10.9.8.7 5900\n'; } >>"$SCF"
+    printf '10000 ssh 10.0.0.9 22\n10009 ssh -oProxyCommand=x 22\n\n10010 vnc 10.9.8.7 5900\n10011 rdp 0x8.0x8.0x8.0x8 3389\n'; } >>"$SCF"
   swd fail 1
   scheck "[$s] watchdog, tampered lines: skipped, the valid ones kept" grep -qx 'svc=10000:rdp:192.168.1.20:3389,10002:vnc:nas.lan:5900,10001:ssh:localhost:2222,10010:vnc:10.9.8.7:5900' "$SV/args"
   scheck "[$s] watchdog, tampered lines: only valid -R" sh -c "
-    test \$(grep -cx -- '-R' '$SV/args') = 5 && ! grep -q '8.8.8.8\|10.0.0.9\|ProxyCommand\|a;id\|127.0.0.1' '$SV/args'"
+    test \$(grep -cx -- '-R' '$SV/args') = 5 && ! grep -q '8.8.8.8\|10.0.0.9\|ProxyCommand\|a;id\|127.0.0.1\|0x8' '$SV/args'"
   scheck "[$s] watchdog, tampered lines: each logged" sh -c "
     test \$(grep -c 'WARN services.conf: skipped a line that is not valid' '$V/tunnel.log') -ge 9 && grep -q 'WARN services.conf: skipped a second line for 10000' '$V/tunnel.log'"
   n=0; : >"$SCF"; while [ "$n" -lt 17 ]; do printf '%s ssh 10.0.0.1 %s\n' "$((10000 + n))" "$((n + 1))" >>"$SCF"; n=$((n + 1)); done
@@ -169,7 +171,7 @@ EOF
   rm -f "$V/remotehound-services"; swd fail 1
   scheck "[$s] watchdog, no remotehound-services (user install, older client): no svc=" sh -c "grep -qx v2 '$SV/args' && ! grep -q '^svc=' '$SV/args'"
 
-  # -- enrolment, reinstall and update ------------------------------------------------------------
+  # -- enrollment, reinstall and update ------------------------------------------------------------
   sbs() {   # sbs CODE ROOT: the bootstrap against the fake server, in $ST/enr
     mkbs "$1"
     env RH_TEST_MODE=1 RH_TEST_ROOT="$2" RH_TEST_OS=linux RH_TEST_DIR="$ST/enr" RH_TEST_SERVICES=ssh:22 \

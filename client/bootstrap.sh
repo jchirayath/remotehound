@@ -45,7 +45,7 @@
 #  DEVICE TASKS (off unless you turn them on)
 #   RemoteHound can run maintenance tasks (OS updates, power settings, ...)
 #   on this computer only if root here allows it. To allow the built-in tasks
-#   at enrolment, run the script as root with:  | sudo sh -s -- --tasks=catalog
+#   at enrollment, run the script as root with:  | sudo sh -s -- --tasks=catalog
 #   (--tasks=custom also allows scripts written by your RemoteHound admins).
 #   Later, as root:  sh "<folder>/remotehound-tasks" enable catalog | disable
 #   The built-in tasks include new versions of this client, but only ones signed
@@ -56,7 +56,7 @@
 #  PASSKEY SIGN-IN OVER SSH (off unless you turn it on)
 #   RemoteHound can open a terminal here as ONE account without its password,
 #   after the person helping you confirmed with a passkey, only if root here
-#   allows it. To allow it for the account ada at enrolment, run as root with:
+#   allows it. To allow it for the account ada at enrollment, run as root with:
 #      | sudo sh -s -- --ssh-login=ada
 #   It adds one marked line to that account's ~/.ssh/authorized_keys. Later, as
 #   root:  sh "<folder>/remotehound-login" enable ada | disable | status
@@ -78,7 +78,7 @@
 #   may rely on them; turn those off yourself if you want.
 #
 #  Running it again with a new code is safe: the folder is reused, a fresh key
-#  is made and the service entry is replaced. If enrolment fails, an existing
+#  is made and the service entry is replaced. If enrollment fails, an existing
 #  working connection is left untouched.
 #
 #  Exit status: 0 connected, 1 error, 2 enrolled but not online within 60 s
@@ -99,7 +99,7 @@
 
 set -eu
 umask 077                      # every file and folder we create is private
-LC_ALL=C; export LC_ALL        # predictable tr/sed/awk/grep behaviour
+LC_ALL=C; export LC_ALL        # predictable tr/sed/awk/grep behavior
 
 # ---- filled in by the server when it hands out this script -----------------
 RH_BASE_URL='__RH_BASE_URL__'
@@ -138,7 +138,7 @@ RH_KNOCK_HOST='__RH_KNOCK_HOST__'
 RH_UPDATE='__RH_UPDATE__'
 # ---- the public keys that may sign new client versions (section 12.12) -------
 # 0 to 4, separated by spaces. Written when this script is run by a person with
-# root (enrolment, reinstall): no update or task ever takes keys from the server.
+# root (enrollment, reinstall): no update or task ever takes keys from the server.
 RH_UPDATE_KEYS='__RH_UPDATE_KEYS__'
 # -----------------------------------------------------------------------------
 RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs)
@@ -362,7 +362,7 @@ rh_knock_off() { RH_KNOCK_ID=""; RH_KNOCK_SECRET=""; RH_KNOCK_BASE=""; RH_KNOCK_
 
 # rh_knock_check: keeps the knock credential only if every value passes its
 # allow-list and it knocks at the host the tunnel dials; otherwise there is
-# none (enrolment goes on: the device just does not knock by itself). An
+# none (enrollment goes on: the device just does not knock by itself). An
 # unfilled placeholder or a missing field (older server) means none. The
 # secret is never printed.
 rh_knock_check() {
@@ -398,7 +398,7 @@ rh_kill_pidfile() {
 }
 
 rh_cleanup() {
-  if [ -n "$RH_NEWKEY" ]; then rm -f "$RH_NEWKEY" "$RH_NEWKEY.pub"; fi   # enrolment did not finish
+  if [ -n "$RH_NEWKEY" ]; then rm -f "$RH_NEWKEY" "$RH_NEWKEY.pub"; fi   # enrollment did not finish
   if [ -n "$RH_TMP" ]; then rm -rf "$RH_TMP"; fi
 }
 
@@ -692,7 +692,7 @@ stage3() {
              *)  rh_hint="tell the person helping you what this says." ;;
            esac ;;
       esac
-      die "The server refused the enrolment: $rh_detail${rh_ecode:+ ($rh_ecode)}. Fix: $rh_hint" ;;
+      die "The server refused the enrollment: $rh_detail${rh_ecode:+ ($rh_ecode)}. Fix: $rh_hint" ;;
   esac
   # The address this request came from, as the server saw it (may differ from
   # the one that fetched the script, e.g. a script saved and run elsewhere).
@@ -905,10 +905,10 @@ stage5() {
     rh_write_services >"$RH_DIR/remotehound-services.tmp"; chmod 700 "$RH_DIR/remotehound-services.tmp"; mv -f "$RH_DIR/remotehound-services.tmp" "$RH_DIR/remotehound-services"
     rh_files="$rh_files, remotehound-services"
   fi
-  # More services (section 14) belong to this enrolment: enrolling again starts
+  # More services (section 14) belong to this enrollment: enrolling again starts
   # without them; a reinstall in place keeps them.
   if [ "$RH_ADOPT_REINSTALL" != 1 ]; then rm -f "$RH_DIR/services.conf"; fi
-  # Enrolling trusts this server once: its keys replace the ones of an earlier enrolment.
+  # Enrolling trusts this server once: its keys replace the ones of an earlier enrollment.
   rm -f "$RH_DIR/update-keys"
   if [ "$rh_troot" = 1 ]; then rh_write_keys; fi
   # The task level: set with --tasks, else an earlier choice made at this computer
@@ -1002,23 +1002,23 @@ rh_write_keys() {
   else rm -f "$RH_DIR/update-keys.tmp"; echo "  ! The server's keys for client updates are unusable; this computer will not take signed updates"; fi
 }
 
-# Passkey sign-in belongs to one enrolment: enrolled again as another device, the
+# Passkey sign-in belongs to one enrollment: enrolled again as another device, the
 # line made for the old one is removed (--ssh-login or remotehound-login turns it
 # on again).
 rh_login_reset() {
   [ -f "$RH_DIR/login.conf" ] || return 0
   [ "$(sed -n 's/^RH_LOGIN_DEVICE=//p' "$RH_DIR/login.conf" | head -n 1)" != "$RH_DEVICE_ID" ] || return 0
   if /bin/sh "$RH_DIR/remotehound-login" _forget </dev/null >"$RH_TMP/forget" 2>&1; then
-    ok "Passkey sign-in of the earlier enrolment turned off"
+    ok "Passkey sign-in of the earlier enrollment turned off"
   else
     while IFS= read -r rh_l; do warn "$(rh_clean "$rh_l" '[:print:]' 300)"; done <"$RH_TMP/forget"
   fi
 }
 
-# Stop a running tunnel before its key and config are replaced (re-enrolment).
+# Stop a running tunnel before its key and config are replaced (re-enrollment).
 # A system-wide install (sudo) replaces a per-user install made earlier by the
 # same person: otherwise both tunnels keep running, as two devices. Runs that
-# install's own uninstall.sh as its owner. Only reached after this enrolment
+# install's own uninstall.sh as its owner. Only reached after this enrollment
 # succeeded, so a failed upgrade never removes the working per-user tunnel.
 rh_retire_user_install() {
   if [ "$RH_TEST" = 1 ] || [ "$RH_ROOT" != 1 ]; then return 0; fi
@@ -1113,7 +1113,7 @@ rh_write_tunnel() {
 #    connect and forwarded with -R <identity>:<host>:<port>, and reported as
 #    svc=<identity>:<kind>:<host>:<port>,... (svc=none when there are none).
 #  - "revoked": writes "revoked" to ./state and exits 0, which the service
-#    manager treats as "stay down". Re-running the enrol command resets it.
+#    manager treats as "stay down". Re-running the enroll command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
 #    jitter of up to half the delay; a session that lasted over 60 s resets it.
 #  - Knocking (only with knock.conf, i.e. the server's firewall uses it): on
@@ -1298,6 +1298,7 @@ svc_v4() {     # svc_v4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything e
 svc_host() {   # svc_host HOST: a target services.conf may hold (localhost, private IPv4, a name)
   [ "$1" = localhost ] && return 0
   case $1 in *[!0-9.]*) ;; *) svc_v4 "$1"; return $? ;; esac   # all digits and dots: an address
+  case .$1 in *.0[xX]*) return 1 ;; esac   # inet_aton reads 0x… as a number (0x8.0x8.0x8.0x8 is 8.8.8.8)
   [ "${#1}" -le 63 ] && valid '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' "$1"
 }
 svc_setup() {
@@ -1443,7 +1444,7 @@ main() {
   trap 'on_signal TERM' TERM; trap 'on_signal INT' INT; trap 'on_signal HUP' HUP
   echo "$$" >"$PIDF"
   if ! load_conf; then
-    log ERROR "device.conf, the key or known_hosts is missing or invalid; run the enrol command again"
+    log ERROR "device.conf, the key or known_hosts is missing or invalid; run the enroll command again"
     nap 60; rm -f "$PIDF"; exit 1
   fi
   # On power, a Mac does not sleep while this watchdog runs, so it stays
@@ -1455,7 +1456,7 @@ main() {
   backoff=2; loops=0; knock_next=1            # knock on start (if there is a credential)
   while :; do
     if [ "$(cat "$STATE" 2>/dev/null)" = revoked ]; then
-      log INFO "device is revoked; not connecting (run the enrol command again to reconnect)"
+      log INFO "device is revoked; not connecting (run the enroll command again to reconnect)"
       login_forget
       rm -f "$PIDF"; exit 0
     fi
@@ -3228,11 +3229,11 @@ su_settle() {
   if [ -n "$sid" ] && [ "$(cat "$SD/state" 2>/dev/null)" = running ]; then assemble_output "$SD"; finish "$SD" "$sid" "$sst" "$sx" "$smsg"; fi
   if [ "$sback" = 1 ]; then su_restart back; fi
 }
-# _stop-update, for the enrolment script and uninstall.sh: while they write or
+# _stop-update, for the enrollment script and uninstall.sh: while they write or
 # delete files, no runner may put an update's files over them or start the tunnel.
 # New runners stay out while .installing exists ("held"), then the one that has the
 # lock ends, unless it is in the middle of another task: that one goes on, and
-# finds the hold before its next run. Enrolment deletes .installing when its files
+# finds the hold before its next run. Enrollment deletes .installing when its files
 # are written; if it died, the hold ends by itself after 10 minutes or a restart.
 cmd_stop_update() {
   boot_id >"$HOLD.tmp" && mv -f "$HOLD.tmp" "$HOLD" || exit 1
@@ -4063,7 +4064,7 @@ main() {
     history) cmd_history ;;
     enable|disable|pause|resume|updates) cmd_set "$@" ;;
     _updates) read_level; su_report ;;        # tunnel.sh: what the agent line says
-    _stop-update) cmd_stop_update ;;          # the enrolment script and uninstall.sh
+    _stop-update) cmd_stop_update ;;          # the enrollment script and uninstall.sh
     _exec) trap - EXIT TERM INT HUP; exec_task "${2:-}" ;;
     _lock-probe)   # tests only: take the lock, hold it while $T/lock-probe.hold exists (at most 60 s)
       [ "$TEST" = 1 ] || exit 2
@@ -4145,7 +4146,7 @@ need_root() {
   [ "$(id -u)" -eq 0 ] || die "run this as root: sudo sh '$SELF' $(clean "$*" 80)"
   case $DIR in
     /etc/remotehound|"/Library/Application Support/RemoteHound") ;;
-    *) [ "$TEST" = 1 ] || die "this needs a system-wide install (the enrol command with '| sudo sh')" ;;
+    *) [ "$TEST" = 1 ] || die "this needs a system-wide install (the enroll command with '| sudo sh')" ;;
   esac
 }
 
@@ -4601,13 +4602,13 @@ die() { printf 'remotehound-services: %s\n' "$*" >&2; exit 1; }
 
 need_root() {
   if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then
-    [ "${RH_TEST_SCOPE:-system}" = system ] || die "this needs a system-wide install (the enrol command with '| sudo sh')"
+    [ "${RH_TEST_SCOPE:-system}" = system ] || die "this needs a system-wide install (the enroll command with '| sudo sh')"
     return 0
   fi
   [ "$(id -u)" -eq 0 ] || die "run this as root: sudo sh '$SELF' $(clean "$*" 80)"
   case $DIR in
     /etc/remotehound|"/Library/Application Support/RemoteHound") ;;
-    *) die "this needs a system-wide install (the enrol command with '| sudo sh')" ;;
+    *) die "this needs a system-wide install (the enroll command with '| sudo sh')" ;;
   esac
 }
 
@@ -4666,6 +4667,7 @@ target() {
        esac ;;
   esac
   [ "${#HOST}" -le 63 ] && valid "$NAME_RE" "$HOST" || die "'$(clean "$HOST" 64)' is not a host name or IPv4 address this accepts"
+  case .$HOST in *.0[xX]*) die "'$(clean "$HOST" 64)' is not a host name or IPv4 address this accepts" ;; esac   # 0x… is read as a number
   found=0
   for a in $(addrs "$HOST" | sort -u | head -n 32); do
     v4 "$a"; r=$?
@@ -4777,7 +4779,7 @@ stage6() {
       rh_sharing_check
       return 0
     fi
-    # ssh failed twice with an error we recognise: say so now, not after 60 s.
+    # ssh failed twice with an error we recognize: say so now, not after 60 s.
     rh_newlog
     rh_n=$(grep -c ' INFO ssh exited rc=' "$RH_TMP/newlog" 2>/dev/null || :)
     case $rh_n in ''|*[!0-9]*) rh_n=0 ;; esac
@@ -4824,7 +4826,7 @@ rh_newlog() { tail -n "+$((${RH_LOGSTART:-0} + 1))" "$RH_DIR/tunnel.log" >"$RH_T
 
 # rh_ssh_diagnose FILE: turns ssh's own errors, as the watchdog logs them
 # ("WARN ssh: ..."), into RH_WHY (what failed) and RH_FIX (what to do).
-# Returns 1 if none is recognised.
+# Returns 1 if none is recognized.
 rh_ssh_diagnose() {
   # Only the watchdog's own "WARN ssh:" lines (server lines are "INFO server: ...").
   rh_e=$(grep -E '^[^ ]+ WARN ssh: ' "$1" 2>/dev/null | tail -n 5 || :)
@@ -5023,7 +5025,7 @@ main() {
   RH_BASE_URL=${RH_BASE_URL%/}
   rh_match '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "$RH_BASE_URL" || die "The server address in this script looks wrong."
   RH_DIAG_URL=$RH_BASE_URL
-  [ "$RH_ADOPT" = 1 ] || rh_match '^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$' "$RH_CODE" || die "The enrolment code in this script looks wrong."
+  [ "$RH_ADOPT" = 1 ] || rh_match '^([a-hjkmnp-z2-9]{6}|rhp_[a-hjkmnp-z2-9]{32})$' "$RH_CODE" || die "The enrollment code in this script looks wrong."
   # Diagnostics only: anything but an IP literal / host:port is ignored.
   if rh_valid_ip "$RH_SEEN_IP"; then RH_DIAG_IP=$RH_SEEN_IP; fi
   if [ "$RH_ADOPT" = 1 ]; then :           # adopt mode: set by stage3_adopt once checked

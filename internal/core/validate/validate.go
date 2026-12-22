@@ -115,6 +115,11 @@ func ServiceTarget(host string) bool {
 	if len(host) > 63 || !serviceNameRe.MatchString(host) {
 		return false
 	}
+	for _, l := range strings.Split(host, ".") {
+		if len(l) > 1 && l[0] == '0' && (l[1] == 'x' || l[1] == 'X') {
+			return false // inet_aton reads 0x… as a number: 0x8.0x8.0x8.0x8 is 8.8.8.8
+		}
+	}
 	last := host[strings.LastIndexByte(host, '.')+1:]
 	if strings.Trim(last, "0123456789") != "" {
 		return true // a name: its last label is not a number

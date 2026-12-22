@@ -237,7 +237,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		// (e.g. Screen Sharing turned on after enrollment). Existing ones keep
 		// their settings. Nothing is removed automatically.
 		for _, rs := range f.Services {
-			if d.Service(rs.Kind) == nil && d.ServiceByRemotePort(rs.RemotePort) == nil {
+			if d.Service(rs.Kind) == nil && d.ServiceByRemotePort(rs.RemotePort) == nil && !model.ExtraIdentity(rs.RemotePort) {
 				d.Services = append(d.Services, model.Service{Kind: rs.Kind, RemotePort: rs.RemotePort})
 			}
 		}
@@ -934,6 +934,9 @@ func CheckServiceInput(kind string, in ServiceInput) error {
 	}
 	if in.RemotePort != 0 && (in.RemotePort < 1 || in.RemotePort > 65535) {
 		return apierr.Validation([]apierr.FieldError{{Pointer: "/remote_port", Code: "OUT_OF_RANGE", Detail: "Port must be 1–65535."}})
+	}
+	if model.ExtraIdentity(in.RemotePort) {
+		return apierr.Validation([]apierr.FieldError{{Pointer: "/remote_port", Code: "OUT_OF_RANGE", Detail: "Ports 10000–10999 are kept for services added on the device."}})
 	}
 	return nil
 }

@@ -281,7 +281,7 @@ func TestExtraServiceTargetChangeStartsOver(t *testing.T) {
 	}
 }
 
-// Only script devices: a typed device's -R for an extra identity is refused,
+// Only system-scope script devices: a typed device's -R for an extra identity is refused,
 // and a script device gets at most 16 such forwards per connection.
 func TestExtraServiceForwardLimits(t *testing.T) {
 	h := start(t)
@@ -300,6 +300,95 @@ func TestExtraServiceForwardLimits(t *testing.T) {
 	}
 	if len(extras(t, h, d.id)) != 0 {
 		t.Fatal("forwards alone created extra services")
+	}
+}
+
+// A user-scope install (an ordinary account holds the key): its svc= report
+// is ignored and its -R for an extra identity is refused, so nothing it
+// offers looks like root's (THREAT_MODEL E9).
+func TestExtraServiceUserScopeIgnored(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	d := enrollTaskDevice(t, h, ops, "laptop", "")
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Devices[d.id].InstallScope, st.Devices[d.id].InstallUser = "user", "ada"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.connect(t, h, "agent v2 os=linux ver=13 svc=10000:rdp:192.168.1.5:3389")
+	if _, err := d.client.Listen("tcp", "localhost:10000"); err == nil {
+		t.Fatal("a user-scope device's extra forward was accepted")
+	}
+	if es := extras(t, h, d.id); len(es) != 0 {
+		t.Fatalf("a user-scope device's svc= created services: %+v", es)
+	}
+}
+
+// Refusing closes a connection that is open through the service, not only
+// the listener; a Guacamole token minted before the refusal cannot reopen it.
+func TestExtraServiceRefuseClosesOpenConnection(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	d := enrollTaskDevice(t, h, ops, "nas-gw", "agent v2 os=linux ver=13 svc=10000:ssh:localhost:2222")
+	ex := waitExtras(t, h, d.id, func(es []extraView) bool { return len(es) == 1 })[0]
+	ln, err := d.client.Listen("tcp", "localhost:10000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveDevice(t, ln, "HELLO")
+	h.do("POST", "/api/v1/devices/"+d.id+"/extra-services/"+ex.ID+"/approve", nil, 200, nil)
+	waitExtras(t, h, d.id, func(es []extraView) bool { return es[0].Forwarded })
+
+	_, body := h.call("POST", "/api/v1/devices/"+d.id+"/connect", map[string]any{"service": ex.ID})
+	ad := openBlob(t, h, body["data"].(map[string]any)["url"].(string))
+	var params map[string]string
+	for _, c := range ad.Connections {
+		params = c.Parameters
+	}
+	g, err := net.Dial("tcp", net.JoinHostPort(params["hostname"], params["port"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	g.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 16)
+	if n, _ := g.Read(buf); string(buf[:n]) != "HELLO" {
+		t.Fatalf("open connection: %q", buf[:n])
+	}
+
+	h.do("POST", "/api/v1/devices/"+d.id+"/extra-services/"+ex.ID+"/refuse", nil, 200, nil)
+	g.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadAll(g); err != nil {
+		t.Fatalf("the open connection was not closed by the refusal: %v", err)
+	}
+	if h.app.Devices.AdmitSession(d.id, ex.ID) {
+		t.Fatal("the session gate admits a refused service")
+	}
+}
+
+// Ports 10000–10999 are kept for added services: a first SSH/RDP/VNC service
+// cannot be set to one, so a saved login never reaches an added service's
+// target through a shared listener.
+func TestExtraIdentityRangeReservedForPrimaryServices(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	d := enrollTaskDevice(t, h, ops, "nas-gw", "agent v2 os=linux ver=13 services=vnc:10000 svc=none")
+	if st, body := h.call("PUT", "/api/v1/devices/"+d.id+"/services/rdp", map[string]any{"remote_port": 10001}); st != 400 {
+		t.Fatalf("a primary service on 10001: %d %v", st, body)
+	}
+	var v struct {
+		Data struct {
+			Services []struct {
+				Kind string `json:"kind"`
+			} `json:"services"`
+		} `json:"data"`
+	}
+	h.do("GET", "/api/v1/devices/"+d.id, nil, 200, &v)
+	for _, s := range v.Data.Services {
+		if s.Kind == "vnc" {
+			t.Fatal("services=vnc:10000 added a primary service in the reserved range")
+		}
 	}
 }
 

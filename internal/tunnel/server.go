@@ -1371,7 +1371,10 @@ type deviceConn struct {
 	// extraReq: -R requests for identities 10000–10999 (ADR-0020), bound or
 	// not. Answered with success either way, so a service waiting for
 	// approval does not take the tunnel down; SyncExtra binds it later.
-	extraReq  map[int]tcpipForwardMsg
+	extraReq map[int]tcpipForwardMsg
+	// extraMu serializes binding and unbinding extra services (bindExtra,
+	// SyncExtra), each of which re-reads the registry while holding it.
+	extraMu   sync.Mutex
 	session   ssh.Channel
 	sessions  int    // session channels accepted (max 1)
 	execDone  bool   // the one agent command has run
@@ -1419,6 +1422,9 @@ type forward struct {
 	bytesOut     atomic.Int64
 	connMu       sync.Mutex
 	conns        map[string]net.Conn // sessionID -> conn
+	// closed is set before an extra service's connections are closed
+	// (unbindExtra), so a connection still being set up closes itself.
+	closed atomic.Bool
 }
 
 func (dc *deviceConn) log() *slog.Logger {
@@ -1653,10 +1659,10 @@ func (dc *deviceConn) bind(ctx context.Context, m tcpipForwardMsg) error {
 	if d == nil || d.Status != model.DeviceActive {
 		return errors.New("device not active")
 	}
-	if model.ExtraIdentity(int(m.Port)) {
+	svc := d.ServiceByRemotePort(int(m.Port))
+	if svc == nil && model.ExtraIdentity(int(m.Port)) {
 		return dc.bindExtra(ctx, d, m)
 	}
-	svc := d.ServiceByRemotePort(int(m.Port))
 	if svc == nil && manualTransport(d.Transport) {
 		// A typed ssh may send its -R requests after hello (clients need not
 		// pipeline them): declare a conventional port, never any other.
@@ -1708,6 +1714,11 @@ func (dc *deviceConn) listen(ctx context.Context, svc *model.Service, m tcpipFor
 		ln.Close()
 		return errors.New("connection closed")
 	}
+	if _, dup := dc.forwards[int(m.Port)]; dup {
+		dc.mu.Unlock()
+		ln.Close()
+		return errors.New("already forwarded")
+	}
 	dc.forwards[int(m.Port)] = f
 	dc.mu.Unlock()
 	go dc.acceptLoop(ctx, f)
@@ -1732,7 +1743,7 @@ func (dc *deviceConn) unbind(port int) {
 // success whether or not the service is approved, and a listener only for an
 // approved one. Nothing listens for a waiting, refused or unknown identity.
 func (dc *deviceConn) bindExtra(ctx context.Context, d *model.Device, m tcpipForwardMsg) error {
-	if d.Transport != model.TransportScript {
+	if !d.ExtraSupported() {
 		return fmt.Errorf("port %d is not a declared service", m.Port)
 	}
 	port := int(m.Port)
@@ -1750,6 +1761,12 @@ func (dc *deviceConn) bindExtra(ctx context.Context, d *model.Device, m tcpipFor
 	}
 	dc.extraReq[port] = m
 	dc.mu.Unlock()
+	dc.extraMu.Lock()
+	defer dc.extraMu.Unlock()
+	d = dc.srv.cfg.Hooks.Device(dc.id) // re-read under extraMu: a decision may have landed since
+	if d == nil || d.Status != model.DeviceActive {
+		return nil
+	}
 	if ex := d.ExtraByIdentity(port); ex != nil && ex.State == model.ServiceApproved {
 		if err := dc.listen(ctx, ex, m); err != nil {
 			dc.log().WarnContext(ctx, "Extra service not bound", logx.Event("tunnel.forward"), slog.String("app.outcome", "failure"),
@@ -1770,6 +1787,7 @@ func (dc *deviceConn) unbindExtra(port int) {
 	delete(dc.forwards, port)
 	dc.mu.Unlock()
 	if f != nil {
+		f.closed.Store(true)
 		f.ln.Close()
 		f.closeConns()
 	}
@@ -1787,6 +1805,8 @@ func (s *Server) SyncExtra(ctx context.Context, deviceID string) {
 	if dc == nil {
 		return
 	}
+	dc.extraMu.Lock()
+	defer dc.extraMu.Unlock()
 	d := s.cfg.Hooks.Device(deviceID)
 	dc.mu.Lock()
 	held := make(map[int]tcpipForwardMsg, len(dc.extraReq))
@@ -1885,6 +1905,12 @@ func (dc *deviceConn) proxy(ctx context.Context, f *forward, c net.Conn) {
 		f.connMu.Lock()
 		f.conns[sid] = c
 		f.connMu.Unlock()
+	}
+	if f.closed.Load() { // refused or changed while this connection was set up
+		if sid != "" {
+			dc.srv.cfg.Hooks.SessionClosed(sid, 0, 0)
+		}
+		return
 	}
 	f.active.Add(1)
 	metrics.Default.Inc("remotehound_tunnel_streams_total", "Connections proxied through tunnels.", "service", f.kind)
@@ -2300,7 +2326,7 @@ func parseFacts(cmd, verb string) (Facts, error) {
 			for _, sp := range strings.Split(v, ",") {
 				kind, portS, ok := strings.Cut(sp, ":")
 				port, err := strconv.Atoi(portS)
-				if !ok || err != nil || port < 1 || port > 65535 {
+				if !ok || err != nil || port < 1 || port > 65535 || model.ExtraIdentity(port) {
 					continue
 				}
 				if _, known := model.DefaultRemotePort[kind]; known {
