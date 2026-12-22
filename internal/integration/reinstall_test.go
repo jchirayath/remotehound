@@ -148,16 +148,57 @@ func TestReinstallKeepsTheEntryAndItsLogins(t *testing.T) {
 	if _, err := installCmd(h, id, other, "install v1"); err == nil {
 		t.Error("another key fetched the install script")
 	}
-	wantAudit(t, h, "device.reinstall", "device:"+id, 1)
-
-	// Closed again after the hour.
-	past := time.Now().UTC().Add(-time.Second)
-	if err := h.app.Store.Update(func(x *model.State) error { x.Devices[id].ReinstallUntil = &past; return nil }); err != nil {
-		t.Fatal(err)
+	// The reinstalled client connected: the window closed without waiting for the hour.
+	if d.ReinstallUntil != nil {
+		t.Errorf("the window is still open after the reinstalled client connected: %v", d.ReinstallUntil)
 	}
 	if out, err := installCmd(h, id, signer, "install v1"); err == nil || out != "" {
+		t.Error("install script served after the reinstalled client connected")
+	}
+	wantAudit(t, h, "device.reinstall", "device:"+id, 2) // opened, closed
+}
+
+// The window closes when the device connects after fetching the script, or
+// after the hour. A connection before any fetch (a machine just switched on, a
+// healthy client) leaves it open, and the script may be fetched again.
+func TestReinstallWindowCloses(t *testing.T) {
+	h := start(t)
+	grp := newGroup(t, h, "Lab")
+	dev := enrollTaskDevice(t, h, grp, "box", "")
+	path := "/api/v1/devices/" + dev.id + "/reinstall"
+	h.do("POST", path, nil, 200, nil)
+
+	dev.connect(t, h, "agent v2 os=linux tasks=catalog")
+	if deviceOf(t, h, dev.id).ReinstallUntil == nil {
+		t.Fatal("a connection before any fetch closed the window")
+	}
+	for range 2 { // a run that stopped half way can be repeated
+		if out, err := installCmd(h, dev.id, dev.signer, "install v1"); err != nil || out == "" {
+			t.Fatalf("fetch while open: %v", err)
+		}
+	}
+	dev.client.Close()
+	dev.connect(t, h, "agent v2 os=linux tasks=catalog")
+	if deviceOf(t, h, dev.id).ReinstallUntil != nil {
+		t.Fatal("the window stayed open after the device connected with the fetched script")
+	}
+	if out, err := installCmd(h, dev.id, dev.signer, "install v1"); err == nil || out != "" {
 		t.Error("install script served after the window closed")
 	}
+
+	// Opened again, fetched, never finished: the hour still ends it.
+	h.do("POST", path, nil, 200, nil)
+	if _, err := installCmd(h, dev.id, dev.signer, "install v1"); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Second)
+	if err := h.app.Store.Update(func(x *model.State) error { x.Devices[dev.id].ReinstallUntil = &past; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := installCmd(h, dev.id, dev.signer, "install v1"); err == nil || out != "" {
+		t.Error("install script served after the hour")
+	}
+	wantAudit(t, h, "device.reinstall", "device:"+dev.id, 3) // opened, closed, opened
 }
 
 // A reinstall that is never finished must not leave the device with a dead

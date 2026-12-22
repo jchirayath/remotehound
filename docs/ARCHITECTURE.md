@@ -131,7 +131,8 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
     session, its state file or audit log edited, a restart with changes) and sends an e-mail that cannot be
     turned off. A sign-in ledger makes forged session cookies detectable; it does not stop root on the host.
 21. **Reinstalling the client in place** ([ADR-0019](adr/0019-reinstall-in-place.md)): a person opens one hour,
-    in which the device's existing key may fetch the install script over SSH; entry, key and saved logins stay.
+    in which the device's existing key may fetch the install script over SSH; the device's first connection after
+    the fetch closes it early. Entry, key and saved logins stay.
 
 ## 4. Components inside the binary
 

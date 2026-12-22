@@ -459,7 +459,9 @@ ssh -T -F /dev/null -i <id_ed25519|id_rsa> -o UserKnownHostsFile=known_hosts …
 ```
 as root (a system install) or as the install's own account (a user install). It is the install login of §10 with
 these differences:
-- `install v1` is answered only while the window is open; the script may be fetched more than once in it.
+- `install v1` is answered only while the window is open; the script may be fetched more than once in it. The
+  device's first tunnel connection after a fetch closes the window (audited `device.reinstall`, step closed); a
+  connection before any fetch leaves it open.
 - `rekey v1` stays refused: the device keeps its key, so an interrupted run can always be repeated.
 - The forwards are exactly the device's declared services (the server refuses a script device any other, and one
   refusal ends the connection). Stage 1 takes `RH_SERVICES` from them; no service is probed or turned on.

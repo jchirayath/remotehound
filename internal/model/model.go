@@ -129,6 +129,9 @@ type Device struct {
 	// ReinstallUntil: someone opened a reinstall in place (ADR-0019); until
 	// then this device's own key may fetch the install script.
 	ReinstallUntil *time.Time `json:"reinstall_until,omitempty"`
+	// ReinstallFetchedAt: the device fetched the script in the open window; its
+	// next tunnel connection closes the window early.
+	ReinstallFetchedAt *time.Time `json:"reinstall_fetched_at,omitempty"`
 	// AgentProtocol is the agent line version the watchdog last logged in
 	// with (1 or 2; 0 = typed hello or never connected). TaskLevel is the task
 	// level that line reported (ADR-0007: set on the device by root; "" = off).

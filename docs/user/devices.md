@@ -36,7 +36,7 @@ When a Mac or Linux device no longer connects because its RemoteHound client is 
 
 1. Open the device and, on **Overview**, select **Reinstall client…**. You need to be an Operator or Admin.
 2. Run the command shown on the device, in a terminal, within the hour. For a system-wide install it asks for an administrator password; for a per-user install, run it as the account named.
-3. Wait for *Connected*. If it stops half way, run it again.
+3. Wait for *Connected*. If it stops half way, run it again. Once the device connects, the command stops working; select **Reinstall client…** again if you need another run.
 
 The command works only on that machine, because it logs in with the key stored there. Task level and passkey sign-in stay as they were set on the device, and SSH, screen sharing and remote desktop are neither turned on nor off. If the server's firewall requires knocking and the command cannot connect, ask an admin to allow the machine's address on the **Firewall** screen first.
 

@@ -267,7 +267,7 @@ paths:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post:
       tags: [devices]
-      summary: "Open a reinstall of the client in place (ADR-0019) for one hour and return the command to run on the device. Needs device.update; audited device.reinstall. The command holds no secret: it logs in with the key already on the device. Calling it again starts a new hour."
+      summary: "Open a reinstall of the client in place (ADR-0019) for one hour, or until the device connects after fetching the script, and return the command to run on the device. Needs device.update; audited device.reinstall. The command holds no secret: it logs in with the key already on the device. Calling it again starts a new hour."
       responses:
         "200":
           description: the command
