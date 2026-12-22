@@ -428,6 +428,54 @@ func TestExtraServiceLegacyPrimaryInRange(t *testing.T) {
 	}
 }
 
+// A reconnecting device asks for its forwards before its agent line. If root
+// changed an approved service's target while it was offline, the old
+// approval must not bind the new target in between: nothing extra binds
+// until this connection's svc= report has been applied.
+func TestExtraServiceHeldUntilReportOnReconnect(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	d := enrollTaskDevice(t, h, ops, "nas-gw", "agent v2 os=linux ver=13 svc=10000:rdp:192.168.1.20:3389")
+	ex := waitExtras(t, h, d.id, func(es []extraView) bool { return len(es) == 1 })[0]
+	approveInStore(t, h, d.id, ex.ID)
+	d.client.Close()
+	for i := 0; i < 200 && h.app.Tunnel.Online(d.id); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cl, err := sshDial(h, d.id, d.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if _, err := cl.Listen("tcp", "localhost:10000"); err != nil {
+		t.Fatalf("-R before the agent line: %v", err)
+	}
+	if _, ok := h.app.Tunnel.Forwarded(d.id)[10000]; ok {
+		t.Fatal("an approved service was bound before this connection's svc= report")
+	}
+	sess, _ := cl.NewSession()
+	sess.Stdin = strings.NewReader("")
+	out, _ := sess.StdoutPipe()
+	if err := sess.Start("agent v2 os=linux ver=13 svc=10000:rdp:192.168.1.21:3389 services=ssh:22"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	out.Read(buf)
+	es := waitExtras(t, h, d.id, func(es []extraView) bool { return len(es) == 1 && es[0].ID != ex.ID })
+	if es[0].State != "waiting" || es[0].Forwarded {
+		t.Fatalf("after the changed report: %+v", es[0])
+	}
+	if _, ok := h.app.Tunnel.Forwarded(d.id)[10000]; ok {
+		t.Fatal("the changed service is bound")
+	}
+
+	// The same report unchanged on the next connection binds once it is read.
+	approveInStore(t, h, d.id, es[0].ID)
+	h.app.Tunnel.SyncExtra(t.Context(), d.id)
+	waitExtras(t, h, d.id, func(es []extraView) bool { return es[0].Forwarded })
+}
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // approveInStore marks an extra service approved without the API (tests that

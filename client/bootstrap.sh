@@ -1278,9 +1278,10 @@ login_forget() {
 }
 
 # More services (protocol section 14): SVC_R holds the -R arguments and SVC the
-# svc= value, from services.conf, each line checked again here (names are not
-# resolved again). Only a system install (root, remotehound-services next to
-# this file) reports svc=; anything else reports nothing.
+# svc= value, from services.conf, each line checked again here (a name is
+# resolved again at every connect and forwarded by address). Only a system
+# install (root, remotehound-services next to this file) reports svc=;
+# anything else reports nothing.
 svc_v4() {     # svc_v4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything else
   case $1 in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   o=$IFS; IFS=.; set -- $1; IFS=$o
@@ -1301,6 +1302,16 @@ svc_host() {   # svc_host HOST: a target services.conf may hold (localhost, priv
   case .$1 in *.0[xX]*) return 1 ;; esac   # inet_aton reads 0x… as a number (0x8.0x8.0x8.0x8 is 8.8.8.8)
   [ "${#1}" -le 63 ] && valid '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' "$1"
 }
+svc_resolve() {   # svc_resolve NAME: its first IPv4 address, only if every one is on this network
+  if [ "$OS" = macos ]; then svr_all=$(dscacheutil -q host -a name "$1" 2>/dev/null | sed -n 's/^ip_address: *//p')
+  else svr_all=$(getent ahostsv4 "$1" 2>/dev/null | awk '{ print $1 }'); fi
+  svr_first=""
+  for svr_a in $(printf '%s\n' "$svr_all" | sort -u | head -n 32); do
+    svc_v4 "$svr_a"; [ $? != 1 ] || return 1
+    [ -n "$svr_first" ] || svr_first=$svr_a
+  done
+  [ -n "$svr_first" ] && printf '%s\n' "$svr_first"
+}
 svc_setup() {
   SVC=""; SVC_R=""
   [ "$root" = 1 ] && [ -f "$DIR/remotehound-services" ] || return 0
@@ -1315,7 +1326,16 @@ svc_setup() {
     case $seen in *" $si "*) log WARN "services.conf: skipped a second line for $si"; continue ;; esac
     [ "$sn" -lt 16 ] || { log WARN "services.conf: more than 16 entries; skipped $si"; continue; }
     seen="$seen$si "; sn=$((sn + 1))
-    SVC_R="$SVC_R $si:$sv:$sp"
+    # A name is resolved now and ssh gets the address, so what it connects to
+    # is what was checked (never an IPv6 or a later, public answer). If it does
+    # not resolve to this network now, it is still reported (svc=) but not
+    # forwarded: a lookup failing at boot must not delete the service.
+    sa=$sv
+    case $sv in
+      localhost|*[!0-9.]*) [ "$sv" = localhost ] || sa=$(svc_resolve "$sv") || sa="" ;;
+    esac
+    if [ -n "$sa" ]; then SVC_R="$SVC_R $si:$sa:$sp"
+    else log WARN "services.conf: $si: $(clean "$sv" 64) does not resolve to an address on this network now; not forwarded"; fi
     if [ "$SVC" = none ]; then SVC="$si:$sk:$sv:$sp"; else SVC="$SVC,$si:$sk:$sv:$sp"; fi
   done <"$DIR/services.conf"
   return 0

@@ -1543,14 +1543,18 @@ sudo sh "<dir>/remotehound-services" list
 `services.conf` (600, root, in the install folder): one entry per line, `<identity> <kind> <host> <port>`, for
 example `10000 rdp 192.168.1.20 3389`. A loopback target is always written `localhost`. The watchdog re-reads
 and re-checks it at every connect and skips (and logs) any line that is not valid by the rules above (a
-`127.x` address in the file is not), a second line for the same identity and any line after the 16th; it does
-not resolve names again. `client.update`,
+`127.x` address in the file is not), a second line for the same identity and any line after the 16th. A name
+is resolved again at every connect, by the same rule as `add`, and `-R` gets its first IPv4 address, never the
+name, so `ssh` connects only to an address that was checked (never an IPv6 or a later answer). A name that does
+not resolve to the device's network at that moment is still reported in `svc=` (its service and saved logins
+stay) but gets no `-R`, and the watchdog logs it. `client.update`,
 `client.signed` and a reinstall in place (§10a) keep it. Enrolling again starts without it. `uninstall.sh`
 removes it.
 
 ### 14.2 The tunnel and the agent line: `svc=`
 
-For each valid entry the watchdog adds `-R <identity>:<host>:<port>` to the §4 command, after the §2 forwards,
+For each valid entry the watchdog adds `-R <identity>:<address>:<port>` to the §4 command, after the §2 forwards
+(`<address>` is `localhost`, the IPv4 address, or the address a name resolved to just now, §14.1),
 and the `agent v2` line gets one more fact, **always** sent by a v13 root install:
 
 ```
@@ -1574,7 +1578,9 @@ install) changes nothing.
 - `-R` for an identity in 10000–10999 is **answered with success** whether or not that service is approved, so
   `ExitOnForwardFailure=yes` does not take the tunnel down while a service waits. The server binds a listener
   only for an approved service; for any other, nothing listens and no connection can reach the target. At most
-  16 such forwards per connection; the 17th is refused.
+  16 such forwards per connection; the 17th is refused. A connection's added forwards are held, approved or
+  not, until its own `svc=` has been applied: a target root changed while the device was offline becomes a new,
+  waiting service first, so the old approval never reaches it.
 - On approval the server binds the listener for the forward the device already asked for, on the live
   connection: no `reconnect`, so sessions open on the device's other services go on. Refusing or removing an
   approved service closes its listener and the connections through it.

@@ -1374,12 +1374,17 @@ type deviceConn struct {
 	extraReq map[int]tcpipForwardMsg
 	// extraMu serializes binding and unbinding extra services (bindExtra,
 	// SyncExtra), each of which re-reads the registry while holding it.
-	extraMu   sync.Mutex
-	session   ssh.Channel
-	sessions  int    // session channels accepted (max 1)
-	execDone  bool   // the one agent command has run
-	proto     int    // agent line version (1, 2); 0 until agent, and for typed tunnels
-	taskLevel string // the level an agent v2 line reported (ADR-0007)
+	extraMu sync.Mutex
+	// extraReady is set once this connection's svc= report has been applied
+	// (Hooks.Connected). Until then no extra forward binds: a target root
+	// changed while the device was offline must first become a new, waiting
+	// service rather than ride on the old one's approval.
+	extraReady bool
+	session    ssh.Channel
+	sessions   int    // session channels accepted (max 1)
+	execDone   bool   // the one agent command has run
+	proto      int    // agent line version (1, 2); 0 until agent, and for typed tunnels
+	taskLevel  string // the level an agent v2 line reported (ADR-0007)
 	// taskWrites counts in-flight `task` control-line writes (NotifyTask).
 	taskWrites atomic.Int32
 	// pingWrite is set while a keepalive `ping` control-line write is in flight.
@@ -1764,7 +1769,12 @@ func (dc *deviceConn) bindExtra(ctx context.Context, d *model.Device, m tcpipFor
 	dc.extraMu.Lock()
 	defer dc.extraMu.Unlock()
 	d = dc.srv.cfg.Hooks.Device(dc.id) // re-read under extraMu: a decision may have landed since
-	if d == nil || d.Status != model.DeviceActive {
+	dc.mu.Lock()
+	ready := dc.extraReady
+	dc.mu.Unlock()
+	if d == nil || d.Status != model.DeviceActive || !ready {
+		dc.log().InfoContext(ctx, "Forward held until approved", logx.Event("tunnel.forward"), slog.String("app.outcome", "held"),
+			slog.Int("app.remote_port", port))
 		return nil
 	}
 	if ex := d.ExtraByIdentity(port); ex != nil && ex.State == model.ServiceApproved {
@@ -1809,6 +1819,7 @@ func (s *Server) SyncExtra(ctx context.Context, deviceID string) {
 	defer dc.extraMu.Unlock()
 	d := s.cfg.Hooks.Device(deviceID)
 	dc.mu.Lock()
+	ready := dc.extraReady
 	held := make(map[int]tcpipForwardMsg, len(dc.extraReq))
 	for p, m := range dc.extraReq {
 		held[p] = m
@@ -1834,7 +1845,7 @@ func (s *Server) SyncExtra(ctx context.Context, deviceID string) {
 			delete(bound, p)
 		}
 	}
-	if d == nil || d.Status != model.DeviceActive {
+	if d == nil || d.Status != model.DeviceActive || !ready {
 		return
 	}
 	for p, m := range held {
@@ -2079,6 +2090,12 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 		dc.proto, dc.taskLevel = facts.Protocol, facts.TaskLevel
 		dc.mu.Unlock()
 		dc.srv.cfg.Hooks.Connected(dc.id, dc.remoteIP, facts)
+		if facts.ExtraReported {
+			dc.mu.Lock()
+			dc.extraReady = true
+			dc.mu.Unlock()
+			dc.srv.SyncExtra(ctx, dc.id)
+		}
 		_, _ = io.WriteString(ch, "ok "+dc.id+"\n")
 		go dc.readClientLog(ch)
 	}

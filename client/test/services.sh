@@ -134,7 +134,7 @@ EOF
   swd() {   # swd MODE ROOT: one connection of tunnel.sh; ssh's arguments in $SV/args
     rm -f "$V/state" "$SV/args"; cp "$WORK/st-tunnel.sh" "$V/tunnel.sh"
     mkdir -p "$ST/bin"; cp "$STUB/ssh" "$ST/bin/ssh"; cp "$STUB/caffeinate" "$ST/bin/caffeinate"
-    env PATH="$ST/bin:$PATH" RH_TEST_MODE=1 RH_TEST_FAST=1 RH_TEST_ROOT="$2" RH_TEST_OS=linux RH_TEST_TASKS_LOG="$SV/tasks.log" \
+    env PATH="$ST/bin:$SVSTUB:$PATH" SV="$SV" RH_TEST_MODE=1 RH_TEST_FAST=1 RH_TEST_ROOT="$2" RH_TEST_OS=linux RH_TEST_TASKS_LOG="$SV/tasks.log" \
       RH_TEST_MAX_LOOPS=1 STUB_OUT="$SV" STUB_MODE="$1" STUB_DEV="$DID" $(shcmd "$s") "$V/tunnel.sh" 2>/dev/null & WPID=$!
     wait_pid "$WPID" 100
   }
@@ -145,12 +145,23 @@ EOF
   swd fail 1
   scheck "[$s] watchdog: -R <identity>:<host>:<port> for each, after the §2 forward" sh -c "
     a='$SV/args'; test \$(grep -cx -- '-R' \"\$a\") = 4 &&
-    awk 'p == \"-R\" { r = r \" \" \$0 } { p = \$0 } END { exit !(r == \" 22:localhost:22 10000:192.168.1.20:3389 10002:nas.lan:5900 10001:localhost:2222\") }' \"\$a\""
+    awk 'p == \"-R\" { r = r \" \" \$0 } { p = \$0 } END { exit !(r == \" 22:localhost:22 10000:192.168.1.20:3389 10002:192.168.1.30:5900 10001:localhost:2222\") }' \"\$a\""
   scheck "[$s] watchdog: svc= lists them in file order" grep -qx 'svc=10000:rdp:192.168.1.20:3389,10002:vnc:nas.lan:5900,10001:ssh:localhost:2222' "$SV/args"
-  scheck "[$s] watchdog: names are not looked up again at connect" test ! -s "$SV/lookups"
+  scheck "[$s] watchdog: a name is looked up at connect and ssh gets its address" sh -c "test \"\$(cat '$SV/lookups')\" = nas.lan"
   swd config 1
   scheck "[$s] watchdog: the real ssh parses the forwards (ssh -G)" sh -c "
-    grep -Eqi '^remoteforward 10000 \\[?192.168.1.20\\]?:3389' '$SV/config' && grep -Eqi '^remoteforward 10002 \\[?nas.lan\\]?:5900' '$SV/config'"
+    grep -Eqi '^remoteforward 10000 \\[?192.168.1.20\\]?:3389' '$SV/config' && grep -Eqi '^remoteforward 10002 \\[?192.168.1.30\\]?:5900' '$SV/config'"
+  # The name now answers with a public address, or nothing: still reported
+  # (the service and its logins stay), never forwarded.
+  printf 'nas.lan 192.168.1.30\nnas.lan 8.8.4.4\n' >"$SV/resolve"; swd fail 1
+  scheck "[$s] watchdog: a name that resolves to a public address now is reported, not forwarded" sh -c "
+    grep -qx 'svc=10000:rdp:192.168.1.20:3389,10002:vnc:nas.lan:5900,10001:ssh:localhost:2222' '$SV/args' &&
+    test \$(grep -cx -- '-R' '$SV/args') = 3 && ! grep -q '8.8.4.4\\|^10002:' '$SV/args' &&
+    grep -q 'WARN services.conf: 10002: nas.lan does not resolve to an address on this network now' '$V/tunnel.log'"
+  : >"$SV/resolve"; swd fail 1
+  scheck "[$s] watchdog: a name that does not resolve now is reported, not forwarded" sh -c "
+    grep -q '^svc=.*10002:vnc:nas.lan:5900' '$SV/args' && test \$(grep -cx -- '-R' '$SV/args') = 3"
+  printf 'nas.lan 192.168.1.30\n' >"$SV/resolve"
   # A line written by hand (or tampered with) is checked like the command would.
   { printf '10003 rdp 8.8.8.8 3389\n10004 rdp 192.168.1.20 3389 extra\n10005 http 10.0.0.2 80\n'
     printf '99999 ssh 10.0.0.2 22\n11000 ssh 10.0.0.2 22\n10006 ssh 10.0.0.2 0\n10007 ssh a;id 22\n10008 ssh 127.0.0.1 22\n'
