@@ -328,13 +328,14 @@ func needsSettled(action string) bool {
 	// shell: a passkey a stolen session just added must not do it.
 	// So is opening a path to a machine on a device's network (ADR-0020).
 	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork ||
-		action == ActTerminalOpen
+		action == ActTerminalOpen || action == ActSSHKeyAdd
 }
 
 // needsOwnConfirmation: actions a confirmation made for another action does
-// not cover, even within its 5 minutes. Adding an SSH key and opening
-// terminal access give a key a way in that outlives the browser session, so
-// a stolen session with a fresh grant must still face the passkey for each.
+// not cover, even within its 5 minutes, and that use it up. Adding an SSH key
+// and opening terminal access give a key a way in that outlives the browser
+// session, so a stolen session with a fresh grant must still face the passkey
+// for each, once per use.
 func needsOwnConfirmation(action string) bool {
 	return action == ActTerminalOpen || action == ActSSHKeyAdd
 }

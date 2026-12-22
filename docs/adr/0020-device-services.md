@@ -244,8 +244,8 @@ Terminal access (§4); THREAT_MODEL E11 is the contract. Differences from §4:
   `rdp` and `vnc` (the last two with `-L`); web pages are refused (they keep the proxy of §2). There is no `tcp`
   kind yet, so "databases through `-L`" waits for one.
 - **Confirmation:** adding a key and opening the window are always confirmed with a passkey, each with a
-  confirmation made for that action (not one left from another in the last 5 minutes); opening needs one at least
-  24 hours old. A key added while a window is open waits until the window is opened again. The owner and admins
+  confirmation made for that action and used up by it (not one left from another in the last 5 minutes); both
+  need a passkey at least 24 hours old. A key added while a window is open waits until the window is opened again. The owner and admins
   are e-mailed for both; an admin's passkey reset removes the person's keys.
 - **Checks:** sign-in, every 15 seconds and before every channel: terminal access on, an enabled admin, the window
   open, the key still listed. Close, sign out, any access change, removing a key and the setting going off also

@@ -73,7 +73,7 @@ Before your first connection, copy the **Server host key** line from the card in
 
 If your SSH agent holds several keys (a password manager, several `id_*` files), add `-i ~/.ssh/<the key you added> -o IdentitiesOnly=yes`: the server stops after two keys that are not yours.
 
-Everyone with an admin account is e-mailed when you add a key or open terminal access, and so are you, so one added by someone else is noticed. Adding a key and opening terminal access each ask for your passkey, even if you confirmed something else a minute ago. A key you add while terminal access is open shows **Not yet**: it signs in only after you open terminal access again. If an admin resets your passkeys, your SSH keys are removed too. Session recording does not cover terminal access: RemoteHound records each connection and its size, not what is typed.
+Everyone with an admin account is e-mailed when you add a key or open terminal access, and so are you, so one added by someone else is noticed. Adding a key and opening terminal access each ask for your passkey every time, even if you confirmed something else a minute ago, and both need a passkey you added at least 24 hours ago. A key you add while terminal access is open shows **Not yet**: it signs in only after you open terminal access again. If an admin resets your passkeys, your SSH keys are removed too. Session recording does not cover terminal access: RemoteHound records each connection and its size, not what is typed.
 
 The jump login can only forward to `<ID>.rh` targets: it gives no shell on the RemoteHound server, and `-R`, agent forwarding and X11 are refused.
 

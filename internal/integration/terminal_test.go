@@ -235,11 +235,13 @@ func TestTerminalAccessDeniedPaths(t *testing.T) {
 	b := wt.New(wt.ES256)
 	registerPasskey(t, bo, b, "Bo's key")
 	boSigner, boLine := newPersonKey(t)
-	confirmed(t, bo, b, "POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop", "public_key": boLine}, "user.ssh_key_add", 201)
-	if st, body := bo.call("POST", "/api/v1/me/terminal", map[string]any{"hours": 1}); st != 403 || code(body) != "PASSKEY_TOO_NEW" {
-		t.Fatalf("new passkey: %d %v", st, body)
+	if st, body := bo.call("POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop", "public_key": boLine}); st != 403 || code(body) != "PASSKEY_TOO_NEW" {
+		t.Fatalf("new passkey, add key: %d %v", st, body)
 	}
-	// Settled: opens. Then a demotion ends the login and closes the window.
+	if st, body := bo.call("POST", "/api/v1/me/terminal", map[string]any{"hours": 1}); st != 409 || code(body) != "NO_SSH_KEY" {
+		t.Fatalf("open without a key: %d %v", st, body)
+	}
+	// Settled: adds and opens. Then a demotion ends the login and closes the window.
 	if err := h.app.Store.Update(func(st *model.State) error {
 		for _, p := range st.Passkeys {
 			if p.UserID == adminID {
@@ -249,6 +251,12 @@ func TestTerminalAccessDeniedPaths(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	confirmed(t, bo, b, "POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop", "public_key": boLine}, "user.ssh_key_add", 201)
+	// That confirmation was used up: another key asks again.
+	_, other := newPersonKey(t)
+	if st, body := bo.call("POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Other", "public_key": other}); st != 403 || code(body) != "STEPUP_REQUIRED" {
+		t.Fatalf("second key on the same confirmation: %d %v", st, body)
 	}
 	confirmed(t, bo, b, "POST", "/api/v1/me/terminal", map[string]any{"hours": 1}, "user.terminal_open", 200)
 	c, err := jumpDial(h, adminID, boSigner)
