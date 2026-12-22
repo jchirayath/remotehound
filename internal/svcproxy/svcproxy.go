@@ -341,6 +341,13 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 		p.page(w, http.StatusMethodNotAllowed, "Not allowed", "Open this page from RemoteHound.")
 		return
 	}
+	// Only a top-level navigation signs in (where the browser says what it
+	// is): no image, script or frame on another page can redeem a link.
+	if m := r.Header.Get("Sec-Fetch-Mode"); m != "" && (m != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document") {
+		p.Hooks.Denied(r, "not_navigation", nil)
+		p.signedOut(w, r, "bad_link")
+		return
+	}
 	tok := r.URL.Query().Get("token")
 	now := p.now()
 	p.mu.Lock()
@@ -368,7 +375,14 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 		p.signedOut(w, r, reason)
 		return
 	}
-	if old := p.grantOf(r, label); old != nil && old.owner.UserID == l.owner.UserID {
+	if old := p.grantOf(r, label); old != nil && !old.ended.Load() {
+		if old.owner.UserID != l.owner.UserID {
+			// Never swap a person's live sign-in for someone else's link
+			// (login CSRF): they would act on the page as the other person.
+			p.Hooks.Denied(r, "signed_in_as_other", map[string]any{"service": t.ServiceID})
+			p.page(w, http.StatusConflict, "Signed in as someone else", "This browser is already signed in to this page as another RemoteHound user. Sign out of RemoteHound in this browser first, or use another browser.")
+			return
+		}
 		p.end(old, "replaced")
 	}
 	expires := now.Add(MaxSignIn)

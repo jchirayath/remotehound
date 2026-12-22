@@ -185,13 +185,20 @@ func ServiceDomainSeparate(domain, console string) bool {
 	return site(d) != site(c)
 }
 
+// publicSecondLevel are second-level labels that are public suffixes under
+// many two-letter country codes (co.uk, com.au, ac.jp…). Only these make the
+// registrable domain three labels long; anything else fails closed to two, so
+// svc.abc.de and rh.corp.abc.de count as one site.
+var publicSecondLevel = map[string]bool{"co": true, "com": true, "net": true, "org": true, "gov": true, "edu": true, "ac": true,
+	"or": true, "ne": true, "go": true, "gob": true, "nic": true, "mil": true, "ltd": true, "plc": true, "me": true, "sch": true}
+
 // site approximates the registrable domain: the last two labels, or three
 // when the top level is a two-letter country code and the second level is a
-// short generic one (example.co.uk, example.com.au).
+// known public one (example.co.uk, example.com.au).
 func site(h string) string {
 	l := strings.Split(h, ".")
 	n := 2
-	if len(l) >= 3 && len(l[len(l)-1]) == 2 && len(l[len(l)-2]) <= 3 {
+	if len(l) >= 3 && len(l[len(l)-1]) == 2 && publicSecondLevel[l[len(l)-2]] {
 		n = 3
 	}
 	if len(l) < n {

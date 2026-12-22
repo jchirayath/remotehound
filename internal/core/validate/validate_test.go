@@ -139,7 +139,9 @@ func TestServiceDomainSeparate(t *testing.T) {
 		{"localhost", "rh.example.com", false},           // one label
 		{"10.0.0.1", "rh.example.com", false},            // an address
 		{"bad..name", "rh.example.com", false},
-		{"svc.example.com", "127.0.0.1", true}, // development console on an address
+		{"svc.example.com", "127.0.0.1", true},  // development console on an address
+		{"svc.abc.de", "rh.corp.abc.de", false}, // abc.de is one site: not a public second level
+		{"rh-svc.de", "rh.abc.de", true},
 	} {
 		if got := ServiceDomainSeparate(tc.domain, tc.console); got != tc.want {
 			t.Errorf("ServiceDomainSeparate(%q, %q) = %v, want %v", tc.domain, tc.console, got, tc.want)

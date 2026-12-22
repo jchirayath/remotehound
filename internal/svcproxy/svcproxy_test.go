@@ -459,3 +459,23 @@ func TestEndDoesNotBlockOnAStalledDevice(t *testing.T) {
 type stuckConn struct{ net.Conn }
 
 func (stuckConn) Close() error { select {} }
+
+// A link signs in only through a top-level navigation, and never replaces
+// another person's live sign-in in the same browser (login CSRF).
+func TestRedeemOnlyByNavigationAndNeverSwapsPeople(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "DEVICE-CONTENT") }))
+	link, _ := p.Mint(owner, h.target, label)
+	if w := do(p, "GET", link, map[string]string{"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"}); w.Code != 403 || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("image redeemed a link: %d", w.Code)
+	}
+	ck := signIn(t, p, h)
+	other := Owner{UserID: "usr_attacker", Gen: 1, IssuedAt: time.Now()}
+	link, _ = p.Mint(other, h.target, label)
+	w := do(p, "GET", link, map[string]string{"Cookie": ck, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+	if w.Code != http.StatusConflict || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("someone else's link replaced a sign-in: %d", w.Code)
+	}
+	if w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck}); w.Code != 200 {
+		t.Fatalf("the person's own sign-in was ended: %d", w.Code)
+	}
+}
