@@ -122,6 +122,11 @@ const (
 	ActTerminalOpen = "user.terminal_open"
 )
 
+// ActPublicLinkCreate (ADR-0020 §5): share a device's web page with anyone
+// who has the link. Always confirmed, with a passkey at least a day old, and
+// one confirmation per link.
+const ActPublicLinkCreate = "device.public_link_create"
+
 // Action describes one dangerous action for /api/v1/me and the docs.
 type Action struct {
 	ID    string `json:"id"`
@@ -163,6 +168,7 @@ var Actions = []Action{
 	{ActServiceApproveNetwork, "Approve a service that reaches another machine on a device's network (always confirmed)"},
 	{ActSSHKeyAdd, "Add an SSH key for terminal access (always confirmed)"},
 	{ActTerminalOpen, "Open terminal access from your own SSH client (always confirmed)"},
+	{ActPublicLinkCreate, "Share a device's web page with a public link (always confirmed)"},
 }
 
 // Known reports whether id is a step-up action.
@@ -328,7 +334,7 @@ func needsSettled(action string) bool {
 	// shell: a passkey a stolen session just added must not do it.
 	// So is opening a path to a machine on a device's network (ADR-0020).
 	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork ||
-		action == ActTerminalOpen || action == ActSSHKeyAdd
+		action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate
 }
 
 // needsOwnConfirmation: actions a confirmation made for another action does
@@ -337,7 +343,7 @@ func needsSettled(action string) bool {
 // session, so a stolen session with a fresh grant must still face the passkey
 // for each, once per use.
 func needsOwnConfirmation(action string) bool {
-	return action == ActTerminalOpen || action == ActSSHKeyAdd
+	return action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate
 }
 
 // CanConfirm reports whether the user has a passkey that can confirm action.

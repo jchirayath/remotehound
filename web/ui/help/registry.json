@@ -848,6 +848,11 @@
     "device.extra_target_local": "The device forwards this to a port on itself. Approving it needs no passkey.",
     "device.extra_web_url": "The page's own address. Open signs you in there for up to 8 hours, never longer than your RemoteHound sign-in, and only while you can still connect to this device. The address is a separate site from RemoteHound, so the page can never act as you in the console.",
     "device.extra_cert_fingerprint": "An https page usually has a self-signed certificate, so any certificate is accepted. An admin can pin its SHA-256 fingerprint: the page then opens only while the device's service presents that exact certificate.",
+    "device.public_links": "Share a web page added on the device with anyone who has the link, without signing in to RemoteHound, for 1 hour to 7 days. It needs three agreements: an admin turned public links on in Settings, root on the device allowed it for this page, and someone with access to the device's group makes the link with their passkey. Live links come first; each can be revoked at any time.",
+    "device.public_links_off": "An admin turns them on in Settings → Public links. Until then no link can be made, and every link that was live has ended.",
+    "device.public_link_share": "Anyone who has the link can open this page until it ends, from anywhere, without a RemoteHound account. Share it only with people you trust with this page, and over a private channel.",
+    "device.public_link_hours": "1 to 168 hours (7 days). 24 hours if you leave the default. The link ends sooner if you revoke it, the device stops allowing it, the page is refused or removed, the device is put at risk or disabled, or public links are turned off.",
+    "device.public_link_revoke": "The link stops working at once and anyone using the page through it is cut off. The link stays in this list as revoked. To share the page again, make a new link.",
     "device.extra_target_network": "The device forwards this to another machine on its own network, which is not enrolled in RemoteHound. Approving it always asks for your passkey. That machine's own login still applies.",
     "device.terminal": "Commands for your own SSH client, through RemoteHound's jump login (OpenSSH 7.3 or later). SSH opens a shell on the machine; for RDP and VNC the command forwards a local port, which your Remote Desktop or VNC app then connects to. Each connection is checked like Connect and appears in connection history. Web pages open only from the console.",
     "device.reinstall": "For a client that is broken or no longer connects. The device keeps its entry, its key and everyone's saved logins, because it proves itself with the key it already has. Needs someone at the device. If its RemoteHound folder is gone (a wiped disk), enroll it again and move the logins instead.",
@@ -903,6 +908,7 @@
     "settings.default_group_id": "Group for new devices when the enrollment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
     "settings.terminal_access": "Off by default. When on, admins can add SSH keys and open a window (1 to 12 hours) on their Profile to reach SSH, RDP and VNC services from their own SSH client through RemoteHound. Turning it on may ask for your passkey; turning it off ends every open terminal login at once.",
+    "settings.public_links": "Off by default. When on, operators and admins can share a device's web page with anyone who has a link, for 1 hour to 7 days, but only for pages root on the device allowed (remotehound-services public <identity> on, client version 15 or later). Every link is confirmed with a passkey at least a day old, and admins are e-mailed. Turning it on may ask for your passkey; turning it off ends every public link at once.",
     "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
     "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
     "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours. Their remote sessions end at the same time, even with a desktop open.",
@@ -1356,6 +1362,11 @@
       "body": "Add the public key of the SSH client you will use. Opening terminal access needs at least one.",
       "icon": "domain.object.credential"
     },
+    "device.public_links": {
+      "title": "No public links",
+      "body": "Nobody outside RemoteHound can open this device's web pages. To share one, select Share… on a web page the device allows to be shared.",
+      "icon": "object.link"
+    },
     "device.connections": {
       "title": "No connections recorded yet",
       "body": "Connections are listed here from the first time the device connects after this server started recording them."
@@ -1479,6 +1490,26 @@
       "title": "Terminal access is off",
       "fix": "An admin turns it on in Settings → Terminal access. Until then no SSH keys can be added and no terminal window opened.",
       "doc": "/docs/profile"
+    },
+    "PUBLIC_LINKS_OFF": {
+      "title": "Public links are off",
+      "fix": "An admin turns them on in Settings → Public links. Until then no web page can be shared with a public link.",
+      "doc": "/docs/devices"
+    },
+    "SERVICE_NOT_PUBLIC": {
+      "title": "This page cannot be shared",
+      "fix": "Only web pages (http, https) that root on the device allowed can be shared. Root on the device runs remotehound-services public <identity> on (client version 15 or later; the page's card on the Services tab shows the exact command), then try again once the device has reconnected.",
+      "doc": "/docs/devices"
+    },
+    "PUBLIC_LINK_NOT_FOUND": {
+      "title": "That public link does not exist",
+      "fix": "It may have been removed after it ended. Reload the device's Services tab to see its links.",
+      "doc": "/docs/devices"
+    },
+    "PUBLIC_LINK_LIMIT": {
+      "title": "Too many live public links",
+      "fix": "A web page can have 5 live links and the server 50. Revoke a link you no longer need, or wait for one to expire, then make another.",
+      "doc": "/docs/devices"
     },
     "NO_SSH_KEY": {
       "title": "Add an SSH key first",

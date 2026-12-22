@@ -21,7 +21,8 @@
  * (posture_override: true, passkey every time).
  * Connections tab (ADR-0016): the timeline and list of connections (device-connections.js; ?range=).
  * Services tab, for admins with terminal access on (ADR-0020 §4): GET /me/terminal once, and the OpenSSH
- * command for each SSH/RDP/VNC service (device-terminal.js).
+ * command for each SSH/RDP/VNC service (device-terminal.js). Public links to its web pages (ADR-0020 §5):
+ * GET /devices/{id}/public-links, Share and Revoke (device-public-links.js).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -49,6 +50,7 @@ import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { reinstallCard } from './device-reinstall.js'
 import { extraServicesSection } from './device-extra-services.js'
 import { terminalSection } from './device-terminal.js'
+import { publicLinksController } from './device-public-links.js'
 import { connectEntries, labelFor } from '../lib/extra-services-data.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
@@ -70,6 +72,7 @@ export default function render(ctx) {
   const path = `/api/v1/devices/${encodeURIComponent(id)}`
   const root = h('div', { class: 'page' }, skeleton('detail', 3))
   let device = null
+  const publicLinks = publicLinksController(ctx) // ADR-0020 §5: keeps the device's link list across repaints
   let gmap = new Map()
   let loginMoves = { offers: [] } // saved logins on an older entry of this machine (ADR-0017)
   let activeTab = ctx.query?.tab || 'overview'
@@ -557,6 +560,7 @@ export default function render(ctx) {
     const svcs = device.services || []
     const missing = KINDS.filter(k => !svcs.some(s => s.kind === k))
     const editable = can('device.update')
+    publicLinks.paint(device)
     append(panel, 
       h('div', { class: 'section-head' },
         h('p', { class: 'muted' }, 'Services are the remote-access ports on the device that the tunnel forwards. Credentials are sealed on the server and never shown again.'),
@@ -578,7 +582,8 @@ export default function render(ctx) {
           ...(s.kind === 'rdp' && s.certificate ? certRows(s) : []),
         ]))))
         : emptyState('device.services', { action: editable ? button({ label: 'Add SSH', icon: 'action.add', variant: 'primary', onClick: () => serviceForm('ssh', null) }) : null }),
-      extraServicesSection(device, { options: SERVICE_OPTIONS, onChanged: (d) => { device = keepSingle(d) || device; activeTab = 'services'; paint() } }),
+      extraServicesSection(device, { options: SERVICE_OPTIONS, publicLinks, onChanged: (d) => { device = keepSingle(d) || device; activeTab = 'services'; paint() } }),
+      publicLinks.section(),
       terminalSection(device, myTerminal, { accountFor: (key) => myCreds.get(key)?.username || '' }))
   }
 

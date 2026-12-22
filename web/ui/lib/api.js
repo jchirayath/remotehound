@@ -21,7 +21,8 @@
  *    on their click; it resolves 'retry' to send the request again (a fresh one, so a used challenge
  *    gets a new one), anything else to give up with the original error. At most 3 rounds.
  *    navigator.credentials.* is called ONLY here (passkeys.register / passkeys.confirm).
- *  - Named calls for terminal access (`terminal`, ADR-0020 §4) wrap the verbs above.
+ *  - Named calls for terminal access (`terminal`, ADR-0020 §4) and public links (`publicLinks`, §5)
+ *    wrap the verbs above.
  *
  * This module has no DOM dependencies at import time so it can be unit-tested in Node with a
  * stubbed `globalThis.fetch` (tests/api.test.mjs).
@@ -331,6 +332,22 @@ export const terminal = {
   /** @param {number} hours 1–12 */
   open: (hours) => request('POST', '/api/v1/me/terminal', { body: { hours } }),
   close: () => request('DELETE', '/api/v1/me/terminal'),
+}
+
+/* ───────────────────────── public links (ADR-0020 §5) ───────────────────────── */
+
+/**
+ * A device's web pages shared with anyone who has the link. list needs device.read; create and revoke
+ * need device.update. Creating always asks for a passkey at least a day old, one confirmation per link;
+ * request() runs that prompt (STEPUP_REQUIRED). The created view's `url` holds the key and is never
+ * sent again.
+ */
+export const publicLinks = {
+  list: (deviceId, opts = {}) => request('GET', `/api/v1/devices/${encodeURIComponent(deviceId)}/public-links`, opts),
+  /** @param {number} hours 1–168 */
+  create: (deviceId, serviceId, hours) => request('POST',
+    `/api/v1/devices/${encodeURIComponent(deviceId)}/extra-services/${encodeURIComponent(serviceId)}/public-links`, { body: { hours } }),
+  revoke: (deviceId, linkId) => request('DELETE', `/api/v1/devices/${encodeURIComponent(deviceId)}/public-links/${encodeURIComponent(linkId)}`),
 }
 
 /* ───────────────────────── passkeys (WebAuthn, ADR-0009) ───────────────────────── */

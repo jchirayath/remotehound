@@ -139,3 +139,10 @@ test('@feature:passkeys helpers: labels, failures, nudge, kinds, policies', () =
   assert.deepEqual(POLICIES.map(p => p.value), ['off', 'admins', 'required'])
   assert.equal(passkeys.supported(), false, 'no PublicKeyCredential in Node')
 })
+
+test('what one confirmation covers', async () => {
+  const { coverage } = await import('../lib/stepup-data.js')
+  assert.match(coverage('device.public_link_create'), /this one action only/)
+  assert.match(coverage('user.terminal_open'), /this one action only/)
+  assert.match(coverage('device.delete'), /5 minutes/)
+})

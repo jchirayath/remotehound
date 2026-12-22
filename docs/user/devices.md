@@ -197,6 +197,52 @@ Web pages need the server to have a **service domain** (`RH_SERVICE_DOMAIN`, a d
 RemoteHound's own, with wildcard DNS). Without one, web pages show **Web pages are off on this server** and cannot be
 approved or opened.
 
+### Public links
+
+A **public link** shares one web page added on the device with anyone who has the link, for 1 hour to 7 days
+(24 hours unless you choose otherwise). The person opening it does not sign in to RemoteHound. Use it to show a
+dashboard to someone outside your organization, or to let a vendor reach a device's admin page for a day.
+
+Three agreements are needed, and any one of them can end it:
+
+1. **An admin** turned on **Settings → Public links** (off by default; see [Settings](/docs/settings)).
+2. **Root on the device** allowed it for this page (client version 15 or later):
+
+   ```
+   sudo sh /etc/remotehound/remotehound-services public <identity> on
+   ```
+
+   or added the page with `--public` (`remotehound-services add https 192.168.1.1:443 --public`). On a Mac the
+   folder is `"/Library/Application Support/RemoteHound"`. `public <identity> off` withdraws it again. Each web
+   page's card shows **Sharing allowed by the device** or **Sharing not allowed by the device**, with the exact
+   command for this device. The console can never allow it on the device's behalf.
+3. **An operator or admin of the device's group** makes the link: **Share…** on the approved page, choose how
+   many hours it lasts, then **Make link**. It always asks for your passkey, one added at least a day ago, and
+   one confirmation makes one link. Admins are e-mailed for every new link.
+
+The link is then shown **once**, with a copy button. **Copy it now**: RemoteHound keeps only a fingerprint of it
+and cannot show it again. If you lose it, revoke it and make another.
+
+**What visitors see.** The link opens on its own address under the server's service domain (for example
+`https://abcdefgh2345.rh-services.net`). The first visit shows a short page, "You are opening a service shared
+from <server>", that names the server, never the device; continuing opens the web page, which asks for its own
+login if it has one. Search engines are told not to index it. Each link allows 60 requests a minute per address,
+request bodies up to 10 MiB and 20 requests at once.
+
+**Public links** on the **Services** tab lists the device's links, live ones first: the page, its address, when it
+ends or why it ended, and who made it. **Revoke** ends a live link at once and cuts off anyone using it. A link
+also ends by itself when:
+
+- it expires;
+- root on the device withdraws sharing (`public <identity> off`, or removes the page);
+- the page changes on the device, or is refused;
+- the device is put at risk, disabled or deleted;
+- the person who made it is removed, disabled or loses access to the device's group;
+- an admin turns public links off in Settings, or the server's service domain is removed.
+
+A web page can have 5 live links at a time, and the server 50 (`PUBLIC_LINK_LIMIT`). Ended links stay listed for 30
+days.
+
 ### From your own SSH client
 
 Admins who use [terminal access](/docs/profile) (turned on in Settings, then opened on their Profile) see a

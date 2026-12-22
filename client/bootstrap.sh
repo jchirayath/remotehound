@@ -69,6 +69,9 @@
 #   web pages never at 169.254.x, where cloud metadata answers). Each one waits until a
 #   person approves it in the RemoteHound console. As root:
 #      sh "<folder>/remotehound-services" add rdp 192.168.1.20:3389 | remove 10000 | list
+#   A web page can get public links (no sign-in) only if root here allows it:
+#      sh "<folder>/remotehound-services" add https localhost:8443 --public
+#      sh "<folder>/remotehound-services" public 10000 on | off
 #   (The folder then also holds services.conf.) System-wide installs only.
 #
 #  HOW TO UNDO
@@ -146,7 +149,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=14                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=15                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -160,6 +163,7 @@ RH_CLIENT_VERSION=14                     # 2: the watchdog knocks by itself (sec
                                          # 12: this script can reinstall in place (section 10a); the installed files are those of 11
                                          # 13: more services, remotehound-services (section 14)
                                          # 14: added services of kind http and https (web pages, section 14)
+                                         # 15: root may allow public links for a web page (--public, svc= :public, section 14)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1113,7 +1117,8 @@ rh_write_tunnel() {
 #  - More services (system install only, protocol section 14): the entries root
 #    added with remotehound-services (services.conf) are checked again at every
 #    connect and forwarded with -R <identity>:<host>:<port>, and reported as
-#    svc=<identity>:<kind>:<host>:<port>,... (svc=none when there are none).
+#    svc=<identity>:<kind>:<host>:<port>[:public],... (svc=none when there are
+#    none; :public only for an http/https service root allowed public links).
 #  - "revoked": writes "revoked" to ./state and exits 0, which the service
 #    manager treats as "stay down". Re-running the enroll command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -1283,7 +1288,9 @@ login_forget() {
 # svc= value, from services.conf, each line checked again here (a name is
 # resolved again at every connect and forwarded by address). Only a system
 # install (root, remotehound-services next to this file) reports svc=;
-# anything else reports nothing.
+# anything else reports nothing. A line "public <identity>" (client v15) is
+# root's consent to public links for that http/https service: its svc= entry
+# ends in :public. Clients before v15 skip such a line (and log it).
 svc_v4() {     # svc_v4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything else
   case $1 in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   o=$IFS; IFS=.; set -- $1; IFS=$o
@@ -1321,8 +1328,13 @@ svc_setup() {
   [ "$root" = 1 ] && [ -f "$DIR/remotehound-services" ] || return 0
   SVC=none; sn=0; seen=" "
   [ -r "$DIR/services.conf" ] || return 0
+  spub=" "
+  while read -r si sk sx || [ -n "$si" ]; do
+    if [ "$si" = public ] && [ -z "$sx" ] && valid '^1[0-9]{4}$' "$sk"; then spub="$spub$sk "; fi
+  done <"$DIR/services.conf"
   while read -r si sk sv sp sx || [ -n "$si" ]; do
     [ -n "$si" ] || continue
+    if [ "$si" = public ] && [ -z "$sv" ] && valid '^1[0-9]{4}$' "$sk"; then continue; fi   # read above
     if [ -n "$sx" ] || ! valid '^1[0-9]{4}$' "$si" || [ "$si" -gt 10999 ] || ! valid '^(ssh|rdp|vnc|http|https)$' "$sk" \
       || ! valid '^[0-9]{1,5}$' "$sp" || [ "$sp" -lt 1 ] || [ "$sp" -gt 65535 ] || ! svc_host "$sv"; then
       log WARN "services.conf: skipped a line that is not valid ($(clean "$si $sk $sv $sp $sx" 120))"; continue
@@ -1347,7 +1359,12 @@ svc_setup() {
       *[!0-9.]*) log WARN "services.conf: $si: $(clean "$sv" 64) does not resolve to an address on this network now${sw:+ (169.254.x not counted for web pages)}; not forwarded" ;;
       *) log WARN "services.conf: $si: web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata); not forwarded" ;;
     esac; fi
-    if [ "$SVC" = none ]; then SVC="$si:$sk:$sv:$sp"; else SVC="$SVC,$si:$sk:$sv:$sp"; fi
+    se="$si:$sk:$sv:$sp"
+    case $spub in *" $si "*)
+      if [ -n "$sw" ]; then se="$se:public"
+      else log WARN "services.conf: $si: public links are only for web pages (http, https); ignored"; fi ;;
+    esac
+    if [ "$SVC" = none ]; then SVC=$se; else SVC="$SVC,$se"; fi
   done <"$DIR/services.conf"
   return 0
 }
@@ -4599,15 +4616,22 @@ rh_write_services() {
 # in the RemoteHound console; the server can never add one or change where it
 # leads.
 #
-#   sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port>
+#   sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port> [--public]
+#   sh remotehound-services public <identity> on|off
 #   sh remotehound-services remove <identity>
 #   sh remotehound-services list
+#
+# --public (http and https only): root allows public links for this web page,
+# links anyone can open without signing in. Without it the console can never
+# make one; "public <identity> off" withdraws it, which ends every public link
+# of that service at once.
 #
 # <host> is localhost, a private IPv4 address (10.x, 172.16-31.x, 192.168.x,
 # 169.254.x) or a name that resolves here only to such addresses. Public
 # addresses and IPv6 are refused, so this computer never becomes a way into the
 # internet. Web pages (http, https) are never at 169.254.x: link-local
-# addresses include cloud metadata (169.254.169.254). services.conf holds one line per service: <identity> <kind> <host> <port>.
+# addresses include cloud metadata (169.254.169.254). services.conf holds one line per service: <identity> <kind> <host> <port>,
+# then "public <identity>" for each web page that allows public links (clients before v15 skip those lines).
 set -u
 umask 077
 LC_ALL=C; export LC_ALL
@@ -4722,9 +4746,27 @@ entries() {
     printf '%s %s %s %s\n' "$ei" "$ek" "$eh" "$ep"
   done <"$SCONF"
 }
+# The identities of the web pages (http, https) root allowed public links for,
+# one per line: the "public <identity>" lines that name such an entry.
+pubs() {
+  [ -r "$SCONF" ] || return 0
+  pe=$(entries)
+  while read -r pk pi px || [ -n "$pk" ]; do
+    [ "$pk" = public ] && [ -z "$px" ] && valid '^1[0-9]{4}$' "$pi" || continue
+    printf '%s\n' "$pe" | grep -Eq "^$pi https? " && printf '%s\n' "$pi"
+  done <"$SCONF" | awk '!seen[$0]++'
+}
+ispub() { case " $(pubs | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac; return 1; }
 save() {   # save FILE: services.conf becomes FILE (600)
   chmod 600 "$1" && mv -f "$1" "$SCONF" || die "could not write $SCONF"
 }
+# write ENTRIES PUBLIC: services.conf becomes the entry lines ENTRIES, then a
+# line "public <identity>" for each identity in PUBLIC.
+write() {
+  { [ -z "$1" ] || printf '%s\n' "$1"; for wp in $2; do printf 'public %s\n' "$wp"; done; } >"$SCONF.tmp" || die "could not write $SCONF"
+  save "$SCONF.tmp"
+}
+NOTWEB="public links are only for web pages (http, https)"
 
 reconnect() {
   if [ "$TEST" = 1 ]; then echo "(test mode) would reconnect the tunnel"; return 0; fi
@@ -4734,9 +4776,10 @@ reconnect() {
   else echo "RemoteHound sees the change the next time the tunnel connects."; fi
 }
 
-cmd_add() {
-  need_root add "$1" "$2"
+cmd_add() {   # cmd_add KIND TARGET PUBLIC(0|1)
+  if [ "$3" = 1 ]; then need_root add "$1" "$2" --public; else need_root add "$1" "$2"; fi
   valid '^(ssh|rdp|vnc|http|https)$' "$1" || die "the kind is ssh, rdp, vnc, http or https, not '$(clean "$1" 20)'"
+  case $1:$3 in ssh:1|rdp:1|vnc:1) die "$NOTWEB, not $1: add it without --public" ;; esac
   case $2 in *:*) ;; *) die "give the target as <host>:<port>, for example 192.168.1.20:3389" ;; esac
   port=${2##*:}; h=${2%:*}
   valid '^[1-9][0-9]{0,4}$' "$port" && [ "$port" -le 65535 ] || die "the port must be a number from 1 to 65535"
@@ -4750,10 +4793,32 @@ cmd_add() {
   [ "$n" -lt "$MAX" ] || die "there are already $MAX services; remove one first"
   id=10000
   while case $ids in *" $id "*) true ;; *) false ;; esac; do id=$((id + 1)); done
-  { entries; printf '%s %s %s %s\n' "$id" "$1" "$HOST" "$port"; } >"$SCONF.tmp" || die "could not write $SCONF"
-  save "$SCONF.tmp"
+  p=$(pubs)
+  if [ "$3" = 1 ]; then p="$p $id"; fi
+  write "$(entries; printf '%s %s %s %s\n' "$id" "$1" "$HOST" "$port")" "$p"
   echo "Added service $id: $1 to $HOST:$port."
   echo "It is waiting for approval in the RemoteHound console; nothing can reach it until then."
+  if [ "$3" = 1 ]; then echo "Public links are allowed for it: once approved, the console may share it with a link that needs no sign-in (an admin must turn public links on too)."; fi
+  reconnect
+}
+
+cmd_public() {   # cmd_public IDENTITY on|off
+  need_root public "$1" "$2"
+  valid '^1[0-9]{4}$' "$1" || die "give the identity of a service (see 'list')"
+  lock
+  k=$(entries | awk -v i="$1" '$1 == i { print $2; exit }')
+  [ -n "$k" ] || die "there is no service $1 (see 'list')"
+  case $k in http|https) ;; *) die "$NOTWEB; service $1 is $k" ;; esac
+  p=$(pubs)
+  if [ "$2" = on ]; then
+    if ispub "$1"; then echo "Service $1 already allows public links."; return 0; fi
+    write "$(entries)" "$p $1"
+    echo "Service $1 now allows public links: the console may share it with a link that needs no sign-in (an admin must turn public links on too)."
+  else
+    ispub "$1" || { echo "Service $1 already does not allow public links."; return 0; }
+    write "$(entries)" "$(printf '%s\n' "$p" | grep -vx "$1")"
+    echo "Service $1 no longer allows public links: every public link to it ends once the tunnel reconnects."
+  fi
   reconnect
 }
 
@@ -4762,25 +4827,43 @@ cmd_remove() {
   valid '^1[0-9]{4}$' "$1" || die "give the identity of a service (see 'list')"
   lock
   entries | grep -q "^$1 " || die "there is no service $1 (see 'list')"
-  entries | grep -v "^$1 " >"$SCONF.tmp"
-  save "$SCONF.tmp"
+  write "$(entries | grep -v "^$1 ")" "$(pubs | grep -vx "$1")"
   echo "Removed service $1."
   reconnect
 }
 
 cmd_list() {
   if [ -e "$SCONF" ] && [ ! -r "$SCONF" ]; then die "cannot read $SCONF: run this with sudo"; fi
-  if [ -z "$(entries)" ]; then echo "No more services. To add one:  sudo sh '$SELF' add <ssh|rdp|vnc|http|https> <host>:<port>"; return 0; fi
+  if [ -z "$(entries)" ]; then echo "No more services. To add one:  sudo sh '$SELF' add <ssh|rdp|vnc|http|https> <host>:<port> [--public]"; return 0; fi
+  lp=" $(pubs | tr '\n' ' ') "
   printf '%-9s %-5s %s\n' IDENTITY KIND TARGET
-  entries | while read -r i k h p; do printf '%-9s %-5s %s\n' "$i" "$k" "$h:$p"; done
+  entries | while read -r i k h p; do
+    case $lp in *" $i "*) printf '%-9s %-5s %s   (public links allowed)\n' "$i" "$k" "$h:$p" ;;
+      *) printf '%-9s %-5s %s\n' "$i" "$k" "$h:$p" ;; esac
+  done
+}
+
+usage() {
+  echo "usage: sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port> [--public] | public <identity> on|off | remove <identity> | list" >&2
+  exit 2
 }
 
 main() {
-  case ${1:-}:$# in
-    add:3) cmd_add "$2" "$3" ;;
-    remove:2) cmd_remove "$2" ;;
-    list:1) cmd_list ;;
-    *) echo "usage: sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port> | remove <identity> | list" >&2; exit 2 ;;
+  case ${1:-} in
+    add)
+      shift; ap=0; a1=""; a2=""; an=0
+      for x in "$@"; do
+        case $x in
+          --public) [ "$ap" = 0 ] || usage; ap=1 ;;
+          *) an=$((an + 1)); case $an in 1) a1=$x ;; 2) a2=$x ;; esac ;;
+        esac
+      done
+      [ "$an" = 2 ] || usage
+      cmd_add "$a1" "$a2" "$ap" ;;
+    public) [ $# = 3 ] || usage; case $3 in on|off) ;; *) usage ;; esac; cmd_public "$2" "$3" ;;
+    remove) [ $# = 2 ] || usage; cmd_remove "$2" ;;
+    list) [ $# = 1 ] || usage; cmd_list ;;
+    *) usage ;;
   esac
 }
 

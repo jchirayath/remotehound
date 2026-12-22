@@ -15,6 +15,7 @@
  * (ADR-0013): client-updates-form.js. Country rules (ADR-0014): the plain fields are below; the state,
  * country picker (geo_countries, an array: compared by value) and blocked list are geo-rules.js.
  * Terminal access (ADR-0020 §4): terminal_access, a boolean; turning it on may ask for a passkey.
+ * Public links (ADR-0020 §5): public_links, a boolean; turning it on may ask for a passkey, off ends every link.
  */
 import { h, replace, uid, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -63,6 +64,9 @@ export const SECTIONS = (writable = false, ctx = {}) => [
   ]],
   ['Terminal access', 'Let admins reach devices from their own SSH client, through RemoteHound, with an SSH key and a window of up to 12 hours they open on their Profile (ADR-0020). Turning it on may ask for your passkey; turning it off ends every open terminal login at once.', [
     { k: 'terminal_access', label: 'Allow terminal access (admins only)', type: 'checkbox' },
+  ]],
+  ['Public links', 'Let operators and admins share a device\'s web page with anyone who has a link, for 1 hour to 7 days (ADR-0020). The device must allow it too, and every link is confirmed with a passkey. Turning it on may ask for your passkey; turning it off ends every public link at once.', [
+    { k: 'public_links', label: 'Allow public links to device web pages', type: 'checkbox' },
   ]],
   ['Recording', 'Screen recordings of remote sessions, written by guacd.', [
     { k: 'recording_enabled', label: 'Record sessions', type: 'checkbox' },

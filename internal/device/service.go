@@ -181,6 +181,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	var inherited *model.Device
 	var reinstallClosed bool
 	var extraChanges []extraChange
+	var publicEnded []PublicEnd
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
@@ -189,6 +190,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		if f.ExtraReported { // svc= (ADR-0020): only a line that has it changes anything
 			if extraChanges = applyExtraReport(d, f.Extra, now); len(extraChanges) > 0 {
 				purgeExtraLogins(st, d)
+				publicEnded = endWithdrawnLocked(st, d, now)
 			}
 		}
 		prevIP, prevSeen = d.LastIP, d.LastSeenAt
@@ -272,6 +274,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	}
 	if err == nil && len(extraChanges) > 0 {
 		s.auditExtraChanges(ctx, deviceID, extraChanges)
+		s.auditPublicEnds(ctx, publicEnded)
 		if s.Tunnel != nil {
 			s.Tunnel.SyncExtra(ctx, deviceID) // a changed or removed service loses its listener
 		}

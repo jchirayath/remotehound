@@ -177,6 +177,9 @@ func ensureMaps(s *model.State) {
 	if s.TaskSets == nil {
 		s.TaskSets = map[string]*model.TaskSet{}
 	}
+	if s.PublicLinks == nil {
+		s.PublicLinks = map[string]*model.PublicLink{}
+	}
 	if s.DeviceHealth == nil {
 		s.DeviceHealth = map[string]*model.DeviceHealth{}
 	}

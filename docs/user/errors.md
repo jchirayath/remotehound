@@ -25,6 +25,10 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `TERMINAL_OFF` | You tried to add an SSH key or open terminal access, but terminal access is off on this server. | An admin turns it on in **Settings → Terminal access**. |
 | `NO_SSH_KEY` | You tried to open terminal access without an SSH key. | Add your SSH client's public key under **Profile → Terminal access**, then open it. |
 | `SERVICE_NOT_APPROVED` | Someone with root on the device added this service, and nobody has approved it yet (or it was refused). | An operator or admin of the device's group approves it on the device's **Services** tab. |
+| `PUBLIC_LINKS_OFF` | You tried to share a device's web page with a public link, but public links are off on this server. | An admin turns them on in **Settings → Public links**. |
+| `SERVICE_NOT_PUBLIC` | That service cannot be shared with a public link: it is not a web page (http, https), or root on the device has not allowed it. | Root on the device runs `remotehound-services public <identity> on` (client version 15 or later; the page's card on the **Services** tab shows the exact command). Try again once the device has reconnected. |
+| `PUBLIC_LINK_LIMIT` | The web page already has 5 live public links, or the server has 50. | Revoke a link you no longer need under **Public links** on the device's **Services** tab, or wait for one to expire. |
+| `PUBLIC_LINK_NOT_FOUND` | The public link does not exist on this device. It may have been removed some time after it ended. | Reload the device's **Services** tab to see its links. |
 | `GUAC_UNAVAILABLE` | Guacamole is not answering. | Open **Integration** and run the checks; each failing check says how to fix it. |
 | `ENROLL_CODE_INVALID` | The enrollment code does not exist. | Check for typos or create a new code. |
 | `ENROLL_CODE_USED` | The code was already used. | Codes are single use — create a new one. |

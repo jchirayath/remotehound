@@ -903,6 +903,7 @@ type settingsPatch struct {
 	VNCEnabled              *bool               `json:"vnc_enabled"`
 	ClientLogsEnabled       *bool               `json:"client_logs_enabled"`
 	TerminalAccess          *bool               `json:"terminal_access"`
+	PublicLinks             *bool               `json:"public_links"`
 	AuditRetentionDays      *int                `json:"audit_retention_days"`
 	SessionRetentionDays    *int                `json:"session_retention_days"`
 	ConnectionRetentionDays *int                `json:"connection_retention_days"`
@@ -1185,6 +1186,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.VNCEnabled != nil {
 			set("vnc_enabled", func() { x.VNCEnabled = *p.VNCEnabled })
 		}
+		if p.PublicLinks != nil {
+			set("public_links", func() { x.PublicLinks = *p.PublicLinks })
+		}
 		if p.TerminalAccess != nil {
 			set("terminal_access", func() { x.TerminalAccess = *p.TerminalAccess })
 		}
@@ -1370,6 +1374,11 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if is := postureRule(&out); is != postureWas { // what quarantines a device
 		attrs["posture_before"], attrs["posture_after"] = postureWas, is
 	}
+	if p.PublicLinks != nil && !out.PublicLinks {
+		// Off stops every public link at once; the sweep records each end.
+		attrs["public_links_ended"] = len(s.Devices.EndAllPublicLinks(r.Context(), "public_links_off"))
+		s.endAllPublic("public_links_off")
+	}
 	if p.TerminalAccess != nil && !out.TerminalAccess {
 		// Off closes every window and ends every open jump login now, so
 		// turning it on again opens nothing until people open it themselves.
@@ -1461,6 +1470,10 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	}
 	// Terminal access (ADR-0020 §4) opens a new way in; turning it off only narrows.
 	if p.TerminalAccess != nil && *p.TerminalAccess && !cur.TerminalAccess {
+		auth = true
+	}
+	// So do public links (ADR-0020 §5): pages shown to people with no account.
+	if p.PublicLinks != nil && *p.PublicLinks && !cur.PublicLinks {
 		auth = true
 	}
 	// Evidence: turning recording off or shortening what is kept destroys it.

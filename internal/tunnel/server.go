@@ -2532,7 +2532,9 @@ func parseFacts(cmd, verb string) (Facts, error) {
 const maxAgentLine = 2048
 
 // svcRe is one svc= entry; parseExtra checks the numbers and the target.
-var svcRe = regexp.MustCompile(`^([0-9]{5}):(ssh|rdp|vnc|http|https):([A-Za-z0-9.-]{1,63}):([0-9]{1,5})$`)
+// A fifth field ":public" (client v15, ADR-0020 §5) is root's consent to
+// public links; it counts on http/https only and is ignored on other kinds.
+var svcRe = regexp.MustCompile(`^([0-9]{5}):(ssh|rdp|vnc|http|https):([A-Za-z0-9.-]{1,63}):([0-9]{1,5})(:public)?$`)
 
 // parseExtra reads svc= (CLIENT_PROTOCOL §14.2): "none" or comma-separated
 // <identity>:<kind>:<host>:<port>. An entry that fails any rule is dropped
@@ -2558,7 +2560,7 @@ func parseExtra(v string) []model.Service {
 			continue
 		}
 		seen[id] = true
-		out = append(out, model.Service{Kind: m[2], RemotePort: id, TargetHost: m[3], TargetPort: port})
+		out = append(out, model.Service{Kind: m[2], RemotePort: id, TargetHost: m[3], TargetPort: port, Public: m[5] != "" && model.WebKind(m[2])})
 		if len(out) == model.MaxExtraServices {
 			break
 		}

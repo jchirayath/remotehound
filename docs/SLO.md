@@ -5,6 +5,7 @@
 | Sign-in and UI availability | `http_server_request_duration_seconds_count` for `GET /api/v1/me`, non-5xx ratio | 99.5 % |
 | Connect success | `POST /api/v1/devices/{id}/connect` non-5xx ratio (409 offline excluded — that is the device) | 99 % |
 | Connect latency | p95 of the same route | < 300 ms |
+| Public link limits (ADR-0020 §5) | `remotehound_publiclink_requests_total{outcome}`: proxied, banner, continued, unknown, rate_limited, busy, cross_origin, bad_key | 60 requests a minute per address and link, 20 at once per link, 10 MiB bodies (bounds, not targets) |
 | Device web page overhead (ADR-0020) | p95 of `http_server_request_duration_seconds{http_route="WEB"}` minus the device's own time; watch `remotehound_webproxy_requests_total{outcome="upstream_error"}` for pages that do not answer | < 20 ms to first byte (budget, not yet measured separately) |
 | Tunnel freshness | devices online / devices seen in the last 24 h | ≥ 95 % |
 

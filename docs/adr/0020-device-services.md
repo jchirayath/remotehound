@@ -256,6 +256,23 @@ Terminal access (§4); THREAT_MODEL E11 is the contract. Differences from §4:
   terminal access on.
 - **Not built:** the downloadable short-lived SSH certificate for `ssh -i` (a follow-up, as §4 said).
 
+### Phase 4 as built (2026-12-22)
+Public links (§5); THREAT_MODEL E12 is the contract. Differences from §5:
+- **A key in the link.** The host name alone would not do: certificate transparency logs publish every host that
+  gets a certificate. Each link has its own 12-symbol host and a 256-bit key (`/__remotehound/share?k=…`), stored
+  as its SHA-256 and shown once. Without it, a link's host answers like one that does not exist.
+- **The banner** is passed with a same-origin POST, which sets a host-only cookie holding the key. It names the
+  console's host and has no link to the console.
+- **The device's consent** is a fifth field `:public` on the service's svc= entry (client v15), on http and https
+  only, changed in place: withdrawing it keeps the service's ID and approval and ends its links.
+- **Ended is final.** Every check is made on every request. The first one that fails ends the link in the store,
+  as do turning the setting off and the device withdrawing consent or changing the service, so nothing that is
+  given back later makes an old link work again.
+- **Who:** device.update (operators and admins of the device's group), not admins only. The creator must keep
+  device.update there, or the link stops.
+- **Limits:** 5 live links per service and 50 per server, ended links kept 30 days.
+- **The digest** names how many links are live whenever it goes out. It does not send a digest only for that.
+
 Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
 Windows `remotehound-services`.
 

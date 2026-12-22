@@ -74,6 +74,9 @@ type Notifier struct {
 	PublicURL  func() string
 	Describe   func(resource string) string // "device:dev_x" → "Ada laptop (macOS, group Ops)"
 	Counters   func() Counters              // nil when the firewall is off
+	// LivePublicLinks counts the public links live now (ADR-0020 §5), named
+	// in every security digest while there are any; nil = none.
+	LivePublicLinks func() int
 	// Locate describes where an address is ("Berlin, Germany · AS3320
 	// Deutsche Telekom AG"), or "" (IP location off or unknown).
 	Locate func(addr string) string
@@ -244,6 +247,10 @@ var securityKinds = map[string]string{
 	"firewall.ban|success":    "Addresses banned automatically on the protected ports",
 	// ADR-0015: a quarantine lifted (the instant e-mail went out when it began).
 	"device.posture_clear|success": "Devices cleared after being at risk",
+	// ADR-0020 §5: public links that ended (the instant e-mail went out when
+	// each was made; the digest also says how many are live).
+	"service.public_revoke|success": "Public links revoked",
+	"service.public_end|success":    "Public links that ended (expired, sharing withdrawn, device or service changed)",
 }
 
 // OnAudit receives every audit record (audit.Log.Subscribe). It never blocks
@@ -366,6 +373,14 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.queueLocked(e.Resource, CatSecurity, message{kind: kindTerminal, title: title, owner: e.UserEmail, lead: lead, facts: fs,
 			note:   "If the account's owner did not do this, an admin changes the account's role or disables it, which closes terminal access at once; then select Sign out to end its sessions.",
 			action: "Open your Profile", url: urlRef("/profile")})
+	case "service.public_create":
+		// ADR-0020 §5: a page anyone with the link can open, until it expires.
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindPublicLink, title: "Public link made: {{DEVICE}}",
+			lead: "A device's web page was shared with a public link. Anyone who has the link can open the page, without an account, until it expires or is revoked.",
+			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Service", e.Attrs["service_name"]), factOf("Made by", e.UserEmail),
+				factOf("Works until", utcTime(e.Attrs["expires_at"])), factOf("From", e.ClientAddress)),
+			note:   "If this is not expected, revoke the link on the device's page, under Services. Turning public links off in Settings ends every link at once.",
+			action: "Review the device", url: urlRef("/devices/" + strings.TrimPrefix(e.Resource, "device:") + "?tab=services")})
 	case "device.login_enable":
 		// ADR-0012: root on the device turned it on; nobody here did.
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindPasskeyLogin, title: "Passkey sign-in turned on: {{DEVICE}}",
@@ -783,6 +798,11 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	msg, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
 	if !any {
 		return firstErr
+	}
+	if n.LivePublicLinks != nil {
+		if live := n.LivePublicLinks(); live > 0 {
+			msg.items = append(msg.items, item{text: fmt.Sprintf("Public links live now: %d (anyone with one can open a device's web page)", live)})
+		}
 	}
 	if err := n.deliver(ctx, CatSecurity, msg); err != nil && firstErr == nil {
 		firstErr = err

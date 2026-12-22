@@ -101,6 +101,11 @@ type Service struct {
 	// RH_SERVICE_DOMAIN (ADR-0020 §2): random, fixed for the service's life,
 	// never derived from anything the device sends.
 	WebHost string `json:"web_host,omitempty"`
+	// Public: root on the device allows public links to this http/https
+	// service (`remotehound-services add … --public`, svc= ":public",
+	// ADR-0020 §5). The device's own word, updated in place on every report;
+	// withdrawing it ends the service's links.
+	Public bool `json:"public,omitempty"`
 }
 
 // Key names the service in API paths, saved logins and their sealing AAD:
@@ -1009,7 +1014,12 @@ type Settings struct {
 	// TerminalAccess (ADR-0020 §4): admins may add SSH keys, open a terminal
 	// window and sign in as `<user ID>+jump` to reach approved services from
 	// their own terminal. Off by default.
-	TerminalAccess       bool `json:"terminal_access"`
+	TerminalAccess bool `json:"terminal_access"`
+	// PublicLinks (ADR-0020 §5): people with device.update may share an
+	// approved web service the device allows sharing, with anyone who has
+	// the link, for 1 hour to 7 days. Off by default; turning it off ends
+	// every link.
+	PublicLinks          bool `json:"public_links"`
 	AuditRetentionDays   int  `json:"audit_retention_days"`
 	SessionRetentionDays int  `json:"session_retention_days"`
 	// ConnectionRetentionDays: how long device connection history is kept (ADR-0016).
@@ -1345,7 +1355,45 @@ type State struct {
 	// (ADR-0018), compared at each start.
 	LastStart *StartRecord `json:"last_start,omitempty"`
 	Settings  Settings     `json:"settings"`
+	// PublicLinks (ADR-0020 §5), keyed by PublicLink.ID; added like the task
+	// maps (no schema bump). Ended links are kept for the audit trail until
+	// PublicLinkKeep has passed.
+	PublicLinks map[string]*PublicLink `json:"public_links"`
 }
+
+// PublicLink shares one approved web service with anyone who has its
+// address, until it expires or is revoked (ADR-0020 §5).
+type PublicLink struct {
+	ID        string `json:"id"` // pub_…
+	DeviceID  string `json:"device_id"`
+	ServiceID string `json:"service_id"`
+	Host      string `json:"host"` // its own DNS label under RH_SERVICE_DOMAIN (12 characters, random)
+	// KeyHash: SHA-256 (hex) of the link's key. The key itself is shown once,
+	// to the person who made the link, and never stored.
+	KeyHash   string    `json:"key_hash"`
+	CreatedBy string    `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	EndedAt   time.Time `json:"ended_at,omitzero"`
+	EndedBy   string    `json:"ended_by,omitempty"` // user ID when revoked
+	EndReason string    `json:"end_reason,omitempty"`
+	BytesIn   int64     `json:"bytes_in,omitempty"`
+	BytesOut  int64     `json:"bytes_out,omitempty"`
+}
+
+// Public link limits (ADR-0020 §5).
+const (
+	PublicLinkPrefix     = "pub"
+	PublicLinkMaxHours   = 168
+	PublicLinkDefHours   = 24
+	PublicLinksPerSvc    = 5
+	PublicLinksPerServer = 50
+	PublicLinkKeep       = 30 * 24 * time.Hour
+)
+
+// Live reports whether the link has not ended or expired at now (the
+// service, device and setting are checked separately).
+func (l *PublicLink) Live(now time.Time) bool { return l.EndedAt.IsZero() && now.Before(l.ExpiresAt) }
 
 // SignInLedger records the session cookies RemoteHound issued (ADR-0018), so a
 // correctly signed cookie it never issued (RH_SECRET_KEY misused) is refused.
