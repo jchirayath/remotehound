@@ -229,7 +229,7 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 		s.mu.Unlock()
 		return "", time.Time{}, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "Too many confirmations are active. Try again in a minute.")
 	}
-	s.grants[hashToken(token)] = &grant{userID: userID, sid: sid, expires: exp, settled: s.settled(&pk)}
+	s.grants[hashToken(token)] = &grant{userID: userID, sid: sid, expires: exp, settled: s.settled(&pk), action: action}
 	s.mu.Unlock()
 	s.Audit.Record(ctx, "stepup.ok", audit.Success, "passkey:"+pk.ID, attrs)
 	return token, exp, nil
@@ -243,8 +243,29 @@ func hashToken(t string) string {
 // Granted reports whether token is a live grant for userID in session sid
 // that covers action.
 func (s *Service) Granted(userID, sid, token, action string) bool {
+	if needsOwnConfirmation(action) {
+		return s.takeGrant(userID, sid, token, action)
+	}
 	g, ok := s.grantFor(userID, sid, token)
 	return ok && (g.settled || !needsSettled(action))
+}
+
+// takeGrant uses up a grant made for action itself, settled if action needs
+// it: one confirmation, one use (adding an SSH key, opening terminal access).
+func (s *Service) takeGrant(userID, sid, token, action string) bool {
+	if token == "" || len(token) > 128 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := hashToken(token)
+	g, ok := s.grants[k]
+	if !ok || !s.now().Before(g.expires) || g.userID != userID || subtle.ConstantTimeCompare([]byte(g.sid), []byte(sid)) != 1 ||
+		g.action != action || (needsSettled(action) && !g.settled) {
+		return false
+	}
+	delete(s.grants, k)
+	return true
 }
 
 // GrantExpiry returns when the user's grant for sid ends (zero if none).

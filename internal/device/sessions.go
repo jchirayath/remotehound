@@ -24,6 +24,7 @@ type SessionView struct {
 	DeviceDeleted bool        `json:"device_deleted,omitempty"`
 	Service       string      `json:"service"`
 	ServiceName   string      `json:"service_name,omitempty"` // an added service's name (ADR-0020)
+	Via           string      `json:"via,omitempty"`          // "web" or "terminal" (ADR-0020); "" = the console
 	UserID        string      `json:"user_id"`
 	UserEmail     string      `json:"user_email"`
 	StartedAt     time.Time   `json:"started_at"`
@@ -64,8 +65,8 @@ func toSessionView(a *authz.Actor, ss *model.Session, st *model.State, now time.
 	}
 	v := SessionView{ID: ss.ID, DeviceID: ss.DeviceID, DeviceName: "(deleted device)", Service: ss.Service, UserID: ss.UserID,
 		StartedAt: ss.StartedAt, Active: ss.EndedAt.IsZero(), BytesIn: ss.BytesIn, BytesOut: ss.BytesOut, Recording: ss.Recording,
-		Mine: ss.UserID == a.UserID, Shares: []ShareView{},
-		CanJoin: authz.CanJoinSession(a, ss, devGroup, now) && ss.GuacConnID != "", CanShare: authz.CanShareSession(a, ss), CanTerminate: authz.CanEndSession(a, ss) && ss.EndedAt.IsZero()}
+		Mine: ss.UserID == a.UserID, Shares: []ShareView{}, Via: ss.Via,
+		CanJoin: authz.CanJoinSession(a, ss, devGroup, now) && ss.GuacConnID != "", CanShare: authz.CanShareSession(a, ss) && ss.Via == "", CanTerminate: authz.CanEndSession(a, ss) && ss.EndedAt.IsZero()}
 	if d := st.Devices[ss.DeviceID]; d != nil {
 		v.DeviceName = d.Name
 		if strings.HasPrefix(ss.Service, model.ExtraServicePrefix+"_") {
@@ -169,6 +170,9 @@ func (s *Service) Share(ctx context.Context, a *authz.Actor, sessionID, userID, 
 			if ex := d.ExtraService(ss.Service); ex != nil && model.WebKind(ex.Kind) {
 				return apierr.Conflict(apierr.CodeValidation, "A web page is not shared: the other person opens it themselves.")
 			}
+		}
+		if ss.Via == model.ViaTerminal {
+			return apierr.Conflict(apierr.CodeValidation, "A connection from someone's own terminal is not shared.")
 		}
 		if userID == a.UserID {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/user_id", Code: "SELF", Detail: "You already own this session."}})

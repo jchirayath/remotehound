@@ -24,6 +24,10 @@ Listeners, secrets and the identity provider are configured with environment var
 
 - **RDP certificates**: *Ignore* (the default, and what servers did before this setting) accepts any RDP certificate. *Verify* accepts only a certificate that matches the device's pinned fingerprint or is valid from a certificate authority. Windows RDP certificates are self-signed, so pin each machine's fingerprint on its **Services** tab (see [Devices](/docs/devices)) before switching to *Verify*, or its connections fail. Admins can also override this per device. Changing it asks for your passkey.
 
+## Terminal access
+
+- **Allow terminal access (admins only)**: off by default. When on, admins can add SSH keys and open a window of 1 to 12 hours on their [Profile](/docs/profile) to reach devices' SSH, RDP and VNC services from their own SSH client, with RemoteHound's SSH tunnel port as the jump host. Nobody else can use it, and web pages on devices are never reachable this way. Turning it on asks for your passkey when step-up is on (like other security settings). Turning it off ends every open terminal login at once, closes everyone's window and refuses new ones; it does not delete anyone's keys. **Session recording does not cover terminal access**: each connection and its size are in connection history, but not what is typed; keep it off if every session must be recorded.
+
 ## Recording
 
 - **Record sessions** records the screen of every new session. Tell your users when this is on.

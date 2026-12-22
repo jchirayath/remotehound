@@ -20,11 +20,13 @@
  * A device at risk shows a banner, and Connect is refused; admins may "Connect anyway"
  * (posture_override: true, passkey every time).
  * Connections tab (ADR-0016): the timeline and list of connections (device-connections.js; ?range=).
+ * Services tab, for admins with terminal access on (ADR-0020 §4): GET /me/terminal once, and the OpenSSH
+ * command for each SSH/RDP/VNC service (device-terminal.js).
  * Tabs are mirrored in ?tab= so a link can open a specific tab.
  */
 import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
-import { api } from '../lib/api.js'
+import { api, terminal } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
 import {
   page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
@@ -46,6 +48,7 @@ import { passkeyCard } from './device-passkey.js'
 import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { reinstallCard } from './device-reinstall.js'
 import { extraServicesSection } from './device-extra-services.js'
+import { terminalSection } from './device-terminal.js'
 import { connectEntries, labelFor } from '../lib/extra-services-data.js'
 import { connectPlan, connectBody, mayUsePasskey } from '../lib/passkey-login-data.js'
 import { openRunDialog, openRunOutput } from './task-run.js'
@@ -82,7 +85,7 @@ export default function render(ctx) {
   async function loadDevice() {
     replace(root, skeleton('detail', 3))
     try {
-      const [r, gm] = await Promise.all([api.get(path, null, { signal: ctx.signal }), groupMap(), loadMyCreds()])
+      const [r, gm] = await Promise.all([api.get(path, null, { signal: ctx.signal }), groupMap(), loadMyCreds(), loadMyTerminal()])
       device = r.data
       gmap = gm
       const [, moves] = await Promise.all([loadMyPasskeys(), can('device.connect') ? loadLoginMoves(device, ctx.signal) : null])
@@ -147,6 +150,17 @@ export default function render(ctx) {
       myCreds = new Map((r.data || []).filter(c => c.device_id === id).map(c => [c.service, c]))
     } catch (err) {
       myCreds = new Map() // optional decoration: Connect still works with the device login
+    }
+  }
+
+  /** The user's terminal access (ADR-0020 §4, admins): the commands on the Services tab; null when not loaded. */
+  let myTerminal = null
+  async function loadMyTerminal() {
+    if (!can('terminal.use')) return
+    try {
+      myTerminal = (await terminal.get({ signal: ctx.signal })).data
+    } catch (err) {
+      myTerminal = null // optional: the Services tab then shows no terminal commands
     }
   }
 
@@ -564,7 +578,8 @@ export default function render(ctx) {
           ...(s.kind === 'rdp' && s.certificate ? certRows(s) : []),
         ]))))
         : emptyState('device.services', { action: editable ? button({ label: 'Add SSH', icon: 'action.add', variant: 'primary', onClick: () => serviceForm('ssh', null) }) : null }),
-      extraServicesSection(device, { options: SERVICE_OPTIONS, onChanged: (d) => { device = keepSingle(d) || device; activeTab = 'services'; paint() } }))
+      extraServicesSection(device, { options: SERVICE_OPTIONS, onChanged: (d) => { device = keepSingle(d) || device; activeTab = 'services'; paint() } }),
+      terminalSection(device, myTerminal, { accountFor: (key) => myCreds.get(key)?.username || '' }))
   }
 
   /** RDP certificate rows: how it is checked, the pin, and (admins) the button to change them. */

@@ -38,6 +38,8 @@ const (
 	CodeServiceNotFwd        = "SERVICE_NOT_FORWARDED"
 	CodeServiceNotApproved   = "SERVICE_NOT_APPROVED" // an extra service still waiting or refused (ADR-0020)
 	CodeWebPagesOff          = "WEB_PAGES_OFF"        // an http/https service on a server without RH_SERVICE_DOMAIN (ADR-0020)
+	CodeTerminalOff          = "TERMINAL_OFF"         // terminal access is off in Settings (ADR-0020 §4)
+	CodeNoSSHKey             = "NO_SSH_KEY"           // opening terminal access without an SSH key
 	CodeGuacUnavailable      = "GUAC_UNAVAILABLE"
 	CodeEnrollInvalid        = "ENROLL_CODE_INVALID"
 	CodeEnrollUsed           = "ENROLL_CODE_USED"

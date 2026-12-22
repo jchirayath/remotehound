@@ -69,6 +69,11 @@ const ProvisioningManage = "provisioning.manage"
 // under any name, and would be sent a password they may use but never read.
 const DeviceMoveSharedLogin = "device.move_shared_login"
 
+// TerminalUse: add SSH keys, open a terminal window and reach approved
+// services from one's own SSH client through the jump login (ADR-0020 §4).
+// Admins only; giving it to operators is a new decision, not a setting.
+const TerminalUse = "terminal.use"
+
 // DevicePosture: clear a device's quarantine, mark it at risk, and connect to
 // it anyway while it is at risk (ADR-0015). Admins only.
 const DevicePosture = "device.posture"
@@ -89,7 +94,7 @@ var grants = map[string][]string{
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
 		FirewallRead, FirewallWrite, TasksRead, TasksRun, TasksManageScripts,
-		ProvisioningManage, DevicePosture, DeviceMoveSharedLogin,
+		ProvisioningManage, DevicePosture, DeviceMoveSharedLogin, TerminalUse,
 	},
 }
 

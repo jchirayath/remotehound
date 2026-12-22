@@ -273,7 +273,8 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		revoked = s.GuacSessions.Revoke(r.Context(), a.UserID)
 	}
 	web := s.revokeWeb(a.UserID, "signed_out")
-	s.Audit.Record(r.Context(), "auth.logout", audit.Success, "", map[string]any{"guacamole_sessions": revoked, "web_sign_ins": web})
+	jump := s.closeTerminalFor(a.UserID, "signed_out")
+	s.Audit.Record(r.Context(), "auth.logout", audit.Success, "", map[string]any{"guacamole_sessions": revoked, "web_sign_ins": web, "terminal_logins": jump})
 	if sess := sessionFrom(r.Context()); sess != nil {
 		s.StepUp.RevokeSession(sess.SID)
 	}

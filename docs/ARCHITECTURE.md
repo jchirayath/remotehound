@@ -160,6 +160,7 @@ internal/auth/              provider registry (Entra, Google, Apple, Facebook, G
 internal/tunnel/            embedded SSH server: device auth, forward policy, port allocator, presence, kick, metrics
 internal/guac/              JSON-auth sealer, Guacamole REST client, integration checks, connect URL builder
 internal/svcproxy/          web pages on devices: one-time links, per-host sign-ins, reverse proxy through the tunnel (ADR-0020)
+                            (terminal access, ADR-0020 §4: the `<user ID>+jump` login is internal/tunnel/jump.go, its checks internal/device/jump.go)
 internal/enroll/            enrollment codes, script rendering (sh / ps1), redeem
 internal/device/            device service: CRUD, services, credentials (sealed), probes
                            moving saved logins to a machine's new entry (loginmove.go, ADR-0017)

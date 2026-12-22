@@ -169,6 +169,15 @@ paths:
     delete: { tags: [auth], summary: "Delete one of my passkeys (dangerous action: may answer 403 STEPUP_REQUIRED; audited passkey.delete)", responses: { "204": { description: deleted }, "403": { $ref: "#/components/responses/Problem" }, "404": { description: PASSKEY_NOT_FOUND } } }
   /api/v1/me/stepup:
     post: { tags: [auth], summary: "Answer a step-up challenge (from a STEPUP_REQUIRED problem) with a navigator.credentials.get() result. On success sets the HttpOnly SameSite=Strict step-up cookie (__Host-rh_stepup): dangerous actions from this session and browser are allowed for 5 minutes. Audited stepup.ok / stepup.failed.", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StepUpAssertion" } } } }, responses: { "200": { description: confirmed, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { confirmed_until: { type: string, format: date-time } } } } } } } }, "400": { description: "STEPUP_CHALLENGE_INVALID (unknown, expired, used, or another user's/session's challenge), STEPUP_FAILED (wrong origin, RP ID, no UV, bad signature, unknown credential) or VALIDATION_FAILED" } } }
+  /api/v1/me/terminal:
+    get: { tags: [auth], summary: "Terminal access (ADR-0020 §4): whether it is on and allowed for you (admins), your SSH keys, and your terminal window.", responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TerminalAccess" } } } } } } } }
+    post: { tags: [auth], summary: "Open your terminal window for 1-12 hours (default 8). Admins only. Always confirmed with a passkey at least 24 hours old (step-up action user.terminal_open). Audited user.terminal_open.", requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, properties: { hours: { type: integer, minimum: 1, maximum: 12 } } } } } }, responses: { "200": { description: open, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TerminalAccess" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW" }, "409": { description: "TERMINAL_OFF or NO_SSH_KEY" } } }
+    delete: { tags: [auth], summary: "Close your terminal window; your open jump logins end at once. Audited user.terminal_close.", responses: { "200": { description: closed, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TerminalAccess" } } } } } } } }
+  /api/v1/me/ssh-keys:
+    post: { tags: [auth], summary: "Add an SSH public key for terminal access (ed25519, or RSA of 3072 bits or more; at most 5). Admins only. Always confirmed with a passkey (step-up action user.ssh_key_add). Audited user.ssh_key_add.", requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [name, public_key], properties: { name: { type: string, maxLength: 60 }, public_key: { type: string, description: "one authorized_keys line; the comment is dropped" } } } } } }, responses: { "201": { description: added, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TerminalAccess" } } } } } }, "400": { description: VALIDATION_FAILED }, "403": { description: "AUTH_FORBIDDEN, STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }, "409": { description: "TERMINAL_OFF, or VALIDATION_FAILED for a sixth key or one added already" } } }
+  /api/v1/me/ssh-keys/{id}:
+    parameters: [ { $ref: "#/components/parameters/Id" } ]
+    delete: { tags: [auth], summary: "Remove one of your SSH keys; your open jump logins end at once. Audited user.ssh_key_delete.", responses: { "200": { description: removed, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/TerminalAccess" } } } } } }, "404": { description: NOT_FOUND } } }
   /api/v1/users/{id}/passkeys:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     delete: { tags: [users], summary: "Remove every passkey of another user who lost theirs (user.write; dangerous action; 409 for yourself — use Profile)", responses: { "200": { description: "{removed}" }, "403": { $ref: "#/components/responses/Problem" }, "404": { description: USER_NOT_FOUND }, "409": { description: LAST_ADMIN (yourself) } } }
@@ -897,6 +906,17 @@ components:
         challenge_id: { type: string }
         name: { type: string, maxLength: 64 }
         credential: { type: object, properties: { id: { type: string }, type: { type: string, enum: [public-key] }, response: { type: object, properties: { client_data_json: { type: string }, attestation_object: { type: string }, transports: { type: array, maxItems: 8, items: { type: string } } } } } }
+    TerminalAccess:
+      type: object
+      properties:
+        enabled: { type: boolean, description: "terminal access is on in Settings" }
+        allowed: { type: boolean, description: "you hold terminal.use (admins)" }
+        open: { type: boolean }
+        until: { type: string, format: date-time, description: "while open" }
+        login: { type: string, description: "<user ID>+jump, the SSH user for ssh -J" }
+        host: { type: string }
+        port: { type: integer }
+        keys: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, type: { type: string }, fingerprint: { type: string }, added_at: { type: string, format: date-time }, waiting: { type: boolean, description: "added while the window was open: signs in only after it is opened again" } } } }
     StepUpAssertion:
       type: object
       required: [challenge_id, credential]
@@ -1206,7 +1226,7 @@ components:
     Share: { type: object, properties: { user_id: { type: string }, user_email: { type: string }, mode: { type: string, enum: [view, control] }, expires_at: { type: string, format: date-time } } }
     Session:
       type: object
-      properties: { id: { type: string }, device_id: { type: string }, device_name: { type: string }, device_deleted: { type: boolean, description: "the device this row refers to has since been deleted; omitted when false" }, service: { type: string }, user_id: { type: string, description: owner }, user_email: { type: string }, started_at: { type: string }, ended_at: { type: string }, active: { type: boolean }, bytes_in: { type: integer }, bytes_out: { type: integer }, recording: { type: string }, mine: { type: boolean }, shares: { type: array, items: { $ref: "#/components/schemas/Share" } }, my_share: { oneOf: [ { $ref: "#/components/schemas/Share" }, { type: "null" } ] }, can_join: { type: boolean }, can_share: { type: boolean }, can_terminate: { type: boolean } }
+      properties: { id: { type: string }, device_id: { type: string }, device_name: { type: string }, device_deleted: { type: boolean, description: "the device this row refers to has since been deleted; omitted when false" }, service: { type: string }, via: { type: string, enum: [web, terminal], description: "how it was reached (ADR-0020); omitted for the console" }, user_id: { type: string, description: owner }, user_email: { type: string }, started_at: { type: string }, ended_at: { type: string }, active: { type: boolean }, bytes_in: { type: integer }, bytes_out: { type: integer }, recording: { type: string }, mine: { type: boolean }, shares: { type: array, items: { $ref: "#/components/schemas/Share" } }, my_share: { oneOf: [ { $ref: "#/components/schemas/Share" }, { type: "null" } ] }, can_join: { type: boolean }, can_share: { type: boolean }, can_terminate: { type: boolean } }
     CredentialView: { type: object, properties: { device_id: { type: string }, device_name: { type: string }, device_deleted: { type: boolean, description: "the device this row refers to has since been deleted; omitted when false" }, service: { type: string }, username: { type: string }, updated_at: { type: string } } }
     ProviderInfo: { type: object, properties: { id: { type: string }, name: { type: string }, kind: { type: string, enum: [entra, google, apple, facebook, github, oidc] } } }
     SessionList: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Session" } }, meta: { $ref: "#/components/schemas/Meta" } } }
@@ -1228,6 +1248,7 @@ components:
         roles_map: { type: object, description: "merge patch: a null value removes that mapping", additionalProperties: { type: [string, "null"], enum: [admin, operator, viewer, null] } }
         default_group_id: { type: string }
         vnc_enabled: { type: boolean }
+        terminal_access: { type: boolean, description: "ADR-0020 §4: admins may reach approved services from their own SSH client through the <user ID>+jump login. Off by default; turning it on needs step-up settings.security; turning it off ends every open jump login." }
         client_logs_enabled: { type: boolean }
         audit_retention_days: { type: integer, minimum: 30, maximum: 3650 }
         session_retention_days: { type: integer, minimum: 7, maximum: 3650 }

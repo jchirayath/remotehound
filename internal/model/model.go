@@ -468,7 +468,36 @@ type User struct {
 	// SessionGen invalidates every issued session cookie when bumped
 	// (disable, role change, "sign out everywhere").
 	SessionGen int `json:"session_gen"`
+	// Terminal access (ADR-0020 §4, admins only): the SSH public keys this
+	// person signs in to `<user ID>+jump` with, and until when their terminal
+	// window is open (zero: closed). Outside the window no key signs in.
+	SSHKeys       []UserSSHKey `json:"ssh_keys,omitempty"`
+	TerminalUntil time.Time    `json:"terminal_until,omitzero"`
+	// TerminalOpenedAt: when the window was last opened. A key added after it
+	// signs in only once the window is opened again (with its own passkey).
+	TerminalOpenedAt time.Time `json:"terminal_opened_at,omitzero"`
 }
+
+// KeyUsable reports whether k may sign in during the current window: it was
+// added before the window was opened.
+func (u *User) KeyUsable(k UserSSHKey) bool { return !k.AddedAt.After(u.TerminalOpenedAt) }
+
+// UserSSHKey is one of a person's SSH public keys for terminal access.
+type UserSSHKey struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	PublicKey   string    `json:"public_key"`  // authorized_keys line, comment dropped
+	Fingerprint string    `json:"fingerprint"` // SHA256:…
+	AddedAt     time.Time `json:"added_at"`
+}
+
+// TerminalOpen reports whether the person's terminal window is open at now.
+func (u *User) TerminalOpen(now time.Time) bool {
+	return !u.TerminalUntil.IsZero() && now.Before(u.TerminalUntil)
+}
+
+// MaxSSHKeys is how many SSH keys one person may add (ADR-0020 §4).
+const MaxSSHKeys = 5
 
 // HasIdentity reports whether provider:subject is linked to the user.
 func (u *User) HasIdentity(provider, subject string) bool {
@@ -510,7 +539,17 @@ type Session struct {
 	BytesOut      int64     `json:"bytes_out"`
 	ClientAddress string    `json:"client_address"`
 	Recording     string    `json:"recording"`
+	// Via: how the person reached the service: "" (the console), "web" (a
+	// web page, ADR-0020 §2) or "terminal" (their own SSH client through the
+	// jump login, §4).
+	Via string `json:"via,omitempty"`
 }
+
+// Session.Via values.
+const (
+	ViaWeb      = "web"
+	ViaTerminal = "terminal"
+)
 
 // ActiveShare returns the user's unexpired grant on the session, if any.
 func (s *Session) ActiveShare(userID string, now time.Time) *Share {
@@ -967,8 +1006,12 @@ type Settings struct {
 	DefaultGroupID         string            `json:"default_group_id"`
 	VNCEnabled             bool              `json:"vnc_enabled"`
 	ClientLogsEnabled      bool              `json:"client_logs_enabled"`
-	AuditRetentionDays     int               `json:"audit_retention_days"`
-	SessionRetentionDays   int               `json:"session_retention_days"`
+	// TerminalAccess (ADR-0020 §4): admins may add SSH keys, open a terminal
+	// window and sign in as `<user ID>+jump` to reach approved services from
+	// their own terminal. Off by default.
+	TerminalAccess       bool `json:"terminal_access"`
+	AuditRetentionDays   int  `json:"audit_retention_days"`
+	SessionRetentionDays int  `json:"session_retention_days"`
 	// ConnectionRetentionDays: how long device connection history is kept (ADR-0016).
 	ConnectionRetentionDays int `json:"connection_retention_days"`
 	// StepUpPolicy (ADR-0009): when dangerous actions need a fresh passkey

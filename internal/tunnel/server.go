@@ -19,6 +19,10 @@
 //   - Refused: shell, pty, X11, agent forwarding, env, subsystems, any other
 //     exec, and every "direct-tcpip" (local forward) — a device key can never
 //     be used to reach anything on the server side.
+//   - Terminal access (ADR-0020 §4): the separate `<user ID>+jump` login is a
+//     PERSON's (admin) SSH key, never a device's, and may open only
+//     "direct-tcpip" to an approved service of a device. Its policy is in
+//     jump.go.
 //   - One live connection per device: a new login replaces the old one, which
 //     heals half-open sessions after NAT/network changes.
 //
@@ -254,6 +258,11 @@ type Server struct {
 	loginTimeout time.Duration              // a +login connection's budget (tests shorten it)
 	loginLogins  map[string]bool            // device ID -> a +login connection is open
 	loginStarts  map[string][]time.Time     // device ID -> +login connections in the last minute
+
+	jump     atomic.Pointer[jumpBox]           // terminal access (ADR-0020 §4); nil: jump logins refused
+	jumpMu   sync.Mutex                        //
+	jumps    map[string]map[*jumpConn]struct{} // user ID -> open jump logins
+	jumpTick time.Duration                     // how often an open jump login is checked again (tests shorten it)
 }
 
 type enrollerBox struct{ e Enroller }
@@ -301,7 +310,8 @@ func New(cfg Config) (*Server, error) {
 		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
 		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{},
-		loginTimeout: loginTimeout, loginLogins: map[string]bool{}, loginStarts: map[string][]time.Time{}}
+		loginTimeout: loginTimeout, loginLogins: map[string]bool{}, loginStarts: map[string][]time.Time{},
+		jumps: map[string]map[*jumpConn]struct{}{}, jumpTick: jumpTick}
 	s.sshCfg = &ssh.ServerConfig{
 		// No SHA-1 key exchange or MAC. Every client the bootstrap supports
 		// (OpenSSH ≥ 7.4, incl. Windows 10's 7.7) offers curve25519-sha256 and
@@ -570,6 +580,9 @@ func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	id := meta.User()
 	if code := codeUser(id); code != "" {
 		return s.authCodeKey(meta, code, key)
+	}
+	if user, ok := strings.CutSuffix(id, jumpSuffix); ok {
+		return s.authJump(meta, user, key) // a person, never a device (jump.go)
 	}
 	install, task, login := false, false, false
 	if dev, ok := strings.CutSuffix(id, installSuffix); ok {
@@ -962,6 +975,10 @@ func (s *Server) handshake(ctx context.Context, c net.Conn) {
 		done:      make(chan struct{}),
 		lastAlive: time.Now(),
 	}
+	if user := ext["jump_user"]; user != "" {
+		s.serveJump(ctx, sconn, chans, reqs, user, ext["jump_key"], ip) // a person: never a device tunnel (jump.go)
+		return
+	}
 	if enr := ext["enrollment_id"]; enr != "" {
 		// A code login: no device, not registered, until hello (ADR-0005).
 		if !s.acquireCodeLogin(enr) {
@@ -1328,6 +1345,17 @@ var ErrNoForward = errors.New("service not forwarded")
 // figures, and refusing or removing the service, or the tunnel ending, closes
 // it. No session is recorded here; the caller records one per sign-in.
 func (s *Server) DialService(ctx context.Context, deviceID, svcKey, origin string) (net.Conn, error) {
+	c, err := s.dialService(ctx, deviceID, svcKey, origin, "web_", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// dialService is DialService returning the channel itself. It is filed in
+// the forward's connections under id, or idPrefix and a random suffix when id
+// is "". admit, when set, replaces the SessionGate (the jump login's own).
+func (s *Server) dialService(ctx context.Context, deviceID, svcKey, origin, idPrefix, id string, admit func(deviceID, svcKey string) bool) (*chanConn, error) {
 	s.mu.RLock()
 	dc := s.conns[deviceID]
 	s.mu.RUnlock()
@@ -1346,7 +1374,12 @@ func (s *Server) DialService(ctx context.Context, deviceID, svcKey, origin strin
 	if f == nil || f.closed.Load() {
 		return nil, ErrNoForward
 	}
-	if g, ok := s.cfg.Hooks.(SessionGate); ok && !g.AdmitSession(deviceID, svcKey) {
+	if admit == nil {
+		if g, ok := s.cfg.Hooks.(SessionGate); ok {
+			admit = g.AdmitSession
+		}
+	}
+	if admit != nil && !admit(deviceID, svcKey) {
 		metrics.Default.Inc("remotehound_tunnel_sessions_refused_total", "Listener connections refused before reaching the device (ADR-0015).", "service", f.kind)
 		return nil, ErrNoForward
 	}
@@ -1377,7 +1410,10 @@ func (s *Server) DialService(ctx context.Context, deviceID, svcKey, origin strin
 		return nil, o.err
 	}
 	go ssh.DiscardRequests(o.reqs)
-	c := &chanConn{Channel: o.ch, f: f, id: "web_" + ids.Hex(8)}
+	if id == "" {
+		id = idPrefix + ids.Hex(8)
+	}
+	c := &chanConn{Channel: o.ch, f: f, id: id}
 	f.connMu.Lock()
 	f.conns[c.id] = c
 	f.connMu.Unlock()

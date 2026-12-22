@@ -902,6 +902,7 @@ type settingsPatch struct {
 	DefaultGroupID          *string             `json:"default_group_id"`
 	VNCEnabled              *bool               `json:"vnc_enabled"`
 	ClientLogsEnabled       *bool               `json:"client_logs_enabled"`
+	TerminalAccess          *bool               `json:"terminal_access"`
 	AuditRetentionDays      *int                `json:"audit_retention_days"`
 	SessionRetentionDays    *int                `json:"session_retention_days"`
 	ConnectionRetentionDays *int                `json:"connection_retention_days"`
@@ -1184,6 +1185,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.VNCEnabled != nil {
 			set("vnc_enabled", func() { x.VNCEnabled = *p.VNCEnabled })
 		}
+		if p.TerminalAccess != nil {
+			set("terminal_access", func() { x.TerminalAccess = *p.TerminalAccess })
+		}
 		if p.ClientLogsEnabled != nil {
 			set("client_logs_enabled", func() { x.ClientLogsEnabled = *p.ClientLogsEnabled })
 		}
@@ -1366,6 +1370,20 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if is := postureRule(&out); is != postureWas { // what quarantines a device
 		attrs["posture_before"], attrs["posture_after"] = postureWas, is
 	}
+	if p.TerminalAccess != nil && !out.TerminalAccess {
+		// Off closes every window and ends every open jump login now, so
+		// turning it on again opens nothing until people open it themselves.
+		_ = s.Store.Update(func(st *model.State) error {
+			for _, u := range st.Users {
+				if !u.TerminalUntil.IsZero() {
+					u.TerminalUntil = time.Time{}
+					u.Touch(time.Now().UTC())
+				}
+			}
+			return nil
+		})
+		attrs["terminal_logins_ended"] = s.endJump("", "terminal_off")
+	}
 	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
 	if postureRule(&out) != postureWas && s.Posture != nil {
 		// Device posture checks (ADR-0015): create, retime or stop the
@@ -1439,6 +1457,10 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	}
 	if (p.SessionIdleMinutes != nil && *p.SessionIdleMinutes != cur.SessionIdleMinutes) ||
 		(p.SessionAbsoluteHours != nil && *p.SessionAbsoluteHours != cur.SessionAbsoluteHours) {
+		auth = true
+	}
+	// Terminal access (ADR-0020 §4) opens a new way in; turning it off only narrows.
+	if p.TerminalAccess != nil && *p.TerminalAccess && !cur.TerminalAccess {
 		auth = true
 	}
 	// Evidence: turning recording off or shortening what is kept destroys it.

@@ -557,11 +557,12 @@
     },
     "profile": {
       "title": "Profile",
-      "purpose": "Manage your own account: theme, the sign-in methods linked to it, your passkeys, and your saved logins for devices.",
+      "purpose": "Manage your own account: theme, the sign-in methods linked to it, your passkeys, terminal access (admins), and your saved logins for devices.",
       "how_to": [
         "Pick **System**, **Light** or **Dark** under Appearance. The choice follows you to other browsers.",
         "Under **Sign-in methods**, select **Link** to add another provider, or **Unlink** to remove one. You always keep at least one.",
         "Under **Passkeys**, give it a name and select **Add a passkey**, then confirm on your device. Rename or delete passkeys from the list; deleting asks you to confirm with a passkey.",
+        "Admins: under **Terminal access**, add your SSH public key, then select **Open terminal access** for 1 to 12 hours and use the command shown. Both ask you to confirm with a passkey. Select **Close** when you are done.",
         "Under **My saved logins**, select **Save a login**, choose the device and service, then enter your own username and password. Connect then uses your login.",
         "If you are an admin, choose which **E-mail notifications** you get: new devices, firewall changes, and the security digest."
       ],
@@ -593,6 +594,14 @@
         {
           "problem": "I lost the device that held my only passkey",
           "fix": "Ask another admin to open Users, edit you and select Remove passkeys, then add a new one. If you are the only admin, see the recovery steps in the guide."
+        },
+        {
+          "problem": "Open terminal access says the passkey is too new",
+          "fix": "Opening terminal access needs a passkey you added at least 24 hours ago, so one somebody else added is noticed first. Use an older passkey, or wait."
+        },
+        {
+          "problem": "My SSH client says Permission denied (publickey) at the jump login",
+          "fix": "Check that the window is open, that the login is your user ID with +jump exactly as shown, and that your client offers the key you added (ssh -i with that key's file). Signing out and a role change both close the window."
         }
       ],
       "doc": "/docs/profile"
@@ -840,6 +849,7 @@
     "device.extra_web_url": "The page's own address. Open signs you in there for up to 8 hours, never longer than your RemoteHound sign-in, and only while you can still connect to this device. The address is a separate site from RemoteHound, so the page can never act as you in the console.",
     "device.extra_cert_fingerprint": "An https page usually has a self-signed certificate, so any certificate is accepted. An admin can pin its SHA-256 fingerprint: the page then opens only while the device's service presents that exact certificate.",
     "device.extra_target_network": "The device forwards this to another machine on its own network, which is not enrolled in RemoteHound. Approving it always asks for your passkey. That machine's own login still applies.",
+    "device.terminal": "Commands for your own SSH client, through RemoteHound's jump login (OpenSSH 7.3 or later). SSH opens a shell on the machine; for RDP and VNC the command forwards a local port, which your Remote Desktop or VNC app then connects to. Each connection is checked like Connect and appears in connection history. Web pages open only from the console.",
     "device.reinstall": "For a client that is broken or no longer connects. The device keeps its entry, its key and everyone's saved logins, because it proves itself with the key it already has. Needs someone at the device. If its RemoteHound folder is gone (a wiped disk), enroll it again and move the logins instead.",
     "device.os_support": "This Mac runs a macOS version Apple no longer updates: security holes found since are not fixed on it. Remote access still works, but treat the machine as exposed, and upgrade it if its hardware allows (RemoteHound can help with that remotely).",
     "device.product": "The machine's product name (for example Mac Studio (2025), or the maker and model of a Linux PC), as the device reported it at its last connect. Needs client version 9; it is not proven.",
@@ -892,6 +902,7 @@
     "settings.connect_token_ttl_seconds": "How long a Connect link stays valid before it must be used, 15 to 600 seconds. Shorter is safer.",
     "settings.default_group_id": "Group for new devices when the enrollment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
+    "settings.terminal_access": "Off by default. When on, admins can add SSH keys and open a window (1 to 12 hours) on their Profile to reach SSH, RDP and VNC services from their own SSH client through RemoteHound. Turning it on may ask for your passkey; turning it off ends every open terminal login at once.",
     "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
     "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
     "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours. Their remote sessions end at the same time, even with a desktop open.",
@@ -947,6 +958,18 @@
     "profile.passkeys_required": "This server requires a passkey for dangerous actions, and you have none. Add one below; until then those actions are blocked for you.",
     "profile.passkeys_recovery": "An admin started RemoteHound with RH_STEPUP_RECOVERY, so dangerous actions are not confirmed for up to an hour. Every one is recorded in the audit log.",
     "profile.passkeys_unsupported": "Passkeys need a current browser on the server's public HTTPS address. Open RemoteHound there to add one.",
+    "profile.terminal": "Admins only. Reach devices from your own SSH client (ssh, scp, or an RDP or VNC app through a port forward) instead of the browser, using RemoteHound as a jump host. You sign in with an SSH key you add here, and only during a window you open; every connection is a session in connection history, and End in the console closes it.",
+    "profile.terminal_off": "An admin turns it on in Settings → Terminal access. Until then nobody can add keys or open a window, and the jump login refuses everyone.",
+    "profile.terminal_no_passkey": "Adding an SSH key and opening terminal access always ask for your passkey, and opening needs a passkey you added at least 24 hours ago. Add one under Passkeys.",
+    "profile.terminal_window": "Your SSH client can sign in only while the window is open: 1 to 12 hours, and it closes early when you sign out, your role changes or you select Close. Closing ends your open terminal logins at once; so does removing a key. Opening asks for a passkey you added at least 24 hours ago.",
+    "profile.terminal_hours": "How long the window stays open. It also closes when you sign out of RemoteHound.",
+    "profile.terminal_command": "The jump login is your user ID with +jump. Replace ACCOUNT with your user name on the machine and DEVICE_ID with the device's ID (on its Overview tab). If your SSH agent holds several keys, add -i with the path to the key you added here and -o IdentitiesOnly=yes, or the server may stop after two wrong keys.",
+    "profile.ssh_key_waiting": "Added while terminal access was open, so it signs in only after you open terminal access again (Close, then Open). A key someone else added with your session cannot be used without your passkey.",
+    "profile.terminal_known_hosts": "Add this line to ~/.ssh/known_hosts before your first connection, so your client checks it is really RemoteHound rather than asking you to trust whatever answers. The device's own host key is still asked for the first time.",
+    "profile.ssh_keys": "The public keys your SSH client may sign in to the jump login with: ed25519, or RSA of 3072 bits or more. At most 5. Only the public key is stored.",
+    "profile.ssh_key_name": "A name that tells your keys apart, such as the computer it lives on. 1 to 60 characters.",
+    "profile.ssh_key_public": "One line from your .pub file, for example the contents of ~/.ssh/id_ed25519.pub. Never paste the private key. Adding a key always asks for your passkey.",
+    "profile.ssh_key_remove": "Your SSH client can no longer sign in with this key, and your open terminal logins end now. You can add it again later.",
     "profile.passkey_delete": "You will no longer be able to confirm with it. Deleting a passkey asks you to confirm with a passkey first.",
     "profile.passkey_delete_last": "This is your last passkey. Without one, dangerous actions are blocked for you when passkeys are required. You can add a new one at any time.",
     "profile.passkey_added": "Dangerous actions now ask you to confirm with a passkey when the server's policy covers you.",
@@ -1328,6 +1351,11 @@
       "body": "Add a passkey to confirm dangerous actions with Touch ID, Windows Hello, your phone or a security key.",
       "icon": "object.lock"
     },
+    "profile.ssh_keys": {
+      "title": "No SSH keys yet",
+      "body": "Add the public key of the SSH client you will use. Opening terminal access needs at least one.",
+      "icon": "domain.object.credential"
+    },
     "device.connections": {
       "title": "No connections recorded yet",
       "body": "Connections are listed here from the first time the device connects after this server started recording them."
@@ -1446,6 +1474,16 @@
       "title": "Web pages on devices are off",
       "fix": "This server has no separate domain for device web pages. An admin sets RH_SERVICE_DOMAIN (with wildcard DNS and Caddy's on-demand certificates) and restarts RemoteHound; then approve the page again.",
       "doc": "/docs/devices"
+    },
+    "TERMINAL_OFF": {
+      "title": "Terminal access is off",
+      "fix": "An admin turns it on in Settings → Terminal access. Until then no SSH keys can be added and no terminal window opened.",
+      "doc": "/docs/profile"
+    },
+    "NO_SSH_KEY": {
+      "title": "Add an SSH key first",
+      "fix": "Terminal access signs your SSH client in with one of your keys. Add its public key under Profile → Terminal access, then open the window.",
+      "doc": "/docs/profile"
     },
     "SERVICE_NOT_APPROVED": {
       "title": "That service is waiting for approval",
@@ -1649,7 +1687,7 @@
     },
     "PASSKEY_TOO_NEW": {
       "title": "This passkey is too new to sign in to machines",
-      "fix": "A passkey can sign you in to machines 24 hours after you added it, so that one added by somebody else is noticed first. Until then, connect with a password or use a passkey you added earlier.",
+      "fix": "A passkey can sign you in to machines, or open terminal access, 24 hours after you added it, so that one added by somebody else is noticed first. Until then, use a passkey you added earlier, or connect with a password.",
       "doc": "/docs/errors"
     },
     "PASSKEY_LOGIN_UNAVAILABLE": {

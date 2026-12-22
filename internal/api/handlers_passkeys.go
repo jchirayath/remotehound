@@ -74,6 +74,9 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 			if action == stepup.ActPostureClear || action == stepup.ActPostureOverride {
 				msg = "A passkey can clear a device at risk, or connect to one anyway, 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask another admin."
 			}
+			if action == stepup.ActTerminalOpen || action == stepup.ActSSHKeyAdd {
+				msg = "A passkey can add SSH keys and open terminal access 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey."
+			}
 			if action == stepup.ActServiceApproveNetwork {
 				msg = "A passkey can approve a service that reaches another machine on a device's network 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask someone else in the group."
 			}
@@ -339,6 +342,30 @@ func (s *Server) resetUserPasskeys(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	// A reset answers a compromised account: its SSH keys go and its
+	// terminal access closes too, in one change.
+	var fps []string
+	err = s.Store.Update(func(st *model.State) error {
+		fps = fps[:0]
+		if u, ok := st.Users[id]; ok && (len(u.SSHKeys) > 0 || !u.TerminalUntil.IsZero()) {
+			for _, k := range u.SSHKeys {
+				fps = append(fps, k.Fingerprint)
+			}
+			u.SSHKeys, u.TerminalUntil = nil, time.Time{}
+			u.Touch(time.Now().UTC())
+		}
+		return nil
+	})
+	ended := s.endJump(id, "passkeys_reset") // whatever the store said: the logins end now
+	if err != nil {
+		s.Audit.Record(r.Context(), "user.terminal_close", audit.Failure, "user:"+id, map[string]any{"reason": "passkeys_reset", "logins_ended": ended})
+		s.fail(w, r, err)
+		return
+	}
+	if ended > 0 || len(fps) > 0 {
+		s.Audit.Record(r.Context(), "user.terminal_close", audit.Success, "user:"+id,
+			map[string]any{"reason": "passkeys_reset", "logins_ended": ended, "ssh_keys_removed": fps})
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"removed": n}, nil)
 }

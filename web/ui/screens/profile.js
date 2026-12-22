@@ -7,6 +7,7 @@
  * (409 LAST_ADMIN when it is your last method); GET/PUT/DELETE /api/v1/me/credentials[/{device_id}/{service}].
  * Passkeys (ADR-0009): GET /api/v1/me/passkeys; add = passkeys.register() in lib/api.js; PATCH (rename)
  * and DELETE /api/v1/me/passkeys/{id} (deleting asks for step-up, handled by lib/api.js).
+ * Terminal access (ADR-0020 §4, admins): profile-terminal.js.
  */
 import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
@@ -20,6 +21,7 @@ import { serviceLabel, deviceLabels } from '../lib/format.js'
 import { openCredentialForm } from './credential-form.js'
 import { providerMark } from './login.js'
 import { NOTIFY_LABELS, toggledOff } from '../lib/notify-data.js'
+import { terminalCard } from './profile-terminal.js'
 
 export default function render(ctx) {
   const me = session.me
@@ -254,7 +256,7 @@ export default function render(ctx) {
       },
     }).el))) : null
 
-  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), pkCard, notifyCard, credsCard)
+  append(p.body, h('div', { class: 'split' }, themeCard, methodsCard), pkCard, terminalCard(ctx), notifyCard, credsCard)
   if (location.hash === '#passkeys') requestAnimationFrame(() => pkCard.scrollIntoView({ block: 'start' }))
   return p.el
 }

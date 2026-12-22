@@ -351,6 +351,21 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts(factOf("Account", e.UserEmail), factOf("Passkey", e.Attrs["name"]), factOf("From", e.ClientAddress)),
 			note:   "If the account's owner did not add it, delete it on their Profile (or an admin removes it under Users), then select Sign out, which ends every session of the account.",
 			action: "Open your Profile", url: urlRef("/profile")})
+	case "user.ssh_key_add", "user.terminal_open":
+		// ADR-0020 §4: to the owner too, whatever they opted out of. A stolen
+		// session with a fresh confirmation could add its own key and open a
+		// window that outlives the session; the owner knows it was not them.
+		title, lead := "SSH key added for terminal access: "+e.UserEmail,
+			"An SSH key was added to this account for terminal access. While the account's terminal window is open, that key reaches every service the account may connect to."
+		fs := facts(factOf("Account", e.UserEmail), factOf("Key", e.Attrs["name"]), factOf("Fingerprint", e.Attrs["fingerprint"]), factOf("From", e.ClientAddress))
+		if e.Event == "user.terminal_open" {
+			title, lead = "Terminal access opened: "+e.UserEmail,
+				"This account opened terminal access: its SSH keys can reach devices' services from any SSH client until the window ends."
+			fs = facts(factOf("Account", e.UserEmail), factOf("Open until", utcTime(e.Attrs["until"])), factOf("From", e.ClientAddress))
+		}
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindTerminal, title: title, owner: e.UserEmail, lead: lead, facts: fs,
+			note:   "If the account's owner did not do this, an admin changes the account's role or disables it, which closes terminal access at once; then select Sign out to end its sessions.",
+			action: "Open your Profile", url: urlRef("/profile")})
 	case "device.login_enable":
 		// ADR-0012: root on the device turned it on; nobody here did.
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindPasskeyLogin, title: "Passkey sign-in turned on: {{DEVICE}}",

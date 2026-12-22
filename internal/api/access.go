@@ -71,11 +71,13 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 		revoked = s.GuacSessions.Revoke(ctx, userID)
 	}
 	web := s.revokeWeb(userID, "access_changed")
-	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && web == 0 {
+	jump := s.closeTerminalFor(userID, "access_changed") // the window closes too: open it again with a passkey
+	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && web == 0 && jump == 0 {
 		return
 	}
 	s.Audit.Record(ctx, "user.sessions_ended", audit.Success, "user:"+userID,
-		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked, "web_sign_ins": web})
+		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked, "web_sign_ins": web,
+			"terminal_logins": jump})
 }
 
 // EndDeviceAccessLost is EndUserAccess seen from the device: it is called

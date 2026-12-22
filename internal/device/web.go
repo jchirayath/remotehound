@@ -115,7 +115,8 @@ func (s *Service) WebDial(ctx context.Context, t svcproxy.Target) (net.Conn, err
 func (s *Service) WebOpened(o svcproxy.Owner, t svcproxy.Target, clientAddr string) string {
 	now := time.Now().UTC()
 	sess := &model.Session{Meta: model.Meta{ID: ids.New("ses"), CreatedAt: now, UpdatedAt: now, Version: 1},
-		DeviceID: t.DeviceID, Service: t.ServiceID, UserID: o.UserID, StartedAt: now, ClientAddress: clientAddr, Shares: []model.Share{}}
+		DeviceID: t.DeviceID, Service: t.ServiceID, UserID: o.UserID, StartedAt: now, ClientAddress: clientAddr, Shares: []model.Share{},
+		Via: model.ViaWeb}
 	if err := s.Store.Update(func(st *model.State) error { st.Sessions[sess.ID] = sess; return nil }); err != nil {
 		logx.L().Error("Could not record session", logx.Event("session.record_failed"), logx.Err(err))
 		return ""

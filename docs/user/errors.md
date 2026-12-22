@@ -22,6 +22,8 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `SERVICE_NOT_CONFIGURED` | The device has no such service (SSH/RDP/VNC). | Add it on the device's **Services** tab. |
 | `SERVICE_NOT_FORWARDED` | The device is online but not forwarding that port. | Turn the service on at the device (Remote Login, Screen Sharing, Remote Desktop) and use **Reconnect**. |
 | `WEB_PAGES_OFF` | The device offers a web page, but this server has no separate domain to show device pages on. | An admin sets `RH_SERVICE_DOMAIN` (wildcard DNS and Caddy's on-demand certificates, see the RUNBOOK), restarts RemoteHound, then approves the page again. |
+| `TERMINAL_OFF` | You tried to add an SSH key or open terminal access, but terminal access is off on this server. | An admin turns it on in **Settings → Terminal access**. |
+| `NO_SSH_KEY` | You tried to open terminal access without an SSH key. | Add your SSH client's public key under **Profile → Terminal access**, then open it. |
 | `SERVICE_NOT_APPROVED` | Someone with root on the device added this service, and nobody has approved it yet (or it was refused). | An operator or admin of the device's group approves it on the device's **Services** tab. |
 | `GUAC_UNAVAILABLE` | Guacamole is not answering. | Open **Integration** and run the checks; each failing check says how to fix it. |
 | `ENROLL_CODE_INVALID` | The enrollment code does not exist. | Check for typos or create a new code. |
@@ -51,7 +53,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `STEPUP_PUBLIC_URL_LOCKED` | Changing the public URL's host would make every passkey stop working. | Set **Step-up confirmation** to Off, change the address, then have everyone add passkeys again. |
 | `PASSKEY_NOT_FOUND` | No passkey with that ID on your account. | Reload your Profile. |
 | `PASSKEY_LIMIT` | You already have 10 passkeys. | Delete one you no longer use. |
-| `PASSKEY_TOO_NEW` | You asked to sign in to a machine with your passkey, but you added it less than 24 hours ago. The wait gives everyone time to notice a passkey that somebody else added. | Connect with a password until then, or use a passkey you added earlier. |
+| `PASSKEY_TOO_NEW` | You asked to sign in to a machine with your passkey, open terminal access, clear or connect to a device at risk, or approve a service on a device's network, but the passkey was added less than 24 hours ago. The wait gives everyone time to notice a passkey that somebody else added. | Use a passkey you added earlier, or wait a day. To sign in to a machine meanwhile, connect with a password. |
 | `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
 | `TASK_NOT_FOUND` | No such task schedule, run, script or saved set — it was removed, or it belongs to devices you cannot see. | Reload the Tasks screen. |
