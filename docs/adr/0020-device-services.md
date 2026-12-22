@@ -1,0 +1,199 @@
+# ADR-0020 — Device services: web pages, machines on the device's network, terminal access and public links
+
+Status: **proposed** (2026-12-21). Nothing is built. The maintainer answers the open questions at the end before
+any phase starts. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
+step-up), ADR-0012 (SSH certificates) and ADR-0015 (posture gate).
+
+## Context
+RemoteHound reaches a device's **desktop or shell** through Guacamole: RDP, VNC or SSH, one service per kind,
+each forwarded with `ssh -R <identity>:localhost:<port>`. People who compare it with a mesh VPN such as
+Tailscale ask for four things it cannot do today:
+
+1. **A web page on the device.** Examples: a router's admin page, Home Assistant, a NAS console, a dev server on
+   `localhost:3000`. Today the only way is a desktop session and a browser inside it.
+2. **Another machine on the device's network.** Examples: the printer, a NAS or a camera next to the device.
+   Today that needs a second enrolled device, and most of these machines cannot run the client.
+3. **Their own terminal.** `ssh`, `scp`, `rsync`, a database client or an IDE's remote mode, instead of a
+   terminal in the browser.
+4. **A public link.** Show a service to someone with no RemoteHound account, for a limited time.
+
+What RemoteHound will **not** copy: direct device-to-device paths and NAT traversal. They need software on every
+device and a second transport. That would end the "no client install" property and bypass the one tunnel policy
+in `internal/tunnel/server.go`. Every byte keeps going through the RemoteHound server.
+
+File transfer is not new work either. RDP, VNC and SSH services already accept `enable-sftp`
+(`internal/device/service.go`). The one gap is that a session signed in with a certificate drops it (ADR-0012),
+which is left as a follow-up below.
+
+### Facts the design rests on
+- **The device chooses where a forward goes.** In `-R 8080:localhost:8080` the server sees only the identity
+  port (8080). The target `localhost:8080` lives in the device's own configuration, and the server cannot see or
+  check it. So reaching a web page or a LAN machine is first a decision for whoever controls the device, just as
+  the task level is (ADR-0007).
+- **One service per kind.** `Device.Service(kind)` and the identity port being the conventional port (22, 3389,
+  5900) assume one SSH, one RDP and one VNC per device. Several web pages, or an SSH to a NAS next to the device's
+  own SSH, break that.
+- **The console's origin is the trust anchor.** Anything served on RemoteHound's own origin can call its API
+  with the user's cookie. Guacamole already lives there under a weaker CSP, and THREAT_MODEL R3 records that as
+  an accepted risk. A device's web page is code written by someone else, on a machine that may be compromised. It
+  must never run on that origin.
+- **Device keys never reach the server side** (THREAT_MODEL I1: `direct-tcpip` is refused). That rule stays.
+  Terminal access must not loosen it for device keys.
+
+## Decision
+
+### 1. Services become named records, declared on both sides
+- A service gets a stable ID (`svc_…`), a **name** (for example "Home Assistant"), a **kind** and an **identity
+  port**. Kinds: the existing `ssh`, `rdp` and `vnc`, plus `http`, `https` (the target speaks TLS, usually with a
+  self-signed certificate) and `tcp` (terminal access only, §4). The conventional ports stay the identities of
+  the first SSH, RDP and VNC services, so existing devices and their forwards do not change. More services take
+  identities from a fixed range, 10000–10999, at most 16 per device. Lookups move from kind to service ID; the
+  JSON store migrates the existing ones in place.
+- **Consent on the device.** A new forward exists only after root on the device adds it:
+  `sudo sh "<dir>/remotehound-services" add <kind> <target-host>:<target-port> [--name "…"]`, plus `remove` and
+  `list`. It can also be added at enrollment with `--service=<kind>:<target>` (repeatable). The command writes
+  `services.conf` in the root-only install folder. The watchdog reads it at every connect and reports each entry
+  as `svc=<kind>:<identity>:<target>` on the `agent v2` line (charset- and length-limited, and shown as the
+  device's claim). Only system-scope script installs on macOS and Linux get it in this version. User-scope,
+  typed and Windows devices keep today's three services.
+- **Approval on the server.** A service the device reports but the server does not know shows as **waiting for
+  approval** on the device page. A person with `device.update` in the device's group approves it with a passkey
+  confirmation (`device.service_approve`, audited, on the step-up list). The forward binds only after that.
+  Until then the tunnel refuses it, as it refuses any undeclared port now. Removing it on either side removes
+  it. A server-side delete sends `reconnect`, so the forward is cancelled.
+- Approval does not mean everyone can use it: opening a service uses the same `device.connect` check as a
+  desktop (other groups get 404), and the posture gate (ADR-0015) applies to every new connection.
+
+### 2. Web pages: an authenticating proxy on a separate origin
+- The server proxies `http` and `https` services on their own origin. Each service gets a host name under
+  `RH_SERVICE_DOMAIN`, a new environment key, for example `svc.rh.example.com`. The label is `<random 10>` and
+  stays fixed for the service's life, so links in bookmarks keep working. Device-supplied names never form part
+  of a DNS label. Wildcard DNS points at the server. The bundled Caddy gets the certificates with **on-demand
+  TLS** and asks RemoteHound first (`GET /internal/tls-ask?domain=`, internal network only), so it never
+  requests a certificate for a label that does not exist. No DNS-provider credentials are needed.
+- **Sign-in on that origin.** The console's **Open** mints a one-time link (60 s, bound to the user, session and
+  service, like a Guacamole connect token). Redeeming it sets a host-only cookie on that service's host only
+  (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, 8 h at most and never longer than the console session). Every
+  request checks, from memory, that the console session is still live, `device.connect` still holds and the
+  device is not at risk. Sign out, access changes and session expiry end it, as they end Guacamole sessions
+  today. The console cookie is never sent to a service host, and the proxy forwards no RemoteHound cookie,
+  identity header or `Authorization` it added itself.
+- **The proxy** rewrites nothing in bodies. It sets `Host` to the target as the device reported it (a self-hosted
+  app often checks it) and adds `X-Forwarded-*`. It passes WebSockets through. It removes
+  `Strict-Transport-Security` (so a device cannot pin the whole wildcard domain) and any `Set-Cookie` with a
+  `Domain` attribute (so one service cannot set cookies for another), and adds `X-Robots-Tag: noindex`. Request
+  and response bodies are streamed, never buffered. Each user may open 32 connections at a time per service.
+- **Upstream TLS for `https` services:** off by default. An admin may pin the target's certificate SHA-256 per
+  service, as for RDP (THREAT_MODEL R1).
+- **Audit:** opening a service is audited (`service.open`) with the user, service and address. Individual HTTP
+  requests are not audited; their count and bytes go into connection history (ADR-0016).
+
+### 3. Machines on the device's network
+- They are services whose target is not `localhost`, added by root on the device as in §1
+  (`add http 192.168.1.20:80 --name "NAS"`), and they get no other new mechanism. Any kind works: `http` for an
+  admin page, `ssh`, `rdp` or `vnc` for Guacamole, `tcp` for terminal access.
+- Targets are limited on the device to private addresses (RFC 1918, ULA, link-local) and host names that
+  resolve to them. Loopback and the device's own addresses count as `localhost`. A public address is refused, so a
+  device cannot be made into a relay to the internet. The server checks the reported target against the same
+  rule, refuses to approve one outside it, and shows it next to the approval button.
+- The service page names the device that relays the connection and the target. The machine behind it gets no
+  health, posture, tasks or connection-history entry of its own.
+
+### 4. Terminal access through the tunnel server (jump host)
+- A person adds an **SSH public key** on their Profile (ed25519, or RSA of 3072 bits or more; a passkey
+  confirmation; audited `user.ssh_key_add`; at most 5 keys).
+- Terminal access is opened in the console per person, not per key: **Open terminal access** needs a passkey
+  confirmation and lasts 1–12 hours (default 8). It is audited as `user.terminal_open` and ends with sign out,
+  any access change or **Close**. Outside that window the key cannot sign in, so a key file copied off a laptop
+  is useless by itself.
+- The person signs in to the existing SSH port as `<user ID>+jump`. That namespace is separate from device IDs,
+  like `+task` and `+login`, and it needs a person's key. It allows **only** `direct-tcpip` channels to
+  `<service-id>.rh:<identity>`. Each one is checked like a Connect (`device.connect`, posture gate, an approved
+  service) and connected to that service's tunnel listener. No shell, exec, pty, forwards, agent or another
+  target. A device key still gets every `direct-tcpip` refused (THREAT_MODEL I1 stays true). The console prints
+  the command:
+  `ssh -J <user ID>+jump@rh.example.com:2222 <account>@<service-id>.rh`. It works with OpenSSH 7.3 and later.
+  `-L` through the same jump reaches `tcp` services (databases, for example).
+- Each channel is a session in connection history, attributed to the person, so R2's "unattributed" does not
+  apply. `session.open` is audited, and **End** in the console closes it.
+- Signing in to the machine at the end is the device's own business: a password, the person's own key, or an
+  ADR-0012 certificate. The console can offer a certificate to download for `ssh -i`, signed after the same
+  passkey confirmation, lasting at most 12 minutes, with the same device-side restrictions. That is a
+  follow-up, not part of this phase.
+
+### 5. Public links (off by default)
+- An admin turns public links on in Settings (step-up, audited). The device must allow them too:
+  `remotehound-services add … --public`, so a service root did not mark public can never get one.
+- A public link belongs to one `http`/`https` service. It is created by someone with `device.update` with a
+  passkey confirmation, and lasts 1 hour to 7 days (default 24 h). It is audited `service.public_create`, listed
+  on the device page with **Revoke**, mailed to admins (instant category, normal budget), and in the security
+  digest while live. It is served under its own random host name, and it ends when the service, device or link
+  ends, or when posture puts the device at risk.
+- Limits per link: 60 requests a minute per address, 10 MiB request bodies, 20 concurrent connections,
+  `X-Robots-Tag: noindex`, and a short banner page before the first visit ("You are opening a service shared
+  from <server name>"). The page names the server, never the device.
+
+## Alternatives
+- **Embed Tailscale (`tsnet`) or run `tailscaled` beside the server.** It brings direct paths and any port. But
+  it adds dozens of Go modules (ADR-0002, `ci/guards.sh`), a client on every device, and a second way in that
+  RemoteHound's authz, posture gate and audit do not see. Rejected. Running `tailscaled` in a separate container
+  as an optional transport for machines already on a tailnet stays possible later, as its own ADR.
+- **Proxy web pages under a path on the console's origin (`/svc/<id>/…`).** No DNS or certificates needed, but
+  device code would run on the origin that holds the API, and most apps break under a path prefix. Rejected.
+- **Show a web page through a browser inside a desktop session.** Works today, but needs a desktop, is slow and
+  cannot reach a headless machine. It remains the fallback when no service domain is set.
+- **Server-chosen targets** (an admin types `192.168.1.20:80`). The server cannot make a device forward
+  anywhere: the target lives on the device. It would mean a new server-to-device instruction that turns a stolen
+  admin session into a scanner of every device's network. Rejected: root on the device decides, the server
+  approves.
+- **Jump host with the device CA only (no person keys).** Fewer moving parts, but every `ssh` would need a fresh
+  passkey prompt in a browser first. A person key gated by a passkey-opened window keeps the passkey strength
+  with less friction.
+
+## Consequences
+- **Bigger surface, all in existing places.** New: an HTTP reverse proxy (`internal/svcproxy`) on new
+  origins, and `direct-tcpip` for a new login namespace in `internal/tunnel/server.go`. Both are security
+  changes. THREAT_MODEL gains entries for the proxy origin (cookies, HSTS, header handling), LAN relaying,
+  the jump login and public links, each with denied-path tests (`internal/tunnel/server_test.go`,
+  `internal/integration`). The `tunnel-security-reviewer` agent reviews each phase.
+- **No new Go module.** The proxy is `net/http/httputil`, and SSH stays on `golang.org/x/crypto`.
+- **A device root can expose its network.** That was already true of anyone with root on it. The new part is
+  that RemoteHound users in the device's group can reach what root exposed, only after an approval and only
+  through RemoteHound's checks. Admins should treat approving a LAN target like adding a device.
+- **Operators need wildcard DNS** for web pages and public links. Without `RH_SERVICE_DOMAIN`, the `http` and
+  `https` kinds stay hidden and nothing else changes.
+- **Client v13** (macOS and Linux) for `remotehound-services`, `services.conf` and the `svc=` fact.
+  `docs/specs/CLIENT_PROTOCOL.md` and `client/test/run.sh` change together. It goes out as a signed update
+  (ADR-0013). Windows follows later; until then Windows devices keep RDP, VNC and SSH only.
+- **Public links can host a phishing page** under the server's domain if a device is compromised. Mitigations:
+  off by default, two-sided consent, expiry, the banner page, a separate host per link, mails to admins.
+  Residual: a page shown during a live link's life.
+- **Connection history and SLOs:** HTTP traffic counts against the server's bandwidth like desktop sessions.
+  `docs/SLO.md` gets a proxy latency budget (p95 overhead under 20 ms for the first byte).
+
+### Config and docs touched when built
+`internal/core/config.Keys` (`RH_SERVICE_DOMAIN`), `docs/CONFIG.md`, `deploy/.env.example`,
+`deploy/Caddyfile` (on-demand TLS block for `*.{$RH_SERVICE_DOMAIN}`), `api/openapi.yaml` (services by ID,
+approve, open, public links, SSH keys, terminal window), `docs/OBSERVABILITY.md` (new audit producers),
+`docs/DATA_INVENTORY.md` (people's SSH public keys, service names and targets), `web/ui/help/registry.json` and
+`docs/user/` pages for the device's Services card, Profile SSH keys and public links.
+
+## Phases
+Each phase ships alone, behind its own setting, with its own threat-model entries.
+1. **Named services + device consent + approval** (§1) with the existing kinds. It already gives a second SSH or
+   RDP on a LAN machine through Guacamole.
+2. **Web pages** (§2) and LAN targets (§3) for `http`/`https`.
+3. **Terminal access** (§4).
+4. **Public links** (§5).
+
+Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
+Windows `remotehound-services`.
+
+## Open questions for the maintainer
+1. Is a passkey confirmation for every service **approval** right, or only for LAN targets and public links?
+2. Should terminal access be open to operators, or to admins only at first?
+3. Public links: in scope at all, or dropped until someone asks for them?
+4. Is 16 services per device and the 10000–10999 identity range enough?
+5. Should the docs recommend a subdomain of the console's domain for `RH_SERVICE_DOMAIN`, or a separate
+   registrable domain? A separate one keeps service pages out of the console's site for cookies and
+   `SameSite`, at the cost of a second domain.
