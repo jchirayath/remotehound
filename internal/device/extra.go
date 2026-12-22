@@ -35,11 +35,13 @@ type extraChange struct {
 func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []extraChange {
 	var changes []extraChange
 	byID := map[int]model.Service{}
+	usable := make([]model.Service, 0, len(reported))
 	for _, r := range reported {
 		if d.ServiceByRemotePort(r.RemotePort) != nil {
 			continue // a first SSH/RDP/VNC service already uses this port (set before ADR-0020)
 		}
 		byID[r.RemotePort] = r
+		usable = append(usable, r)
 	}
 	kept := make([]model.Service, 0, len(reported))
 	have := map[int]bool{}
@@ -58,7 +60,7 @@ func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []
 			have[ex.RemotePort] = true
 		}
 	}
-	for _, r := range reported {
+	for _, r := range usable {
 		if !have[r.RemotePort] {
 			n := newExtra(r, now)
 			changes = append(changes, extraChange{"reported", n})

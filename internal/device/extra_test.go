@@ -70,6 +70,19 @@ func TestReconcileExtra(t *testing.T) {
 }
 
 // A kind change on the same identity and target is a change too.
+// A first SSH/RDP/VNC service set to a port in 10000–10999 before ADR-0020
+// keeps it: a report for the same identity is ignored, never added.
+func TestReconcileExtraSkipsPrimaryPort(t *testing.T) {
+	d := &model.Device{Services: []model.Service{{Kind: model.ServiceVNC, RemotePort: 10000}}}
+	ch := reconcileExtra(d, []model.Service{
+		{Kind: "rdp", RemotePort: 10000, TargetHost: "192.168.1.5", TargetPort: 3389},
+		{Kind: "ssh", RemotePort: 10001, TargetHost: "localhost", TargetPort: 2222},
+	}, time.Now())
+	if len(d.ExtraServices) != 1 || d.ExtraServices[0].RemotePort != 10001 || len(ch) != 1 {
+		t.Fatalf("extras %+v changes %+v", d.ExtraServices, ch)
+	}
+}
+
 func TestReconcileExtraKindChange(t *testing.T) {
 	now := time.Now().UTC()
 	d := &model.Device{}

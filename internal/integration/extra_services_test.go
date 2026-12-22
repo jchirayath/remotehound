@@ -392,6 +392,42 @@ func TestExtraIdentityRangeReservedForPrimaryServices(t *testing.T) {
 	}
 }
 
+// A first VNC service set to port 10000 before ADR-0020 stays the VNC
+// service: a report of the same identity is ignored, and approving another
+// added service (SyncExtra) leaves its listener alone.
+func TestExtraServiceLegacyPrimaryInRange(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	d := enrollTaskDevice(t, h, ops, "nas-gw", "")
+	if err := h.app.Store.Update(func(st *model.State) error {
+		dev := st.Devices[d.id]
+		dev.Services = append(dev.Services, model.Service{Kind: model.ServiceVNC, RemotePort: 10000})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.connect(t, h, "agent v2 os=linux ver=13 svc=10000:rdp:192.168.1.5:3389,10001:ssh:localhost:2222")
+	es := waitExtras(t, h, d.id, func(es []extraView) bool { return len(es) == 1 })
+	if es[0].Identity != 10001 {
+		t.Fatalf("the report for the VNC service's port became an added service: %+v", es)
+	}
+	for _, p := range []int{10000, 10001} {
+		ln, err := d.client.Listen("tcp", "localhost:"+itoa(p))
+		if err != nil {
+			t.Fatalf("forward %d: %v", p, err)
+		}
+		serveDevice(t, ln, "HI")
+	}
+	if _, ok := h.app.Tunnel.Forwarded(d.id)[10000]; !ok {
+		t.Fatal("the VNC service on 10000 is not bound")
+	}
+	h.do("POST", "/api/v1/devices/"+d.id+"/extra-services/"+es[0].ID+"/approve", nil, 200, nil)
+	waitExtras(t, h, d.id, func(es []extraView) bool { return es[0].Forwarded })
+	if _, ok := h.app.Tunnel.Forwarded(d.id)[10000]; !ok {
+		t.Fatal("approving another service unbound the VNC service on 10000")
+	}
+}
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // approveInStore marks an extra service approved without the API (tests that

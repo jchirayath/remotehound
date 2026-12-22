@@ -1821,6 +1821,10 @@ func (s *Server) SyncExtra(ctx context.Context, deviceID string) {
 	}
 	dc.mu.Unlock()
 	for p, key := range bound {
+		if d != nil && d.ServiceByRemotePort(p) != nil {
+			delete(bound, p) // a first SSH/RDP/VNC service on this port (set before ADR-0020): not ours
+			continue
+		}
 		var ex *model.Service
 		if d != nil && d.Status == model.DeviceActive {
 			ex = d.ExtraByIdentity(p)
