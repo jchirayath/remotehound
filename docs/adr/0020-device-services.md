@@ -1,6 +1,6 @@
 # ADR-0020 — Device services: web pages, machines on the device's network, terminal access and public links
 
-Status: **proposed** (2026-12-21). Nothing is built. The maintainer answers the open questions at the end before
+Status: **proposed** (2026-12-21). Nothing is built. Two questions are decided (see "Decisions"); the maintainer answers the rest before
 any phase starts. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
 step-up), ADR-0012 (SSH certificates) and ADR-0015 (posture gate).
 
@@ -57,8 +57,11 @@ which is left as a follow-up below.
   device's claim). Only system-scope script installs on macOS and Linux get it in this version. User-scope,
   typed and Windows devices keep today's three services.
 - **Approval on the server.** A service the device reports but the server does not know shows as **waiting for
-  approval** on the device page. A person with `device.update` in the device's group approves it with a passkey
-  confirmation (`device.service_approve`, audited, on the step-up list). The forward binds only after that.
+  approval** on the device page. A person with `device.update` in the device's group approves it
+  (`device.service_approve`, audited). A service whose target is the device itself (`localhost`) needs no
+  passkey confirmation: root on the device already chose to expose it, and the device's own desktop is
+  reachable anyway. A target on the device's network (§3) always needs one, whatever the step-up policy
+  (ADR-0009), and so does every public link (§5). The forward binds only after approval.
   Until then the tunnel refuses it, as it refuses any undeclared port now. Removing it on either side removes
   it. A server-side delete sends `reconnect`, so the forward is cancelled.
 - Approval does not mean everyone can use it: opening a service uses the same `device.connect` check as a
@@ -95,12 +98,17 @@ which is left as a follow-up below.
 - Targets are limited on the device to private addresses (RFC 1918, ULA, link-local) and host names that
   resolve to them. Loopback and the device's own addresses count as `localhost`. A public address is refused, so a
   device cannot be made into a relay to the internet. The server checks the reported target against the same
-  rule, refuses to approve one outside it, and shows it next to the approval button.
+  rule, refuses to approve one outside it, and shows it next to the approval button. Approving one always needs
+  a passkey confirmation (§1).
 - The service page names the device that relays the connection and the target. The machine behind it gets no
   health, posture, tasks or connection-history entry of its own.
 
 ### 4. Terminal access through the tunnel server (jump host)
-- A person adds an **SSH public key** on their Profile (ed25519, or RSA of 3072 bits or more; a passkey
+- **Admins only.** A new grant, `terminal.use`, is held by the admin role alone. Operators and viewers cannot
+  add SSH keys, open a window or sign in as `+jump`. Whether operators get it later is a new decision, not a
+  setting. Every jump sign-in and every channel checks the role again, so a demoted admin's open window and
+  live channels end at once (as `user.sessions_ended` does for desktops).
+- An admin adds an **SSH public key** on their Profile (ed25519, or RSA of 3072 bits or more; a passkey
   confirmation; audited `user.ssh_key_add`; at most 5 keys).
 - Terminal access is opened in the console per person, not per key: **Open terminal access** needs a passkey
   confirmation and lasts 1–12 hours (default 8). It is audited as `user.terminal_open` and ends with sign out,
@@ -189,11 +197,14 @@ Each phase ships alone, behind its own setting, with its own threat-model entrie
 Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
 Windows `remotehound-services`.
 
+## Decisions (2026-12-21)
+1. **Passkey confirmation:** only for approving a target on the device's network and for public links. A
+   `localhost` service is approved without one (§1).
+2. **Terminal access:** admins only (§4).
+
 ## Open questions for the maintainer
-1. Is a passkey confirmation for every service **approval** right, or only for LAN targets and public links?
-2. Should terminal access be open to operators, or to admins only at first?
-3. Public links: in scope at all, or dropped until someone asks for them?
-4. Is 16 services per device and the 10000–10999 identity range enough?
-5. Should the docs recommend a subdomain of the console's domain for `RH_SERVICE_DOMAIN`, or a separate
+1. Public links: in scope at all, or dropped until someone asks for them?
+2. Is 16 services per device and the 10000–10999 identity range enough?
+3. Should the docs recommend a subdomain of the console's domain for `RH_SERVICE_DOMAIN`, or a separate
    registrable domain? A separate one keeps service pages out of the console's site for cookies and
    `SameSite`, at the cost of a second domain.
