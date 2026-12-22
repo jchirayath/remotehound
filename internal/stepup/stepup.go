@@ -332,10 +332,12 @@ func needsSettled(action string) bool {
 }
 
 // needsOwnConfirmation: actions a confirmation made for another action does
-// not cover, even within its 5 minutes. Opening terminal access gives a key
-// a way in that outlives the browser session, so a stolen session with a
-// fresh grant must still face the passkey for this action itself.
-func needsOwnConfirmation(action string) bool { return action == ActTerminalOpen }
+// not cover, even within its 5 minutes. Adding an SSH key and opening
+// terminal access give a key a way in that outlives the browser session, so
+// a stolen session with a fresh grant must still face the passkey for each.
+func needsOwnConfirmation(action string) bool {
+	return action == ActTerminalOpen || action == ActSSHKeyAdd
+}
 
 // CanConfirm reports whether the user has a passkey that can confirm action.
 func (s *Service) CanConfirm(userID, action string) bool {

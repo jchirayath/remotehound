@@ -916,7 +916,7 @@ components:
         login: { type: string, description: "<user ID>+jump, the SSH user for ssh -J" }
         host: { type: string }
         port: { type: integer }
-        keys: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, type: { type: string }, fingerprint: { type: string }, added_at: { type: string, format: date-time } } } }
+        keys: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, type: { type: string }, fingerprint: { type: string }, added_at: { type: string, format: date-time }, waiting: { type: boolean, description: "added while the window was open: signs in only after it is opened again" } } } }
     StepUpAssertion:
       type: object
       required: [challenge_id, credential]

@@ -34,20 +34,22 @@ type sshKeyView struct {
 	Type        string    `json:"type"`
 	Fingerprint string    `json:"fingerprint"`
 	AddedAt     time.Time `json:"added_at"`
+	// Waiting: added while the window was open; usable once it is opened again.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 type terminalView struct {
-	Enabled bool         `json:"enabled"` // terminal access on in Settings
-	Allowed bool         `json:"allowed"` // this person may use it (terminal.use)
-	Open    bool         `json:"open"`
-	Until   *time.Time   `json:"until,omitempty"`
-	Login   string       `json:"login"` // <user ID>+jump
-	Host    string       `json:"host"`
-	Port    int          `json:"port"`
+	Enabled bool       `json:"enabled"` // terminal access on in Settings
+	Allowed bool       `json:"allowed"` // this person may use it (terminal.use)
+	Open    bool       `json:"open"`
+	Until   *time.Time `json:"until,omitempty"`
+	Login   string     `json:"login"` // <user ID>+jump
+	Host    string     `json:"host"`
+	Port    int        `json:"port"`
 	// KnownHosts: the server's host keys as known_hosts lines for host:port,
 	// to add before the first connection instead of trusting it on first use.
-	KnownHosts []string `json:"known_hosts"`
-	Keys    []sshKeyView `json:"keys"`
+	KnownHosts []string     `json:"known_hosts"`
+	Keys       []sshKeyView `json:"keys"`
 }
 
 func (s *Server) terminalViewFor(userID string, a *authz.Actor) terminalView {
@@ -65,7 +67,8 @@ func (s *Server) terminalViewFor(userID string, a *authz.Actor) terminalView {
 		}
 		for _, k := range u.SSHKeys {
 			typ := strings.SplitN(k.PublicKey, " ", 2)[0]
-			v.Keys = append(v.Keys, sshKeyView{ID: k.ID, Name: k.Name, Type: typ, Fingerprint: k.Fingerprint, AddedAt: k.AddedAt})
+			v.Keys = append(v.Keys, sshKeyView{ID: k.ID, Name: k.Name, Type: typ, Fingerprint: k.Fingerprint, AddedAt: k.AddedAt,
+				Waiting: v.Open && !u.KeyUsable(k)})
 		}
 	})
 	if s.Tunnel != nil && v.Host != "" && v.Port > 0 {
@@ -155,6 +158,8 @@ func (s *Server) addSSHKey(w http.ResponseWriter, r *http.Request) {
 	if !s.stepUpGate(w, r, stepup.ActSSHKeyAdd, true) {
 		return
 	}
+	// Added after the window opened, it signs in only once the window is
+	// opened again (model.User.KeyUsable).
 	k := model.UserSSHKey{ID: ids.New("ssk"), Name: in.Name, PublicKey: line, Fingerprint: fp, AddedAt: time.Now().UTC()}
 	err = s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[a.UserID]
@@ -245,7 +250,7 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return apierr.NotFound(apierr.CodeUserNotFound, "User not found.")
 		}
-		u.TerminalUntil = until
+		u.TerminalUntil, u.TerminalOpenedAt = until, time.Now().UTC()
 		u.Touch(time.Now().UTC())
 		return nil
 	})

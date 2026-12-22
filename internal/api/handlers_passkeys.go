@@ -343,9 +343,23 @@ func (s *Server) resetUserPasskeys(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	// A reset answers a compromised account: its terminal access closes too.
-	if ended := s.closeTerminalFor(id, "passkeys_reset"); ended > 0 {
-		s.Audit.Record(r.Context(), "user.terminal_close", audit.Success, "user:"+id, map[string]any{"reason": "passkeys_reset", "logins_ended": ended})
+	// A reset answers a compromised account: its SSH keys go and its
+	// terminal access closes too.
+	var fps []string
+	_ = s.Store.Update(func(st *model.State) error {
+		fps = fps[:0]
+		if u, ok := st.Users[id]; ok && len(u.SSHKeys) > 0 {
+			for _, k := range u.SSHKeys {
+				fps = append(fps, k.Fingerprint)
+			}
+			u.SSHKeys = nil
+			u.Touch(time.Now().UTC())
+		}
+		return nil
+	})
+	if ended := s.closeTerminalFor(id, "passkeys_reset"); ended > 0 || len(fps) > 0 {
+		s.Audit.Record(r.Context(), "user.terminal_close", audit.Success, "user:"+id,
+			map[string]any{"reason": "passkeys_reset", "logins_ended": ended, "ssh_keys_removed": fps})
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"removed": n}, nil)
 }

@@ -964,6 +964,7 @@
     "profile.terminal_window": "Your SSH client can sign in only while the window is open: 1 to 12 hours, and it closes early when you sign out, your role changes or you select Close. Closing ends your open terminal logins at once; so does removing a key. Opening asks for a passkey you added at least 24 hours ago.",
     "profile.terminal_hours": "How long the window stays open. It also closes when you sign out of RemoteHound.",
     "profile.terminal_command": "The jump login is your user ID with +jump. Replace ACCOUNT with your user name on the machine and DEVICE_ID with the device's ID (on its Overview tab). If your SSH agent holds several keys, add -i with the path to the key you added here and -o IdentitiesOnly=yes, or the server may stop after two wrong keys.",
+    "profile.ssh_key_waiting": "Added while terminal access was open, so it signs in only after you open terminal access again (Close, then Open). A key someone else added with your session cannot be used without your passkey.",
     "profile.terminal_known_hosts": "Add this line to ~/.ssh/known_hosts before your first connection, so your client checks it is really RemoteHound rather than asking you to trust whatever answers. The device's own host key is still asked for the first time.",
     "profile.ssh_keys": "The public keys your SSH client may sign in to the jump login with: ed25519, or RSA of 3072 bits or more. At most 5. Only the public key is stored.",
     "profile.ssh_key_name": "A name that tells your keys apart, such as the computer it lives on. 1 to 60 characters.",

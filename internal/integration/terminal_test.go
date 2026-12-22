@@ -331,7 +331,8 @@ func TestTerminalAccessTargetsAndRevocation(t *testing.T) {
 	}
 	signer, line := newPersonKey(t)
 	confirmed(t, h, a, "POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop", "public_key": line}, "user.ssh_key_add", 201)
-	// Right after that confirmation, opening still asks for its own.
+	// Right after that confirmation, opening still asks for its own (and so
+	// would adding another key).
 	st, b := h.call("POST", "/api/v1/me/terminal", map[string]any{"hours": 1})
 	if _, _, act := stepUpChallenge(t, st, b); act != "user.terminal_open" {
 		t.Fatalf("action %q", act)
@@ -376,9 +377,15 @@ func TestTerminalAccessTargetsAndRevocation(t *testing.T) {
 	// Signing out ends the login and closes the window.
 	signer2, line2 := newPersonKey(t)
 	confirmed(t, h, a, "POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop 2", "public_key": line2}, "user.ssh_key_add", 201)
+	// Added while the window is open: it waits until the window is opened again.
+	if c, err := jumpDial(h, me, signer2); err == nil {
+		c.Close()
+		t.Fatal("a key added during the window signed in")
+	}
+	confirmed(t, h, a, "POST", "/api/v1/me/terminal", map[string]any{"hours": 1}, "user.terminal_open", 200)
 	c2, err := jumpDial(h, me, signer2)
 	if err != nil {
-		t.Fatalf("window should still be open: %v", err)
+		t.Fatalf("after reopening: %v", err)
 	}
 	h.do("POST", "/auth/logout", nil, 204, nil)
 	waitClosed(t, c2, "sign out")
@@ -386,5 +393,37 @@ func TestTerminalAccessTargetsAndRevocation(t *testing.T) {
 	h.app.Store.View(func(st *model.State) { open = st.Users[me].TerminalOpen(time.Now()) })
 	if open {
 		t.Fatal("window open after sign out")
+	}
+}
+
+// An admin resetting someone's passkeys (a compromised account) removes their
+// SSH keys and closes their terminal access too.
+func TestTerminalAccessEndsOnPasskeyReset(t *testing.T) {
+	h := start(t)
+	setPolicy(t, h, "off", 200)
+	a := wt.New(wt.ES256)
+	settledPasskey(t, h, a, "Ada's key")
+	if st, b := setTerminal(t, h, true); st != 200 {
+		t.Fatalf("turn on: %d %v", st, b)
+	}
+	boID := newUser(t, h, "bo@example.com", model.RoleAdmin)
+	bo := h.as(boID)
+	b := wt.New(wt.ES256)
+	settledPasskey(t, bo, b, "Bo's key")
+	signer, line := newPersonKey(t)
+	confirmed(t, bo, b, "POST", "/api/v1/me/ssh-keys", map[string]any{"name": "Laptop", "public_key": line}, "user.ssh_key_add", 201)
+	confirmed(t, bo, b, "POST", "/api/v1/me/terminal", map[string]any{"hours": 1}, "user.terminal_open", 200)
+	c, err := jumpDial(h, boID, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	h.do("DELETE", "/api/v1/users/"+boID+"/passkeys", nil, 200, nil)
+	waitClosed(t, c, "passkey reset")
+	var keys int
+	var open bool
+	h.app.Store.View(func(st *model.State) { keys, open = len(st.Users[boID].SSHKeys), st.Users[boID].TerminalOpen(time.Now()) })
+	if keys != 0 || open {
+		t.Fatalf("after reset: %d keys, open=%v", keys, open)
 	}
 }

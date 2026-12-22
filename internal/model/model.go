@@ -473,7 +473,14 @@ type User struct {
 	// window is open (zero: closed). Outside the window no key signs in.
 	SSHKeys       []UserSSHKey `json:"ssh_keys,omitempty"`
 	TerminalUntil time.Time    `json:"terminal_until,omitzero"`
+	// TerminalOpenedAt: when the window was last opened. A key added after it
+	// signs in only once the window is opened again (with its own passkey).
+	TerminalOpenedAt time.Time `json:"terminal_opened_at,omitzero"`
 }
+
+// KeyUsable reports whether k may sign in during the current window: it was
+// added before the window was opened.
+func (u *User) KeyUsable(k UserSSHKey) bool { return !k.AddedAt.After(u.TerminalOpenedAt) }
 
 // UserSSHKey is one of a person's SSH public keys for terminal access.
 type UserSSHKey struct {

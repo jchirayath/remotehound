@@ -148,7 +148,8 @@ export function terminalCard(ctx) {
           h('span', { class: 'passkey__mark', 'aria-hidden': 'true' }, icon('domain.object.credential')),
           h('div', { class: 'passkey__text' },
             h('span', { class: 'passkey__name' }, k.name),
-            h('span', { class: 'passkey__sub' }, k.type, ' · ', h('span', { class: 'mono' }, k.fingerprint), ' · added ', relTime(k.added_at))),
+            h('span', { class: 'passkey__sub' }, k.type, ' · ', h('span', { class: 'mono' }, k.fingerprint), ' · added ', relTime(k.added_at)),
+            k.waiting ? h('span', { class: 'field__help' }, badge('Not yet', 'warning'), ' ', fieldHelp('profile.ssh_key_waiting')) : null),
           iconButton({ icon: 'action.delete', label: `Remove ${k.name}`, onClick: () => removeKey(k) }))))
         : emptyState('profile.ssh_keys'),
       form)

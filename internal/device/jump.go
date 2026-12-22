@@ -75,10 +75,10 @@ func (s *Service) JumpKey(userID string, key ssh.PublicKey) (string, bool, bool)
 			pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.PublicKey))
 			if err == nil && subtle.ConstantTimeCompare(pk.Marshal(), want) == 1 {
 				keyID, known = k.ID, true
+				_, why := terminalReason(st, userID, time.Now())
+				open = why == "" && u.KeyUsable(k)
 			}
 		}
-		_, why := terminalReason(st, userID, time.Now())
-		open = why == ""
 	})
 	if !known {
 		return "", false, false
@@ -111,6 +111,9 @@ func (s *Service) JumpLive(userID, keyID string) string {
 		}
 		for _, k := range u.SSHKeys {
 			if k.ID == keyID {
+				if !u.KeyUsable(k) {
+					why = "key_added_after_opening"
+				}
 				return
 			}
 		}
