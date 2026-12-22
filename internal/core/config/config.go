@@ -89,6 +89,7 @@ var Keys = []Key{
 	{Name: "RH_SECRET_KEY", Secret: true, Help: "64 hex chars (32 bytes): master key for session signing and credential sealing. Or RH_SECRET_KEY_FILE."},
 	{Name: "RH_SECRET_KEY_FILE", Help: "File holding RH_SECRET_KEY."},
 	{Name: "RH_GUAC_URL", Default: "http://guacamole:8080/guacamole", Help: "Internal URL of the Guacamole web app."},
+	{Name: "RH_SERVICE_DOMAIN", Default: "", Help: "Domain for web pages on devices (ADR-0020), e.g. rh-services.net: each approved http/https service gets <random>.<domain>. Must be a separate registrable domain from RH_PUBLIC_URL's host, with wildcard DNS to this server and on-demand TLS in Caddy. Empty: web services stay hidden."},
 	{Name: "RH_GUAC_PUBLIC_PATH", Default: "/guacamole", Help: "Path under RH_PUBLIC_URL where RemoteHound proxies Guacamole. Must equal the path of RH_GUAC_URL."},
 	{Name: "RH_GUAC_JSON_SECRET", Secret: true, Help: "32 hex chars: the JSON_SECRET_KEY given to the guacamole container. Or RH_GUAC_JSON_SECRET_FILE."},
 	{Name: "RH_GUAC_JSON_SECRET_FILE", Help: "File holding RH_GUAC_JSON_SECRET."},
@@ -207,6 +208,7 @@ type Config struct {
 	SecretKeyFile       string
 	GuacURL             *url.URL
 	GuacPublicPath      string
+	ServiceDomain       string // RH_SERVICE_DOMAIN, lower case ("" = web services off)
 	GuacJSONSecret      string
 	GuacJSONSecretFile  string
 	GuacdAddr           string
@@ -296,6 +298,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		SecretKey:           get("RH_SECRET_KEY"),
 		SecretKeyFile:       get("RH_SECRET_KEY_FILE"),
 		GuacPublicPath:      strings.TrimRight(get("RH_GUAC_PUBLIC_PATH"), "/"),
+		ServiceDomain:       strings.TrimSuffix(strings.ToLower(get("RH_SERVICE_DOMAIN")), "."),
 		GuacJSONSecret:      get("RH_GUAC_JSON_SECRET"),
 		GuacJSONSecretFile:  get("RH_GUAC_JSON_SECRET_FILE"),
 		GuacdAddr:           get("RH_GUACD_ADDR"),
@@ -355,6 +358,9 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		bad("RH_PUBLIC_URL", "use only letters, digits and . - / _ ~ (e.g. https://rh.example.com); no quotes, spaces, query or non-ASCII")
 	} else {
 		c.PublicURL = u
+	}
+	if c.ServiceDomain != "" && c.PublicURL != nil && !validate.ServiceDomainSeparate(c.ServiceDomain, c.PublicURL.Hostname()) {
+		bad("RH_SERVICE_DOMAIN", "must be a host name on a separate registrable domain from RH_PUBLIC_URL (e.g. rh-services.net for rh.example.com), never the console's host, a domain under it or its parent")
 	}
 	if u, err := parseHTTPURL(get("RH_GUAC_URL"), true); err != nil {
 		bad("RH_GUAC_URL", err.Error())

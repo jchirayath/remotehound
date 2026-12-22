@@ -97,6 +97,10 @@ type Service struct {
 	DecidedBy  string     `json:"decided_by,omitempty"` // user ID
 	DecidedAt  *time.Time `json:"decided_at,omitempty"`
 	ReportedAt *time.Time `json:"reported_at,omitempty"` // first reported by the device
+	// WebHost is the DNS label of an http/https service's own origin under
+	// RH_SERVICE_DOMAIN (ADR-0020 §2): random, fixed for the service's life,
+	// never derived from anything the device sends.
+	WebHost string `json:"web_host,omitempty"`
 }
 
 // Key names the service in API paths, saved logins and their sealing AAD:
@@ -115,6 +119,16 @@ const (
 	ServiceApproved = "approved"
 	ServiceRefused  = "refused"
 )
+
+// Web kinds (ADR-0020 §2): served by the web-page proxy on their own origin,
+// never through Guacamole. Only added services have them.
+const (
+	KindHTTP  = "http"
+	KindHTTPS = "https"
+)
+
+// WebKind reports whether kind is served by the web-page proxy.
+func WebKind(kind string) bool { return kind == KindHTTP || kind == KindHTTPS }
 
 // Extra-service limits (CLIENT_PROTOCOL §14).
 const (

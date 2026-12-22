@@ -1,7 +1,7 @@
 # ADR-0020 — Device services: web pages, machines on the device's network, terminal access and public links
 
-Status: **accepted** (2026-12-21; the maintainer's answers are under "Decisions"). Phase 1 is built (client version 13,
-see "Phase 1 as built"); each later phase starts with its own threat-model entries. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
+Status: **accepted** (2026-12-21; the maintainer's answers are under "Decisions"). Phases 1 and 2 are built (client
+versions 13 and 14, see "Phase 1 as built" and "Phase 2 as built"); each later phase starts with its own threat-model entries. Builds on ADR-0002 (the tunnel policy), ADR-0007 (consent on the device), ADR-0009 (passkey
 step-up), ADR-0012 (SSH certificates) and ADR-0015 (posture gate).
 
 ## Context
@@ -215,6 +215,25 @@ Built as §1 describes, with these differences; CLIENT_PROTOCOL §14 and THREAT_
   enrollment, and a separate setting: root on the device and a person's approval are both required already.
 - A network target's approval needs a passkey at least 24 hours old (`device.service_approve_network`), so a
   stolen session cannot add its own passkey and approve.
+
+### Phase 2 as built (2026-12-22)
+Web pages (§2) for `http` and `https` services, on the device or a machine on its network (§3); THREAT_MODEL E10 is the
+contract. Differences from §2:
+- **No new listener and no tunnel change for device keys.** The proxy (`internal/svcproxy`) reaches an approved
+  service through `tunnel.DialService`, which opens a `forwarded-tcpip` channel on the device's existing forward,
+  after the same session gate as a listener connection. I1 is unchanged.
+- **Audit names:** opening is `session.open` with `web: true` (not a new `service.open`), and refused links and
+  ended sign-ins are `session.web_denied` and `session.web_expired`. Each sign-in is one session in connection
+  history with its bytes; End in the console ends it.
+- **Link-local addresses are refused for web kinds** (on the device and by the server), because 169.254.169.254
+  is cloud metadata. Other kinds keep accepting them.
+- **The certificate pin** reuses the RDP pin's format and step-up action (`device.rdp_certificate`), audited as
+  `device.service_certificate`; changing it ends open sign-ins on the page.
+- **Idle limit:** use of the page counts as activity; the absolute limit and the 8-hour cap still apply.
+- **No setting of its own:** `RH_SERVICE_DOMAIN` is the switch. Without it, web kinds cannot be approved or opened
+  (`WEB_PAGES_OFF`), `/internal/tls-ask` answers 404 and nothing else changes.
+- **Not built:** per-request audit (by design), the SLO latency budget measurement beyond the request metrics
+  (`http_server_request_duration_seconds{http_route="WEB"}` carries it), and Windows `remotehound-services`.
 
 Follow-ups, not in this ADR: SFTP for certificate sign-in sessions; downloadable SSH certificates for `ssh -i`;
 Windows `remotehound-services`.

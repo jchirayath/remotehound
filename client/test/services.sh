@@ -38,10 +38,10 @@ services_suite() {
   sreset() {   # a fresh system install with remotehound-services and no services
     rm -rf "$ST"; mkdir -p "$V" "$SV"
     cp "$WORK/remotehound-services" "$V/remotehound-services"; chmod 700 "$V/remotehound-services"
-    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=13\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$V/device.conf"
+    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=14\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$V/device.conf"
     printf '[rh.test.invalid]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\n' >"$V/known_hosts"
     printf 'not a real key\n' >"$V/id_ed25519"; chmod 600 "$V/id_ed25519"
-    printf 'nas.lan 192.168.1.30\nhome.lan 127.0.0.1\nevil.lan 93.184.216.34\nmixed.lan 10.0.0.5\nmixed.lan 8.8.8.8\n' >"$SV/resolve"
+    printf 'nas.lan 192.168.1.30\nhome.lan 127.0.0.1\nevil.lan 93.184.216.34\nmixed.lan 10.0.0.5\nmixed.lan 8.8.8.8\nmeta.lan 169.254.169.254\nhalf.lan 10.0.0.6\nhalf.lan 169.254.1.1\n' >"$SV/resolve"
     : >"$SV/lookups"
   }
   srun() {     # srun ARGS...: remotehound-services as root (SR_ROOT=0: not), RC, output in $SV/last
@@ -77,7 +77,27 @@ services_suite() {
   srun remove 10999
   scheck "[$s] remove an unknown identity: exit 1, says so" sh -c "test $RC = 1 && grep -q 'there is no service 10999' '$SV/last'"
   sreset; srun list
-  scheck "[$s] list with none: says how to add one" sh -c "test $RC = 0 && grep -q 'No more services' '$SV/last'"
+  scheck "[$s] list with none: says how to add one" sh -c "test $RC = 0 && grep -q 'No more services' '$SV/last' && grep -qF '<ssh|rdp|vnc|http|https>' '$SV/last'"
+
+  # -- web pages (http, https; client v14) ------------------------------------------------------
+  sreset; srun add http 192.168.1.40:80
+  scheck "[$s] add http 192.168.1.40:80: exit 0, identity 10000, waits for approval" sh -c "
+    test $RC = 0 && grep -q 'Added service 10000: http to 192.168.1.40:80' '$SV/last' && grep -qx '10000 http 192.168.1.40 80' '$SCF'"
+  srun add https nas.lan:443
+  scheck "[$s] add https to a name on this network: kept as the name" sh -c "test $RC = 0 && grep -qx '10001 https nas.lan 443' '$SCF'"
+  srun add http localhost:8080
+  scheck "[$s] add http localhost:8080: accepted" sh -c "test $RC = 0 && grep -qx '10002 http localhost 8080' '$SCF'"
+  srun add https 192.168.1.40:80
+  scheck "[$s] add https to the target of an http service: another service" sh -c "test $RC = 0 && grep -qx '10003 https 192.168.1.40 80' '$SCF'"
+  srun add ssh 169.254.10.20:22
+  scheck "[$s] add ssh 169.254.10.20: still accepted (only web pages refuse link-local)" sh -c "test $RC = 0 && grep -qx '10004 ssh 169.254.10.20 22' '$SCF'"
+  srun add vnc meta.lan:5900
+  scheck "[$s] add vnc to a name that resolves to 169.254.x: still accepted" sh -c "test $RC = 0 && grep -qx '10005 vnc meta.lan 5900' '$SCF'"
+  SR_ROOT=0; srun list; SR_ROOT=1
+  scheck "[$s] list: http and https with their targets" sh -c "
+    test $RC = 0 && grep -Eq '^10000 +http +192.168.1.40:80\$' '$SV/last' && grep -Eq '^10001 +https +nas.lan:443\$' '$SV/last' && test \$(grep -c '^100' '$SV/last') = 6"
+  srun remove 10001
+  scheck "[$s] remove an https service: only that line goes" sh -c "test $RC = 0 && ! grep -q '^10001 ' '$SCF' && test \$(wc -l <'$SCF') -eq 5"
 
   # -- refusals: nothing written ----------------------------------------------------------------
   sreset; srun add rdp 192.168.1.20:3389; cp "$SCF" "$SV/before"
@@ -109,8 +129,15 @@ add rdp 192.168.1.20:70000|the port must be
 add rdp 192.168.1.20:022|the port must be
 add rdp 192.168.1.20:x|the port must be
 add rdp 192.168.1.20|<host>:<port>
-add http 192.168.1.20:80|the kind is ssh, rdp or vnc
-add rdp;id 192.168.1.20:80|the kind is ssh, rdp or vnc
+add ftp 192.168.1.20:21|the kind is ssh, rdp, vnc, http or https
+add HTTP 192.168.1.20:80|the kind is ssh, rdp, vnc, http or https
+add rdp;id 192.168.1.20:80|the kind is ssh, rdp, vnc, http or https
+add http 169.254.169.254:80|web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata)
+add https 169.254.1.1:443|web pages cannot be reached at 169.254.x
+add http meta.lan:80|meta.lan resolves to 169.254.169.254: web pages cannot be reached at 169.254.x
+add https half.lan:443|half.lan resolves to 169.254.1.1: web pages cannot be reached at 169.254.x
+add http 8.8.8.8:80|is not a private IPv4 address
+add https evil.lan:443|resolves to 93.184.216.34
 remove 9999|give the identity
 remove 10000;id|give the identity
 EOF
@@ -163,7 +190,7 @@ EOF
     grep -q '^svc=.*10002:vnc:nas.lan:5900' '$SV/args' && test \$(grep -cx -- '-R' '$SV/args') = 3"
   printf 'nas.lan 192.168.1.30\n' >"$SV/resolve"
   # A line written by hand (or tampered with) is checked like the command would.
-  { printf '10003 rdp 8.8.8.8 3389\n10004 rdp 192.168.1.20 3389 extra\n10005 http 10.0.0.2 80\n'
+  { printf '10003 rdp 8.8.8.8 3389\n10004 rdp 192.168.1.20 3389 extra\n10005 ftp 10.0.0.2 21\n'
     printf '99999 ssh 10.0.0.2 22\n11000 ssh 10.0.0.2 22\n10006 ssh 10.0.0.2 0\n10007 ssh a;id 22\n10008 ssh 127.0.0.1 22\n'
     printf '10000 ssh 10.0.0.9 22\n10009 ssh -oProxyCommand=x 22\n\n10010 vnc 10.9.8.7 5900\n10011 rdp 0x8.0x8.0x8.0x8 3389\n'; } >>"$SCF"
   swd fail 1
@@ -172,6 +199,23 @@ EOF
     test \$(grep -cx -- '-R' '$SV/args') = 5 && ! grep -q '8.8.8.8\|10.0.0.9\|ProxyCommand\|a;id\|127.0.0.1\|0x8' '$SV/args'"
   scheck "[$s] watchdog, tampered lines: each logged" sh -c "
     test \$(grep -c 'WARN services.conf: skipped a line that is not valid' '$V/tunnel.log') -ge 9 && grep -q 'WARN services.conf: skipped a second line for 10000' '$V/tunnel.log'"
+  # Web pages (http, https): reported and forwarded like the others, never to 169.254.x.
+  printf 'meta.lan 169.254.169.254\nnas.lan 192.168.1.30\nhalf.lan 10.0.0.6\nhalf.lan 169.254.1.1\n' >"$SV/resolve"
+  printf '10000 http 192.168.1.40 80\n10001 https nas.lan 443\n10002 https meta.lan 443\n10003 http 169.254.169.254 80\n10004 ssh 169.254.10.20 22\n10005 vnc meta.lan 5900\n10006 https half.lan 8443\n' >"$SCF"
+  swd fail 1
+  scheck "[$s] watchdog, web pages: every entry in svc=, in file order" grep -qx 'svc=10000:http:192.168.1.40:80,10001:https:nas.lan:443,10002:https:meta.lan:443,10003:http:169.254.169.254:80,10004:ssh:169.254.10.20:22,10005:vnc:meta.lan:5900,10006:https:half.lan:8443' "$SV/args"
+  scheck "[$s] watchdog, web pages: -R for http/https on this network; none to 169.254.x for web, ssh/vnc still there" sh -c "
+    a='$SV/args'; test \$(grep -cx -- '-R' \"\$a\") = 5 &&
+    awk 'p == \"-R\" { r = r \" \" \$0 } { p = \$0 } END { exit !(r == \" 22:localhost:22 10000:192.168.1.40:80 10001:192.168.1.30:443 10004:169.254.10.20:22 10005:169.254.169.254:5900\") }' \"\$a\""
+  scheck "[$s] watchdog, web pages: each 169.254.x refusal logged" sh -c "
+    grep -q 'WARN services.conf: 10003: web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata); not forwarded' '$V/tunnel.log' &&
+    grep -q 'WARN services.conf: 10002: meta.lan does not resolve to an address on this network now (169.254.x not counted for web pages); not forwarded' '$V/tunnel.log' &&
+    grep -q 'WARN services.conf: 10006: half.lan does not resolve' '$V/tunnel.log' && ! grep -q 'WARN services.conf: 1000[0145]:' '$V/tunnel.log'"
+  swd config 1
+  scheck "[$s] watchdog, web pages: the real ssh parses the forwards (ssh -G)" sh -c "
+    grep -Eqi '^remoteforward 10000 \\[?192.168.1.40\\]?:80' '$SV/config' && grep -Eqi '^remoteforward 10001 \\[?192.168.1.30\\]?:443' '$SV/config' &&
+    ! grep -Eqi '^remoteforward 1000[236] ' '$SV/config'"
+  printf 'nas.lan 192.168.1.30\n' >"$SV/resolve"
   n=0; : >"$SCF"; while [ "$n" -lt 17 ]; do printf '%s ssh 10.0.0.1 %s\n' "$((10000 + n))" "$((n + 1))" >>"$SCF"; n=$((n + 1)); done
   swd fail 1
   scheck "[$s] watchdog, 17 lines: 16 forwarded, the 17th skipped and logged" sh -c "

@@ -70,11 +70,12 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 	if s.GuacSessions != nil {
 		revoked = s.GuacSessions.Revoke(ctx, userID)
 	}
-	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 {
+	web := s.revokeWeb(userID, "access_changed")
+	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && web == 0 {
 		return
 	}
 	s.Audit.Record(ctx, "user.sessions_ended", audit.Success, "user:"+userID,
-		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked})
+		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked, "web_sign_ins": web})
 }
 
 // EndDeviceAccessLost is EndUserAccess seen from the device: it is called
@@ -193,10 +194,14 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 			revoked += s.GuacSessions.Revoke(ctx, u)
 		}
 	}
-	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && links == 0 {
+	web := 0
+	for _, u := range users {
+		web += s.revokeWeb(u, "access_changed")
+	}
+	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && links == 0 && web == 0 {
 		return
 	}
 	s.Audit.Record(ctx, "device.access_ended", audit.Success, "device:"+deviceID,
 		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "users": users,
-			"guacamole_sessions": revoked, "links_dropped": links})
+			"guacamole_sessions": revoked, "links_dropped": links, "web_sign_ins": web})
 }

@@ -109,3 +109,40 @@ func TestServiceTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestWebServiceTargetRefusesLinkLocal(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost": true, "192.168.1.20": true, "nas.lan": true,
+		"169.254.169.254": false, "169.254.1.1": false, "8.8.8.8": false, "0x8.0x8.0x8.0x8": false,
+	} {
+		if got := WebServiceTarget(host); got != want {
+			t.Errorf("WebServiceTarget(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestServiceDomainSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		domain, console string
+		want            bool
+	}{
+		{"rh-services.net", "rh.example.com", true},
+		{"svc.other.org", "rh.example.com", true},
+		{"rh.example.com", "rh.example.com", false},      // the console itself
+		{"svc.rh.example.com", "rh.example.com", false},  // under the console
+		{"example.com", "rh.example.com", false},         // its parent
+		{"svc.example.com", "rh.example.com", false},     // under its parent
+		{"b.example.com", "rh.a.example.com", false},     // same registrable domain
+		{"svc.example.co.uk", "rh.example.co.uk", false}, // under the parent, country code
+		{"other.co.uk", "rh.example.co.uk", true},        // another site under co.uk
+		{"RH-Services.NET.", "rh.example.com", true},     // case and a trailing dot
+		{"localhost", "rh.example.com", false},           // one label
+		{"10.0.0.1", "rh.example.com", false},            // an address
+		{"bad..name", "rh.example.com", false},
+		{"svc.example.com", "127.0.0.1", true}, // development console on an address
+	} {
+		if got := ServiceDomainSeparate(tc.domain, tc.console); got != tc.want {
+			t.Errorf("ServiceDomainSeparate(%q, %q) = %v, want %v", tc.domain, tc.console, got, tc.want)
+		}
+	}
+}

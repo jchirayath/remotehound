@@ -32,7 +32,8 @@ func TestParseExtraServices(t *testing.T) {
 		t.Fatal("hello must not report extra services")
 	}
 	for _, bad := range []string{
-		"9999:rdp:localhost:3389", "11000:rdp:localhost:3389", "10000:http:localhost:80", "10000:rdp:8.8.8.8:3389",
+		"9999:rdp:localhost:3389", "11000:rdp:localhost:3389", "10000:ftp:localhost:21", "10000:rdp:8.8.8.8:3389",
+		"10000:http:169.254.169.254:80", "10000:https:169.254.1.1:443", "10000:HTTP:localhost:80",
 		"10000:rdp:localhost:0", "10000:rdp:localhost:65536", "10000:rdp:localhost", "10000:rdp:fd00::1:3389",
 		"10000:rdp:127.0.0.1:3389", "10000:rdp:$(reboot):1", "x:rdp:localhost:1", "10000:rdp:-nas:1",
 	} {
@@ -40,6 +41,12 @@ func TestParseExtraServices(t *testing.T) {
 		if !f.ExtraReported || len(f.Extra) != 1 || f.Extra[0].RemotePort != 10005 {
 			t.Errorf("%q: %+v", bad, f.Extra)
 		}
+	}
+	// Web kinds (ADR-0020 §2): accepted, but never at a link-local address,
+	// which other kinds may still name.
+	f, _ = ParseAgentCommand("agent v2 os=linux svc=10000:http:localhost:8123,10001:https:192.168.1.1:443,10002:ssh:169.254.1.1:22")
+	if len(f.Extra) != 3 || f.Extra[0].Kind != "http" || f.Extra[1].Kind != "https" || f.Extra[2].TargetHost != "169.254.1.1" {
+		t.Fatalf("web kinds: %+v", f.Extra)
 	}
 	// An identity twice: the first one counts.
 	f, _ = ParseAgentCommand("agent v2 os=linux svc=10000:rdp:localhost:3389,10000:ssh:localhost:22")
@@ -61,9 +68,9 @@ func TestParseExtraServices(t *testing.T) {
 func TestAgentLineWithSixteenServicesFits(t *testing.T) {
 	var es []string
 	for i := 0; i < 16; i++ {
-		es = append(es, fmt.Sprintf("%d:ssh:%s:%d", 10000+i, strings.Repeat("n", 63), 65000+i))
+		es = append(es, fmt.Sprintf("%d:https:%s:%d", 10000+i, strings.Repeat("n", 63), 65000+i)) // the longest kind
 	}
-	line := "agent v2 os=linux ver=13 host=" + strings.Repeat("h", 63) + " services=ssh:22,rdp:3389,vnc:5900 tasks=catalog svc=" + strings.Join(es, ",")
+	line := "agent v2 os=linux ver=14 host=" + strings.Repeat("h", 63) + " services=ssh:22,rdp:3389,vnc:5900 tasks=catalog svc=" + strings.Join(es, ",")
 	f, err := ParseAgentCommand(line)
 	if err != nil || len(f.Extra) != 16 {
 		t.Fatalf("%d %v (len %d)", len(f.Extra), err, len(line))

@@ -9,6 +9,19 @@ import { serviceLabel } from './format.js'
 /** The first client version that has remotehound-services. */
 export const MIN_CLIENT = 13
 
+/** The first client version that can add web pages (http, https; ADR-0020 §2). */
+export const MIN_WEB_CLIENT = 14
+
+/** Whether an added service is a web page, opened in a new tab rather than through Guacamole. */
+export function isWeb(ex) {
+  return !!ex && (ex.kind === 'http' || ex.kind === 'https')
+}
+
+/** Whether the server can open web pages at all (it has a service domain): an approved one then has a web_url. */
+export function webOff(ex) {
+  return isWeb(ex) && !ex.web_url
+}
+
 /** At most this many per device (CLIENT_PROTOCOL §14). */
 export const MAX_EXTRA = 16
 
@@ -60,7 +73,8 @@ export function countByState(extras) {
 }
 
 /**
- * The Connect bar's entries: the primary services first, then the approved added ones. `key` is
+ * The Connect bar's entries: the primary services first, then the approved added ones (web pages are
+ * opened from the Services tab instead). `key` is
  * what POST /connect takes as `service`; `kind` is the protocol (the icon, the login rules).
  * @returns {Array<{key:string, kind:string, label:string, forwarded:boolean, remote_port:number|undefined, username:string, has_credential:boolean, options:object, local:boolean, extra:boolean}>}
  */
@@ -68,7 +82,7 @@ export function connectEntries(device) {
   const out = (device?.services || []).map(s => ({ key: s.kind, kind: s.kind, label: serviceLabel(s.kind), forwarded: !!s.forwarded,
     remote_port: s.remote_port, username: s.username || '', has_credential: !!s.has_credential, options: s.options || {}, local: true, extra: false }))
   for (const e of device?.extra_services || []) {
-    if (e.state !== 'approved') continue
+    if (e.state !== 'approved' || isWeb(e)) continue // web pages are opened from the Services tab, not connected
     out.push({ key: e.id, kind: e.kind, label: e.name || serviceLabel(e.kind), forwarded: !!e.forwarded, remote_port: undefined,
       username: e.username || '', has_credential: !!e.has_credential, options: e.options || {}, local: !!e.local, extra: true, target: targetLabel(e) })
   }

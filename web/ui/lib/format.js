@@ -189,7 +189,7 @@ export function deviceLabels(devices) {
 
 /** Human label for a service kind. */
 export function serviceLabel(kind) {
-  return { ssh: 'SSH', rdp: 'RDP', vnc: 'VNC' }[kind] || String(kind || '').toUpperCase()
+  return { ssh: 'SSH', rdp: 'RDP', vnc: 'VNC', http: 'Web page', https: 'Web page (https)' }[kind] || String(kind || '').toUpperCase()
 }
 
 /** Default remote port for a service kind (matches the client protocol's detection). */

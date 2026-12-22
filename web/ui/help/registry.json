@@ -837,6 +837,8 @@
     "device.extra_identity": "The port number the device asks the tunnel for (10000 to 10999). It only names the service; nothing listens on it on the device.",
     "device.extra_add": "Someone with root on the machine runs this. Name the protocol (ssh, rdp or vnc) and where it leads: localhost and a port for another port on the machine itself, or the address and port of a machine on its network (private addresses only). The service then waits here until someone approves it. The console can never add one.",
     "device.extra_target_local": "The device forwards this to a port on itself. Approving it needs no passkey.",
+    "device.extra_web_url": "The page's own address. Open signs you in there for up to 8 hours, never longer than your RemoteHound sign-in, and only while you can still connect to this device. The address is a separate site from RemoteHound, so the page can never act as you in the console.",
+    "device.extra_cert_fingerprint": "An https page usually has a self-signed certificate, so any certificate is accepted. An admin can pin its SHA-256 fingerprint: the page then opens only while the device's service presents that exact certificate.",
     "device.extra_target_network": "The device forwards this to another machine on its own network, which is not enrolled in RemoteHound. Approving it always asks for your passkey. That machine's own login still applies.",
     "device.reinstall": "For a client that is broken or no longer connects. The device keeps its entry, its key and everyone's saved logins, because it proves itself with the key it already has. Needs someone at the device. If its RemoteHound folder is gone (a wiped disk), enroll it again and move the logins instead.",
     "device.os_support": "This Mac runs a macOS version Apple no longer updates: security holes found since are not fixed on it. Remote access still works, but treat the machine as exposed, and upgrade it if its hardware allows (RemoteHound can help with that remotely).",
@@ -1438,6 +1440,11 @@
     "SERVICE_NOT_FORWARDED": {
       "title": "That service is not being forwarded",
       "fix": "The device is online but did not forward this port. Add the service on the Services tab, then use Diagnostics → Ask device to reconnect.",
+      "doc": "/docs/devices"
+    },
+    "WEB_PAGES_OFF": {
+      "title": "Web pages on devices are off",
+      "fix": "This server has no separate domain for device web pages. An admin sets RH_SERVICE_DOMAIN (with wildcard DNS and Caddy's on-demand certificates) and restarts RemoteHound; then approve the page again.",
       "doc": "/docs/devices"
     },
     "SERVICE_NOT_APPROVED": {

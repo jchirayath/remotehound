@@ -136,6 +136,70 @@ func ServiceTarget(host string) bool {
 	return false
 }
 
+// WebServiceTarget is ServiceTarget for the web kinds (http, https; ADR-0020
+// §2): link-local addresses are refused as well, because 169.254.169.254 is
+// the cloud metadata service on most clouds and its answers are credentials.
+func WebServiceTarget(host string) bool {
+	if !ServiceTarget(host) {
+		return false
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Is4() && linkLocalV4.Contains(a) {
+		return false
+	}
+	return true
+}
+
+var linkLocalV4 = netip.MustParsePrefix("169.254.0.0/16")
+
+// ServiceDomainSeparate reports whether domain (RH_SERVICE_DOMAIN) is a
+// separate site from the console's host, so a device's web page never shares
+// cookies, SameSite or HSTS with the console (ADR-0020 §2). Without a
+// public-suffix list (ADR-0002) this approximates the registrable domain: it
+// refuses the console's host itself, anything under it, its parent domain
+// and anything under that, a parent of the console, and a domain with the
+// same last two labels (three under a two-letter country code with a short
+// second level such as co.uk). Both must be host names, not addresses.
+func ServiceDomainSeparate(domain, console string) bool {
+	d := strings.TrimSuffix(strings.ToLower(domain), ".")
+	c := strings.TrimSuffix(strings.ToLower(console), ".")
+	if !hostnameRe.MatchString(d) || strings.Count(d, ".") < 1 || strings.Contains(d, "..") {
+		return false
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return false
+	}
+	if _, err := netip.ParseAddr(c); err == nil || c == "" || !strings.Contains(c, ".") {
+		// A console on an address or a single label (development) shares no
+		// registrable domain with a real one.
+		return true
+	}
+	under := func(x, y string) bool { return x == y || strings.HasSuffix(x, "."+y) }
+	if under(d, c) || under(c, d) {
+		return false
+	}
+	if i := strings.IndexByte(c, '.'); i > 0 {
+		if p := c[i+1:]; strings.Contains(p, ".") && under(d, p) {
+			return false
+		}
+	}
+	return site(d) != site(c)
+}
+
+// site approximates the registrable domain: the last two labels, or three
+// when the top level is a two-letter country code and the second level is a
+// short generic one (example.co.uk, example.com.au).
+func site(h string) string {
+	l := strings.Split(h, ".")
+	n := 2
+	if len(l) >= 3 && len(l[len(l)-1]) == 2 && len(l[len(l)-2]) <= 3 {
+		n = 3
+	}
+	if len(l) < n {
+		return h
+	}
+	return strings.Join(l[len(l)-n:], ".")
+}
+
 // Hostname checks a DNS-ish hostname (empty passes).
 func (c *Collector) Hostname(p, v string) bool {
 	if v == "" || hostnameRe.MatchString(v) {

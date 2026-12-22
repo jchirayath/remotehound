@@ -110,6 +110,11 @@ func (a *App) registerJobs() {
 		Run: func(ctx context.Context) error { return a.API.ExpireGuacSessions(ctx) }, // a.API is set after the jobs are declared
 	})
 	a.Jobs.Register(jobs.Job{
+		Name: "web-signin-expiry", Description: "Ends sign-ins on device web pages (ADR-0020) that may no longer be used: signed out, access or service changed, device at risk, or past the session limits in Settings.",
+		Interval: 30 * time.Second, Timeout: 20 * time.Second, Quiet: true,
+		Run: func(ctx context.Context) error { return a.API.ExpireWebSignIns(ctx) },
+	})
+	a.Jobs.Register(jobs.Job{
 		Name: "session-reconcile", Description: "Closes session records left open by a crash or restart (no live tunnel connection behind them).",
 		Interval: 5 * time.Minute, Timeout: time.Minute,
 		Run: func(ctx context.Context) error {
@@ -121,10 +126,14 @@ func (a *App) registerJobs() {
 					}
 				}
 			}
+			web := map[string]bool{}
+			if a.API != nil && a.API.WebProxy != nil {
+				web = a.API.WebProxy.Sessions() // a web-page sign-in is live with no connection open
+			}
 			n := 0
 			err := a.Store.Update(func(s *model.State) error {
-				for _, ss := range s.Sessions {
-					if ss.EndedAt.IsZero() && !live[ss.DeviceID] && time.Since(ss.StartedAt) > time.Minute {
+				for id, ss := range s.Sessions {
+					if ss.EndedAt.IsZero() && !live[ss.DeviceID] && !web[id] && time.Since(ss.StartedAt) > time.Minute {
 						ss.EndedAt = time.Now().UTC()
 						ss.Touch(ss.EndedAt)
 						n++

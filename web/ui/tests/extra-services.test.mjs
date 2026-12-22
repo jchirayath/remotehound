@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, connectEntries, labelFor, MAX_EXTRA,
+  isWeb, webOff, MIN_WEB_CLIENT,
 } from '../lib/extra-services-data.js'
 
 const local = { id: 'svc_a', name: 'SSH on port 2222', kind: 'ssh', identity: 10000, target_host: 'localhost', target_port: 2222, local: true, state: 'approved', forwarded: true }
@@ -53,4 +54,19 @@ test('@feature:devices the Connect bar lists approved added services after the p
   assert.equal(labelFor(device, 'svc_b'), 'NAS')
   assert.equal(labelFor(device, 'vnc'), 'VNC')
   assert.deepEqual(connectEntries({}), [])
+})
+
+test('web pages: recognized, kept out of the Connect bar, off without a service domain', () => {
+  const web = { id: 'svc_web', kind: 'http', state: 'approved', name: 'Home Assistant', local: true, target_port: 8123, forwarded: true, web_url: 'https://abcde23456.rh-services.net' }
+  const off = { ...web, id: 'svc_off', web_url: undefined }
+  const ssh = { id: 'svc_ssh', kind: 'ssh', state: 'approved', name: 'NAS', local: false, target_host: '192.168.1.20', target_port: 22, forwarded: true }
+  assert.equal(isWeb(web), true)
+  assert.equal(isWeb({ kind: 'https' }), true)
+  assert.equal(isWeb(ssh), false)
+  assert.equal(webOff(web), false)
+  assert.equal(webOff(off), true)
+  assert.equal(webOff(ssh), false)
+  const ids = connectEntries({ services: [{ kind: 'ssh' }], extra_services: [web, off, ssh] }).map(x => x['key'])
+  assert.deepEqual(ids, ['ssh', 'svc_ssh'])
+  assert.equal(MIN_WEB_CLIENT, 14)
 })

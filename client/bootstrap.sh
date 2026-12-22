@@ -64,8 +64,9 @@
 #
 #  MORE SERVICES (none unless you add them)
 #   Besides SSH, Screen Sharing / VNC and RDP on this computer, root here can let
-#   RemoteHound reach up to 16 more: another port here, or a machine on this
-#   computer's own network (private addresses only). Each one waits until a
+#   RemoteHound reach up to 16 more (SSH, RDP, VNC or a web page): another port
+#   here, or a machine on this computer's own network (private addresses only;
+#   web pages never at 169.254.x, where cloud metadata answers). Each one waits until a
 #   person approves it in the RemoteHound console. As root:
 #      sh "<folder>/remotehound-services" add rdp 192.168.1.20:3389 | remove 10000 | list
 #   (The folder then also holds services.conf.) System-wide installs only.
@@ -145,7 +146,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=13                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=14                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -158,6 +159,7 @@ RH_CLIENT_VERSION=13                     # 2: the watchdog knocks by itself (sec
                                          #     log; encryption is the root device's; clamd/firewalld errors are unknown
                                          # 12: this script can reinstall in place (section 10a); the installed files are those of 11
                                          # 13: more services, remotehound-services (section 14)
+                                         # 14: added services of kind http and https (web pages, section 14)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1302,12 +1304,14 @@ svc_host() {   # svc_host HOST: a target services.conf may hold (localhost, priv
   case .$1 in *.0[xX]*) return 1 ;; esac   # inet_aton reads 0x… as a number (0x8.0x8.0x8.0x8 is 8.8.8.8)
   [ "${#1}" -le 63 ] && valid '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' "$1"
 }
-svc_resolve() {   # svc_resolve NAME: its first IPv4 address, only if every one is on this network
+svc_resolve() {   # svc_resolve NAME [web]: its first IPv4 address, only if every one is on this network
+  # (web: and none is link-local, 169.254.x, where cloud metadata answers)
   if [ "$OS" = macos ]; then svr_all=$(dscacheutil -q host -a name "$1" 2>/dev/null | sed -n 's/^ip_address: *//p')
   else svr_all=$(getent ahostsv4 "$1" 2>/dev/null | awk '{ print $1 }'); fi
   svr_first=""
   for svr_a in $(printf '%s\n' "$svr_all" | sort -u | head -n 32); do
     svc_v4 "$svr_a"; [ $? != 1 ] || return 1
+    if [ "${2:-}" = web ]; then case $svr_a in 169.254.*) return 1 ;; esac; fi
     [ -n "$svr_first" ] || svr_first=$svr_a
   done
   [ -n "$svr_first" ] && printf '%s\n' "$svr_first"
@@ -1319,7 +1323,7 @@ svc_setup() {
   [ -r "$DIR/services.conf" ] || return 0
   while read -r si sk sv sp sx || [ -n "$si" ]; do
     [ -n "$si" ] || continue
-    if [ -n "$sx" ] || ! valid '^1[0-9]{4}$' "$si" || [ "$si" -gt 10999 ] || ! valid '^(ssh|rdp|vnc)$' "$sk" \
+    if [ -n "$sx" ] || ! valid '^1[0-9]{4}$' "$si" || [ "$si" -gt 10999 ] || ! valid '^(ssh|rdp|vnc|http|https)$' "$sk" \
       || ! valid '^[0-9]{1,5}$' "$sp" || [ "$sp" -lt 1 ] || [ "$sp" -gt 65535 ] || ! svc_host "$sv"; then
       log WARN "services.conf: skipped a line that is not valid ($(clean "$si $sk $sv $sp $sx" 120))"; continue
     fi
@@ -1330,12 +1334,19 @@ svc_setup() {
     # is what was checked (never an IPv6 or a later, public answer). If it does
     # not resolve to this network now, it is still reported (svc=) but not
     # forwarded: a lookup failing at boot must not delete the service.
-    sa=$sv
+    # Web pages (http, https) never reach 169.254.x, where cloud metadata answers.
+    sa=$sv; sw=""
+    case $sk in http|https) sw=web ;; esac
     case $sv in
-      localhost|*[!0-9.]*) [ "$sv" = localhost ] || sa=$(svc_resolve "$sv") || sa="" ;;
+      localhost) ;;
+      *[!0-9.]*) sa=$(svc_resolve "$sv" "$sw") || sa="" ;;
+      169.254.*) [ -z "$sw" ] || sa="" ;;
     esac
     if [ -n "$sa" ]; then SVC_R="$SVC_R $si:$sa:$sp"
-    else log WARN "services.conf: $si: $(clean "$sv" 64) does not resolve to an address on this network now; not forwarded"; fi
+    else case $sv in
+      *[!0-9.]*) log WARN "services.conf: $si: $(clean "$sv" 64) does not resolve to an address on this network now${sw:+ (169.254.x not counted for web pages)}; not forwarded" ;;
+      *) log WARN "services.conf: $si: web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata); not forwarded" ;;
+    esac; fi
     if [ "$SVC" = none ]; then SVC="$si:$sk:$sv:$sp"; else SVC="$SVC,$si:$sk:$sv:$sp"; fi
   done <"$DIR/services.conf"
   return 0
@@ -4588,14 +4599,15 @@ rh_write_services() {
 # in the RemoteHound console; the server can never add one or change where it
 # leads.
 #
-#   sh remotehound-services add <ssh|rdp|vnc> <host>:<port>
+#   sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port>
 #   sh remotehound-services remove <identity>
 #   sh remotehound-services list
 #
 # <host> is localhost, a private IPv4 address (10.x, 172.16-31.x, 192.168.x,
 # 169.254.x) or a name that resolves here only to such addresses. Public
 # addresses and IPv6 are refused, so this computer never becomes a way into the
-# internet. services.conf holds one line per service: <identity> <kind> <host> <port>.
+# internet. Web pages (http, https) are never at 169.254.x: link-local
+# addresses include cloud metadata (169.254.169.254). services.conf holds one line per service: <identity> <kind> <host> <port>.
 set -u
 umask 077
 LC_ALL=C; export LC_ALL
@@ -4672,7 +4684,9 @@ addrs() {
   if [ "$OS" = macos ]; then dscacheutil -q host -a name "$1" 2>/dev/null | sed -n 's/^ip_address: *//p'
   else getent ahostsv4 "$1" 2>/dev/null | awk '{ print $1 }'; fi
 }
-# target HOST: sets HOST to what services.conf holds, or stops with the reason.
+# target HOST [web]: sets HOST to what services.conf holds, or stops with the reason.
+# web (http, https): 169.254.x is refused, also as one of a name's addresses.
+LINKLOCAL="web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata)"
 target() {
   HOST=$1
   case $HOST in *:*|*'['*|*']'*) die "IPv6 targets are not offered in this version: use an IPv4 address or a name" ;; esac
@@ -4681,7 +4695,7 @@ target() {
     *[!0-9.]*) ;;
     *) v4 "$HOST"; r=$?
        case $r in
-         0) return 0 ;;
+         0) case $HOST in 169.254.*) [ "${2:-}" != web ] || die "$LINKLOCAL" ;; esac; return 0 ;;
          2) HOST=localhost; return 0 ;;
          *) die "$(clean "$HOST" 64) is not a private IPv4 address (10.x, 172.16-31.x, 192.168.x, 169.254.x or 127.x)" ;;
        esac ;;
@@ -4692,6 +4706,7 @@ target() {
   for a in $(addrs "$HOST" | sort -u | head -n 32); do
     v4 "$a"; r=$?
     [ "$r" != 1 ] || die "$HOST resolves to $(clean "$a" 40), which is not on this computer's own network"
+    case $a in 169.254.*) [ "${2:-}" != web ] || die "$HOST resolves to $a: $LINKLOCAL" ;; esac
     found=1
   done
   [ "$found" = 1 ] || die "$HOST does not resolve to an IPv4 address on this computer"
@@ -4702,7 +4717,7 @@ entries() {
   [ -r "$SCONF" ] || return 0
   while read -r ei ek eh ep ex || [ -n "$ei" ]; do
     [ -n "$ei" ] && [ -z "$ex" ] || continue
-    valid '^1[0-9]{4}$' "$ei" && [ "$ei" -le 10999 ] && valid '^(ssh|rdp|vnc)$' "$ek" && valid '^[0-9]{1,5}$' "$ep" \
+    valid '^1[0-9]{4}$' "$ei" && [ "$ei" -le 10999 ] && valid '^(ssh|rdp|vnc|http|https)$' "$ek" && valid '^[0-9]{1,5}$' "$ep" \
       && [ "$ep" -ge 1 ] && [ "$ep" -le 65535 ] && shape "$eh" || continue
     printf '%s %s %s %s\n' "$ei" "$ek" "$eh" "$ep"
   done <"$SCONF"
@@ -4721,11 +4736,11 @@ reconnect() {
 
 cmd_add() {
   need_root add "$1" "$2"
-  valid '^(ssh|rdp|vnc)$' "$1" || die "the kind is ssh, rdp or vnc, not '$(clean "$1" 20)'"
+  valid '^(ssh|rdp|vnc|http|https)$' "$1" || die "the kind is ssh, rdp, vnc, http or https, not '$(clean "$1" 20)'"
   case $2 in *:*) ;; *) die "give the target as <host>:<port>, for example 192.168.1.20:3389" ;; esac
   port=${2##*:}; h=${2%:*}
   valid '^[1-9][0-9]{0,4}$' "$port" && [ "$port" -le 65535 ] || die "the port must be a number from 1 to 65535"
-  target "$h"
+  case $1 in http|https) target "$h" web ;; *) target "$h" ;; esac
   lock
   ids=" "; n=0
   for l in $(entries | awk '{ print $1 "|" $2 "|" $3 "|" $4 }'); do
@@ -4755,7 +4770,7 @@ cmd_remove() {
 
 cmd_list() {
   if [ -e "$SCONF" ] && [ ! -r "$SCONF" ]; then die "cannot read $SCONF: run this with sudo"; fi
-  if [ -z "$(entries)" ]; then echo "No more services. To add one:  sudo sh '$SELF' add <ssh|rdp|vnc> <host>:<port>"; return 0; fi
+  if [ -z "$(entries)" ]; then echo "No more services. To add one:  sudo sh '$SELF' add <ssh|rdp|vnc|http|https> <host>:<port>"; return 0; fi
   printf '%-9s %-5s %s\n' IDENTITY KIND TARGET
   entries | while read -r i k h p; do printf '%-9s %-5s %s\n' "$i" "$k" "$h:$p"; done
 }
@@ -4765,7 +4780,7 @@ main() {
     add:3) cmd_add "$2" "$3" ;;
     remove:2) cmd_remove "$2" ;;
     list:1) cmd_list ;;
-    *) echo "usage: sh remotehound-services add <ssh|rdp|vnc> <host>:<port> | remove <identity> | list" >&2; exit 2 ;;
+    *) echo "usage: sh remotehound-services add <ssh|rdp|vnc|http|https> <host>:<port> | remove <identity> | list" >&2; exit 2 ;;
   esac
 }
 

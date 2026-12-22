@@ -27,6 +27,12 @@
 		output stdout
 		import rh_log_filter
 	}
+	# Web pages on devices (ADR-0020): a certificate for a service host is
+	# requested only when RemoteHound says that host exists, so nobody can
+	# make Caddy ask the certificate authority for invented names.
+	on_demand_tls {
+		ask http://remotehound:8080/internal/tls-ask
+	}
 }
 
 {$RH_DOMAIN} {
@@ -37,6 +43,29 @@
 	}
 	reverse_proxy remotehound:8080 {
 		# Desktop sessions are long-lived WebSockets; default timeouts would cut them.
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+		flush_interval -1
+	}
+	log {
+		output stdout
+		import rh_log_filter
+	}
+}
+
+# Web pages on devices (ADR-0020): every service host under RH_SERVICE_DOMAIN,
+# a domain separate from RH_DOMAIN with wildcard DNS (*.<domain>) to this
+# server. Certificates on demand (one per page, after RemoteHound's yes); no
+# HSTS here: these are the devices' pages, not RemoteHound's. Without
+# RH_SERVICE_DOMAIN the block serves a name that never resolves.
+*.{$RH_SERVICE_DOMAIN:services.invalid} {
+	tls {
+		on_demand
+	}
+	header -Server
+	reverse_proxy remotehound:8080 {
 		transport http {
 			read_timeout 0
 			write_timeout 0

@@ -1,0 +1,173 @@
+package api
+
+// Web pages on devices (ADR-0020 §2): the console side of internal/svcproxy.
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/auth"
+	"github.com/jchirayath/remotehound/internal/core/apierr"
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/stepup"
+	"github.com/jchirayath/remotehound/internal/svcproxy"
+)
+
+// openWebService mints a one-time link that signs the person in on a web
+// service's own host. The checks are Connect's (device.connect, enabled, not
+// at risk, approved, online); "connect anyway" does not apply to web pages.
+func (s *Server) openWebService(w http.ResponseWriter, r *http.Request) {
+	if s.WebProxy == nil {
+		s.fail(w, r, apierr.Conflict(apierr.CodeWebPagesOff, "Web pages on devices are off on this server: it has no service domain (RH_SERVICE_DOMAIN)."))
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	t, label, err := s.Devices.OpenWeb(r.Context(), a, r.PathValue("id"), r.PathValue("svc"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	o := svcproxy.Owner{UserID: a.UserID}
+	if sess := sessionFrom(r.Context()); sess != nil {
+		o.SID, o.Gen, o.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
+	} else {
+		s.Store.View(func(st *model.State) {
+			if u, ok := st.Users[a.UserID]; ok {
+				o.Gen = u.SessionGen
+			}
+		})
+	}
+	link, err := s.WebProxy.Mint(o, t, label)
+	if err != nil {
+		s.fail(w, r, apierr.Internal(err))
+		return
+	}
+	s.Devices.AuditWebOpen(r.Context(), t)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"url": link, "expires_in": int(svcproxy.LinkTTL.Seconds())}, nil)
+}
+
+// putExtraCertificate pins an https service's certificate (or unpins it with
+// ""). Admins only (device.certificates), step-up confirmed, audited by the
+// service.
+func (s *Server) putExtraCertificate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Fingerprint *string `json:"fingerprint"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var v validate.Collector
+	fp := ""
+	if in.Fingerprint == nil {
+		v.Add("/fingerprint", "REQUIRED", "The pinned SHA-256 fingerprint, or \"\" for none.")
+	} else if strings.TrimSpace(*in.Fingerprint) != "" {
+		var ok bool
+		if fp, ok = validate.CertFingerprint(*in.Fingerprint); !ok {
+			v.Add("/fingerprint", "INVALID", "A SHA-256 fingerprint: 64 hex digits, run together or in 32 pairs separated by : or -.")
+		}
+	}
+	if err := v.Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	if err := s.Devices.CheckExtraCertificate(r.Context(), a, r.PathValue("id"), r.PathValue("svc")); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.stepUp(w, r, stepup.ActRDPCertificate) {
+		return
+	}
+	out, err := s.Devices.SetExtraCertificate(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), fp)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", out.ETag)
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
+// TLSAsk answers Caddy's on-demand TLS question (GET /internal/tls-ask?domain=):
+// 200 only for the host of an approved web service, so Caddy never asks a
+// certificate authority for a name that does not exist. It is served only to
+// a direct request from a trusted proxy address (Caddy itself), never to one
+// that Caddy forwarded from the internet.
+func (s *Server) TLSAsk(w http.ResponseWriter, r *http.Request) {
+	if s.WebProxy == nil || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" || !s.trustedPeer(r) {
+		http.NotFound(w, r)
+		return
+	}
+	label, ok := s.WebProxy.Label(r.URL.Query().Get("domain"))
+	if ok {
+		_, ok = s.Devices.WebResolve(label)
+	}
+	if !ok {
+		http.Error(w, "unknown", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// trustedPeer: the direct peer is loopback or a configured proxy network.
+func (s *Server) trustedPeer(r *http.Request) bool {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	return auth.TrustedPeer(r, s.TrustedProxies)
+}
+
+// WebHooks adapts the server to svcproxy.Hooks.
+type WebHooks struct{ S *Server }
+
+func (h WebHooks) Resolve(label string) (svcproxy.Target, bool) { return h.S.Devices.WebResolve(label) }
+func (h WebHooks) Dial(ctx context.Context, t svcproxy.Target) (net.Conn, error) {
+	return h.S.Devices.WebDial(ctx, t)
+}
+func (h WebHooks) Opened(o svcproxy.Owner, t svcproxy.Target, addr string) string {
+	return h.S.Devices.WebOpened(o, t, addr)
+}
+func (h WebHooks) Closed(id string, in, out int64) { h.S.Devices.SessionClosed(id, in, out) }
+func (h WebHooks) ClientIP(r *http.Request) string { return clientIP(r, h.S.TrustedProxies) }
+func (h WebHooks) Denied(r *http.Request, reason string, attrs map[string]any) {
+	m := map[string]any{"reason": reason, "web": true}
+	for k, v := range attrs {
+		m[k] = v
+	}
+	h.S.Audit.Record(r.Context(), "session.web_denied", audit.Denied, "", m)
+}
+
+// ExpireWebSignIns ends web-page sign-ins that may no longer be used (the
+// person signed out, lost access, the service was refused, the device is at
+// risk, or the session limits ran out). One audit record per sign-in ended.
+func (s *Server) ExpireWebSignIns(ctx context.Context) error {
+	if s.WebProxy == nil {
+		return nil
+	}
+	for _, e := range s.WebProxy.Sweep() {
+		s.Audit.Record(ctx, "session.web_expired", audit.Success, "device:"+e.DeviceID,
+			map[string]any{"reason": e.Reason, "service": e.ServiceID, "session": e.SessionID, "user": e.UserID})
+	}
+	return nil
+}
+
+// revokeWeb ends a user's web-page sign-ins at once.
+func (s *Server) revokeWeb(userID, reason string) int {
+	if s.WebProxy == nil {
+		return 0
+	}
+	return s.WebProxy.RevokeUser(userID, reason)
+}
+
+func (h WebHooks) Live(o svcproxy.Owner, t svcproxy.Target, lastUsed, now time.Time) string {
+	return h.S.Devices.WebLive(o, t, lastUsed, now)
+}

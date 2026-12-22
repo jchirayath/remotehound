@@ -296,6 +296,16 @@
       "material": "screen_share",
       "sf": "rectangle.on.rectangle"
     },
+    "domain.service.http": {
+      "lucide": "Globe",
+      "material": "language",
+      "sf": "globe"
+    },
+    "domain.service.https": {
+      "lucide": "Globe",
+      "material": "language",
+      "sf": "globe"
+    },
     "domain.theme.light": {
       "lucide": "Sun",
       "material": "light_mode",
