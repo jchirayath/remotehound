@@ -287,6 +287,58 @@ paths:
         "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+  /api/v1/devices/{id}/extra-services/{svc}/open:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [devices]
+      summary: "Open a web page on the device (ADR-0020 §2): mints a one-time link (60 s) that signs this person in on the service's own host. Same checks as connect (device.connect; other groups 404); connect anyway does not apply. Rate-limited like connect. Audited session.open with web true."
+      responses:
+        "200":
+          description: "the link to open in a new tab"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: object, properties: { url: { type: string, description: "https://<label>.<service domain>/__remotehound/open?token=…; one use" }, expires_in: { type: integer } } }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { description: "DEVICE_NOT_FOUND (also another group's device)" }
+        "409": { description: "WEB_PAGES_OFF (no RH_SERVICE_DOMAIN), SERVICE_NOT_APPROVED, DEVICE_OFFLINE, SERVICE_NOT_FORWARDED, DEVICE_DISABLED, DEVICE_AT_RISK, VALIDATION_FAILED (not a web page: use connect)" }
+        "429": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/extra-services/{svc}/certificate:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [devices]
+      summary: "Pin (or unpin with \"\") an https web page's certificate (admins only: device.certificates; audited device.service_certificate). Dangerous action (ADR-0009, action device.rdp_certificate): may answer 403 STEPUP_REQUIRED. Open sign-ins on the page end at their next request."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              properties:
+                fingerprint: { type: string, description: "SHA-256 of the certificate: 64 hex digits, run together or in 32 pairs joined by ':' or '-'; \"\" = none" }
+      responses:
+        "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
+        "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+        "409": { description: "VALIDATION_FAILED: not an https service" }
+  /internal/tls-ask:
+    get:
+      tags: [public]
+      summary: "Caddy's on-demand TLS question (ADR-0020 §2): 200 only when domain is the host of an approved web page of an active device. Answered only to a direct request from loopback or RH_TRUSTED_PROXIES without X-Forwarded-For; otherwise, and without RH_SERVICE_DOMAIN, 404."
+      security: []
+      parameters:
+        - { name: domain, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "a certificate may be requested for this name" }
+        "404": { description: "unknown name, or not asked by Caddy" }
   /api/v1/devices/{id}/services/rdp/certificate:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     put:
@@ -934,7 +986,7 @@ components:
       properties:
         id: { type: string, description: "svc_…; new whenever the device changes the protocol or target" }
         name: { type: string }
-        kind: { type: string, enum: [ssh, rdp, vnc] }
+        kind: { type: string, enum: [ssh, rdp, vnc, http, https], description: "http/https: a web page, opened on its own host (ADR-0020 §2), never connected through Guacamole" }
         identity: { type: integer, minimum: 10000, maximum: 10999 }
         target_host: { type: string, description: "localhost, a private IPv4 address, or a host name the device resolved to one" }
         target_port: { type: integer }
@@ -947,6 +999,8 @@ components:
         reported_at: { type: string, format: date-time }
         decided_at: { type: string, format: date-time }
         decided_by: { type: string, description: "user ID" }
+        web_url: { type: string, description: "http/https only, when the server has RH_SERVICE_DOMAIN: the page's own origin, https://<random label>.<service domain>, fixed for the service's life" }
+        cert_fingerprint: { type: string, description: "https only: the admin's pinned SHA-256 of the target's certificate (lowercase aa:bb:…); empty = any certificate" }
     Device:
       type: object
       properties:

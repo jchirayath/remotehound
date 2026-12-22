@@ -159,7 +159,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			lvl := slog.LevelInfo
 			if sw.status >= 500 {
 				lvl = slog.LevelError
-			} else if strings.HasPrefix(route, "GET /healthz") || strings.HasPrefix(route, "GET /readyz") || strings.Contains(route, "/ui/") {
+			} else if strings.HasPrefix(route, "GET /healthz") || strings.HasPrefix(route, "GET /readyz") || strings.Contains(route, "/ui/") || route == "WEB" {
 				lvl = slog.LevelDebug
 			}
 			logx.L().Log(ctx, lvl, "HTTP request", logx.Event("http.request"),

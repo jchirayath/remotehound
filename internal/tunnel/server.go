@@ -1317,6 +1317,132 @@ func (s *Server) TerminateSession(sessionID string) bool {
 	return false
 }
 
+// ErrNoForward is DialService's answer when the device is offline or has no
+// bound forward for the service (not approved, refused, or removed).
+var ErrNoForward = errors.New("service not forwarded")
+
+// DialService opens one connection to an approved, bound service of a live
+// device without a listener: the web-page proxy's way in (ADR-0020 §2). It is
+// the in-process twin of a listener connection: the same session gate
+// (posture, approval) is asked first, the connection counts in the forward's
+// figures, and refusing or removing the service, or the tunnel ending, closes
+// it. No session is recorded here; the caller records one per sign-in.
+func (s *Server) DialService(ctx context.Context, deviceID, svcKey, origin string) (net.Conn, error) {
+	s.mu.RLock()
+	dc := s.conns[deviceID]
+	s.mu.RUnlock()
+	if dc == nil {
+		return nil, ErrNoForward
+	}
+	var f *forward
+	dc.mu.Lock()
+	for _, fw := range dc.forwards {
+		if fw.key == svcKey {
+			f = fw
+			break
+		}
+	}
+	dc.mu.Unlock()
+	if f == nil || f.closed.Load() {
+		return nil, ErrNoForward
+	}
+	if g, ok := s.cfg.Hooks.(SessionGate); ok && !g.AdmitSession(deviceID, svcKey) {
+		metrics.Default.Inc("remotehound_tunnel_sessions_refused_total", "Listener connections refused before reaching the device (ADR-0015).", "service", f.kind)
+		return nil, ErrNoForward
+	}
+	payload := ssh.Marshal(forwardedTCPPayload{Addr: f.bindAddr, Port: uint32(f.remotePort), OriginAddr: origin, OriginPort: 1}) // 0 is refused by some clients
+	type opened struct {
+		ch   ssh.Channel
+		reqs <-chan *ssh.Request
+		err  error
+	}
+	res := make(chan opened, 1)
+	go func() {
+		ch, reqs, err := dc.conn.OpenChannel("forwarded-tcpip", payload)
+		res <- opened{ch, reqs, err}
+	}()
+	var o opened
+	select {
+	case o = <-res:
+	case <-ctx.Done():
+		go func() {
+			if late := <-res; late.err == nil {
+				go ssh.DiscardRequests(late.reqs)
+				late.ch.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+	if o.err != nil {
+		return nil, o.err
+	}
+	go ssh.DiscardRequests(o.reqs)
+	c := &chanConn{Channel: o.ch, f: f, id: "web_" + ids.Hex(8)}
+	f.connMu.Lock()
+	f.conns[c.id] = c
+	f.connMu.Unlock()
+	f.active.Add(1)
+	if f.closed.Load() { // refused or changed while it opened
+		c.Close()
+		return nil, ErrNoForward
+	}
+	metrics.Default.Inc("remotehound_tunnel_streams_total", "Connections proxied through tunnels.", "service", f.kind)
+	return c, nil
+}
+
+// chanConn is an SSH channel as a net.Conn for DialService. Deadlines are not
+// supported (the caller bounds its own waits); Close is idempotent.
+type chanConn struct {
+	ssh.Channel
+	f        *forward
+	id       string
+	in, out  atomic.Int64
+	closeOne sync.Once
+}
+
+func (c *chanConn) Read(b []byte) (int, error) {
+	n, err := c.Channel.Read(b)
+	c.in.Add(int64(n))
+	return n, err
+}
+
+func (c *chanConn) Write(b []byte) (int, error) {
+	n, err := c.Channel.Write(b)
+	c.out.Add(int64(n))
+	return n, err
+}
+
+func (c *chanConn) Close() error {
+	c.closeOne.Do(func() {
+		// In the background: closing sends a message the device may never make
+		// room for, and callers (sign out, refuse, shutdown) must not wait on it.
+		go c.Channel.Close() //nolint:errcheck // best effort
+		c.f.connMu.Lock()
+		delete(c.f.conns, c.id)
+		c.f.connMu.Unlock()
+		c.f.active.Add(-1)
+		in, out := c.in.Load(), c.out.Load()
+		c.f.bytesIn.Add(in)
+		c.f.bytesOut.Add(out)
+		metrics.Default.Add("remotehound_tunnel_bytes_total", "Bytes proxied through tunnels.", float64(in+out), "service", c.f.kind)
+	})
+	return nil
+}
+
+// Bytes reports what passed so far: in from the device, out to it.
+func (c *chanConn) Bytes() (in, out int64) { return c.in.Load(), c.out.Load() }
+
+func (c *chanConn) LocalAddr() net.Addr              { return chanAddr{} }
+func (c *chanConn) RemoteAddr() net.Addr             { return chanAddr{} }
+func (c *chanConn) SetDeadline(time.Time) error      { return nil }
+func (c *chanConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *chanConn) SetWriteDeadline(time.Time) error { return nil }
+
+type chanAddr struct{}
+
+func (chanAddr) Network() string { return "ssh-channel" }
+func (chanAddr) String() string  { return "tunnel" }
+
 // Info describes a live tunnel for the Debug screen.
 type Info struct {
 	DeviceID        string        `json:"device_id"`
@@ -1486,9 +1612,11 @@ func (dc *deviceConn) close(reason string) {
 	close(dc.done)
 	for _, f := range fwds {
 		f.ln.Close()
+	}
+	dc.conn.Close() // first: a stalled device cannot hold up the channel closes below
+	for _, f := range fwds {
 		f.closeConns()
 	}
-	dc.conn.Close()
 	if id == "" { // a code login that never became a device
 		dc.log().Info("Tunnel closed", logx.Event("tunnel.close"), slog.String("app.reason", reason))
 		return
@@ -1960,8 +2088,12 @@ func (dc *deviceConn) proxy(ctx context.Context, f *forward, c net.Conn) {
 
 func (f *forward) closeConns() {
 	f.connMu.Lock()
-	defer f.connMu.Unlock()
+	cs := make([]net.Conn, 0, len(f.conns))
 	for _, c := range f.conns {
+		cs = append(cs, c)
+	}
+	f.connMu.Unlock()
+	for _, c := range cs { // outside the lock: a DialService conn's Close takes it
 		c.Close()
 	}
 }
@@ -2364,7 +2496,7 @@ func parseFacts(cmd, verb string) (Facts, error) {
 const maxAgentLine = 2048
 
 // svcRe is one svc= entry; parseExtra checks the numbers and the target.
-var svcRe = regexp.MustCompile(`^([0-9]{5}):(ssh|rdp|vnc):([A-Za-z0-9.-]{1,63}):([0-9]{1,5})$`)
+var svcRe = regexp.MustCompile(`^([0-9]{5}):(ssh|rdp|vnc|http|https):([A-Za-z0-9.-]{1,63}):([0-9]{1,5})$`)
 
 // parseExtra reads svc= (CLIENT_PROTOCOL §14.2): "none" or comma-separated
 // <identity>:<kind>:<host>:<port>. An entry that fails any rule is dropped
@@ -2382,7 +2514,11 @@ func parseExtra(v string) []model.Service {
 		}
 		id, _ := strconv.Atoi(m[1])
 		port, _ := strconv.Atoi(m[4])
-		if !model.ExtraIdentity(id) || port < 1 || port > 65535 || seen[id] || !validate.ServiceTarget(m[3]) {
+		target := validate.ServiceTarget
+		if model.WebKind(m[2]) {
+			target = validate.WebServiceTarget // no link-local: cloud metadata (ADR-0020 §2)
+		}
+		if !model.ExtraIdentity(id) || port < 1 || port > 65535 || seen[id] || !target(m[3]) {
 			continue
 		}
 		seen[id] = true

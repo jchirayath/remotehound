@@ -159,6 +159,7 @@ internal/core/              ── platform core (§1 of the standard), the ONLY
 internal/auth/              provider registry (Entra, Google, Apple, Facebook, GitHub, OIDC) | trusted proxy | dev; identities, sessions, CSRF
 internal/tunnel/            embedded SSH server: device auth, forward policy, port allocator, presence, kick, metrics
 internal/guac/              JSON-auth sealer, Guacamole REST client, integration checks, connect URL builder
+internal/svcproxy/          web pages on devices: one-time links, per-host sign-ins, reverse proxy through the tunnel (ADR-0020)
 internal/enroll/            enrollment codes, script rendering (sh / ps1), redeem
 internal/device/            device service: CRUD, services, credentials (sealed), probes
                            moving saved logins to a machine's new entry (loginmove.go, ADR-0017)

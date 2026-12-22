@@ -74,6 +74,8 @@ export const NAMES = Object.freeze({
   'domain.service.ssh': 'square-terminal',
   'domain.service.rdp': 'monitor',
   'domain.service.vnc': 'screen-share',
+  'domain.service.http': 'globe',
+  'domain.service.https': 'globe',
   'domain.theme.light': 'sun',
   'domain.theme.dark': 'moon',
   'domain.theme.system': 'sun-moon',

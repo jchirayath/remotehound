@@ -144,6 +144,7 @@ services:
     restart: unless-stopped
     environment:
       RH_DOMAIN: ${RH_DOMAIN:?set RH_DOMAIN in .env, e.g. rh.example.com}
+      RH_SERVICE_DOMAIN: ${RH_SERVICE_DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"

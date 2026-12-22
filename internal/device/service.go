@@ -61,6 +61,11 @@ type Service struct {
 	// History records every tunnel login and logout (connection history,
 	// internal/connections); nil = nothing.
 	History HistorySink
+	// WebDomain is RH_SERVICE_DOMAIN ("" = web pages on devices are off,
+	// ADR-0020 §2). EndWeb ends a web-page sign-in by its session ID (the
+	// console's End); nil = none.
+	WebDomain string
+	EndWeb    func(sessionID string) bool
 	// GuacdAddrs lists guacd's current addresses, the only peer that should
 	// reach a tunnel listener (ADR-0018); nil or empty = not checked.
 	GuacdAddrs func() []string
@@ -691,7 +696,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 	if v.Services == nil {
 		v.Services = []ServiceView{}
 	}
-	v.ExtraServices = extraViews(d, fwd)
+	v.ExtraServices = s.extraViews(d, fwd)
 	var presence func(string) bool // live tunnels: a one-time session still running counts as a duplicate
 	if s.Tunnel != nil {
 		presence = s.Tunnel.Online
@@ -1340,6 +1345,9 @@ func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, key str
 	if svc.ID != "" && svc.State != model.ServiceApproved {
 		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotApproved, "This service is not approved. Approve it on the device's page first.")
 	}
+	if model.WebKind(svc.Kind) && s.WebDomain == "" {
+		return connectTo{}, apierr.Conflict(apierr.CodeWebPagesOff, "Web pages on devices are off on this server: it has no service domain (RH_SERVICE_DOMAIN).")
+	}
 	if s.Tunnel == nil || !s.Tunnel.Online(id) {
 		return connectTo{}, apierr.Conflict(apierr.CodeDeviceOffline, "The device is offline. It reconnects on its own; check its client log if it stays offline.")
 	}
@@ -1378,6 +1386,9 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, key string, p
 		return ConnectResult{}, err
 	}
 	d, svc, st := t.device, t.service, t.settings
+	if model.WebKind(svc.Kind) {
+		return ConnectResult{}, apierr.Conflict(apierr.CodeValidation, "This service is a web page. Use Open.")
+	}
 	// key names the service (logins, sessions, the connection); kind is its
 	// protocol. They differ only for an extra service (ADR-0020), whose
 	// target may be another machine: the device's OS says nothing about it.

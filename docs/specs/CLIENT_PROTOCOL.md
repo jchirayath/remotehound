@@ -4,7 +4,9 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **13** for macOS and Linux, **7** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **14** for macOS and Linux, **7** for Windows.
+Version 14 adds the kinds `http` and `https` (web pages) to the services added on the device, never at
+`169.254.x` (§14).
 Version 13 adds more services, added on the device with `remotehound-services`, and the `svc=` fact (§14).
 Version 12 is the script that can reinstall a client in place (§10a); the files it installs work like those of 11.
 Version 11 makes the posture probes name a probe that failed instead of reading it as "no threats" or "off" (§12.13).
@@ -1501,11 +1503,13 @@ Made for each connection, after the person confirmed with a passkey: an ed25519 
 ago until 2 minutes after the connect token expires (3 minutes by default). The device's sshd checks it
 when the person signs in, and logs the key ID and serial. A clock more than that far off refuses it.
 
-## 14. More services, added on the device (ADR-0020 phase 1)
+## 14. More services, added on the device (ADR-0020 phase 1; web pages in phase 2)
 
 Client v13 (`remotehound-services`, written next to `tunnel.sh`) and the server from the same release. A server
 before it refuses an agent line longer than 1024 bytes, so a v13 client needs this server; the server offers v13
-only once it understands it.
+only once it understands it. Client v14 adds the kinds `http` and `https` (web pages, ADR-0020 phase 2); a server
+that does not know them drops those entries (§14.2), so a v14 client works with it but offers no web pages, and
+the server offers v14 only once it understands them.
 
 macOS and Linux, **system-scope script installs only** (`ssh-r`, root). A device keeps the SSH, RDP and VNC
 services of §2 exactly as before (identities 22, 3389, 5900, target `localhost`). This section adds up to **16
@@ -1516,7 +1520,7 @@ refuses what root on the device added.
 ### 14.1 `remotehound-services` (root)
 
 ```
-sudo sh "<dir>/remotehound-services" add <ssh|rdp|vnc> <host>:<port>
+sudo sh "<dir>/remotehound-services" add <ssh|rdp|vnc|http|https> <host>:<port>
 sudo sh "<dir>/remotehound-services" remove <identity>
 sudo sh "<dir>/remotehound-services" list
 ```
@@ -1531,6 +1535,12 @@ sudo sh "<dir>/remotehound-services" list
     name` on macOS) **only** to addresses of the two lines above. A name that does not resolve, or resolves to any
     other address, is refused.
   IPv6 targets are not offered in this version. `<port>` is 1–65535.
+- `<kind>` is `ssh`, `rdp` or `vnc` (client v13 and later) or `http` or `https` (web pages, client v14 and
+  later). The services of §2 stay `ssh|rdp|vnc`.
+- **Web pages never reach `169.254.0.0/16`** (link-local, where cloud metadata answers at `169.254.169.254`):
+  for `http` and `https`, `add` refuses such an address and a name that resolves to any such address ("web pages
+  cannot be reached at 169.254.x (link-local addresses include cloud metadata)"). `ssh`, `rdp` and `vnc` keep
+  accepting `169.254.x`.
 - `add` refuses a second entry with the same kind, host and port, and a 17th entry. It takes the lowest identity
   from 10000 that the file does not use, appends the line, and prints the identity and "waiting for approval in
   the console".
@@ -1547,7 +1557,9 @@ and re-checks it at every connect and skips (and logs) any line that is not vali
 is resolved again at every connect, by the same rule as `add`, and `-R` gets its first IPv4 address, never the
 name, so `ssh` connects only to an address that was checked (never an IPv6 or a later answer). A name that does
 not resolve to the device's network at that moment is still reported in `svc=` (its service and saved logins
-stay) but gets no `-R`, and the watchdog logs it. `client.update`,
+stay) but gets no `-R`, and the watchdog logs it. For `http` and `https` the same holds for a `169.254.x`
+address in the file and for a name that resolves to any `169.254.x` address at that moment: reported in `svc=`,
+no `-R`, logged. `client.update`,
 `client.signed` and a reinstall in place (§10a) keep it. Enrolling again starts without it. `uninstall.sh`
 removes it.
 
@@ -1555,16 +1567,16 @@ removes it.
 
 For each valid entry the watchdog adds `-R <identity>:<address>:<port>` to the §4 command, after the §2 forwards
 (`<address>` is `localhost`, the IPv4 address, or the address a name resolved to just now, §14.1),
-and the `agent v2` line gets one more fact, **always** sent by a v13 root install:
+and the `agent v2` line gets one more fact, **always** sent by a v13 or later root install:
 
 ```
-svc=<identity>:<kind>:<host>:<port>[,<identity>:<kind>:<host>:<port>…]      e.g. svc=10000:rdp:192.168.1.20:3389
+svc=<identity>:<kind>:<host>:<port>[,<identity>:<kind>:<host>:<port>…]      e.g. svc=10000:rdp:192.168.1.20:3389,10001:https:nas.lan:443
 svc=none                                                                   (no entries)
 ```
 
 The server reads it from `agent v2` only, from active `ssh-r` macOS/Linux devices only, checks every entry by
-the same rules (identity 10000–10999, at most 16, kind `ssh|rdp|vnc`, the host shape above, port 1–65535, no
-identity twice), drops any entry that fails and keeps the rest. A missing `svc=` (an older client, a user-scope
+the same rules (identity 10000–10999, at most 16, kind `ssh|rdp|vnc|http|https`, the host shape above, port
+1–65535, no identity twice, and no `169.254.x` address for `http` or `https`), drops any entry that fails and keeps the rest. A missing `svc=` (an older client, a user-scope
 install) changes nothing.
 
 ### 14.3 What the server does with it

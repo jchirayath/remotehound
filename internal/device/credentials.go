@@ -101,6 +101,9 @@ func (s *Service) SaveCredential(ctx context.Context, a *authz.Actor, deviceID, 
 		if ex == nil || ex.State != model.ServiceApproved {
 			return CredentialView{}, apierr.NotFound(apierr.CodeServiceMissing, "This device has no approved service with that ID.")
 		}
+		if model.WebKind(ex.Kind) {
+			return CredentialView{}, apierr.BadRequest(apierr.CodeValidation, "Web pages have no saved login: the page asks for its own.")
+		}
 		kind = ex.Kind
 	}
 	privateKey = strings.TrimSpace(privateKey)

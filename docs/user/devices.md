@@ -168,6 +168,35 @@ The console can never add a service or change where it leads. If the device chan
 or protocol), it becomes a new service that waits for approval again, and everyone's saved logins for the old
 one are deleted. If the device stops reporting it, it disappears.
 
+### Web pages on the device
+
+With client version 14, root can also add a **web page**: a router's admin page, Home Assistant, a NAS console or
+a dev server on the machine.
+
+```
+sudo sh /etc/remotehound/remotehound-services add http localhost:8123
+sudo sh /etc/remotehound/remotehound-services add https 192.168.1.1:443
+```
+
+Use `https` when the page itself speaks TLS (most routers and NAS consoles, usually with a self-signed
+certificate). Web pages may not use 169.254.x.x addresses: that is where cloud machines keep their credentials.
+
+It is approved like any other added service. Then **Open** shows the page in a new tab, on its own address under
+the server's service domain (for example `https://k7q2mxp4ab.rh-services.net`), never on RemoteHound's own address.
+The page asks for its own login, if it has one; RemoteHound never stores one for it.
+
+Opening signs you in on that address only, for up to 8 hours and never longer than your RemoteHound sign-in. It
+ends at once when you sign out, when you can no longer connect to the device, when the page is refused or
+changed, or when the device is put at risk. An admin or the session's owner can also **End** it under
+**Sessions**, where each opening counts as one session.
+
+For an `https` page an admin can pin its certificate under **Edit** (the SHA-256 fingerprint, as for RDP): the page
+then opens only while it presents that certificate.
+
+Web pages need the server to have a **service domain** (`RH_SERVICE_DOMAIN`, a domain separate from
+RemoteHound's own, with wildcard DNS). Without one, web pages show **Web pages are off on this server** and cannot be
+approved or opened.
+
 ### RDP certificate
 
 The RDP service shows **Certificate** (whether Guacamole checks the machine's RDP certificate) and the **Pinned fingerprint**:

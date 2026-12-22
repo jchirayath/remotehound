@@ -44,6 +44,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/presence"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
+	"github.com/jchirayath/remotehound/internal/svcproxy"
 	"github.com/jchirayath/remotehound/internal/tasks"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 	"github.com/jchirayath/remotehound/internal/web"
@@ -318,6 +319,13 @@ func New(cfg *config.Config) (*App, error) {
 		GuacKey: sec.GuacJSONKey.Bytes(), TunnelHost: cfg.TunnelAdvertiseHost, RecordingOn: checker.RecordingEnabled,
 		RecordingPath: cfg.GuacRecordingPath, Logs: logx.GetRing().Query, Control: ctl,
 	}
+	if cfg.ServiceDomain != "" {
+		srv.WebProxy = &svcproxy.Proxy{Domain: cfg.ServiceDomain, ConsoleURL: publicURL().(string), Insecure: cfg.Development() && cfg.PublicURL.Scheme == "http",
+			StripHeaders: webStripHeaders(cfg)}
+		srv.WebProxy.Hooks = api.WebHooks{S: srv}
+		devs.WebDomain = cfg.ServiceDomain
+		devs.EndWeb = srv.WebProxy.EndSession
+	}
 	authn.OnAccessChange = srv.EndUserAccess // IdP role-mapping changes end live sessions too
 	a.API = srv
 	a.Handler = srv.Routes()
@@ -380,6 +388,9 @@ func (a *App) Run(ctx context.Context) error {
 	shutCtx, done := context.WithTimeout(context.Background(), 20*time.Second)
 	defer done()
 	_ = httpSrv.Shutdown(shutCtx)
+	if a.API != nil && a.API.WebProxy != nil {
+		a.API.WebProxy.EndAll() // WebSockets are hijacked: Shutdown does not close them
+	}
 	_ = metricsSrv.Shutdown(shutCtx)
 	select { // tunnels close (devices reconnect to the next instance on their own)
 	case <-tunnelDone:
@@ -450,4 +461,17 @@ func geoDeviceLocation(st store.Store, gate *geoblock.Gate, deviceID string) {
 	}
 	logx.L().Warn("A device connected from a blocked country", logx.Event("geo.device_location"), slog.String("app.device.id", deviceID),
 		slog.String("client.address", addr), slog.String("client.geo.country_iso_code", country), slog.String("app.exempt", exempt), slog.String("app.mode", mode))
+}
+
+// webStripHeaders are the request headers the web-page proxy never forwards
+// to a device (ADR-0020 §2): the sign-in proxy's identity headers. Its shared
+// secret (X-RemoteHound-Proxy-Secret) goes with every X-RemoteHound-* header.
+func webStripHeaders(cfg *config.Config) []string {
+	var out []string
+	for _, h := range []string{cfg.ProxyEmailHeader, cfg.ProxyNameHeader, cfg.ProxyGroupsHeader, cfg.ProxySubjectHeader} {
+		if h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }

@@ -3,8 +3,9 @@
  * here a person approves or refuses them, renames them and sets their shared login. The console can
  * never add one or change its target. Approving a target on the device's network asks for a passkey,
  * which api.js handles (STEPUP_REQUIRED).
- * Data: device.extra_services; POST /devices/{id}/extra-services/{svc}/approve|refuse,
- * PUT /devices/{id}/extra-services/{svc}.
+ * Data: device.extra_services; POST /devices/{id}/extra-services/{svc}/approve|refuse|open,
+ * PUT /devices/{id}/extra-services/{svc} and …/certificate (an https page's pinned certificate, admins).
+ * Web pages (http, https; ADR-0020 §2) open in a new tab on their own address, through a one-time link.
  */
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -13,7 +14,7 @@ import { fieldHelp } from '../lib/help.js'
 import { icon } from '../lib/icons.js'
 import { badge, banner, button, codeBlock, confirmDialog, drawer, field, formError, applyFieldErrors, iconButton, kv, toast, toastError } from '../lib/ui.js'
 import { serviceLabel } from '../lib/format.js'
-import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, MAX_EXTRA } from '../lib/extra-services-data.js'
+import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, isWeb, webOff, MAX_EXTRA } from '../lib/extra-services-data.js'
 
 /**
  * The Services tab's "Added on the device" section, or null when the device cannot have any and has none.
@@ -43,10 +44,34 @@ export function extraServicesSection(device, { options, onChanged }) {
     } catch (err) { toastError(err) } finally { btn.disabled = false }
   }
 
+  // A web page opens in a new tab: the tab is opened now (a popup blocker allows it during the click)
+  // and sent to the one-time link once the server has made it.
+  const openWeb = async (ex, btn) => {
+    const tab = window.open('', '_blank')
+    if (tab) tab.opener = null
+    btn.disabled = true
+    try {
+      const r = await api.post(`${path}/${encodeURIComponent(ex.id)}/open`)
+      if (tab) tab.location.replace(r.data.url)
+      else window.location.assign(r.data.url)
+    } catch (err) {
+      if (tab) tab.close()
+      toastError(err)
+    } finally { btn.disabled = false }
+  }
+
   const row = (ex) => {
     const st = stateOf(ex.state)
+    const web = isWeb(ex)
     const actions = []
-    if (editable && ex.state !== 'approved') {
+    if (web && ex.state === 'approved' && !webOff(ex) && can('device.connect')) {
+      const b = button({ label: 'Open', icon: 'domain.action.open', variant: 'primary', size: 'sm' })
+      b.disabled = !ex.forwarded
+      if (!ex.forwarded) b.title = 'The device is not forwarding it now.'
+      b.addEventListener('click', () => openWeb(ex, b))
+      actions.push(b)
+    }
+    if (editable && ex.state !== 'approved' && !webOff(ex)) {
       const b = button({ label: approveNeedsPasskey(ex) ? 'Approve (passkey)…' : 'Approve', icon: 'status.success', variant: 'primary', size: 'sm' })
       b.addEventListener('click', () => decide(ex, 'approve', b))
       actions.push(b)
@@ -64,16 +89,53 @@ export function extraServicesSection(device, { options, onChanged }) {
           badge(st.label, st.tone, st.icon), ' ',
           ex.state === 'approved' ? (ex.forwarded ? badge('Forwarded', 'success', 'domain.presence.online') : badge('Not forwarded', 'neutral', 'domain.presence.offline')) : null),
         actions.length ? h('div', { class: 'svc__actions btn-row' }, actions) : null),
+      webOff(ex) ? banner('info', 'Web pages are off on this server', 'An admin gives the server a separate domain for device pages (RH_SERVICE_DOMAIN). Until then this page cannot be approved or opened.') : null,
       kv([
         ['Protocol', serviceLabel(ex.kind)],
         ['Forwards to', h('span', { class: 'mono' }, targetLabel(ex)), fieldHelp(ex.local ? 'device.extra_target_local' : 'device.extra_target_network')],
         ['Identity', h('span', { class: 'mono' }, String(ex.identity)), fieldHelp('device.extra_identity')],
-        ex.state === 'approved' ? ['Username', ex.username ? h('span', { class: 'mono' }, ex.username) : null] : null,
-        ex.state === 'approved' ? ['Password', ex.has_credential ? badge('Stored', 'info', 'object.lock') : h('span', { class: 'muted' }, 'Asked at connect')] : null,
+        web && ex.web_url ? ['Address', h('span', { class: 'mono' }, ex.web_url), fieldHelp('device.extra_web_url')] : null,
+        ex.kind === 'https' ? ['Certificate', ex.cert_fingerprint ? h('span', { class: 'mono' }, ex.cert_fingerprint) : h('span', { class: 'muted' }, 'Any (not pinned)'), fieldHelp('device.extra_cert_fingerprint')] : null,
+        ex.state === 'approved' && !web ? ['Username', ex.username ? h('span', { class: 'mono' }, ex.username) : null] : null,
+        ex.state === 'approved' && !web ? ['Password', ex.has_credential ? badge('Stored', 'info', 'object.lock') : h('span', { class: 'muted' }, 'Asked at connect')] : null,
       ].filter(Boolean)))
   }
 
-  const editForm = (ex) => {
+  const editForm = (ex) => (isWeb(ex) ? webForm(ex) : loginForm(ex))
+
+  const webForm = (ex) => {
+    const f = { name: field({ id: 'device.extra_name', label: 'Name', value: ex.name, maxlength: 64, required: true }) }
+    const pinnable = ex.kind === 'https' && can('device.certificates')
+    if (pinnable) f.fingerprint = field({ id: 'device.extra_cert_fingerprint', label: 'Pinned certificate (SHA-256)', value: ex.cert_fingerprint || '', maxlength: 128, autocomplete: 'off', placeholder: 'Empty: any certificate' })
+    const msg = h('div', { class: 'form__msg' })
+    const form = h('form', { class: 'form', novalidate: true, id: 'extra-form' }, msg,
+      h('p', { class: 'muted' }, `Forwards to ${targetLabel(ex)}. Only root on the device can change that. The page asks for its own login.`),
+      f.name.el, f.fingerprint?.el || null)
+    const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
+    save.setAttribute('form', 'extra-form')
+    const d = drawer({ title: `Edit ${ex.name}`, content: form,
+      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault()
+      replace(msg)
+      const name = f.name.get().trim()
+      if (!name) { f.name.setError('Give it a name.'); f.name.input.focus(); return }
+      f.name.setError('')
+      save.disabled = true
+      try {
+        let r = await api.put(`${path}/${encodeURIComponent(ex.id)}`, { name })
+        const fp = pinnable ? f.fingerprint.get().trim() : null
+        if (pinnable && fp !== (ex.cert_fingerprint || '')) r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { fingerprint: fp })
+        d.close()
+        toast(`${name} saved`, { tone: 'success' })
+        onChanged(r.data)
+      } catch (err) {
+        if (!applyFieldErrors(f, err)) replace(msg, formError(err))
+      } finally { save.disabled = false }
+    })
+  }
+
+  const loginForm = (ex) => {
     const f = {
       name: field({ id: 'device.extra_name', label: 'Name', value: ex.name, maxlength: 64, required: true }),
       username: field({ id: 'device.username', label: 'Username', value: ex.username || '', maxlength: 128, autocomplete: 'off' }),
@@ -137,7 +199,7 @@ export function extraServicesSection(device, { options, onChanged }) {
   return h('section', { class: 'section', 'aria-labelledby': 'extra-h' },
     h('div', { class: 'section-head' },
       h('h2', { id: 'extra-h', class: 'card__title' }, 'Added on the device'),
-      h('p', { class: 'muted' }, `Up to ${MAX_EXTRA} more services that root on the machine added: another port on it, or a machine on its network. `,
+      h('p', { class: 'muted' }, `Up to ${MAX_EXTRA} more services that root on the machine added: another port on it, a machine on its network, or a web page on either. `,
         extras.length ? `${n.approved} approved, ${n.waiting} waiting, ${n.refused} refused.` : 'None yet.')),
     n.waiting && editable ? banner('warning', `${n.waiting === 1 ? 'A service is' : `${n.waiting} services are`} waiting for approval`,
       'Nothing can reach them until someone approves. Approve only what you expected: the device chose where they lead.') : null,

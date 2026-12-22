@@ -24,6 +24,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
+	"github.com/jchirayath/remotehound/internal/svcproxy"
 	"github.com/jchirayath/remotehound/internal/tasks"
 	"github.com/jchirayath/remotehound/internal/tunnel"
 )
@@ -46,11 +47,12 @@ type Server struct {
 	Commit            string
 	StartedAt         time.Time
 	SSHListen         string
-	Static            http.Handler   // the SPA (index.html fallback)
-	Docs              http.Handler   // /docs/{page}.md
-	GuacProxy         http.Handler   // <GuacPath>/*
-	GuacPath          string         // e.g. /guacamole
-	GuacSessions      *guac.Sessions // binds Guacamole tokens and connect blobs to users (nil: no binding)
+	Static            http.Handler    // the SPA (index.html fallback)
+	Docs              http.Handler    // /docs/{page}.md
+	GuacProxy         http.Handler    // <GuacPath>/*
+	GuacPath          string          // e.g. /guacamole
+	GuacSessions      *guac.Sessions  // binds Guacamole tokens and connect blobs to users (nil: no binding)
+	WebProxy          *svcproxy.Proxy // web pages on devices (ADR-0020 §2; nil: RH_SERVICE_DOMAIN unset)
 	OnLogLevel        func(level string)
 	Services          *services.Sources      // the Services screen's report builder
 	Control           *control.Client        // nil when rh-control is not configured
@@ -135,6 +137,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /api/v1/devices/{id}/extra-services/{svc}", priv(s.putExtraService))
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/approve", priv(s.decideExtraService(device.DecisionApprove)))
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/refuse", priv(s.decideExtraService(device.DecisionRefuse)))
+	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/open", s.requireAuth(s.limit(connect, http.HandlerFunc(s.openWebService))))
+	mux.Handle("PUT /api/v1/devices/{id}/extra-services/{svc}/certificate", priv(s.putExtraCertificate))
 	mux.Handle("GET /api/v1/devices/{id}/login-moves", priv(s.loginMoves))
 	mux.Handle("POST /api/v1/devices/{id}/login-moves", priv(s.moveLogins))
 	mux.Handle("POST /api/v1/devices/{id}/reinstall", priv(s.reinstallDevice))
@@ -288,7 +292,25 @@ func (s *Server) Routes() http.Handler {
 	if s.Static != nil {
 		mux.Handle("/", s.Static)
 	}
-	return s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
+	mux.HandleFunc("GET /internal/tls-ask", s.TLSAsk) // 404 unless web pages are on
+	console := s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
+	if s.WebProxy == nil {
+		return console
+	}
+	// Web pages on devices (ADR-0020 §2): every host under the service
+	// domain goes to the proxy, never to the console's routes, cookies or
+	// security headers (the page brings its own). Country rules apply.
+	web := s.observe(s.geoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Pattern = "WEB"
+		s.WebProxy.ServeHTTP(w, r)
+	})))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.WebProxy.Handles(r.Host) {
+			web.ServeHTTP(w, r)
+			return
+		}
+		console.ServeHTTP(w, r)
+	})
 }
 
 // refreshLimits caches the per-address limits from Settings (at start and

@@ -125,3 +125,8 @@ func containsByte(s string, c byte) bool {
 	}
 	return false
 }
+
+// Label returns n random symbols usable as a DNS label (lower-case letters
+// and digits): a web service's host name under RH_SERVICE_DOMAIN (ADR-0020).
+// 10 symbols are about 49 bits, so labels cannot be found by guessing.
+func Label(n int) string { return randomString(idAlphabet, n) }

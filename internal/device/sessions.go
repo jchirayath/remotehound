@@ -165,6 +165,11 @@ func (s *Service) Share(ctx context.Context, a *authz.Actor, sessionID, userID, 
 		if !authz.CanShareSession(a, ss) {
 			return apierr.Forbidden("Only the person who opened a live session can share it.")
 		}
+		if d := st.Devices[ss.DeviceID]; d != nil {
+			if ex := d.ExtraService(ss.Service); ex != nil && model.WebKind(ex.Kind) {
+				return apierr.Conflict(apierr.CodeValidation, "A web page is not shared: the other person opens it themselves.")
+			}
+		}
 		if userID == a.UserID {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/user_id", Code: "SELF", Detail: "You already own this session."}})
 		}
@@ -327,7 +332,7 @@ func (s *Service) Terminate(ctx context.Context, a *authz.Actor, sessionID strin
 		s.Audit.Record(ctx, "session.terminate", audit.Denied, "session:"+sessionID, nil)
 		return apierr.Forbidden("Only the session owner or an admin can end it.")
 	}
-	if !s.Tunnel.TerminateSession(sessionID) {
+	if !s.Tunnel.TerminateSession(sessionID) && (s.EndWeb == nil || !s.EndWeb(sessionID)) {
 		return apierr.Conflict(apierr.CodeSessionNotFound, "That session has already ended.")
 	}
 	s.Audit.Record(ctx, "session.terminate", audit.Success, "session:"+sessionID, map[string]any{"owner": ss.UserID, "by_admin": ss.UserID != a.UserID})

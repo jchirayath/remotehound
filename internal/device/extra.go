@@ -73,8 +73,12 @@ func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []
 
 func newExtra(r model.Service, now time.Time) model.Service {
 	t := now
-	return model.Service{ID: ids.New(model.ExtraServicePrefix), Kind: r.Kind, RemotePort: r.RemotePort, TargetHost: r.TargetHost,
+	n := model.Service{ID: ids.New(model.ExtraServicePrefix), Kind: r.Kind, RemotePort: r.RemotePort, TargetHost: r.TargetHost,
 		TargetPort: r.TargetPort, State: model.ServiceWaiting, Name: extraName(r), ReportedAt: &t}
+	if model.WebKind(r.Kind) {
+		n.WebHost = ids.Label(10)
+	}
+	return n
 }
 
 // extraName is the name a new entry gets until someone renames it.
@@ -145,6 +149,7 @@ func (s *Service) CheckDecideExtra(ctx context.Context, a *authz.Actor, id, key,
 	s.Store.View(func(st *model.State) {
 		var ex *model.Service
 		if _, ex, err = extraGate(st, a, id, key); err == nil {
+			err = s.webApprovable(ex, decision)
 			needsPasskey = decision == DecisionApprove && !ex.LocalTarget()
 		}
 	})
@@ -152,6 +157,15 @@ func (s *Service) CheckDecideExtra(ctx context.Context, a *authz.Actor, id, key,
 		s.Audit.Record(ctx, "device.service_"+decisionEvent(decision), outcomeOf(err), "device:"+id, map[string]any{"service": key})
 	}
 	return needsPasskey, err
+}
+
+// webApprovable refuses approving an http/https service on a server
+// without a service domain: nothing could open it, so nothing should bind.
+func (s *Service) webApprovable(ex *model.Service, decision string) error {
+	if decision == DecisionApprove && model.WebKind(ex.Kind) && s.WebDomain == "" {
+		return apierr.Conflict(apierr.CodeWebPagesOff, "Web pages on devices are off on this server: it has no service domain (RH_SERVICE_DOMAIN). An admin sets it, then approve again.")
+	}
+	return nil
 }
 
 func decisionEvent(decision string) string {
@@ -170,6 +184,9 @@ func (s *Service) DecideExtra(ctx context.Context, a *authz.Actor, id, key, deci
 	err := s.Store.Update(func(st *model.State) error {
 		d, ex, err := extraGate(st, a, id, key)
 		if err != nil {
+			return err
+		}
+		if err := s.webApprovable(ex, decision); err != nil {
 			return err
 		}
 		was = *ex
@@ -243,9 +260,13 @@ type ExtraServiceView struct {
 	ReportedAt    *time.Time        `json:"reported_at,omitempty"`
 	DecidedAt     *time.Time        `json:"decided_at,omitempty"`
 	DecidedBy     string            `json:"decided_by,omitempty"`
+	// Web kinds only: the page's own origin (empty while web pages are off)
+	// and the pinned certificate of an https target.
+	WebURL          string `json:"web_url,omitempty"`
+	CertFingerprint string `json:"cert_fingerprint,omitempty"`
 }
 
-func extraViews(d *model.Device, fwd map[int]int) []ExtraServiceView {
+func (s *Service) extraViews(d *model.Device, fwd map[int]int) []ExtraServiceView {
 	out := make([]ExtraServiceView, 0, len(d.ExtraServices))
 	for _, ex := range d.ExtraServices {
 		opts := map[string]string{}
@@ -256,9 +277,68 @@ func extraViews(d *model.Device, fwd map[int]int) []ExtraServiceView {
 		out = append(out, ExtraServiceView{ID: ex.ID, Name: ex.Name, Kind: ex.Kind, Identity: ex.RemotePort, TargetHost: ex.TargetHost,
 			TargetPort: ex.TargetPort, Local: ex.LocalTarget(), State: ex.State, Forwarded: bound && ex.State == model.ServiceApproved,
 			Username: ex.Username, HasCredential: ex.CredentialSealed != "", Options: opts, ReportedAt: ex.ReportedAt,
-			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy})
+			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy, CertFingerprint: ex.CertFingerprint})
+		if model.WebKind(ex.Kind) && ex.WebHost != "" && s.WebDomain != "" {
+			out[len(out)-1].WebURL = "https://" + ex.WebHost + "." + s.WebDomain
+		}
 	}
 	return out
+}
+
+// CheckExtraCertificate makes SetExtraCertificate's checks without changing
+// anything (the HTTP layer asks for step-up in between). A refusal is audited.
+func (s *Service) CheckExtraCertificate(ctx context.Context, a *authz.Actor, id, key string) error {
+	var err error
+	s.Store.View(func(st *model.State) { _, _, err = extraCertGate(st, a, id, key) })
+	if err != nil {
+		s.Audit.Record(ctx, "device.service_certificate", outcomeOf(err), "device:"+id, map[string]any{"service": key})
+	}
+	return err
+}
+
+func extraCertGate(st *model.State, a *authz.Actor, id, key string) (*model.Device, *model.Service, error) {
+	d, ok := st.Devices[id]
+	if !ok || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+	}
+	ex := d.ExtraService(key)
+	if ex == nil {
+		return nil, nil, apierr.NotFound(apierr.CodeServiceMissing, "This device has no such service. The device may have removed it.")
+	}
+	if !authz.Can(a, authz.DeviceCertificates, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.Forbidden("Only admins can pin a service's certificate.")
+	}
+	if ex.Kind != model.KindHTTPS {
+		return nil, nil, apierr.Conflict(apierr.CodeValidation, "Only https services have a certificate to pin.")
+	}
+	return d, ex, nil
+}
+
+// SetExtraCertificate pins (or, with "", unpins) an https service's
+// certificate: its SHA-256, already normalized by validate.CertFingerprint.
+// Admins only. Open sign-ins on the service end at their next request.
+func (s *Service) SetExtraCertificate(ctx context.Context, a *authz.Actor, id, key, fingerprint string) (View, error) {
+	var out *model.Device
+	var was string
+	err := s.Store.Update(func(st *model.State) error {
+		d, ex, err := extraCertGate(st, a, id, key)
+		if err != nil {
+			return err
+		}
+		was, ex.CertFingerprint = ex.CertFingerprint, fingerprint
+		d.Touch(time.Now().UTC())
+		cp := *d
+		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
+		out = &cp
+		return nil
+	})
+	if err != nil {
+		s.Audit.Record(ctx, "device.service_certificate", outcomeOf(err), "device:"+id, map[string]any{"service": key})
+		return View{}, err
+	}
+	s.Audit.Record(ctx, "device.service_certificate", audit.Success, "device:"+id, map[string]any{"service": key, "fingerprint": fingerprint,
+		"fingerprint_changed": was != fingerprint})
+	return s.ToView(out), nil
 }
 
 // ExtraInput is what a person may change on an added service: its name, the
@@ -311,7 +391,10 @@ func (s *Service) UpdateExtra(ctx context.Context, a *authz.Actor, id, key strin
 		if err != nil {
 			return err
 		}
-		if in.Options != nil {
+		if model.WebKind(ex.Kind) && (in.Username != nil || in.Password != nil || len(in.Options) > 0) {
+			return apierr.BadRequest(apierr.CodeValidation, "Web pages have no shared login or options: only the name can change.")
+		}
+		if in.Options != nil && !model.WebKind(ex.Kind) {
 			if err := CheckServiceInput(ex.Kind, ServiceInput{Options: in.Options}); err != nil {
 				return err
 			}

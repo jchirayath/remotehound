@@ -260,3 +260,18 @@ func TestPprofOnlyOnLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServiceDomainMustBeAnotherSite(t *testing.T) {
+	m := base()
+	m["RH_SERVICE_DOMAIN"] = "RH-Services.net."
+	c, err := Load(env(m))
+	if err != nil || c.ServiceDomain != "rh-services.net" {
+		t.Fatalf("separate domain refused: %v %q", err, c.ServiceDomain)
+	}
+	for _, d := range []string{"rh.example.com", "svc.rh.example.com", "svc.example.com", "example.com"} {
+		m["RH_SERVICE_DOMAIN"] = d
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "RH_SERVICE_DOMAIN") {
+			t.Errorf("%q accepted: %v", d, err)
+		}
+	}
+}

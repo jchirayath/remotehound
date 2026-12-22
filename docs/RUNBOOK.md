@@ -184,6 +184,23 @@ They go to every admin and to the channels that take every category, and cannot 
 | Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
 | Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 
+## Web pages on devices (ADR-0020)
+
+Off until `RH_SERVICE_DOMAIN` is set. To turn it on:
+1. Pick a domain that is **not** under the console's (for `rh.example.com`, use something like `rh-services.net`,
+   never `svc.example.com`): config refuses one that shares the console's site.
+2. Point wildcard DNS `*.<domain>` (A/AAAA) at the server.
+3. Set `RH_SERVICE_DOMAIN=<domain>` in `.env` (the bundle passes it to Caddy too) and `docker compose up -d`.
+   Caddy's `on_demand_tls` asks `http://remotehound:8080/internal/tls-ask` before each certificate; that answer
+   is given only to a peer in `RH_TRUSTED_PROXIES` (the bundle's default covers Caddy). Behind your own proxy,
+   do the same: on-demand certificates with that ask URL, and pass every host under the domain to RemoteHound.
+4. Check: approve a web page on a test device, **Open** it, and see its certificate issued in Caddy's log.
+5. Recommended for a long-lived domain: submit it to the private section of the Public Suffix List
+   (publicsuffix.org). Browsers then treat every service host as its own site, so one device's page cannot set
+   cookies for another's or fill their shared cookie quota (THREAT_MODEL E10, residual 5).
+
+To turn it off, remove `RH_SERVICE_DOMAIN` and restart: open sign-ins end, and web pages show as off.
+
 ## Device tasks (ADR-0007)
 
 Tasks only reach devices whose **own** level allows them (Device → Tasks shows the level, the console
