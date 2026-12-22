@@ -38,24 +38,20 @@ func webExtras(t *testing.T, h *harness, devID string) []webExtra {
 // what it was sent.
 func webDevice(t *testing.T, h *harness) (*taskDevice, webExtra) {
 	t.Helper()
+	return webDeviceWith(t, h, "agent v2 os=linux ver=14 svc=10000:http:localhost:8123")
+}
+
+// webDeviceWith is webDevice with the device's own agent line.
+func webDeviceWith(t *testing.T, h *harness, line string) (*taskDevice, webExtra) {
+	t.Helper()
 	ops := newGroup(t, h, "Ops")
-	d := enrollTaskDevice(t, h, ops, "home", "agent v2 os=linux ver=14 svc=10000:http:localhost:8123")
+	d := enrollTaskDevice(t, h, ops, "home", line)
 	waitExtras(t, h, d.id, func(es []extraView) bool { return len(es) == 1 })
 	ex := webExtras(t, h, d.id)[0]
 	if ex.Kind != "http" || ex.State != "waiting" || !strings.HasPrefix(ex.WebURL, "https://") || !strings.HasSuffix(ex.WebURL, "."+webDomain) {
 		t.Fatalf("web service: %+v", ex)
 	}
-	ln, err := d.client.Listen("tcp", "localhost:10000")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-		w.Header().Add("Set-Cookie", "wide=1; Domain="+webDomain)
-		io.WriteString(w, "DEVICE-PAGE host="+r.Host+" cookie="+r.Header.Get("Cookie")+" path="+r.URL.Path)
-	}), ReadHeaderTimeout: 5 * time.Second}
-	go srv.Serve(ln) //nolint:errcheck // ends with the test's tunnel
-	t.Cleanup(func() { srv.Close() })
+	serveWebPage(t, d)
 	// Waiting: the proxy's way in refuses it like a listener would.
 	if c, err := h.app.Tunnel.DialService(t.Context(), d.id, ex.ID, "127.0.0.1"); err == nil {
 		c.Close()
@@ -314,4 +310,21 @@ func TestWebServiceOffWithoutDomain(t *testing.T) {
 	if res.StatusCode == 200 {
 		t.Fatal("tls-ask answered without a service domain")
 	}
+}
+
+// serveWebPage serves the device side of identity 10000 on d's tunnel: a
+// small web app that echoes what it was sent.
+func serveWebPage(t *testing.T, d *taskDevice) {
+	t.Helper()
+	ln, err := d.client.Listen("tcp", "localhost:10000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		w.Header().Add("Set-Cookie", "wide=1; Domain="+webDomain)
+		io.WriteString(w, "DEVICE-PAGE host="+r.Host+" cookie="+r.Header.Get("Cookie")+" path="+r.URL.Path)
+	}), ReadHeaderTimeout: 5 * time.Second}
+	go srv.Serve(ln) //nolint:errcheck // ends with the test's tunnel
+	t.Cleanup(func() { srv.Close() })
 }

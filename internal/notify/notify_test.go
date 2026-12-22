@@ -417,3 +417,48 @@ func TestSMTPRefusesClearText(t *testing.T) {
 		t.Fatalf("sent without TLS: %v", err)
 	}
 }
+
+// ADR-0020 §5: every public link is mailed to admins at once, and the
+// security digest names how many are live.
+//
+// @feature:devices
+func TestPublicLinksAreMailedAndCounted(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	live := 0
+	n.LivePublicLinks = func() int { return live }
+	n.OnAudit(audit.Event{Event: "service.public_create", Outcome: audit.Success, Resource: "device:dev_ada", UserEmail: "bo@example.com",
+		ClientAddress: "198.51.100.5", Attrs: map[string]any{"link": "pub_1", "service_name": "Home Assistant", "expires_at": now.Add(24 * time.Hour)}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 {
+		t.Fatalf("got %d e-mails", len(m.msgs))
+	}
+	got := m.msgs[0]
+	if !strings.Contains(got.subject, "Public link made: Ada laptop") || !strings.Contains(got.body, "Home Assistant") ||
+		!strings.Contains(got.body, "bo@example.com") || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada?tab=services") {
+		t.Fatalf("e-mail: %+v", got)
+	}
+	// A revoke is counted in the digest (no alarm on its own); a digest that
+	// goes out names the live links.
+	live = 2
+	n.OnAudit(audit.Event{Event: "service.public_revoke", Outcome: audit.Success, Resource: "device:dev_ada"})
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 1 {
+		t.Fatal("a revoke alone sent a digest")
+	}
+	n.OnAudit(audit.Event{Event: "service.public_revoke", Outcome: audit.Success, Resource: "device:dev_ada"})
+	for range 3 {
+		n.OnAudit(audit.Event{Event: "auth.login", Outcome: audit.Failure, ClientAddress: "192.0.2.1"})
+	}
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 2 || !strings.Contains(m.msgs[1].body, "Public links revoked") || !strings.Contains(m.msgs[1].body, "Public links live now: 2") {
+		t.Fatalf("digest: %+v", m.msgs[1:])
+	}
+	// Live links alone send no digest.
+	_ = n.Digest(context.Background())
+	if len(m.msgs) != 2 {
+		t.Fatal("a digest was sent for live links alone")
+	}
+}

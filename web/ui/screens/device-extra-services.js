@@ -6,6 +6,7 @@
  * Data: device.extra_services; POST /devices/{id}/extra-services/{svc}/approve|refuse|open,
  * PUT /devices/{id}/extra-services/{svc} and …/certificate (an https page's pinned certificate, admins).
  * Web pages (http, https; ADR-0020 §2) open in a new tab on their own address, through a one-time link.
+ * Sharing a web page with a public link (§5) is device-public-links.js; its part sits in the page's card.
  */
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -19,9 +20,10 @@ import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDev
 /**
  * The Services tab's "Added on the device" section, or null when the device cannot have any and has none.
  * @param {object} device
- * @param {{options: object, onChanged: (device: object) => void}} o  options: SERVICE_OPTIONS; onChanged gets the new device view
+ * @param {{options: object, onChanged: (device: object) => void, publicLinks?: {rowPart:(ex:object)=>Node|null}}} o  options: SERVICE_OPTIONS;
+ *   onChanged gets the new device view; publicLinks: device-public-links.js, for a web page's sharing part (ADR-0020 §5)
  */
-export function extraServicesSection(device, { options, onChanged }) {
+export function extraServicesSection(device, { options, onChanged, publicLinks = null }) {
   const extras = device.extra_services || []
   if (!extras.length && !canAddOnDevice(device)) return null
   const path = `/api/v1/devices/${encodeURIComponent(device.id)}/extra-services`
@@ -98,7 +100,8 @@ export function extraServicesSection(device, { options, onChanged }) {
         ex.kind === 'https' ? ['Certificate', ex.cert_fingerprint ? h('span', { class: 'mono' }, ex.cert_fingerprint) : h('span', { class: 'muted' }, 'Any (not pinned)'), fieldHelp('device.extra_cert_fingerprint')] : null,
         ex.state === 'approved' && !web ? ['Username', ex.username ? h('span', { class: 'mono' }, ex.username) : null] : null,
         ex.state === 'approved' && !web ? ['Password', ex.has_credential ? badge('Stored', 'info', 'object.lock') : h('span', { class: 'muted' }, 'Asked at connect')] : null,
-      ].filter(Boolean)))
+      ].filter(Boolean)),
+      web && publicLinks ? publicLinks.rowPart(ex) : null)
   }
 
   const editForm = (ex) => (isWeb(ex) ? webForm(ex) : loginForm(ex))

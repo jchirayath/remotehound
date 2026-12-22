@@ -110,9 +110,12 @@ type Proxy struct {
 	StripHeaders []string
 	Now          func() time.Time
 
-	mu     sync.Mutex
-	links  map[string]*link  // sha256(token) -> link
-	grants map[string]*grant // sha256(cookie) -> grant
+	mu      sync.Mutex
+	links   map[string]*link  // sha256(token) -> link
+	grants  map[string]*grant // sha256(cookie) -> grant
+	pub     map[string]*grant // public link host label -> its proxy (public.go)
+	rate    map[string]*bucket
+	ratePer map[string]int // buckets per link label
 }
 
 type link struct {
@@ -137,15 +140,18 @@ type grant struct {
 	connMu    sync.Mutex
 	conns     map[net.Conn]struct{}
 	ended     atomic.Bool
+	publicID  string // a public link's proxy (public.go): its link ID
 }
 
-// Ended is one sign-in that ended, for the audit trail.
+// Ended is one sign-in (or, with LinkID, one public link) that ended, for
+// the audit trail.
 type Ended struct {
 	UserID    string
 	DeviceID  string
 	ServiceID string
 	SessionID string
 	Reason    string
+	LinkID    string // a public link (public.go)
 }
 
 func (p *Proxy) now() time.Time {
@@ -178,7 +184,7 @@ func (p *Proxy) Label(host string) (string, bool) {
 	}
 	h = strings.TrimSuffix(h, ".")
 	label, ok := strings.CutSuffix(h, "."+p.Domain)
-	if !ok || len(label) != labelLen {
+	if !ok || (len(label) != labelLen && len(label) != PublicLabelLen) {
 		return "", false
 	}
 	for _, c := range label {
@@ -241,6 +247,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	label, ok := p.Label(r.Host)
 	if !ok {
 		p.page(w, http.StatusNotFound, "No such page", "This address does not belong to any service.")
+		return
+	}
+	if len(label) == PublicLabelLen {
+		p.servePublic(w, r, label)
 		return
 	}
 	t, ok := p.Hooks.Resolve(label)
@@ -423,7 +433,13 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 }
 
 func (p *Proxy) newGrant(o Owner, t Target, label string, expires, now time.Time) *grant {
-	g := &grant{owner: o, target: t, label: label, expires: expires, created: now, slots: make(chan struct{}, MaxConns), conns: map[net.Conn]struct{}{}}
+	return p.newGrantWith(o, t, label, expires, now, MaxConns, p.cookieName())
+}
+
+// newGrantWith: slots requests at once; cookieName is the proxy's own cookie
+// on that host, never sent to the device nor settable by it.
+func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.Time, slots int, cookieName string) *grant {
+	g := &grant{owner: o, target: t, label: label, expires: expires, created: now, slots: make(chan struct{}, slots), conns: map[net.Conn]struct{}{}}
 	g.lastUsed.Store(now.UnixNano())
 	dial := func(ctx context.Context) (net.Conn, error) {
 		if g.ended.Load() {
@@ -445,7 +461,7 @@ func (p *Proxy) newGrant(o Owner, t Target, label string, expires, now time.Time
 	}
 	tr := &http.Transport{
 		DialContext:           func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
-		MaxConnsPerHost:       MaxConns,
+		MaxConnsPerHost:       slots,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: headerTimeout,
@@ -475,7 +491,6 @@ func (p *Proxy) newGrant(o Owner, t Target, label string, expires, now time.Time
 		scheme = "https"
 	}
 	hostHeader := targetHost(t)
-	cookieName := p.cookieName()
 	strip := append([]string{}, p.StripHeaders...)
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -630,6 +645,9 @@ func (p *Proxy) end(g *grant, reason string) bool {
 			delete(p.grants, k)
 		}
 	}
+	if x, ok := p.pub[g.label]; ok && x == g {
+		delete(p.pub, g.label)
+	}
 	p.mu.Unlock()
 	g.connMu.Lock()
 	cs := make([]net.Conn, 0, len(g.conns))
@@ -687,7 +705,7 @@ func (p *Proxy) Sweep() []Ended {
 			out = append(out, Ended{UserID: g.owner.UserID, DeviceID: g.target.DeviceID, ServiceID: g.target.ServiceID, SessionID: g.sessionID, Reason: reason})
 		}
 	}
-	return out
+	return append(out, p.sweepPublic(now)...)
 }
 
 // RevokeUser ends every sign-in of a user (sign out, access changes).
@@ -727,6 +745,9 @@ func (p *Proxy) EndAll() {
 	for _, g := range p.snapshot() {
 		p.end(g, "server_stopped")
 	}
+	for _, g := range p.publicSnapshot() {
+		p.endPublic(g, "server_stopped")
+	}
 }
 
 // signedOut tells a browser it is not (or no longer) signed in here.
@@ -746,6 +767,10 @@ func (p *Proxy) signedOut(w http.ResponseWriter, r *http.Request, reason string)
 // page writes a small HTML page of the proxy's own: no script, no styles
 // from anywhere, never framed.
 func (p *Proxy) page(w http.ResponseWriter, status int, title, msg string) {
+	p.pageWith(w, status, title, msg, true)
+}
+
+func (p *Proxy) pageWith(w http.ResponseWriter, status int, title, msg string, consoleLink bool) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -755,7 +780,7 @@ func (p *Proxy) page(w http.ResponseWriter, status int, title, msg string) {
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(status)
 	link := ""
-	if p.ConsoleURL != "" {
+	if consoleLink && p.ConsoleURL != "" {
 		link = `<p><a href="` + html.EscapeString(p.ConsoleURL) + `">Go to RemoteHound</a></p>`
 	}
 	_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>" +

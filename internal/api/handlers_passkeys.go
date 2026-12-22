@@ -77,6 +77,9 @@ func (s *Server) stepUpGate(w http.ResponseWriter, r *http.Request, action strin
 			if action == stepup.ActTerminalOpen || action == stepup.ActSSHKeyAdd {
 				msg = "A passkey can add SSH keys and open terminal access 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey."
 			}
+			if action == stepup.ActPublicLinkCreate {
+				msg = "A passkey can share a device's web page with a public link 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask someone else in the group."
+			}
 			if action == stepup.ActServiceApproveNetwork {
 				msg = "A passkey can approve a service that reaches another machine on a device's network 24 hours after you added it, so that one added by someone else is noticed first. Use an older passkey, or ask someone else in the group."
 			}

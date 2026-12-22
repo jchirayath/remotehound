@@ -4,7 +4,9 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **14** for macOS and Linux, **7** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **15** for macOS and Linux, **7** for Windows.
+Version 15 lets root on the device allow public links for a web page (`remotehound-services … --public`,
+`public <identity> on|off`) and adds the optional `:public` to its `svc=` entry (§14).
 Version 14 adds the kinds `http` and `https` (web pages) to the services added on the device, never at
 `169.254.x` (§14).
 Version 13 adds more services, added on the device with `remotehound-services`, and the `svc=` fact (§14).
@@ -1503,13 +1505,15 @@ Made for each connection, after the person confirmed with a passkey: an ed25519 
 ago until 2 minutes after the connect token expires (3 minutes by default). The device's sshd checks it
 when the person signs in, and logs the key ID and serial. A clock more than that far off refuses it.
 
-## 14. More services, added on the device (ADR-0020 phase 1; web pages in phase 2)
+## 14. More services, added on the device (ADR-0020 phase 1; web pages in phase 2; public links in phase 4)
 
 Client v13 (`remotehound-services`, written next to `tunnel.sh`) and the server from the same release. A server
 before it refuses an agent line longer than 1024 bytes, so a v13 client needs this server; the server offers v13
 only once it understands it. Client v14 adds the kinds `http` and `https` (web pages, ADR-0020 phase 2); a server
 that does not know them drops those entries (§14.2), so a v14 client works with it but offers no web pages, and
-the server offers v14 only once it understands them.
+the server offers v14 only once it understands them. Client v15 adds root's consent to public links (§14.1a);
+a server before it drops an entry ending in `:public` (§14.2), and so removes that service (§14.3), so the
+server offers v15 only once it understands `:public`.
 
 macOS and Linux, **system-scope script installs only** (`ssh-r`, root). A device keeps the SSH, RDP and VNC
 services of §2 exactly as before (identities 22, 3389, 5900, target `localhost`). This section adds up to **16
@@ -1520,7 +1524,8 @@ refuses what root on the device added.
 ### 14.1 `remotehound-services` (root)
 
 ```
-sudo sh "<dir>/remotehound-services" add <ssh|rdp|vnc|http|https> <host>:<port>
+sudo sh "<dir>/remotehound-services" add <ssh|rdp|vnc|http|https> <host>:<port> [--public]
+sudo sh "<dir>/remotehound-services" public <identity> on|off
 sudo sh "<dir>/remotehound-services" remove <identity>
 sudo sh "<dir>/remotehound-services" list
 ```
@@ -1545,13 +1550,14 @@ sudo sh "<dir>/remotehound-services" list
   from 10000 that the file does not use, appends the line, and prints the identity and "waiting for approval in
   the console".
 - `remove` takes an identity from the file; an unknown one stops with the reason.
-- `list` prints the file (identity, kind, target). It does not need root itself, but the file is root's, so
-  without root it says to run it with `sudo`.
-- `add` and `remove` then make the tunnel reconnect (as `remotehound-login` does: the watchdog's `ssh` child is
+- `list` prints the file (identity, kind, target, and "(public links allowed)" after a web page root allowed them
+  for, §14.1a). It does not need root itself, but the file is root's, so without root it says to run it with `sudo`.
+- `add`, `remove` and a `public` that changes something then make the tunnel reconnect (as `remotehound-login` does: the watchdog's `ssh` child is
   stopped and the watchdog connects again), so the server sees the change within seconds.
 
 `services.conf` (600, root, in the install folder): one entry per line, `<identity> <kind> <host> <port>`, for
-example `10000 rdp 192.168.1.20 3389`. A loopback target is always written `localhost`. The watchdog re-reads
+example `10000 rdp 192.168.1.20 3389`, then (client v15) one line `public <identity>` for each web page root
+allowed public links for (§14.1a). A loopback target is always written `localhost`. The watchdog re-reads
 and re-checks it at every connect and skips (and logs) any line that is not valid by the rules above (a
 `127.x` address in the file is not), a second line for the same identity and any line after the 16th. A name
 is resolved again at every connect, by the same rule as `add`, and `-R` gets its first IPv4 address, never the
@@ -1559,9 +1565,46 @@ name, so `ssh` connects only to an address that was checked (never an IPv6 or a 
 not resolve to the device's network at that moment is still reported in `svc=` (its service and saved logins
 stay) but gets no `-R`, and the watchdog logs it. For `http` and `https` the same holds for a `169.254.x`
 address in the file and for a name that resolves to any `169.254.x` address at that moment: reported in `svc=`,
-no `-R`, logged. `client.update`,
+no `-R`, logged. A `public <identity>` line is not an entry (it does not count toward the 16); one with another
+shape is skipped and logged like any line that is not valid, and one that names an `ssh`, `rdp` or `vnc` entry is
+ignored and logged. `client.update`,
 `client.signed` and a reinstall in place (§10a) keep it. Enrolling again starts without it. `uninstall.sh`
 removes it.
+
+### 14.1a Public links: the device's consent (client v15; ADR-0020 §5)
+
+A public link lets anyone with the link open one web page without signing in to RemoteHound. Two consents are
+needed: an admin turns public links on in the server's Settings, and **root on the device** marks the service as
+allowed. The second is the device's alone: it lives only in `services.conf`, and the server, the console and the
+agent line's replies can never set or change it.
+
+- `add http|https <host>:<port> --public` adds the service with consent. `--public` may come anywhere after
+  `add` (also after the target), at most once. For `ssh`, `rdp` and `vnc` it is refused ("public links are only
+  for web pages (http, https), not rdp: add it without --public", exit 1) and nothing is written.
+- `public <identity> on|off` gives or withdraws consent for an existing `http` or `https` service. Its kind,
+  target and identity do not change, nor does its approval. An unknown identity, or one of kind `ssh`, `rdp` or
+  `vnc`, is refused (exit 1) and nothing is written. `on` for a service that already allows them, or `off` for
+  one that does not, says so and changes nothing (no reconnect). Anything other than `on` or `off` is a usage
+  error (exit 2).
+- `remove` also drops the service's `public` line, so a later service given the same identity starts without
+  consent.
+- In `services.conf` the consent is a line `public <identity>` after the entries, for example:
+  ```
+  10000 https localhost 8443
+  10001 http 192.168.1.40 80
+  public 10000
+  ```
+  A file without such lines (written by v13 or v14) reads as nothing public. Every change rewrites the file and
+  keeps only the `public` lines that name an `http` or `https` entry, once each.
+- **Withdrawing consent** (`public <identity> off`, `remove`, or editing the line out) takes effect at the
+  reconnect that follows: the entry is reported without `:public` (§14.2), and the server then ends **every**
+  public link of that service at once.
+- **Going back to v13 or v14** (a signed update that is rolled back, §12.12, or an older client installed over
+  it): the older watchdog skips each `public` line and logs it as not valid ("skipped a line that is not valid
+  (public 10000)") at every connect; the entries themselves are read as before. It reports the service without
+  `:public`, so the server ends its public links. The older `remotehound-services` ignores the lines too, and
+  its next `add` or `remove` rewrites the file without them: consent is then gone for every service. If the
+  file is not changed meanwhile, a later v15 reports `:public` again; links that ended stay ended.
 
 ### 14.2 The tunnel and the agent line: `svc=`
 
@@ -1570,14 +1613,21 @@ For each valid entry the watchdog adds `-R <identity>:<address>:<port>` to the �
 and the `agent v2` line gets one more fact, **always** sent by a v13 or later root install:
 
 ```
-svc=<identity>:<kind>:<host>:<port>[,<identity>:<kind>:<host>:<port>…]      e.g. svc=10000:rdp:192.168.1.20:3389,10001:https:nas.lan:443
-svc=none                                                                   (no entries)
+svc=<identity>:<kind>:<host>:<port>[:public][,<identity>:<kind>:<host>:<port>[:public]…]
+                         e.g. svc=10000:rdp:192.168.1.20:3389,10001:https:nas.lan:443:public
+svc=none                 (no entries)
 ```
+
+The optional fifth field `:public` (client v15) is sent only on an `http` or `https` entry whose service root
+allowed public links (§14.1a); nothing else on the agent line changes, and `-R` never carries it.
 
 The server reads it from `agent v2` only, from active `ssh-r` macOS/Linux devices only, checks every entry by
 the same rules (identity 10000–10999, at most 16, kind `ssh|rdp|vnc|http|https`, the host shape above, port
 1–65535, no identity twice, and no `169.254.x` address for `http` or `https`), drops any entry that fails and keeps the rest. A missing `svc=` (an older client, a user-scope
-install) changes nothing.
+install) changes nothing. A fifth field is accepted only as `public`: on an `http` or `https` entry it records
+the device's consent to public links; on an `ssh`, `rdp` or `vnc` entry it is ignored (the entry is kept, without
+consent). An entry with any other fifth field, or more than five, is dropped. An entry without `:public` has no
+consent, whatever it had before: the server then ends every public link of that service at once.
 
 ### 14.3 What the server does with it
 

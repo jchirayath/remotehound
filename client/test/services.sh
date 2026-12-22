@@ -38,7 +38,7 @@ services_suite() {
   sreset() {   # a fresh system install with remotehound-services and no services
     rm -rf "$ST"; mkdir -p "$V" "$SV"
     cp "$WORK/remotehound-services" "$V/remotehound-services"; chmod 700 "$V/remotehound-services"
-    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=14\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$V/device.conf"
+    printf 'RH_DEVICE_ID=%s\nRH_SSH_HOST=rh.test.invalid\nRH_SSH_PORT=2222\nRH_FORWARDS=22:localhost:22\nRH_CLIENT_VERSION=15\nRH_OS=linux\nRH_SERVICES=ssh:22\nRH_KEYFILE=id_ed25519\n' "$DID" >"$V/device.conf"
     printf '[rh.test.invalid]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\n' >"$V/known_hosts"
     printf 'not a real key\n' >"$V/id_ed25519"; chmod 600 "$V/id_ed25519"
     printf 'nas.lan 192.168.1.30\nhome.lan 127.0.0.1\nevil.lan 93.184.216.34\nmixed.lan 10.0.0.5\nmixed.lan 8.8.8.8\nmeta.lan 169.254.169.254\nhalf.lan 10.0.0.6\nhalf.lan 169.254.1.1\n' >"$SV/resolve"
@@ -98,6 +98,81 @@ services_suite() {
     test $RC = 0 && grep -Eq '^10000 +http +192.168.1.40:80\$' '$SV/last' && grep -Eq '^10001 +https +nas.lan:443\$' '$SV/last' && test \$(grep -c '^100' '$SV/last') = 6"
   srun remove 10001
   scheck "[$s] remove an https service: only that line goes" sh -c "test $RC = 0 && ! grep -q '^10001 ' '$SCF' && test \$(wc -l <'$SCF') -eq 5"
+
+  # -- public links (web pages only; client v15) ---------------------------------------------------
+  sreset; srun add https localhost:8443 --public
+  scheck "[$s] add https ... --public: exit 0, says public links are allowed, reconnects" sh -c "
+    test $RC = 0 && grep -q 'Added service 10000: https to localhost:8443' '$SV/last' && grep -q 'Public links are allowed for it' '$SV/last' &&
+    tail -n 1 '$SV/last' | grep -q 'would reconnect the tunnel'"
+  scheck "[$s] add --public: services.conf (600) holds the entry, then 'public 10000'" sh -c "
+    test \"\$(cat '$SCF')\" = \"\$(printf '10000 https localhost 8443\npublic 10000')\" && test \"\$(ls -l '$SCF' | cut -c1-10)\" = -rw-------"
+  srun add --public http 192.168.1.40:80
+  scheck "[$s] add --public before the kind: accepted" sh -c "test $RC = 0 && grep -qx '10001 http 192.168.1.40 80' '$SCF' && grep -qx 'public 10001' '$SCF'"
+  srun add http localhost:8080
+  scheck "[$s] add http without --public: not public" sh -c "test $RC = 0 && grep -qx '10002 http localhost 8080' '$SCF' && ! grep -qx 'public 10002' '$SCF' && ! grep -q 'Public links' '$SV/last'"
+  srun add ssh 10.0.0.1:22
+  scheck "[$s] add after public entries: the entries stay above the public lines" sh -c "
+    test \"\$(cat '$SCF')\" = \"\$(printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n10002 http localhost 8080\n10003 ssh 10.0.0.1 22\npublic 10000\npublic 10001')\""
+  cp "$SCF" "$SV/before"
+  for k in ssh rdp vnc; do
+    srun add "$k" 192.168.1.50:1234 --public
+    scheck "[$s] add $k --public: refused (exit 1, says why), nothing written" sh -c "
+      test $RC = 1 && grep -qF 'public links are only for web pages (http, https), not $k' '$SV/last' && cmp -s '$SV/before' '$SCF'"
+  done
+  SR_ROOT=0; srun list; SR_ROOT=1
+  scheck "[$s] list: public services are marked, the others are not" sh -c "
+    test $RC = 0 && grep -Eq '^10000 +https +localhost:8443 +\\(public links allowed\\)\$' '$SV/last' &&
+    grep -Eq '^10001 +http +192.168.1.40:80 +\\(public links allowed\\)\$' '$SV/last' &&
+    grep -Eq '^10002 +http +localhost:8080\$' '$SV/last' && grep -Eq '^10003 +ssh +10.0.0.1:22\$' '$SV/last'"
+  srun public 10002 on
+  scheck "[$s] public 10002 on: exit 0, target and identity unchanged, reconnects" sh -c "
+    test $RC = 0 && grep -q 'Service 10002 now allows public links' '$SV/last' && grep -qx '10002 http localhost 8080' '$SCF' &&
+    grep -qx 'public 10002' '$SCF' && test \$(grep -c '^1000' '$SCF') = 4 && tail -n 1 '$SV/last' | grep -q 'would reconnect'"
+  srun public 10002 on
+  scheck "[$s] public 10002 on again: exit 0, says so, one line only, no reconnect" sh -c "
+    test $RC = 0 && grep -q 'already allows public links' '$SV/last' && test \$(grep -cx 'public 10002' '$SCF') = 1 && ! grep -q reconnect '$SV/last'"
+  srun public 10000 off
+  scheck "[$s] public 10000 off: exit 0, only its public line goes, says links end, reconnects" sh -c "
+    test $RC = 0 && grep -q 'Service 10000 no longer allows public links' '$SV/last' && ! grep -qx 'public 10000' '$SCF' &&
+    grep -qx '10000 https localhost 8443' '$SCF' && grep -qx 'public 10001' '$SCF' && grep -qx 'public 10002' '$SCF' && grep -q 'would reconnect' '$SV/last'"
+  srun public 10000 off
+  scheck "[$s] public 10000 off again: exit 0, says so, no reconnect" sh -c "test $RC = 0 && grep -q 'already does not allow' '$SV/last' && ! grep -q reconnect '$SV/last'"
+  cp "$SCF" "$SV/before"
+  while IFS='|' read -r args rc want; do
+    # shellcheck disable=SC2086
+    srun $args
+    scheck "[$s] refused '$args': exit $rc, says why, nothing written" sh -c "test $RC = $rc && grep -qF \"\$1\" '$SV/last' && cmp -s '$SV/before' '$SCF'" rh "$want"
+  done <<'EOF'
+public 10003 on|1|public links are only for web pages (http, https); service 10003 is ssh
+public 10003 off|1|public links are only for web pages (http, https); service 10003 is ssh
+public 10009 on|1|there is no service 10009
+public 9999 on|1|give the identity
+public 10001 yes|2|usage
+public 10001|2|usage
+public 10001 on x|2|usage
+add http 10.0.0.2:80 --public --public|2|usage
+add http --public|2|usage
+EOF
+  SR_ROOT=0; srun public 10001 off; SR_ROOT=1
+  scheck "[$s] public without root: refused, nothing changed" sh -c "test $RC = 1 && grep -q 'run this as root' '$SV/last' && cmp -s '$SV/before' '$SCF'"
+  srun remove 10001
+  scheck "[$s] remove a public service: its entry and its public line go" sh -c "
+    test $RC = 0 && ! grep -q '10001' '$SCF' && grep -qx 'public 10002' '$SCF'"
+  srun add https 192.168.1.41:443
+  scheck "[$s] add into the freed identity without --public: not public (no consent inherited)" sh -c "
+    test $RC = 0 && grep -qx '10001 https 192.168.1.41 443' '$SCF' && ! grep -qx 'public 10001' '$SCF'"
+  # A v13/v14 services.conf (no public lines) reads as nothing public; stray or
+  # tampered public lines are dropped at the next change.
+  printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n' >"$SCF"; chmod 600 "$SCF"
+  SR_ROOT=0; srun list; SR_ROOT=1
+  scheck "[$s] list, a v14 services.conf: both listed, none public" sh -c "test $RC = 0 && test \$(grep -c '^1000' '$SV/last') = 2 && ! grep -q 'public links allowed' '$SV/last'"
+  printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n10002 rdp 10.0.0.2 3389\npublic 10002\npublic 10009\npublic 10001 x\npublic abc\npublic 10000\npublic 10000\n' >"$SCF"
+  SR_ROOT=0; srun list; SR_ROOT=1
+  scheck "[$s] list, tampered public lines: only a web page's own line counts" sh -c "
+    test $RC = 0 && grep -Eq '^10000 .*\\(public links allowed\\)\$' '$SV/last' && test \$(grep -c 'public links allowed' '$SV/last') = 1"
+  srun public 10001 on
+  scheck "[$s] the next change rewrites the file: valid public lines only, once each" sh -c "
+    test $RC = 0 && test \"\$(cat '$SCF')\" = \"\$(printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n10002 rdp 10.0.0.2 3389\npublic 10000\npublic 10001')\""
 
   # -- refusals: nothing written ----------------------------------------------------------------
   sreset; srun add rdp 192.168.1.20:3389; cp "$SCF" "$SV/before"
@@ -215,6 +290,27 @@ EOF
   scheck "[$s] watchdog, web pages: the real ssh parses the forwards (ssh -G)" sh -c "
     grep -Eqi '^remoteforward 10000 \\[?192.168.1.40\\]?:80' '$SV/config' && grep -Eqi '^remoteforward 10001 \\[?192.168.1.30\\]?:443' '$SV/config' &&
     ! grep -Eqi '^remoteforward 1000[236] ' '$SV/config'"
+  # Public links (client v15): ":public" only on a web page root allowed them for.
+  printf 'nas.lan 192.168.1.30\n' >"$SV/resolve"
+  printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n10002 rdp 192.168.1.20 3389\n10003 https nas.lan 443\npublic 10000\npublic 10002\npublic 10003\npublic 10009\n' >"$SCF"
+  : >"$V/tunnel.log"; swd fail 1
+  scheck "[$s] watchdog, public links: :public only on the web pages with a public line" \
+    grep -qx 'svc=10000:https:localhost:8443:public,10001:http:192.168.1.40:80,10002:rdp:192.168.1.20:3389,10003:https:nas.lan:443:public' "$SV/args"
+  scheck "[$s] watchdog, public links: -R unchanged (no :public there), public lines are not entries" sh -c "
+    a='$SV/args'; test \$(grep -cx -- '-R' \"\$a\") = 5 &&
+    awk 'p == \"-R\" { r = r \" \" \$0 } { p = \$0 } END { exit !(r == \" 22:localhost:22 10000:localhost:8443 10001:192.168.1.40:80 10002:192.168.1.20:3389 10003:192.168.1.30:443\") }' \"\$a\" &&
+    ! grep -q 'skipped a line that is not valid (public' '$V/tunnel.log'"
+  scheck "[$s] watchdog, public links: a public line for rdp is ignored and logged" \
+    grep -q 'WARN services.conf: 10002: public links are only for web pages (http, https); ignored' "$V/tunnel.log"
+  printf '10000 https localhost 8443\n10001 http 192.168.1.40 80\n' >"$SCF"
+  swd fail 1
+  scheck "[$s] watchdog, a v14 services.conf: no :public anywhere" grep -qx 'svc=10000:https:localhost:8443,10001:http:192.168.1.40:80' "$SV/args"
+  printf '10000 https localhost 8443\npublic 10000 extra\npublic x\n' >"$SCF"; : >"$V/tunnel.log"
+  swd fail 1
+  scheck "[$s] watchdog, malformed public lines: no :public, each logged as not valid" sh -c "
+    grep -qx 'svc=10000:https:localhost:8443' '$SV/args' && test \$(grep -c 'WARN services.conf: skipped a line that is not valid (public' '$V/tunnel.log') = 2"
+  printf '10000 https localhost 8443\npublic 10000\n' >"$SCF"; swd fail 0
+  scheck "[$s] watchdog, not root: no svc= even with a public line" sh -c "grep -qx v2 '$SV/args' && ! grep -q '^svc=' '$SV/args'"
   printf 'nas.lan 192.168.1.30\n' >"$SV/resolve"
   n=0; : >"$SCF"; while [ "$n" -lt 17 ]; do printf '%s ssh 10.0.0.1 %s\n' "$((10000 + n))" "$((n + 1))" >>"$SCF"; n=$((n + 1)); done
   swd fail 1

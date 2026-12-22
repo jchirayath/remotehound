@@ -296,6 +296,40 @@ paths:
         "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+  /api/v1/devices/{id}/extra-services/{svc}/public-links:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: svc, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [devices]
+      summary: "Share an approved web page with anyone who has the link (ADR-0020 §5), for 1-168 hours (default 24). Needs Settings public_links on, the device's consent (the service's public), device.update (other groups 404). Always confirmed with a passkey at least 24 hours old, one confirmation per link (step-up action device.public_link_create). The answer's url carries the link's key and is the only time it is shown. At most 5 live links per service and 50 per server. Audited service.public_create; e-mailed to admins."
+      requestBody: { content: { application/json: { schema: { type: object, additionalProperties: false, properties: { hours: { type: integer, minimum: 1, maximum: 168 } } } } } }
+      responses:
+        "201": { description: made, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/PublicLink" } } } } } }
+        "400": { description: VALIDATION_FAILED }
+        "403": { description: "AUTH_FORBIDDEN (no device.update), STEPUP_REQUIRED, STEPUP_NO_PASSKEY or PASSKEY_TOO_NEW" }
+        "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
+        "409": { description: "PUBLIC_LINKS_OFF, WEB_PAGES_OFF, SERVICE_NOT_PUBLIC (not a web page, or the device does not allow it), SERVICE_NOT_APPROVED, DEVICE_DISABLED, DEVICE_AT_RISK or PUBLIC_LINK_LIMIT" }
+  /api/v1/devices/{id}/public-links:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+    get:
+      tags: [devices]
+      summary: "A device's public links, live first, then newest first (device.read; other groups 404). Never carries a link's key. Ended links are kept 30 days."
+      responses:
+        "200": { description: links, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/PublicLink" } } } } } } }
+        "404": { description: DEVICE_NOT_FOUND }
+  /api/v1/devices/{id}/public-links/{link}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: link, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [devices]
+      summary: "Revoke a public link now (device.update; other groups 404): the next request fails and open connections close. Audited service.public_revoke."
+      responses:
+        "200": { description: revoked, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/PublicLink" } } } } } }
+        "403": { description: AUTH_FORBIDDEN }
+        "404": { description: "DEVICE_NOT_FOUND, PUBLIC_LINK_NOT_FOUND" }
   /api/v1/devices/{id}/extra-services/{svc}/open:
     parameters:
       - { $ref: "#/components/parameters/Id" }
@@ -1021,6 +1055,24 @@ components:
         decided_by: { type: string, description: "user ID" }
         web_url: { type: string, description: "http/https only, when the server has RH_SERVICE_DOMAIN: the page's own origin, https://<random label>.<service domain>, fixed for the service's life" }
         cert_fingerprint: { type: string, description: "https only: the admin's pinned SHA-256 of the target's certificate (lowercase aa:bb:…); empty = any certificate" }
+        public: { type: boolean, description: "http/https only: root on the device allows public links to it (ADR-0020 §5, client v15 `remotehound-services public <identity> on`)" }
+    PublicLink:
+      type: object
+      description: "A device web page shared with anyone who has the link (ADR-0020 §5)."
+      properties:
+        id: { type: string, description: "pub_…" }
+        device_id: { type: string }
+        service_id: { type: string }
+        service_name: { type: string }
+        host: { type: string, description: "the link's own host, <12-symbol random label>.<service domain>; no secret (certificate transparency logs publish it)" }
+        url: { type: string, description: "only in the answer that made the link: https://<host>/__remotehound/share?k=<key>. The key is never stored or shown again." }
+        created_by: { type: string, description: "user ID" }
+        created_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        live: { type: boolean, description: "it works now: not ended or expired, sharing on, the device allows it and is enabled and not at risk, the service approved, its creator still has device.update" }
+        ended_at: { type: string, format: date-time }
+        end_reason: { type: string, enum: [revoked, expired, ended, consent_withdrawn, public_links_off, web_off, device_deleted, device_disabled, device_at_risk, service_gone, not_approved, creator_gone, creator_no_access] }
     Device:
       type: object
       properties:
@@ -1249,6 +1301,7 @@ components:
         default_group_id: { type: string }
         vnc_enabled: { type: boolean }
         terminal_access: { type: boolean, description: "ADR-0020 §4: admins may reach approved services from their own SSH client through the <user ID>+jump login. Off by default; turning it on needs step-up settings.security; turning it off ends every open jump login." }
+        public_links: { type: boolean, description: "ADR-0020 §5: people with device.update may share an approved web page the device allows sharing, with anyone who has the link. Off by default; turning it on needs step-up settings.security; turning it off ends every link for good." }
         client_logs_enabled: { type: boolean }
         audit_retention_days: { type: integer, minimum: 30, maximum: 3650 }
         session_retention_days: { type: integer, minimum: 7, maximum: 3650 }

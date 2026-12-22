@@ -10,7 +10,7 @@ import { h, uid, replace } from './dom.js'
 import { icon } from './icons.js'
 import { passkeys } from './api.js'
 import { session } from './session.js'
-import { actionLabel, passkeyFailure } from './stepup-data.js'
+import { actionLabel, coverage, passkeyFailure } from './stepup-data.js'
 
 let open = null // one dialog at a time: concurrent prompts share it
 
@@ -32,7 +32,7 @@ export function openStepUp(err) {
           h('h2', { id: titleId, class: 'confirm__title' }, 'Confirm with your passkey')),
         h('div', { id: descId, class: 'confirm__body' },
           h('p', null, h('strong', null, what), ' is a dangerous action.'),
-          h('p', null, 'Use the passkey you added to RemoteHound (Touch ID, Windows Hello, your phone or a security key). One confirmation covers dangerous actions for 5 minutes.')),
+          h('p', null, 'Use the passkey you added to RemoteHound (Touch ID, Windows Hello, your phone or a security key). ' + coverage(err.stepup?.action))),
         status,
         h('div', { class: 'confirm__actions' }, cancel, go)))
     let settled = false

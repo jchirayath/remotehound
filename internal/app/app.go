@@ -249,6 +249,7 @@ func New(cfg *config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	nt.LivePublicLinks = devs.LivePublicLinks // ADR-0020 §5: named in every security digest while any are live
 	// IP location (internal/geo): off until an admin turns it on in Settings.
 	// Country rules need the data too: it downloads while either is on.
 	gs := &geo.Service{Blobs: blobs, Audit: aud, HTTP: geo.NewHTTP(), Wanted: func() (on, city bool) {

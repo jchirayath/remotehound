@@ -107,7 +107,14 @@ func (s *Server) TLSAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	label, ok := s.WebProxy.Label(r.URL.Query().Get("domain"))
 	if ok {
-		_, ok = s.Devices.WebResolve(label)
+		if len(label) == svcproxy.PublicLabelLen {
+			var pt svcproxy.PublicTarget
+			if pt, ok = s.Devices.PublicResolve(label); ok {
+				ok = s.Devices.PublicLive(pt.LinkID, time.Now().UTC()) == ""
+			}
+		} else {
+			_, ok = s.Devices.WebResolve(label)
+		}
 	}
 	if !ok {
 		http.Error(w, "unknown", http.StatusNotFound)
@@ -137,6 +144,15 @@ func (h WebHooks) Opened(o svcproxy.Owner, t svcproxy.Target, addr string) strin
 	return h.S.Devices.WebOpened(o, t, addr)
 }
 func (h WebHooks) Closed(id string, in, out int64) { h.S.Devices.SessionClosed(id, in, out) }
+
+// Public links (svcproxy.PublicHooks).
+func (h WebHooks) PublicResolve(label string) (svcproxy.PublicTarget, bool) {
+	return h.S.Devices.PublicResolve(label)
+}
+func (h WebHooks) PublicLive(id string, now time.Time) string { return h.S.Devices.PublicLive(id, now) }
+func (h WebHooks) PublicEnded(id, reason string, in, out int64) {
+	h.S.Devices.PublicEnded(id, reason, in, out)
+}
 func (h WebHooks) ClientIP(r *http.Request) string { return clientIP(r, h.S.TrustedProxies) }
 func (h WebHooks) Denied(r *http.Request, reason string, attrs map[string]any) {
 	m := map[string]any{"reason": reason, "web": true}
@@ -154,10 +170,24 @@ func (s *Server) ExpireWebSignIns(ctx context.Context) error {
 		return nil
 	}
 	for _, e := range s.WebProxy.Sweep() {
+		if e.LinkID != "" {
+			continue // a public link's proxy: its end is recorded below, once per link
+		}
 		s.Audit.Record(ctx, "session.web_expired", audit.Success, "device:"+e.DeviceID,
 			map[string]any{"reason": e.Reason, "service": e.ServiceID, "session": e.SessionID, "user": e.UserID})
 	}
+	for _, e := range s.Devices.ExpirePublicLinks(ctx, time.Now().UTC()) {
+		s.WebProxy.EndPublic(e.LinkID, e.Reason)
+	}
 	return nil
+}
+
+// endAllPublic stops the proxy serving every public link (the setting went off).
+func (s *Server) endAllPublic(reason string) int {
+	if s.WebProxy == nil {
+		return 0
+	}
+	return s.WebProxy.EndAllPublic(reason)
 }
 
 // revokeWeb ends a user's web-page sign-ins at once.

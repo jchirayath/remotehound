@@ -48,6 +48,12 @@ func TestParseExtraServices(t *testing.T) {
 	if len(f.Extra) != 3 || f.Extra[0].Kind != "http" || f.Extra[1].Kind != "https" || f.Extra[2].TargetHost != "169.254.1.1" {
 		t.Fatalf("web kinds: %+v", f.Extra)
 	}
+	// ":public" (client v15, ADR-0020 §5): consent on web kinds only; any
+	// other fifth field drops the entry.
+	f, _ = ParseAgentCommand("agent v2 os=linux svc=10000:http:localhost:8123:public,10001:ssh:localhost:22:public,10002:https:nas.lan:443,10003:http:localhost:80:yes,10004:http:localhost:81:public:x")
+	if len(f.Extra) != 3 || !f.Extra[0].Public || f.Extra[1].Public || f.Extra[1].Kind != "ssh" || f.Extra[2].Public || f.Extra[2].RemotePort != 10002 {
+		t.Fatalf("public: %+v", f.Extra)
+	}
 	// An identity twice: the first one counts.
 	f, _ = ParseAgentCommand("agent v2 os=linux svc=10000:rdp:localhost:3389,10000:ssh:localhost:22")
 	if len(f.Extra) != 1 || f.Extra[0].Kind != "rdp" {
@@ -68,11 +74,11 @@ func TestParseExtraServices(t *testing.T) {
 func TestAgentLineWithSixteenServicesFits(t *testing.T) {
 	var es []string
 	for i := 0; i < 16; i++ {
-		es = append(es, fmt.Sprintf("%d:https:%s:%d", 10000+i, strings.Repeat("n", 63), 65000+i)) // the longest kind
+		es = append(es, fmt.Sprintf("%d:https:%s:%d:public", 10000+i, strings.Repeat("n", 63), 65000+i)) // the longest kind, shared (v15)
 	}
-	line := "agent v2 os=linux ver=14 host=" + strings.Repeat("h", 63) + " services=ssh:22,rdp:3389,vnc:5900 tasks=catalog svc=" + strings.Join(es, ",")
+	line := "agent v2 os=linux ver=15 host=" + strings.Repeat("h", 63) + " services=ssh:22,rdp:3389,vnc:5900 tasks=catalog svc=" + strings.Join(es, ",")
 	f, err := ParseAgentCommand(line)
-	if err != nil || len(f.Extra) != 16 {
+	if err != nil || len(f.Extra) != 16 || !f.Extra[15].Public {
 		t.Fatalf("%d %v (len %d)", len(f.Extra), err, len(line))
 	}
 	if _, err := ParseAgentCommand(line + " pad=" + strings.Repeat("x", 2048)); err == nil {

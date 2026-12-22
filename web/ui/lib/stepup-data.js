@@ -21,6 +21,17 @@ export function actionLabel(id, actions = []) {
  * navigator.credentials) or the server refused the answer (an ApiError).
  * @returns {{title:string, detail:string}}
  */
+// Actions confirmed one at a time (stepup.needsOwnConfirmation on the
+// server): a confirmation covers this action only, and only once.
+const OWN_CONFIRMATION = new Set(['user.ssh_key_add', 'user.terminal_open', 'device.public_link_create'])
+
+/** What one confirmation covers, for the dialog. */
+export function coverage(action) {
+  return OWN_CONFIRMATION.has(action)
+    ? 'This confirmation covers this one action only.'
+    : 'One confirmation covers dangerous actions for 5 minutes.'
+}
+
 export function passkeyFailure(err) {
   switch (err?.name) {
     case 'NotAllowedError':

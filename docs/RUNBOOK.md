@@ -201,6 +201,17 @@ Off until `RH_SERVICE_DOMAIN` is set. To turn it on:
 
 To turn it off, remove `RH_SERVICE_DOMAIN` and restart: open sign-ins end, and web pages show as off.
 
+**Public links** (ADR-0020 §5) also need this domain, and stay off until an admin turns on **Settings → Public
+links**. Each link gets its own host, so each gets its own certificate. If people make many links, the
+certificate authority's weekly limit (Let's Encrypt: 50 per registered domain) can run out, and new web pages then
+get no certificate. In that case, give Caddy a wildcard certificate for `*.<domain>` through a DNS-01 challenge,
+which needs your DNS provider's Caddy module and API token. Turning public links off in Settings ends every link at
+once. Removing `RH_SERVICE_DOMAIN` ends them too, at the next sweep.
+
+**Rolling back below phase 4:** an older server drops a client v15 device's shared services (`:public`), so those
+services come back as new ones waiting for approval, without their saved logins. Roll the devices' clients back
+first, or plan to approve those services again.
+
 ## Device tasks (ADR-0007)
 
 Tasks only reach devices whose **own** level allows them (Device → Tasks shows the level, the console

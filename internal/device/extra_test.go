@@ -94,3 +94,53 @@ func TestReconcileExtraKindChange(t *testing.T) {
 		t.Fatalf("%+v", d.ExtraServices[0])
 	}
 }
+
+// ADR-0020 §5: the device's consent to public links changes in place (same
+// ID, state and settings) and is kept only on web kinds.
+func TestReconcileExtraPublicConsent(t *testing.T) {
+	now := time.Now().UTC()
+	d := &model.Device{}
+	web := rep(10000, "http", "localhost", 8123)
+	web.Public = true
+	reconcileExtra(d, []model.Service{web}, now)
+	ex := d.ExtraServices[0]
+	if !ex.Public || ex.WebHost == "" {
+		t.Fatalf("new web service: %+v", ex)
+	}
+	d.ExtraServices[0].State = model.ServiceApproved
+	web.Public = false
+	ch := reconcileExtra(d, []model.Service{web}, now)
+	got := d.ExtraServices[0]
+	if len(ch) != 1 || ch[0].Step != "public_withdrawn" || got.ID != ex.ID || got.State != model.ServiceApproved || got.Public || got.WebHost != ex.WebHost {
+		t.Fatalf("withdrawn: %+v %+v", ch, got)
+	}
+	web.Public = true
+	if ch := reconcileExtra(d, []model.Service{web}, now); len(ch) != 1 || ch[0].Step != "public_allowed" || d.ExtraServices[0].ID != ex.ID {
+		t.Fatalf("allowed again: %+v", ch)
+	}
+	if ch := reconcileExtra(d, []model.Service{web}, now); len(ch) != 0 {
+		t.Fatalf("an unchanged report changed something: %+v", ch)
+	}
+}
+
+// A consent withdrawn, a service removed or changed ends its links in the
+// store; other devices' links and other services' links stay.
+func TestEndWithdrawnLinks(t *testing.T) {
+	now := time.Now().UTC()
+	d := &model.Device{Meta: model.Meta{ID: "dev_1"}, ExtraServices: []model.Service{
+		{ID: "svc_a", Kind: "http", Public: true}, {ID: "svc_b", Kind: "http", Public: false}}}
+	st := &model.State{PublicLinks: map[string]*model.PublicLink{
+		"pub_a":     {ID: "pub_a", DeviceID: "dev_1", ServiceID: "svc_a"},
+		"pub_b":     {ID: "pub_b", DeviceID: "dev_1", ServiceID: "svc_b"},
+		"pub_gone":  {ID: "pub_gone", DeviceID: "dev_1", ServiceID: "svc_gone"},
+		"pub_other": {ID: "pub_other", DeviceID: "dev_2", ServiceID: "svc_x"},
+	}}
+	ended := endWithdrawnLocked(st, d, now)
+	if len(ended) != 2 || !st.PublicLinks["pub_a"].EndedAt.IsZero() || !st.PublicLinks["pub_other"].EndedAt.IsZero() ||
+		st.PublicLinks["pub_b"].EndReason != "consent_withdrawn" || st.PublicLinks["pub_gone"].EndedAt.IsZero() {
+		t.Fatalf("%+v", ended)
+	}
+	if again := endWithdrawnLocked(st, d, now); len(again) != 0 {
+		t.Fatalf("ended twice: %+v", again)
+	}
+}

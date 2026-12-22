@@ -40,6 +40,10 @@ const (
 	CodeWebPagesOff          = "WEB_PAGES_OFF"        // an http/https service on a server without RH_SERVICE_DOMAIN (ADR-0020)
 	CodeTerminalOff          = "TERMINAL_OFF"         // terminal access is off in Settings (ADR-0020 §4)
 	CodeNoSSHKey             = "NO_SSH_KEY"           // opening terminal access without an SSH key
+	CodePublicLinksOff       = "PUBLIC_LINKS_OFF"     // public links are off in Settings (ADR-0020 §5)
+	CodeServiceNotPublic     = "SERVICE_NOT_PUBLIC"   // not a web page, or the device does not allow public links to it
+	CodePublicLinkNotFound   = "PUBLIC_LINK_NOT_FOUND"
+	CodePublicLinkLimit      = "PUBLIC_LINK_LIMIT" // 5 live links per service, 50 per server
 	CodeGuacUnavailable      = "GUAC_UNAVAILABLE"
 	CodeEnrollInvalid        = "ENROLL_CODE_INVALID"
 	CodeEnrollUsed           = "ENROLL_CODE_USED"

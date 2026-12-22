@@ -56,6 +56,14 @@ func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []
 			kept = append(kept, n)
 			have[ex.RemotePort] = true
 		default:
+			if r.Public != ex.Public { // consent to public links, kept in place (ADR-0020 §5)
+				ex.Public = r.Public
+				step := "public_allowed"
+				if !r.Public {
+					step = "public_withdrawn"
+				}
+				changes = append(changes, extraChange{step, ex})
+			}
 			kept = append(kept, ex)
 			have[ex.RemotePort] = true
 		}
@@ -77,6 +85,7 @@ func newExtra(r model.Service, now time.Time) model.Service {
 		TargetPort: r.TargetPort, State: model.ServiceWaiting, Name: extraName(r), ReportedAt: &t}
 	if model.WebKind(r.Kind) {
 		n.WebHost = ids.Label(10)
+		n.Public = r.Public
 	}
 	return n
 }
@@ -111,6 +120,9 @@ func (s *Service) auditExtraChanges(ctx context.Context, deviceID string, change
 func extraAttrs(svc model.Service, more map[string]any) map[string]any {
 	m := map[string]any{"service": svc.ID, "kind": svc.Kind, "identity": svc.RemotePort, "target_host": svc.TargetHost,
 		"target_port": svc.TargetPort, "local": svc.LocalTarget()}
+	if model.WebKind(svc.Kind) {
+		m["public"] = svc.Public
+	}
 	for k, v := range more {
 		m[k] = v
 	}
@@ -264,6 +276,8 @@ type ExtraServiceView struct {
 	// and the pinned certificate of an https target.
 	WebURL          string `json:"web_url,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`
+	// Public: the device allows public links to this web service (ADR-0020 §5).
+	Public bool `json:"public"`
 }
 
 func (s *Service) extraViews(d *model.Device, fwd map[int]int) []ExtraServiceView {
@@ -277,7 +291,7 @@ func (s *Service) extraViews(d *model.Device, fwd map[int]int) []ExtraServiceVie
 		out = append(out, ExtraServiceView{ID: ex.ID, Name: ex.Name, Kind: ex.Kind, Identity: ex.RemotePort, TargetHost: ex.TargetHost,
 			TargetPort: ex.TargetPort, Local: ex.LocalTarget(), State: ex.State, Forwarded: bound && ex.State == model.ServiceApproved,
 			Username: ex.Username, HasCredential: ex.CredentialSealed != "", Options: opts, ReportedAt: ex.ReportedAt,
-			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy, CertFingerprint: ex.CertFingerprint})
+			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy, CertFingerprint: ex.CertFingerprint, Public: ex.Public})
 		if model.WebKind(ex.Kind) && ex.WebHost != "" && s.WebDomain != "" {
 			out[len(out)-1].WebURL = "https://" + ex.WebHost + "." + s.WebDomain
 		}

@@ -28,6 +28,16 @@ Listeners, secrets and the identity provider are configured with environment var
 
 - **Allow terminal access (admins only)**: off by default. When on, admins can add SSH keys and open a window of 1 to 12 hours on their [Profile](/docs/profile) to reach devices' SSH, RDP and VNC services from their own SSH client, with RemoteHound's SSH tunnel port as the jump host. Nobody else can use it, and web pages on devices are never reachable this way. Turning it on asks for your passkey when step-up is on (like other security settings). Turning it off ends every open terminal login at once, closes everyone's window and refuses new ones; it does not delete anyone's keys. **Session recording does not cover terminal access**: each connection and its size are in connection history, but not what is typed; keep it off if every session must be recorded.
 
+## Public links
+
+- **Allow public links to device web pages**: off by default. When on, operators and admins can share a web page
+  added on a device with anyone who has a link, for 1 hour to 7 days, without that person signing in to
+  RemoteHound. Only pages that root on the device allowed can be shared (`remotehound-services public <identity> on`,
+  client version 15 or later), and every link is confirmed with a passkey at least a day old. Admins are e-mailed
+  for each new link, and live links are listed in the security digest. Turning it on asks for your passkey when
+  step-up is on (like other security settings). Turning it off ends every public link at once; they stay listed on
+  each device as ended. See [Public links](/docs/devices#public-links).
+
 ## Recording
 
 - **Record sessions** records the screen of every new session. Tell your users when this is on.
