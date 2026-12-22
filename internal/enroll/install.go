@@ -207,7 +207,9 @@ func (s *Service) InstallScript(deviceID string) (string, error) {
 					return errKnockFull
 				}
 			}
-			if !reinstall { // a reinstall binds no key
+			if reinstall { // a reinstall binds no key; its client's next connection closes the window
+				p.ReinstallFetchedAt = &now
+			} else {
 				p.InstallFetchedAt = &now
 			}
 			p.Touch(now)

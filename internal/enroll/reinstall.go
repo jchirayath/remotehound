@@ -94,7 +94,7 @@ func (s *Service) OpenReinstall(ctx context.Context, a *authz.Actor, id string) 
 		if cmd == "" {
 			return apierr.Conflict(apierr.CodeReinstallUnsupported, "The server's SSH address is not set up correctly. Ask your admin to fix it in Settings.")
 		}
-		p.ReinstallUntil = &until
+		p.ReinstallUntil, p.ReinstallFetchedAt = &until, nil
 		p.Touch(time.Now().UTC())
 		out = Reinstall{Command: cmd, ExpiresAt: until}
 		switch p.InstallScope {

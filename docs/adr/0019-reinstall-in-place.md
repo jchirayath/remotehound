@@ -13,7 +13,10 @@ script over SSH to a device that logs in with its key (`<id>+install`, CLIENT_PR
   script rewrites the client in the same folder, under the same entry. Devices need no newer client first. It stops when the key in the folder is not the one the
   server knows, and it neither turns services on nor removes another install.
 - **A person opens it first.** `POST /devices/{id}/reinstall` (`device.update`, audited `device.reinstall`) opens one
-  hour. Outside it the key fetches nothing, so a copied key gains nothing by itself.
+  hour. Outside it the key fetches nothing, so a copied key gains nothing by itself. The device's first tunnel
+  connection after it fetched the script closes the hour early (amended 2026-12-21): the reinstall has worked, and
+  the key should not stay able to fetch for the rest of it. A connection before any fetch leaves it open, since
+  the machine may just have been switched on.
 - **The key stays.** Binding a new one would let a copied key push the real machine out for good, and an
   interruption between the server's change and the device's would lock the machine out. A key believed copied is
   handled as before: delete the device.
@@ -28,7 +31,7 @@ script over SSH to a device that logs in with its key (`<id>+install`, CLIENT_PR
 
 ## Consequences
 - A wiped machine has lost its key and still has to be enrolled again.
-- Whoever holds a copy of the key during an open hour can fetch the script, and with it the device's knock credential
+- Whoever holds a copy of the key while the window is open (until the hour ends or the reinstalled client connects) can fetch the script, and with it the device's knock credential
   for the tunnel port (it sits next to the key on the device). Nothing changes for the real device.
 - The command knocks with the credential on the device. Where the firewall enforces knocking and that file is gone,
   an admin has to allow the machine's address first.

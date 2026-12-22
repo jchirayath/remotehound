@@ -173,6 +173,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	var prevSeen time.Time
 	var known int
 	var inherited *model.Device
+	var reinstallClosed bool
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
@@ -233,6 +234,12 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 				d.Services = append(d.Services, model.Service{Kind: rs.Kind, RemotePort: rs.RemotePort})
 			}
 		}
+		// A client reinstalled in place connected (ADR-0019): its window has
+		// done its job and closes now rather than at the end of the hour.
+		if d.ReinstallFetchedAt != nil {
+			reinstallClosed = d.ReinstallUntil != nil && now.Before(*d.ReinstallUntil)
+			d.ReinstallUntil, d.ReinstallFetchedAt = nil, nil
+		}
 		// A re-enrolled quarantined machine starts at risk (ADR-0015): the
 		// serial arrives only with the first agent line.
 		inherited = InheritPosture(st, d, now)
@@ -250,6 +257,9 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		// notifier mails it under the hourly cap.
 		s.Audit.Record(ctx, "device.new_address", audit.Success, "device:"+deviceID,
 			map[string]any{"client_ip": remoteIP, "previous_ip": prevIP, "known_addresses": known})
+	}
+	if err == nil && reinstallClosed {
+		s.Audit.Record(ctx, "device.reinstall", audit.Success, "device:"+deviceID, map[string]any{"step": "closed", "reason": "connected"})
 	}
 	s.Audit.Record(ctx, "device.connect_tunnel", audit.Success, "device:"+deviceID, map[string]any{"client_ip": remoteIP, "client_version": f.ClientVersion,
 		"agent": f.Protocol, "task_level": f.TaskLevel})
