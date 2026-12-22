@@ -11,12 +11,14 @@ import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { drawer, field, button, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
 import { serviceLabel, deviceLabels } from '../lib/format.js'
+import { connectEntries } from '../lib/extra-services-data.js'
 
 const credPath = (deviceId, service) => `/api/v1/me/credentials/${encodeURIComponent(deviceId)}/${encodeURIComponent(service)}`
 
 /**
- * @param {{deviceId?:string, service?:string, existing?:{device_id:string, device_name?:string, service:string, username?:string},
- *          onSaved?:() => void, intro?:{title:string, body:string}}} o  deviceId/service prefill and lock the picker
+ * @param {{deviceId?:string, service?:string, serviceName?:string, existing?:{device_id:string, device_name?:string, service:string, service_name?:string, username?:string},
+ *          onSaved?:() => void, intro?:{title:string, body:string}}} o  deviceId/service prefill and lock the picker.
+ *          service is a key: ssh, rdp, vnc, or an added service's ID (ADR-0020); serviceName labels it.
  *          (device page, edit); intro: why the login is needed (shown above the form)
  */
 export function openCredentialForm(o = {}) {
@@ -34,23 +36,27 @@ export function openCredentialForm(o = {}) {
     private_key: field({ id: 'profile.credential_private_key', label: 'Private key (SSH, optional)', type: 'textarea', rows: 4, mono: true,
       maxlength: 16384, placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----' }),
   }
-  // The key box only exists for SSH; with a key, the password box is the key's passphrase.
+  // The key box only exists for SSH (an added SSH service too); with a key, the password box is the key's passphrase.
+  const kindOf = new Map() // service key -> protocol
   const syncKind = () => {
-    const ssh = f.service.get() === 'ssh'
+    const ssh = (kindOf.get(f.service.get()) || f.service.get()) === 'ssh'
     f.private_key.el.hidden = !ssh
     if (!ssh) f.private_key.set('')
     const label = f.password.el.querySelector('label')
     if (label) label.firstChild.textContent = ssh && f.private_key.get().trim() ? 'Key passphrase (if any)' : 'Password'
   }
   let devices = []
-  const servicesFor = (id) => (devices.find(d => d.id === id)?.services || []).map(s => s.kind)
-  const fillServices = (kinds) => {
-    replace(f.service.input, kinds.length ? kinds.map(k => h('option', { value: k }, serviceLabel(k))) : h('option', { value: '' }, 'No services on this device'))
-    if (o.service && kinds.includes(o.service)) f.service.set(o.service)
+  /** The device's services as {key, kind, label}: the primary ones and approved added ones. */
+  const servicesFor = (id) => connectEntries(devices.find(d => d.id === id)).map(e => ({ key: e.key, kind: e.kind, label: e.label }))
+  const fillServices = (entries) => {
+    for (const e of entries) kindOf.set(e.key, e.kind)
+    replace(f.service.input, entries.length ? entries.map(e => h('option', { value: e.key }, e.label)) : h('option', { value: '' }, 'No services on this device'))
+    const keys = entries.map(e => e.key)
+    if (o.service && keys.includes(o.service)) f.service.set(o.service)
     else if (o.existing) f.service.set(o.existing.service)
     syncKind?.()
   }
-  if (o.existing) fillServices([o.existing.service])
+  if (o.existing) fillServices([{ key: o.existing.service, kind: o.existing.service, label: o.serviceName || o.existing.service_name || serviceLabel(o.existing.service) }])
   f.service.input.addEventListener('change', syncKind)
   f.private_key.input.addEventListener('input', syncKind)
   syncKind()
@@ -74,7 +80,7 @@ export function openCredentialForm(o = {}) {
 
   if (!o.existing) {
     api.get('/api/v1/devices', { page_size: 200, order_by: 'name' }).then(r => {
-      devices = (r.data || []).filter(dv => (dv.services || []).length)
+      devices = (r.data || []).filter(dv => connectEntries(dv).length)
       const labels = deviceLabels(devices)
       replace(f.device_id.input, devices.length
         ? [h('option', { value: '' }, 'Choose a device'), devices.map(dv => h('option', { value: dv.id }, labels.get(dv.id)))]
@@ -91,10 +97,11 @@ export function openCredentialForm(o = {}) {
     replace(msg)
     for (const x of Object.values(f)) x.setError('')
     const deviceId = f.device_id.get(), service = f.service.get(), password = f.password.get()
-    const privateKey = service === 'ssh' ? f.private_key.get().trim() : ''
+    const isSSH = (kindOf.get(service) || service) === 'ssh'
+    const privateKey = isSSH ? f.private_key.get().trim() : ''
     if (!deviceId) { f.device_id.setError('Choose the device this login is for.'); f.device_id.input.focus(); return }
     if (!service) { f.service.setError('This device has no services yet; add one on its Services tab first.'); return }
-    if (!password && !privateKey) { f.password.setError(service === 'ssh' ? 'Enter the password, or paste a private key below.' : 'Enter the password. It is stored encrypted and never shown again.'); f.password.input.focus(); return }
+    if (!password && !privateKey) { f.password.setError(isSSH ? 'Enter the password, or paste a private key below.' : 'Enter the password. It is stored encrypted and never shown again.'); f.password.input.focus(); return }
     save.disabled = true
     try {
       await api.put(credPath(deviceId, service), privateKey ? { username: f.username.get().trim(), password, private_key: privateKey } : { username: f.username.get().trim(), password })

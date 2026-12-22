@@ -119,6 +119,7 @@ func (s *Service) Device(id string) *model.Device {
 		if d, ok := st.Devices[id]; ok {
 			cp := *d
 			cp.Services = append([]model.Service{}, d.Services...)
+			cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
 			out = &cp
 		}
 	})
@@ -126,14 +127,14 @@ func (s *Service) Device(id string) *model.Device {
 }
 
 // AllocatePort implements tunnel.Hooks: stable per (device, kind).
-func (s *Service) AllocatePort(deviceID, kind string, avoid []int) (int, error) {
+func (s *Service) AllocatePort(deviceID, key string, avoid []int) (int, error) {
 	var port int
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
 			return errors.New("device gone")
 		}
-		svc := d.Service(kind)
+		svc := d.ServiceByKey(key)
 		if svc == nil {
 			return errors.New("service gone")
 		}
@@ -143,7 +144,7 @@ func (s *Service) AllocatePort(deviceID, kind string, avoid []int) (int, error) 
 		}
 		used := map[int]bool{}
 		for _, o := range st.Devices {
-			for _, os := range o.Services {
+			for _, os := range append(o.Services[:len(o.Services):len(o.Services)], o.ExtraServices...) {
 				if os.InternalPort != 0 {
 					used[os.InternalPort] = true
 				}
@@ -174,10 +175,16 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	var known int
 	var inherited *model.Device
 	var reinstallClosed bool
+	var extraChanges []extraChange
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
 			return errors.New("device gone")
+		}
+		if f.ExtraReported { // svc= (ADR-0020): only a line that has it changes anything
+			if extraChanges = applyExtraReport(d, f.Extra, now); len(extraChanges) > 0 {
+				purgeExtraLogins(st, d)
+			}
 		}
 		prevIP, prevSeen = d.LastIP, d.LastSeenAt
 		newAddr = NoteAddress(d, remoteIP, now, false)
@@ -257,6 +264,12 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 		// notifier mails it under the hourly cap.
 		s.Audit.Record(ctx, "device.new_address", audit.Success, "device:"+deviceID,
 			map[string]any{"client_ip": remoteIP, "previous_ip": prevIP, "known_addresses": known})
+	}
+	if err == nil && len(extraChanges) > 0 {
+		s.auditExtraChanges(ctx, deviceID, extraChanges)
+		if s.Tunnel != nil {
+			s.Tunnel.SyncExtra(ctx, deviceID) // a changed or removed service loses its listener
+		}
 	}
 	if err == nil && reinstallClosed {
 		s.Audit.Record(ctx, "device.reinstall", audit.Success, "device:"+deviceID, map[string]any{"step": "closed", "reason": "connected"})
@@ -492,7 +505,9 @@ type View struct {
 	Transport      string        `json:"transport"`
 	KeyFingerprint string        `json:"key_fingerprint"`
 	Services       []ServiceView `json:"services"`
-	ClientVersion  string        `json:"client_version"`
+	// ExtraServices: what root on the device added (ADR-0020), in any state.
+	ExtraServices []ExtraServiceView `json:"extra_services"`
+	ClientVersion string             `json:"client_version"`
 	// InstallScope: "system" (permanent, starts at boot), "user" (runs while
 	// InstallUser is logged in) or "" (not reported by an older script).
 	InstallScope string `json:"install_scope"`
@@ -676,6 +691,7 @@ func (s *Service) toView(d *model.Device, peers []*model.Device, rdpCerts string
 	if v.Services == nil {
 		v.Services = []ServiceView{}
 	}
+	v.ExtraServices = extraViews(d, fwd)
 	var presence func(string) bool // live tunnels: a one-time session still running counts as a duplicate
 	if s.Tunnel != nil {
 		presence = s.Tunnel.Online
@@ -1026,6 +1042,7 @@ func (s *Service) SetRDPCertificate(ctx context.Context, a *authz.Actor, id, mod
 		d.Touch(time.Now().UTC())
 		cp := *d
 		cp.Services = append([]model.Service{}, d.Services...)
+		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
 		out = &cp
 		return nil
 	})
@@ -1281,10 +1298,16 @@ type connectTo struct {
 
 // connectTarget makes every check a connection needs before its login is
 // chosen: the person's access, then the device, its service and its tunnel.
-func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, kind string) (connectTo, error) {
+// key names the service: a kind for the primary SSH/RDP/VNC, an ID for an
+// extra one (ADR-0020), which must be approved.
+func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, key string) (connectTo, error) {
 	d, err := s.Load(a, authz.DeviceConnect, id)
 	if err != nil {
 		return connectTo{}, err
+	}
+	kind := key
+	if ex := d.ExtraService(key); ex != nil {
+		kind = ex.Kind
 	}
 	var st model.Settings
 	var atRisk bool
@@ -1307,9 +1330,12 @@ func (s *Service) connectTarget(ctx context.Context, a *authz.Actor, id, kind st
 		}
 		override = true
 	}
-	svc := d.Service(kind)
+	svc := d.ServiceByKey(key)
 	if svc == nil {
 		return connectTo{}, apierr.Conflict(apierr.CodeServiceMissing, "This device has no "+strings.ToUpper(kind)+" service. Add it under Services.")
+	}
+	if svc.ID != "" && svc.State != model.ServiceApproved {
+		return connectTo{}, apierr.Conflict(apierr.CodeServiceNotApproved, "This service is not approved. Approve it on the device's page first.")
 	}
 	if s.Tunnel == nil || !s.Tunnel.Online(id) {
 		return connectTo{}, apierr.Conflict(apierr.CodeDeviceOffline, "The device is offline. It reconnects on its own; check its client log if it stays offline.")
@@ -1337,23 +1363,33 @@ func (s *Service) auditRefusedOpen(ctx context.Context, id, kind string, err err
 // confirmed with a passkey. Then, and only then, the connection signs in with
 // a certificate (ADR-0012). Everything is checked again here, and nothing
 // falls back to a password; without it no certificate is ever made.
-func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, passkeyConfirmed bool) (ConnectResult, error) {
-	t, err := s.connectTarget(ctx, a, id, kind)
+func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, key string, passkeyConfirmed bool) (ConnectResult, error) {
+	t, err := s.connectTarget(ctx, a, id, key)
 	if err == nil && passkeyConfirmed {
-		err = passkeyAllowed(a, t.device, kind)
+		err = passkeyAllowed(a, t.device, key)
 	}
 	if err != nil {
 		if e := apierr.As(err); passkeyConfirmed || e.Code == apierr.CodeDeviceNotFound || e.Status == 403 || e.Code == apierr.CodeDeviceAtRisk {
-			s.auditRefusedOpen(ctx, id, kind, err)
+			s.auditRefusedOpen(ctx, id, key, err)
 		}
 		return ConnectResult{}, err
 	}
 	d, svc, st := t.device, t.service, t.settings
+	// key names the service (logins, sessions, the connection); kind is its
+	// protocol. They differ only for an extra service (ADR-0020), whose
+	// target may be another machine: the device's OS says nothing about it.
+	kind, targetOS, targetOSVersion := svc.Kind, d.OS, d.OSVersion
+	if !svc.LocalTarget() {
+		targetOS, targetOSVersion = "", ""
+	}
 	ttl := time.Duration(st.ConnectTokenTTLSeconds) * time.Second
 	connID := ids.New("gcn")
 
 	params := map[string]string{"hostname": s.TunnelHost, "port": fmt.Sprint(t.port)}
-	opened := map[string]any{"service": kind, "recording": st.RecordingEnabled}
+	opened := map[string]any{"service": key, "recording": st.RecordingEnabled}
+	if svc.ID != "" {
+		opened["kind"], opened["target_host"], opened["target_port"] = kind, svc.TargetHost, svc.TargetPort
+	}
 	if t.postureOverride {
 		opened["posture_override"] = true // an admin connected to a device at risk
 	}
@@ -1371,8 +1407,8 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 		maps.Copy(params, p)
 		maps.Copy(opened, attrs)
 		credSource = "certificate"
-	} else if c := s.userCredential(a.UserID, id, kind); c != nil {
-		aad := credentialAAD(a.UserID, id, kind)
+	} else if c := s.userCredential(a.UserID, id, key); c != nil {
+		aad := credentialAAD(a.UserID, id, key)
 		pw := ""
 		if c.Sealed != "" {
 			var err error
@@ -1382,11 +1418,11 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 		}
 		params["username"], credSource = c.Username, "personal"
 		if c.SealedKey != "" {
-			key, err := s.Secrets.Open(c.SealedKey, aad+"/key")
+			pk, err := s.Secrets.Open(c.SealedKey, aad+"/key")
 			if err != nil {
 				return ConnectResult{}, apierr.Internal(err)
 			}
-			params["private-key"] = key
+			params["private-key"] = pk
 			if pw != "" {
 				params["passphrase"] = pw
 			}
@@ -1398,7 +1434,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 			params["username"] = svc.Username
 		}
 		if svc.CredentialSealed != "" {
-			pw, err := s.Secrets.Open(svc.CredentialSealed, id+"/"+kind)
+			pw, err := s.Secrets.Open(svc.CredentialSealed, id+"/"+key)
 			if err != nil {
 				return ConnectResult{}, apierr.Internal(err)
 			}
@@ -1416,14 +1452,14 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 	if v, ok := params["security"]; ok {
 		params["security"] = strings.ToLower(strings.TrimSpace(v)) // guacd's values are lowercase; older stored spellings too
 	}
-	if msg := missingLogin(kind, d.OS, d.OSVersion, params); msg != "" {
-		s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeCredsRequired})
+	if msg := missingLogin(kind, targetOS, targetOSVersion, params); msg != "" {
+		s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": key, "reason": apierr.CodeCredsRequired})
 		return ConnectResult{}, apierr.Conflict(apierr.CodeCredsRequired, msg)
 	}
 	if kind == model.ServiceRDP {
 		splitRDPDomain(params)
 		if err := rdpCertParams(params, st.RDPCertsFor(svc), svc.CertFingerprint); err != nil {
-			s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": kind, "reason": apierr.CodeRDPCertUnverifiable})
+			s.Audit.Record(ctx, "session.open", audit.Denied, "device:"+id, map[string]any{"service": key, "reason": apierr.CodeRDPCertUnverifiable})
 			return ConnectResult{}, err
 		}
 		if _, ok := params["resize-method"]; !ok {
@@ -1441,6 +1477,9 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 		}
 	}
 	name := ConnectionName(d.Name, kind)
+	if svc.ID != "" { // an extra service: name it, so it is not taken for the device's own
+		name = ConnectionName(d.Name+" / "+svc.Name, kind)
+	}
 	sealed, err := guac.Seal(s.Secrets.GuacJSONKey.Bytes(), guac.AuthData{
 		Username:    a.Email,
 		Expires:     guac.Expiry(time.Now(), ttl),
@@ -1449,7 +1488,7 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, kind string, 
 	if err != nil {
 		return ConnectResult{}, apierr.Internal(err)
 	}
-	s.addPending(id, kind, a.UserID, connID, ttl, t.postureOverride)
+	s.addPending(id, key, a.UserID, connID, ttl, t.postureOverride)
 	opened["credentials"] = credSource
 	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, opened)
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: time.Now().Add(ttl).UTC(), ConnectionName: name}, nil

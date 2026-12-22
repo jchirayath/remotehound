@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/apierr"
@@ -22,6 +23,7 @@ type SessionView struct {
 	DeviceName    string      `json:"device_name"`
 	DeviceDeleted bool        `json:"device_deleted,omitempty"`
 	Service       string      `json:"service"`
+	ServiceName   string      `json:"service_name,omitempty"` // an added service's name (ADR-0020)
 	UserID        string      `json:"user_id"`
 	UserEmail     string      `json:"user_email"`
 	StartedAt     time.Time   `json:"started_at"`
@@ -66,6 +68,9 @@ func toSessionView(a *authz.Actor, ss *model.Session, st *model.State, now time.
 		CanJoin: authz.CanJoinSession(a, ss, devGroup, now) && ss.GuacConnID != "", CanShare: authz.CanShareSession(a, ss), CanTerminate: authz.CanEndSession(a, ss) && ss.EndedAt.IsZero()}
 	if d := st.Devices[ss.DeviceID]; d != nil {
 		v.DeviceName = d.Name
+		if strings.HasPrefix(ss.Service, model.ExtraServicePrefix+"_") {
+			v.ServiceName = serviceLabel(d, ss.Service)
+		}
 	} else {
 		v.DeviceDeleted = true
 		// Keep the name people knew it by: the enrollment that created it remembers it.
@@ -238,7 +243,7 @@ func (s *Service) Unshare(ctx context.Context, a *authz.Actor, sessionID, userID
 func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (ConnectResult, error) {
 	now := time.Now().UTC()
 	var ss model.Session
-	var devName, devGroup string
+	var devName, devGroup, label string
 	var ttlSec int
 	found, atRisk := false, false
 	s.Store.View(func(st *model.State) {
@@ -247,6 +252,9 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 			ss.Shares = append([]model.Share{}, x.Shares...)
 			if d := st.Devices[x.DeviceID]; d != nil {
 				devName, devGroup, atRisk = d.Name, d.GroupID, posture.AtRisk(st, d.ID)
+				if ex := d.ExtraService(x.Service); ex != nil {
+					label = ex.Name
+				}
 			}
 		}
 		ttlSec = st.Settings.ConnectTokenTTLSeconds
@@ -289,6 +297,9 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 	}
 	ttl := time.Duration(ttlSec) * time.Second
 	name := ConnectionName(devName, ss.Service) + " (shared)"
+	if label != "" {
+		name = ConnectionName(devName+" / "+label, "shared")
+	}
 	sealed, err := guac.Seal(s.Secrets.GuacJSONKey.Bytes(), guac.AuthData{Username: a.Email, Expires: guac.Expiry(now, ttl),
 		Connections: map[string]guac.Connection{name: {Join: ss.GuacConnID, Parameters: params}}})
 	if err != nil {

@@ -185,6 +185,7 @@ func (s *Service) SetPasskeyLogin(ctx context.Context, a *authz.Actor, id, who s
 		}
 		cp := *d
 		cp.Services = append([]model.Service{}, d.Services...)
+		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
 		out = &cp
 		return nil
 	})

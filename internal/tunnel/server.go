@@ -82,6 +82,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
+	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -91,6 +92,12 @@ type Facts struct {
 	ClientVersion string
 	Hostname      string
 	Services      []model.Service // kind + remote port only
+	// Extra and ExtraReported: an `agent v2` line's svc= (ADR-0020,
+	// CLIENT_PROTOCOL §14.2): Kind, RemotePort (the identity), TargetHost
+	// and TargetPort of each valid entry. ExtraReported is false when the
+	// line had no svc= (an older client), which must change nothing.
+	Extra         []model.Service
+	ExtraReported bool
 	// Macs only (older-Mac command, macOS watchdog): hw.model, the account
 	// signed in at the screen, and sw_vers -productVersion.
 	Model, ConsoleUser, OSVersion string
@@ -116,10 +123,10 @@ type Facts struct {
 type Hooks interface {
 	// Device returns a snapshot of the device or nil.
 	Device(id string) *model.Device
-	// AllocatePort returns the stable internal port for (device, kind),
+	// AllocatePort returns the stable internal port for (device, service key),
 	// assigning and persisting one from the range if needed. avoid lists ports
 	// that just failed to bind.
-	AllocatePort(deviceID, kind string, avoid []int) (int, error)
+	AllocatePort(deviceID, key string, avoid []int) (int, error)
 	// Connected / Disconnected update presence facts (last seen, IP, version).
 	Connected(deviceID, remoteIP string, f Facts)
 	Disconnected(deviceID, reason string) // reason: why the tunnel closed
@@ -1359,8 +1366,12 @@ type deviceConn struct {
 	since    time.Time
 	version  string
 
-	mu        sync.Mutex
-	forwards  map[int]*forward // remote port -> forward
+	mu       sync.Mutex
+	forwards map[int]*forward // remote port -> forward
+	// extraReq: -R requests for identities 10000–10999 (ADR-0020), bound or
+	// not. Answered with success either way, so a service waiting for
+	// approval does not take the tunnel down; SyncExtra binds it later.
+	extraReq  map[int]tcpipForwardMsg
 	session   ssh.Channel
 	sessions  int    // session channels accepted (max 1)
 	execDone  bool   // the one agent command has run
@@ -1397,7 +1408,8 @@ func (dc *deviceConn) pendingEnroll() bool {
 }
 
 type forward struct {
-	kind         string
+	kind         string // the protocol: metrics and logs
+	key          string // the service's Key(): sessions, the session gate, ports
 	bindAddr     string // the address string the client asked for (echoed back in channel opens)
 	remotePort   int
 	internalPort int
@@ -1641,6 +1653,9 @@ func (dc *deviceConn) bind(ctx context.Context, m tcpipForwardMsg) error {
 	if d == nil || d.Status != model.DeviceActive {
 		return errors.New("device not active")
 	}
+	if model.ExtraIdentity(int(m.Port)) {
+		return dc.bindExtra(ctx, d, m)
+	}
 	svc := d.ServiceByRemotePort(int(m.Port))
 	if svc == nil && manualTransport(d.Transport) {
 		// A typed ssh may send its -R requests after hello (clients need not
@@ -1655,6 +1670,11 @@ func (dc *deviceConn) bind(ctx context.Context, m tcpipForwardMsg) error {
 	if svc == nil {
 		return fmt.Errorf("port %d is not a declared service", m.Port)
 	}
+	return dc.listen(ctx, svc, m)
+}
+
+// listen binds the server's internal listener for one declared service.
+func (dc *deviceConn) listen(ctx context.Context, svc *model.Service, m tcpipForwardMsg) error {
 	dc.mu.Lock()
 	if _, dup := dc.forwards[int(m.Port)]; dup {
 		dc.mu.Unlock()
@@ -1666,7 +1686,7 @@ func (dc *deviceConn) bind(ctx context.Context, m tcpipForwardMsg) error {
 	var port int
 	var avoid []int
 	for attempt := 0; attempt < 5; attempt++ {
-		p, err := dc.srv.cfg.Hooks.AllocatePort(dc.id, svc.Kind, avoid)
+		p, err := dc.srv.cfg.Hooks.AllocatePort(dc.id, svc.Key(), avoid)
 		if err != nil {
 			return err
 		}
@@ -1681,7 +1701,7 @@ func (dc *deviceConn) bind(ctx context.Context, m tcpipForwardMsg) error {
 	if ln == nil {
 		return errors.New("no free tunnel port")
 	}
-	f := &forward{kind: svc.Kind, bindAddr: m.Addr, remotePort: int(m.Port), internalPort: port, ln: ln, conns: map[string]net.Conn{}}
+	f := &forward{kind: svc.Kind, key: svc.Key(), bindAddr: m.Addr, remotePort: int(m.Port), internalPort: port, ln: ln, conns: map[string]net.Conn{}}
 	dc.mu.Lock()
 	if dc.closed {
 		dc.mu.Unlock()
@@ -1700,9 +1720,109 @@ func (dc *deviceConn) unbind(port int) {
 	dc.mu.Lock()
 	f := dc.forwards[port]
 	delete(dc.forwards, port)
+	delete(dc.extraReq, port)
 	dc.mu.Unlock()
 	if f != nil {
 		f.ln.Close()
+	}
+}
+
+// bindExtra answers -R for an extra-service identity (ADR-0020,
+// CLIENT_PROTOCOL §14.3): only script devices; at most 16 per connection;
+// success whether or not the service is approved, and a listener only for an
+// approved one. Nothing listens for a waiting, refused or unknown identity.
+func (dc *deviceConn) bindExtra(ctx context.Context, d *model.Device, m tcpipForwardMsg) error {
+	if d.Transport != model.TransportScript {
+		return fmt.Errorf("port %d is not a declared service", m.Port)
+	}
+	port := int(m.Port)
+	dc.mu.Lock()
+	if _, dup := dc.extraReq[port]; dup {
+		dc.mu.Unlock()
+		return errors.New("already forwarded")
+	}
+	if len(dc.extraReq) >= model.MaxExtraServices {
+		dc.mu.Unlock()
+		return errors.New("too many extra forwards")
+	}
+	if dc.extraReq == nil {
+		dc.extraReq = map[int]tcpipForwardMsg{}
+	}
+	dc.extraReq[port] = m
+	dc.mu.Unlock()
+	if ex := d.ExtraByIdentity(port); ex != nil && ex.State == model.ServiceApproved {
+		if err := dc.listen(ctx, ex, m); err != nil {
+			dc.log().WarnContext(ctx, "Extra service not bound", logx.Event("tunnel.forward"), slog.String("app.outcome", "failure"),
+				slog.Int("app.remote_port", port), logx.Err(err))
+		}
+		return nil
+	}
+	dc.log().InfoContext(ctx, "Forward held until approved", logx.Event("tunnel.forward"), slog.String("app.outcome", "held"),
+		slog.Int("app.remote_port", port))
+	return nil
+}
+
+// unbindExtra closes an extra service's listener and every connection
+// through it; the -R request stays held (the device still asks for it).
+func (dc *deviceConn) unbindExtra(port int) {
+	dc.mu.Lock()
+	f := dc.forwards[port]
+	delete(dc.forwards, port)
+	dc.mu.Unlock()
+	if f != nil {
+		f.ln.Close()
+		f.closeConns()
+	}
+}
+
+// SyncExtra makes a live device's extra-service listeners match the
+// registry (ADR-0020): it binds every held forward whose service is now
+// approved, and closes the listener (and connections) of every one that is
+// no longer approved or is now another service (a new ID: the target
+// changed). Without a live tunnel it does nothing. Safe to call any time.
+func (s *Server) SyncExtra(ctx context.Context, deviceID string) {
+	s.mu.RLock()
+	dc := s.conns[deviceID]
+	s.mu.RUnlock()
+	if dc == nil {
+		return
+	}
+	d := s.cfg.Hooks.Device(deviceID)
+	dc.mu.Lock()
+	held := make(map[int]tcpipForwardMsg, len(dc.extraReq))
+	for p, m := range dc.extraReq {
+		held[p] = m
+	}
+	bound := map[int]string{}
+	for p, f := range dc.forwards {
+		if model.ExtraIdentity(p) {
+			bound[p] = f.key
+		}
+	}
+	dc.mu.Unlock()
+	for p, key := range bound {
+		var ex *model.Service
+		if d != nil && d.Status == model.DeviceActive {
+			ex = d.ExtraByIdentity(p)
+		}
+		if ex == nil || ex.State != model.ServiceApproved || ex.ID != key {
+			dc.unbindExtra(p)
+			delete(bound, p)
+		}
+	}
+	if d == nil || d.Status != model.DeviceActive {
+		return
+	}
+	for p, m := range held {
+		if _, ok := bound[p]; ok {
+			continue
+		}
+		if ex := d.ExtraByIdentity(p); ex != nil && ex.State == model.ServiceApproved {
+			if err := dc.listen(dc.scopeCtx(ctx), ex, m); err != nil {
+				dc.log().WarnContext(ctx, "Extra service not bound", logx.Event("tunnel.forward"), slog.String("app.outcome", "failure"),
+					slog.Int("app.remote_port", p), logx.Err(err))
+			}
+		}
 	}
 }
 
@@ -1746,7 +1866,7 @@ func (dc *deviceConn) proxy(ctx context.Context, f *forward, c net.Conn) {
 	defer c.Close()
 	originHost, originPortS, _ := net.SplitHostPort(c.RemoteAddr().String())
 	originPort, _ := strconv.Atoi(originPortS)
-	if g, ok := dc.srv.cfg.Hooks.(SessionGate); ok && !g.AdmitSession(dc.id, f.kind) {
+	if g, ok := dc.srv.cfg.Hooks.(SessionGate); ok && !g.AdmitSession(dc.id, f.key) {
 		dc.log().WarnContext(ctx, "Session refused before reaching the device", logx.Event("tunnel.session_refused"), slog.String("app.service", f.kind))
 		metrics.Default.Inc("remotehound_tunnel_sessions_refused_total", "Listener connections refused before reaching the device (ADR-0015).", "service", f.kind)
 		return
@@ -1760,7 +1880,7 @@ func (dc *deviceConn) proxy(ctx context.Context, f *forward, c net.Conn) {
 	go ssh.DiscardRequests(reqs)
 	defer ch.Close()
 
-	sid := dc.srv.cfg.Hooks.SessionOpened(dc.id, f.kind, originHost)
+	sid := dc.srv.cfg.Hooks.SessionOpened(dc.id, f.key, originHost)
 	if sid != "" {
 		f.connMu.Lock()
 		f.conns[sid] = c
@@ -2118,12 +2238,12 @@ func parseFacts(cmd, verb string) (Facts, error) {
 	if verb == "hello" {
 		f.Protocol = 0
 	}
-	if len(cmd) > 1024 {
+	if len(cmd) > maxAgentLine {
 		return f, errors.New("command too long")
 	}
 	for _, kv := range fields[2:] {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || (!factRe.MatchString(v) && k != "product") { // product= has its own, with "~"
+		if !ok || (!factRe.MatchString(v) && k != "product" && k != "svc") { // product= and svc= have their own
 			continue
 		}
 		switch k {
@@ -2172,6 +2292,10 @@ func parseFacts(cmd, verb string) (Facts, error) {
 			if f.Protocol == 2 && updatesRe.MatchString(v) {
 				f.UpdateKeys = v
 			}
+		case "svc":
+			if f.Protocol == 2 {
+				f.Extra, f.ExtraReported = parseExtra(v), true
+			}
 		case "services":
 			for _, sp := range strings.Split(v, ",") {
 				kind, portS, ok := strings.Cut(sp, ":")
@@ -2186,6 +2310,41 @@ func parseFacts(cmd, verb string) (Facts, error) {
 		}
 	}
 	return f, nil
+}
+
+// maxAgentLine: an agent line with 16 extra services of 63-character
+// targets (client v13) is about 1.5 KB; v12 and older lines were capped at 1024.
+const maxAgentLine = 2048
+
+// svcRe is one svc= entry; parseExtra checks the numbers and the target.
+var svcRe = regexp.MustCompile(`^([0-9]{5}):(ssh|rdp|vnc):([A-Za-z0-9.-]{1,63}):([0-9]{1,5})$`)
+
+// parseExtra reads svc= (CLIENT_PROTOCOL §14.2): "none" or comma-separated
+// <identity>:<kind>:<host>:<port>. An entry that fails any rule is dropped
+// on its own; an identity counts once (the first); at most 16 are kept.
+func parseExtra(v string) []model.Service {
+	out := []model.Service{}
+	if v == "none" {
+		return out
+	}
+	seen := map[int]bool{}
+	for _, e := range strings.Split(v, ",") {
+		m := svcRe.FindStringSubmatch(e)
+		if m == nil {
+			continue
+		}
+		id, _ := strconv.Atoi(m[1])
+		port, _ := strconv.Atoi(m[4])
+		if !model.ExtraIdentity(id) || port < 1 || port > 65535 || seen[id] || !validate.ServiceTarget(m[3]) {
+			continue
+		}
+		seen[id] = true
+		out = append(out, model.Service{Kind: m[2], RemotePort: id, TargetHost: m[3], TargetPort: port})
+		if len(out) == model.MaxExtraServices {
+			break
+		}
+	}
+	return out
 }
 
 var updatesRe = regexp.MustCompile(`^(off|none|[0-9a-f]{12}(,[0-9a-f]{12}){0,3})$`)

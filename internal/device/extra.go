@@ -1,0 +1,337 @@
+package device
+
+// Extra services (ADR-0020 phase 1, CLIENT_PROTOCOL §14): what root on a
+// device added with remotehound-services, reported in svc=, and decided here
+// by a person. The device chooses every target; the server only approves or
+// refuses, and binds a listener for an approved one (tunnel.SyncExtra).
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/core/apierr"
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/model"
+)
+
+// extraChange is one change a svc= report made: reported (a new entry),
+// changed (same identity, another kind or target: a new service), removed.
+type extraChange struct {
+	Step string
+	Svc  model.Service
+}
+
+// reconcileExtra applies a device's svc= report to d (CLIENT_PROTOCOL §14.3).
+// reported is already checked (tunnel.parseExtra). An entry the device no
+// longer reports is removed whatever its state; an unchanged entry keeps
+// everything; a changed one becomes a new waiting service with a new ID, so
+// no setting or saved login meant for the old target reaches the new one.
+func reconcileExtra(d *model.Device, reported []model.Service, now time.Time) []extraChange {
+	var changes []extraChange
+	byID := map[int]model.Service{}
+	for _, r := range reported {
+		byID[r.RemotePort] = r
+	}
+	kept := make([]model.Service, 0, len(reported))
+	have := map[int]bool{}
+	for _, ex := range d.ExtraServices {
+		r, ok := byID[ex.RemotePort]
+		switch {
+		case !ok:
+			changes = append(changes, extraChange{"removed", ex})
+		case r.Kind != ex.Kind || r.TargetHost != ex.TargetHost || r.TargetPort != ex.TargetPort:
+			n := newExtra(r, now)
+			changes = append(changes, extraChange{"changed", n})
+			kept = append(kept, n)
+			have[ex.RemotePort] = true
+		default:
+			kept = append(kept, ex)
+			have[ex.RemotePort] = true
+		}
+	}
+	for _, r := range reported {
+		if !have[r.RemotePort] {
+			n := newExtra(r, now)
+			changes = append(changes, extraChange{"reported", n})
+			kept = append(kept, n)
+		}
+	}
+	d.ExtraServices = kept
+	return changes
+}
+
+func newExtra(r model.Service, now time.Time) model.Service {
+	t := now
+	return model.Service{ID: ids.New(model.ExtraServicePrefix), Kind: r.Kind, RemotePort: r.RemotePort, TargetHost: r.TargetHost,
+		TargetPort: r.TargetPort, State: model.ServiceWaiting, Name: extraName(r), ReportedAt: &t}
+}
+
+// extraName is the name a new entry gets until someone renames it.
+func extraName(r model.Service) string {
+	if r.LocalTarget() {
+		return strings.ToUpper(r.Kind) + " on port " + strconv.Itoa(r.TargetPort)
+	}
+	return strings.ToUpper(r.Kind) + " on " + r.TargetHost + ":" + strconv.Itoa(r.TargetPort)
+}
+
+// applyExtraReport runs inside Connected's store update.
+func applyExtraReport(d *model.Device, reported []model.Service, now time.Time) []extraChange {
+	if d.Transport != model.TransportScript || (d.OS != "macos" && d.OS != "linux") {
+		return nil
+	}
+	ch := reconcileExtra(d, reported, now)
+	if len(ch) > 0 {
+		d.Touch(now)
+	}
+	return ch
+}
+
+// auditExtraChanges records what a report changed (the device is the actor).
+func (s *Service) auditExtraChanges(ctx context.Context, deviceID string, changes []extraChange) {
+	for _, c := range changes {
+		s.Audit.Record(ctx, "device.service_"+c.Step, audit.Success, "device:"+deviceID, extraAttrs(c.Svc, map[string]any{"source": "device"}))
+	}
+}
+
+func extraAttrs(svc model.Service, more map[string]any) map[string]any {
+	m := map[string]any{"service": svc.ID, "kind": svc.Kind, "identity": svc.RemotePort, "target_host": svc.TargetHost,
+		"target_port": svc.TargetPort, "local": svc.LocalTarget()}
+	for k, v := range more {
+		m[k] = v
+	}
+	return m
+}
+
+// Extra-service decisions.
+const (
+	DecisionApprove = "approve"
+	DecisionRefuse  = "refuse"
+)
+
+// extraGate finds an extra service a person may decide on: 404 when they
+// cannot see the device or it has no such service, 403 when they may see but
+// not change it.
+func extraGate(st *model.State, a *authz.Actor, id, key string) (*model.Device, *model.Service, error) {
+	d, ok := st.Devices[id]
+	if !ok || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+	}
+	ex := d.ExtraService(key)
+	if ex == nil {
+		return nil, nil, apierr.NotFound(apierr.CodeServiceMissing, "This device has no such service. The device may have removed it.")
+	}
+	if !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
+		return nil, nil, apierr.Forbidden("Only operators and admins of this device's group can approve or refuse its services.")
+	}
+	return d, ex, nil
+}
+
+// CheckDecideExtra makes DecideExtra's checks without changing anything and
+// says whether a passkey confirmation is needed: always for approving a
+// target that is not the device itself (ADR-0020), whatever the policy. The
+// HTTP layer asks for it in between. A refusal is audited.
+func (s *Service) CheckDecideExtra(ctx context.Context, a *authz.Actor, id, key, decision string) (needsPasskey bool, err error) {
+	s.Store.View(func(st *model.State) {
+		var ex *model.Service
+		if _, ex, err = extraGate(st, a, id, key); err == nil {
+			needsPasskey = decision == DecisionApprove && !ex.LocalTarget()
+		}
+	})
+	if err != nil {
+		s.Audit.Record(ctx, "device.service_"+decisionEvent(decision), outcomeOf(err), "device:"+id, map[string]any{"service": key})
+	}
+	return needsPasskey, err
+}
+
+func decisionEvent(decision string) string {
+	if decision == DecisionApprove {
+		return "approve"
+	}
+	return "refuse"
+}
+
+// DecideExtra approves or refuses an extra service, then makes the live
+// tunnel match (bind or close its listener). Approving one that is approved,
+// or refusing one that is refused, changes nothing and succeeds.
+func (s *Service) DecideExtra(ctx context.Context, a *authz.Actor, id, key, decision string) (View, error) {
+	var out *model.Device
+	var was model.Service
+	err := s.Store.Update(func(st *model.State) error {
+		d, ex, err := extraGate(st, a, id, key)
+		if err != nil {
+			return err
+		}
+		was = *ex
+		want := model.ServiceRefused
+		if decision == DecisionApprove {
+			want = model.ServiceApproved
+		}
+		if ex.State != want {
+			now := time.Now().UTC()
+			ex.State, ex.DecidedBy, ex.DecidedAt = want, a.UserID, &now
+			d.Touch(now)
+		}
+		cp := *d
+		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
+		out = &cp
+		return nil
+	})
+	event := "device.service_" + decisionEvent(decision)
+	if err != nil {
+		s.Audit.Record(ctx, event, outcomeOf(err), "device:"+id, map[string]any{"service": key})
+		return View{}, err
+	}
+	s.Audit.Record(ctx, event, audit.Success, "device:"+id, extraAttrs(was, map[string]any{"previous_state": was.State}))
+	if s.Tunnel != nil {
+		s.Tunnel.SyncExtra(logx.WithScope(ctx, logx.Scope{DeviceID: id}), id)
+	}
+	return s.ToView(out), nil
+}
+
+// serviceLabel is how a service key reads in the console: the kind in capitals
+// for the primary services, the name of an extra one.
+func serviceLabel(d *model.Device, key string) string {
+	if ex := d.ExtraService(key); ex != nil {
+		return ex.Name
+	}
+	if _, ok := model.DefaultRemotePort[key]; ok {
+		return strings.ToUpper(key)
+	}
+	return "(removed service)"
+}
+
+// purgeExtraLogins deletes saved logins for extra services the device no
+// longer has (removed, or replaced by a new ID because the target changed),
+// so a password typed for one machine never reaches another.
+func purgeExtraLogins(st *model.State, d *model.Device) int {
+	n := 0
+	for k, c := range st.Credentials {
+		if c.DeviceID == d.ID && strings.HasPrefix(c.Service, model.ExtraServicePrefix+"_") && d.ExtraService(c.Service) == nil {
+			delete(st.Credentials, k)
+			n++
+		}
+	}
+	return n
+}
+
+// ExtraServiceView is an added service (ADR-0020). The target is the device's
+// own claim. Forwarded: a listener is bound for it now (approved and online).
+type ExtraServiceView struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind"`
+	Identity      int               `json:"identity"`
+	TargetHost    string            `json:"target_host"`
+	TargetPort    int               `json:"target_port"`
+	Local         bool              `json:"local"`
+	State         string            `json:"state"`
+	Forwarded     bool              `json:"forwarded"`
+	Username      string            `json:"username"`
+	HasCredential bool              `json:"has_credential"`
+	Options       map[string]string `json:"options"`
+	ReportedAt    *time.Time        `json:"reported_at,omitempty"`
+	DecidedAt     *time.Time        `json:"decided_at,omitempty"`
+	DecidedBy     string            `json:"decided_by,omitempty"`
+}
+
+func extraViews(d *model.Device, fwd map[int]int) []ExtraServiceView {
+	out := make([]ExtraServiceView, 0, len(d.ExtraServices))
+	for _, ex := range d.ExtraServices {
+		opts := map[string]string{}
+		for k, v := range ex.Options {
+			opts[k] = v
+		}
+		_, bound := fwd[ex.RemotePort]
+		out = append(out, ExtraServiceView{ID: ex.ID, Name: ex.Name, Kind: ex.Kind, Identity: ex.RemotePort, TargetHost: ex.TargetHost,
+			TargetPort: ex.TargetPort, Local: ex.LocalTarget(), State: ex.State, Forwarded: bound && ex.State == model.ServiceApproved,
+			Username: ex.Username, HasCredential: ex.CredentialSealed != "", Options: opts, ReportedAt: ex.ReportedAt,
+			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy})
+	}
+	return out
+}
+
+// ExtraInput is what a person may change on an added service: its name, the
+// shared login and the options for its kind. Never its kind, identity or
+// target: those are the device's.
+type ExtraInput struct {
+	Name     *string           `json:"name"`
+	Username *string           `json:"username"`
+	Password *string           `json:"password"`
+	Options  map[string]string `json:"options"`
+}
+
+// CheckExtraInput makes UpdateExtra's checks that need no state, except the
+// options, which depend on the service's kind.
+func CheckExtraInput(in ExtraInput) error {
+	var v validate.Collector
+	if in.Name != nil {
+		v.Name("/name", strings.TrimSpace(*in.Name))
+	}
+	if in.Username != nil {
+		v.MaxLen("/username", *in.Username, 128)
+	}
+	if in.Password != nil {
+		v.MaxLen("/password", *in.Password, 512)
+	}
+	return v.Err()
+}
+
+// UpdateExtra changes an added service's name, shared login or options. The
+// shared password is sealed with AAD <device>/<service ID>, like a primary
+// service's with <device>/<kind>.
+func (s *Service) UpdateExtra(ctx context.Context, a *authz.Actor, id, key string, in ExtraInput) (View, error) {
+	if err := CheckExtraInput(in); err != nil {
+		return View{}, err
+	}
+	var sealed *string
+	if in.Password != nil {
+		v := ""
+		if *in.Password != "" {
+			var err error
+			if v, err = s.Secrets.Seal(*in.Password, id+"/"+key); err != nil {
+				return View{}, apierr.Internal(err)
+			}
+		}
+		sealed = &v
+	}
+	var out *model.Device
+	err := s.Store.Update(func(st *model.State) error {
+		d, ex, err := extraGate(st, a, id, key)
+		if err != nil {
+			return err
+		}
+		if in.Options != nil {
+			if err := CheckServiceInput(ex.Kind, ServiceInput{Options: in.Options}); err != nil {
+				return err
+			}
+			ex.Options = in.Options
+		}
+		if in.Name != nil {
+			ex.Name = strings.TrimSpace(*in.Name)
+		}
+		if in.Username != nil {
+			ex.Username = strings.TrimSpace(*in.Username)
+		}
+		if sealed != nil {
+			ex.CredentialSealed = *sealed
+		}
+		d.Touch(time.Now().UTC())
+		cp := *d
+		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
+		out = &cp
+		return nil
+	})
+	attrs := map[string]any{"service": key, "credential_changed": in.Password != nil, "renamed": in.Name != nil}
+	if err != nil {
+		s.Audit.Record(ctx, "device.service.upsert", outcomeOf(err), "device:"+id, attrs)
+		return View{}, err
+	}
+	s.Audit.Record(ctx, "device.service.upsert", audit.Success, "device:"+id, attrs)
+	return s.ToView(out), nil
+}

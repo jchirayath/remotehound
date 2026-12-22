@@ -62,6 +62,14 @@
 #   root:  sh "<folder>/remotehound-login" enable ada | disable | status
 #   (The folder then also holds login.conf.) Never for root itself.
 #
+#  MORE SERVICES (none unless you add them)
+#   Besides SSH, Screen Sharing / VNC and RDP on this computer, root here can let
+#   RemoteHound reach up to 16 more: another port here, or a machine on this
+#   computer's own network (private addresses only). Each one waits until a
+#   person approves it in the RemoteHound console. As root:
+#      sh "<folder>/remotehound-services" add rdp 192.168.1.20:3389 | remove 10000 | list
+#   (The folder then also holds services.conf.) System-wide installs only.
+#
 #  HOW TO UNDO
 #   sh "<folder>/uninstall.sh"      (prefix with sudo if you installed with sudo)
 #   It stops the tunnel, removes the service entry and the passkey sign-in line,
@@ -137,7 +145,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=12                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=13                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -149,6 +157,7 @@ RH_CLIENT_VERSION=12                     # 2: the watchdog knocks by itself (sec
                                          # 11: posture names a journal it could not read and a ClamAV with no readable
                                          #     log; encryption is the root device's; clamd/firewalld errors are unknown
                                          # 12: this script can reinstall in place (section 10a); the installed files are those of 11
+                                         # 13: more services, remotehound-services (section 14)
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -893,7 +902,12 @@ stage5() {
   if [ "$rh_troot" = 1 ]; then
     rh_write_login >"$RH_DIR/remotehound-login.tmp"; chmod 700 "$RH_DIR/remotehound-login.tmp"; mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
     rh_files="$rh_files, remotehound-login"
+    rh_write_services >"$RH_DIR/remotehound-services.tmp"; chmod 700 "$RH_DIR/remotehound-services.tmp"; mv -f "$RH_DIR/remotehound-services.tmp" "$RH_DIR/remotehound-services"
+    rh_files="$rh_files, remotehound-services"
   fi
+  # More services (section 14) belong to this enrolment: enrolling again starts
+  # without them; a reinstall in place keeps them.
+  if [ "$RH_ADOPT_REINSTALL" != 1 ]; then rm -f "$RH_DIR/services.conf"; fi
   # Enrolling trusts this server once: its keys replace the ones of an earlier enrolment.
   rm -f "$RH_DIR/update-keys"
   if [ "$rh_troot" = 1 ]; then rh_write_keys; fi
@@ -1094,6 +1108,10 @@ rh_write_tunnel() {
 #  - Passkey sign-in (system install only): while root has it on
 #    (remotehound-login, login.conf), it reports the account as login=<account>.
 #    "revoked" removes it from this computer.
+#  - More services (system install only, protocol section 14): the entries root
+#    added with remotehound-services (services.conf) are checked again at every
+#    connect and forwarded with -R <identity>:<host>:<port>, and reported as
+#    svc=<identity>:<kind>:<host>:<port>,... (svc=none when there are none).
 #  - "revoked": writes "revoked" to ./state and exits 0, which the service
 #    manager treats as "stay down". Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -1259,6 +1277,49 @@ login_forget() {
   log INFO "$(clean "$out" 300)"
 }
 
+# More services (protocol section 14): SVC_R holds the -R arguments and SVC the
+# svc= value, from services.conf, each line checked again here (names are not
+# resolved again). Only a system install (root, remotehound-services next to
+# this file) reports svc=; anything else reports nothing.
+svc_v4() {     # svc_v4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything else
+  case $1 in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  o=$IFS; IFS=.; set -- $1; IFS=$o
+  [ $# = 4 ] || return 1
+  for q in "$@"; do case $q in 0) ;; 0*|????*) return 1 ;; esac; [ "$q" -le 255 ] || return 1; done
+  case $1 in
+    127) return 2 ;;
+    10) return 0 ;;
+    172) [ "$2" -ge 16 ] && [ "$2" -le 31 ] && return 0 ;;
+    192) [ "$2" = 168 ] && return 0 ;;
+    169) [ "$2" = 254 ] && return 0 ;;
+  esac
+  return 1
+}
+svc_host() {   # svc_host HOST: a target services.conf may hold (localhost, private IPv4, a name)
+  [ "$1" = localhost ] && return 0
+  case $1 in *[!0-9.]*) ;; *) svc_v4 "$1"; return $? ;; esac   # all digits and dots: an address
+  [ "${#1}" -le 63 ] && valid '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' "$1"
+}
+svc_setup() {
+  SVC=""; SVC_R=""
+  [ "$root" = 1 ] && [ -f "$DIR/remotehound-services" ] || return 0
+  SVC=none; sn=0; seen=" "
+  [ -r "$DIR/services.conf" ] || return 0
+  while read -r si sk sv sp sx || [ -n "$si" ]; do
+    [ -n "$si" ] || continue
+    if [ -n "$sx" ] || ! valid '^1[0-9]{4}$' "$si" || [ "$si" -gt 10999 ] || ! valid '^(ssh|rdp|vnc)$' "$sk" \
+      || ! valid '^[0-9]{1,5}$' "$sp" || [ "$sp" -lt 1 ] || [ "$sp" -gt 65535 ] || ! svc_host "$sv"; then
+      log WARN "services.conf: skipped a line that is not valid ($(clean "$si $sk $sv $sp $sx" 120))"; continue
+    fi
+    case $seen in *" $si "*) log WARN "services.conf: skipped a second line for $si"; continue ;; esac
+    [ "$sn" -lt 16 ] || { log WARN "services.conf: more than 16 entries; skipped $si"; continue; }
+    seen="$seen$si "; sn=$((sn + 1))
+    SVC_R="$SVC_R $si:$sv:$sp"
+    if [ "$SVC" = none ]; then SVC="$si:$sk:$sv:$sp"; else SVC="$SVC,$si:$sk:$sv:$sp"; fi
+  done <"$DIR/services.conf"
+  return 0
+}
+
 # Starts the runner outside this watchdog's lifetime, so stopping or
 # restarting the tunnel never kills a running task: a transient systemd unit
 # where systemd runs, else a new process group (launchd ends the job's group).
@@ -1305,6 +1366,7 @@ run_session() {
   mkfifo "$FIFO" || { log ERROR "cannot create $FIFO"; return 1; }
   tasks_setup                              # read before the reader starts: it needs TASKS_ON
   login_setup
+  svc_setup
   reader <"$FIFO" &
   READER_PID=$!
   set -f                                   # forwards are expanded unquoted below
@@ -1314,10 +1376,12 @@ run_session() {
     -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     -o ConnectTimeout=15 -o LogLevel=ERROR -p "$SSH_PORT"
   for f in $FORWARDS; do set -- "$@" -R "$f"; done
+  for f in $SVC_R; do set -- "$@" -R "$f"; done      # checked by svc_setup: no spaces, no glob characters
   set -- "$@" "$DEVICE_ID@$SSH_HOST" agent v2 "os=$OS" "ver=$CLIENT_VERSION" \
     "host=$(host_fact)" "services=$(printf '%s' "$SERVICES" | tr ' ' ',')" "tasks=$TASK_LEVEL"
   [ -z "$LOGIN" ] || set -- "$@" "login=$LOGIN"
   [ -z "$UPDATES" ] || set -- "$@" "updates=$UPDATES"
+  [ -z "$SVC" ] || set -- "$@" "svc=$SVC"
   if [ "$OS" = macos ]; then mac_facts; set -- "$@" $MAC_FACTS; fi   # under set -f: split, never globbed
   hw_facts; set -- "$@" $HW_FACTS
   set +f
@@ -4490,6 +4554,204 @@ RH_LOGIN_EOF
 }
 
 # =============================================================================
+#  remotehound-services - more services, added by root here (ADR-0020, protocol
+#  section 14). Written verbatim, system installs only.
+# -----------------------------------------------------------------------------
+rh_write_services() {
+  cat <<'RH_SERVICES_EOF'
+#!/bin/sh
+# RemoteHound: more services (written by the RemoteHound bootstrap; protocol
+# section 14). Besides SSH, Screen Sharing / VNC and RDP on this computer, root
+# can let RemoteHound reach up to 16 more: another port here, or a machine on
+# this computer's own network. Nothing is reachable until a person approves it
+# in the RemoteHound console; the server can never add one or change where it
+# leads.
+#
+#   sh remotehound-services add <ssh|rdp|vnc> <host>:<port>
+#   sh remotehound-services remove <identity>
+#   sh remotehound-services list
+#
+# <host> is localhost, a private IPv4 address (10.x, 172.16-31.x, 192.168.x,
+# 169.254.x) or a name that resolves here only to such addresses. Public
+# addresses and IPv6 are refused, so this computer never becomes a way into the
+# internet. services.conf holds one line per service: <identity> <kind> <host> <port>.
+set -u
+umask 077
+LC_ALL=C; export LC_ALL
+
+SELF=$0
+TEST=${RH_TEST_MODE:-0}
+# A fixed PATH before any other command runs (see remotehound-tasks).
+if [ "$TEST" != 1 ]; then PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
+export PATH
+DIR=${RH_DIR:-$(cd "$(dirname "$0")" && pwd)}
+SCONF="$DIR/services.conf"; LOCK="$DIR/.services_lock"
+MAX=16
+NAME_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+case $(uname -s) in Darwin) OS=macos ;; *) OS=linux ;; esac
+if [ "$TEST" = 1 ] && [ -n "${RH_TEST_OS:-}" ]; then OS=$RH_TEST_OS; fi
+
+clean() { printf '%s' "$1" | tr -cd '\040-\176' | cut -c "1-$2"; }
+valid() {
+  case $2 in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -Eq "$1"
+}
+die() { printf 'remotehound-services: %s\n' "$*" >&2; exit 1; }
+
+need_root() {
+  if [ "$TEST" = 1 ] && [ "${RH_TEST_ROOT:-0}" = 1 ]; then
+    [ "${RH_TEST_SCOPE:-system}" = system ] || die "this needs a system-wide install (the enrol command with '| sudo sh')"
+    return 0
+  fi
+  [ "$(id -u)" -eq 0 ] || die "run this as root: sudo sh '$SELF' $(clean "$*" 80)"
+  case $DIR in
+    /etc/remotehound|"/Library/Application Support/RemoteHound") ;;
+    *) die "this needs a system-wide install (the enrol command with '| sudo sh')" ;;
+  esac
+}
+
+# One change at a time: two "add" could take the same identity.
+lock() {
+  n=0
+  while ! ( set -C; echo "$$" >"$LOCK" ) 2>/dev/null; do
+    n=$((n + 1)); o=$(cat "$LOCK" 2>/dev/null)
+    case $o in
+      ''|*[!0-9]*) n=$((n + 5)) ;;
+      *) if ! kill -0 "$o" 2>/dev/null && rm -f "$LOCK" 2>/dev/null; then continue; fi ;;
+    esac
+    [ "$n" -lt 15 ] || die "another remotehound-services is still running (if not, delete $LOCK)"
+    sleep 1
+  done
+  trap '[ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"' EXIT
+  trap 'exit 143' INT TERM HUP
+}
+
+v4() {     # v4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything else
+  case $1 in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  o=$IFS; IFS=.; set -- $1; IFS=$o
+  [ $# = 4 ] || return 1
+  for q in "$@"; do case $q in 0) ;; 0*|????*) return 1 ;; esac; [ "$q" -le 255 ] || return 1; done
+  case $1 in
+    127) return 2 ;;
+    10) return 0 ;;
+    172) [ "$2" -ge 16 ] && [ "$2" -le 31 ] && return 0 ;;
+    192) [ "$2" = 168 ] && return 0 ;;
+    169) [ "$2" = 254 ] && return 0 ;;
+  esac
+  return 1
+}
+shape() {  # shape HOST: a target services.conf may hold (no lookup)
+  [ "$1" = localhost ] && return 0
+  case $1 in *[!0-9.]*) ;; *) v4 "$1"; return $? ;; esac
+  [ "${#1}" -le 63 ] && valid "$NAME_RE" "$1"
+}
+# addrs NAME: the IPv4 addresses NAME resolves to here, one per line.
+addrs() {
+  if [ "$OS" = macos ]; then dscacheutil -q host -a name "$1" 2>/dev/null | sed -n 's/^ip_address: *//p'
+  else getent ahostsv4 "$1" 2>/dev/null | awk '{ print $1 }'; fi
+}
+# target HOST: sets HOST to what services.conf holds, or stops with the reason.
+target() {
+  HOST=$1
+  case $HOST in *:*|*'['*|*']'*) die "IPv6 targets are not offered in this version: use an IPv4 address or a name" ;; esac
+  if [ "$HOST" = localhost ]; then return 0; fi
+  case $HOST in
+    *[!0-9.]*) ;;
+    *) v4 "$HOST"; r=$?
+       case $r in
+         0) return 0 ;;
+         2) HOST=localhost; return 0 ;;
+         *) die "$(clean "$HOST" 64) is not a private IPv4 address (10.x, 172.16-31.x, 192.168.x, 169.254.x or 127.x)" ;;
+       esac ;;
+  esac
+  [ "${#HOST}" -le 63 ] && valid "$NAME_RE" "$HOST" || die "'$(clean "$HOST" 64)' is not a host name or IPv4 address this accepts"
+  found=0
+  for a in $(addrs "$HOST" | sort -u | head -n 32); do
+    v4 "$a"; r=$?
+    [ "$r" != 1 ] || die "$HOST resolves to $(clean "$a" 40), which is not on this computer's own network"
+    found=1
+  done
+  [ "$found" = 1 ] || die "$HOST does not resolve to an IPv4 address on this computer"
+}
+
+# The entries of services.conf that are valid, as "<identity> <kind> <host> <port>".
+entries() {
+  [ -r "$SCONF" ] || return 0
+  while read -r ei ek eh ep ex || [ -n "$ei" ]; do
+    [ -n "$ei" ] && [ -z "$ex" ] || continue
+    valid '^1[0-9]{4}$' "$ei" && [ "$ei" -le 10999 ] && valid '^(ssh|rdp|vnc)$' "$ek" && valid '^[0-9]{1,5}$' "$ep" \
+      && [ "$ep" -ge 1 ] && [ "$ep" -le 65535 ] && shape "$eh" || continue
+    printf '%s %s %s %s\n' "$ei" "$ek" "$eh" "$ep"
+  done <"$SCONF"
+}
+save() {   # save FILE: services.conf becomes FILE (600)
+  chmod 600 "$1" && mv -f "$1" "$SCONF" || die "could not write $SCONF"
+}
+
+reconnect() {
+  if [ "$TEST" = 1 ]; then echo "(test mode) would reconnect the tunnel"; return 0; fi
+  tp=$(cat "$DIR/tunnel.pid" 2>/dev/null || :)
+  case $tp in ''|*[!0-9]*) echo "RemoteHound sees the change the next time the tunnel connects."; return 0 ;; esac
+  if pkill -P "$tp" -x ssh 2>/dev/null; then echo "The tunnel reconnects now, so RemoteHound sees the change in a few seconds."
+  else echo "RemoteHound sees the change the next time the tunnel connects."; fi
+}
+
+cmd_add() {
+  need_root add "$1" "$2"
+  valid '^(ssh|rdp|vnc)$' "$1" || die "the kind is ssh, rdp or vnc, not '$(clean "$1" 20)'"
+  case $2 in *:*) ;; *) die "give the target as <host>:<port>, for example 192.168.1.20:3389" ;; esac
+  port=${2##*:}; h=${2%:*}
+  valid '^[1-9][0-9]{0,4}$' "$port" && [ "$port" -le 65535 ] || die "the port must be a number from 1 to 65535"
+  target "$h"
+  lock
+  ids=" "; n=0
+  for l in $(entries | awk '{ print $1 "|" $2 "|" $3 "|" $4 }'); do
+    ids="$ids${l%%|*} "; n=$((n + 1))
+    [ "${l#*|}" != "$1|$HOST|$port" ] || die "$1 to $HOST:$port is already service ${l%%|*}"
+  done
+  [ "$n" -lt "$MAX" ] || die "there are already $MAX services; remove one first"
+  id=10000
+  while case $ids in *" $id "*) true ;; *) false ;; esac; do id=$((id + 1)); done
+  { entries; printf '%s %s %s %s\n' "$id" "$1" "$HOST" "$port"; } >"$SCONF.tmp" || die "could not write $SCONF"
+  save "$SCONF.tmp"
+  echo "Added service $id: $1 to $HOST:$port."
+  echo "It is waiting for approval in the RemoteHound console; nothing can reach it until then."
+  reconnect
+}
+
+cmd_remove() {
+  need_root remove "$1"
+  valid '^1[0-9]{4}$' "$1" || die "give the identity of a service (see 'list')"
+  lock
+  entries | grep -q "^$1 " || die "there is no service $1 (see 'list')"
+  entries | grep -v "^$1 " >"$SCONF.tmp"
+  save "$SCONF.tmp"
+  echo "Removed service $1."
+  reconnect
+}
+
+cmd_list() {
+  if [ -e "$SCONF" ] && [ ! -r "$SCONF" ]; then die "cannot read $SCONF: run this with sudo"; fi
+  if [ -z "$(entries)" ]; then echo "No more services. To add one:  sudo sh '$SELF' add <ssh|rdp|vnc> <host>:<port>"; return 0; fi
+  printf '%-9s %-5s %s\n' IDENTITY KIND TARGET
+  entries | while read -r i k h p; do printf '%-9s %-5s %s\n' "$i" "$k" "$h:$p"; done
+}
+
+main() {
+  case ${1:-}:$# in
+    add:3) cmd_add "$2" "$3" ;;
+    remove:2) cmd_remove "$2" ;;
+    list:1) cmd_list ;;
+    *) echo "usage: sh remotehound-services add <ssh|rdp|vnc> <host>:<port> | remove <identity> | list" >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
+RH_SERVICES_EOF
+}
+
+# =============================================================================
 #  Stage 6: wait for the server to see the tunnel (every 2 s, up to 60 s).
 # =============================================================================
 stage6() {
@@ -4653,9 +4915,9 @@ stage6_adopt() {
 
 # Update mode (client.update, protocol section 12.6): run by the task runner
 # as root, from the server over the pinned SSH connection, hash-checked.
-# Rewrites tunnel.sh, knock.sh, remotehound-tasks, remotehound-login and
-# uninstall.sh in the existing system install, keeps the key, known_hosts,
-# device.conf, tasks.conf and login.conf, and restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
+# Rewrites tunnel.sh, knock.sh, remotehound-tasks, remotehound-login,
+# remotehound-services and uninstall.sh in the existing system install, keeps the
+# key, known_hosts, device.conf, tasks.conf, login.conf and services.conf, and restarts the tunnel. No HTTPS, no prompts, nothing else is changed.
 # update-keys is written only if there is none.
 # With --signed-update (client.signed, section 12.12) it only writes the new files
 # into next/, which the runner made: the runner checks them, puts them in place
@@ -4665,6 +4927,7 @@ rh_write_scripts() {     # PREFIX SUFFIX
     && rh_write_knock >"$1/knock.sh$2" && chmod 700 "$1/knock.sh$2" \
     && rh_write_tasks >"$1/remotehound-tasks$2" && chmod 700 "$1/remotehound-tasks$2" \
     && rh_write_login >"$1/remotehound-login$2" && chmod 700 "$1/remotehound-login$2" \
+    && rh_write_services >"$1/remotehound-services$2" && chmod 700 "$1/remotehound-services$2" \
     && rh_write_uninstall >"$1/uninstall.sh$2" && chmod 700 "$1/uninstall.sh$2"
 }
 update_main() {
@@ -4699,6 +4962,7 @@ update_main() {
   mv -f "$RH_DIR/tunnel.sh.tmp" "$RH_DIR/tunnel.sh"
   mv -f "$RH_DIR/remotehound-tasks.tmp" "$RH_DIR/remotehound-tasks"
   mv -f "$RH_DIR/remotehound-login.tmp" "$RH_DIR/remotehound-login"
+  mv -f "$RH_DIR/remotehound-services.tmp" "$RH_DIR/remotehound-services"
   mv -f "$RH_DIR/uninstall.sh.tmp" "$RH_DIR/uninstall.sh"
   [ -f "$RH_DIR/update-keys" ] || rh_write_keys
   if rh_match '^[0-9]{1,6}$' "$rh_uver" && [ "$RH_CLIENT_VERSION" -gt "$rh_uver" ]; then

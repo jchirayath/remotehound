@@ -224,6 +224,54 @@ func (s *Server) putService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
+// putExtraService changes an added service's name, shared login or options
+// (ADR-0020). Like putService, a dangerous action (ADR-0009): the shared login
+// is sent to whatever answers on that port.
+func (s *Server) putExtraService(w http.ResponseWriter, r *http.Request) {
+	var in device.ExtraInput
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := device.CheckExtraInput(in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.deviceGate(w, r, authz.DeviceUpdate, stepup.ActDeviceService) {
+		return
+	}
+	out, err := s.Devices.UpdateExtra(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), r.PathValue("svc"), in)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out, nil)
+}
+
+// decideExtraService approves or refuses an added service (ADR-0020). 404 and
+// 403 come before any passkey prompt. Approving a target that is another
+// machine on the device's network is always confirmed with a passkey,
+// whatever the step-up policy.
+func (s *Server) decideExtraService(decision string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		a := authz.ActorFrom(r.Context())
+		needsPasskey, err := s.Devices.CheckDecideExtra(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), decision)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if needsPasskey && !s.stepUpGate(w, r, stepup.ActServiceApproveNetwork, true) {
+			return
+		}
+		out, err := s.Devices.DecideExtra(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), decision)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out, nil)
+	}
+}
+
 // putRDPCertificate sets how a device's RDP certificate is checked (inherit
 // the server's Settings, verify, ignore) and its pinned SHA-256 fingerprint.
 // Admins only (device.certificates), step-up confirmed, audited by the service.
@@ -392,7 +440,10 @@ func (s *Server) connectDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	var v validate.Collector
 	v.Required("/service", in.Service)
-	v.OneOf("/service", in.Service, model.ServiceSSH, model.ServiceRDP, model.ServiceVNC)
+	if _, primary := model.DefaultRemotePort[in.Service]; !primary && in.Service != "" {
+		// An added service (ADR-0020) by its ID; Connect checks it exists and is approved.
+		v.ID("/service", in.Service, model.ExtraServicePrefix)
+	}
 	if in.Login == "" {
 		in.Login = device.LoginAuto
 	}
