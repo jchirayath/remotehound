@@ -33,6 +33,20 @@ func (s *Server) openWebService(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	link, err := s.WebProxy.Mint(s.webOwner(r, a), t, label)
+	if err != nil {
+		s.fail(w, r, apierr.Internal(err))
+		return
+	}
+	s.Devices.AuditWebOpen(r.Context(), t)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"url": link, "expires_in": int(svcproxy.LinkTTL.Seconds())}, nil)
+}
+
+// webOwner is the console sign-in a web-page link belongs to: the person,
+// their session and its generation (behind a sign-in proxy, no session ID
+// and the user's generation).
+func (s *Server) webOwner(r *http.Request, a *authz.Actor) svcproxy.Owner {
 	o := svcproxy.Owner{UserID: a.UserID}
 	if sess := sessionFrom(r.Context()); sess != nil {
 		o.SID, o.Gen, o.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
@@ -43,14 +57,24 @@ func (s *Server) openWebService(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-	link, err := s.WebProxy.Mint(o, t, label)
-	if err != nil {
-		s.fail(w, r, apierr.Internal(err))
+	return o
+}
+
+// confirmWebOpen: GET /api/v1/web/confirm?c= (ADR-0021 5a). A page's host
+// sends the browser here, top level, after a link was redeemed; the console
+// session the browser carries must be the link's owner's. The proxy answers
+// with a redirect back to the page or a page that says why not.
+func (s *Server) confirmWebOpen(w http.ResponseWriter, r *http.Request) {
+	if s.WebProxy == nil {
+		http.NotFound(w, r)
 		return
 	}
-	s.Devices.AuditWebOpen(r.Context(), t)
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"url": link, "expires_in": int(svcproxy.LinkTTL.Seconds())}, nil)
+	var o *svcproxy.Owner
+	if a := authz.ActorFrom(r.Context()); !a.Anonymous() {
+		x := s.webOwner(r, a)
+		o = &x
+	}
+	s.WebProxy.Confirm(w, r, o)
 }
 
 // putExtraCertificate pins an https service's certificate (or unpins it with
