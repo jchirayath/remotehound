@@ -947,7 +947,7 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 
 ### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '7'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '8'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -1515,7 +1515,8 @@ the server offers v14 only once it understands them. Client v15 adds root's cons
 a server before it drops an entry ending in `:public` (§14.2), and so removes that service (§14.3), so the
 server offers v15 only once it understands `:public`.
 
-macOS and Linux, **system-scope script installs only** (`ssh-r`, root). A device keeps the SSH, RDP and VNC
+macOS and Linux, **system-scope script installs only** (`ssh-r`, root), and Windows from client 8, **Administrator
+(system-wide) installs only** (§14.4). A device keeps the SSH, RDP and VNC
 services of §2 exactly as before (identities 22, 3389, 5900, target `localhost`). This section adds up to **16
 more**, each with its own **identity port** in **10000–10999** and a target the device chooses: the device
 itself or a machine on its own network. The server never chooses or changes a target; it only approves or
@@ -1621,13 +1622,18 @@ svc=none                 (no entries)
 The optional fifth field `:public` (client v15) is sent only on an `http` or `https` entry whose service root
 allowed public links (§14.1a); nothing else on the agent line changes, and `-R` never carries it.
 
-The server reads it from `agent v2` only, from active `ssh-r` macOS/Linux devices only, checks every entry by
+The server reads it from `agent v2` only, from active `ssh-r` system-scope macOS, Linux and Windows devices only
+(a user-scope install's `svc=` is ignored and its `-R` for an identity refused), checks every entry by
 the same rules (identity 10000–10999, at most 16, kind `ssh|rdp|vnc|http|https`, the host shape above, port
 1–65535, no identity twice, and no `169.254.x` address for `http` or `https`), drops any entry that fails and keeps the rest. A missing `svc=` (an older client, a user-scope
 install) changes nothing. A fifth field is accepted only as `public`: on an `http` or `https` entry it records
 the device's consent to public links; on an `ssh`, `rdp` or `vnc` entry it is ignored (the entry is kept, without
 consent). An entry with any other fifth field, or more than five, is dropped. An entry without `:public` has no
 consent, whatever it had before: the server then ends every public link of that service at once.
+
+The sh watchdog's agent line stays under the server's 2048 bytes by construction: 16 entries of at most
+`10000:https:<63 characters>:65535:public` are about 1.5 KB with the other facts. The Windows line has fewer facts
+and the same entries.
 
 ### 14.3 What the server does with it
 
@@ -1646,3 +1652,56 @@ consent, whatever it had before: the server then ends every public link of that 
 - On approval the server binds the listener for the forward the device already asked for, on the live
   connection: no `reconnect`, so sessions open on the device's other services go on. Refusing or removing an
   approved service closes its listener and the connections through it.
+
+### 14.4 Windows: `remotehound-services.ps1` (client 8; ADR-0021 5e)
+
+The same commands, rules and file as §14.1 and §14.1a, for **Administrator (system-wide) installs only**: the
+bootstrap writes `remotehound-services.ps1` next to `remotehound-tasks.ps1` in `%ProgramData%\RemoteHound\` only
+when it runs as Administrator. A per-user install gets none and its watchdog reports no `svc=`, like a user-scope
+install on macOS/Linux. From an Administrator PowerShell:
+
+```
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" add <ssh|rdp|vnc|http|https> <host>:<port> [--public]
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" public <identity> on|off
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" remove <identity>
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" list
+```
+
+- **Who:** an Administrator (or SYSTEM) in the system install folder; anything else stops with the reason, exit 1,
+  and changes nothing. Usage errors exit 2. The messages are those of §14.1, with "run this from an Administrator
+  PowerShell" for "run this as root".
+- **Targets, kinds, limits and identities** are exactly §14.1's: `localhost` (a `127.x` address is written
+  `localhost`), `10/8`, `172.16/12`, `192.168/16`, `169.254/16` (never for `http`/`https`), or a host name of the
+  same shape (at most 63 characters, no label starting `0x`) that resolves on the device only to such addresses.
+  Names are resolved with `Resolve-DnsName -Type A -DnsOnly`: A records from DNS and the hosts file only, never
+  LLMNR, NetBIOS or mDNS (which any machine on the local network can answer), so a single-label or `.local` name
+  that only those know does not resolve on Windows. The IPv4 answers are sorted as text, at most 32. Dotted quads only: leading zeros, fewer than four parts and plain
+  numbers are refused. At most 16 entries, identities from 10000, a duplicate kind/host/port refused.
+- **`services.conf`** has §14.1's format byte for byte (`<identity> <kind> <host> <port>` lines, then
+  `public <identity>` lines, LF line ends, UTF-8 without BOM). Every change writes a new file in the folder, gives it
+  a protected DACL (owner Administrators, full control for SYSTEM and Administrators only, nothing inherited) and
+  puts it in place with `File.Replace`, so the watchdog never finds it missing. A file held open with
+  `FileShare.None` (`.services_lock`) keeps two commands from taking the same identity. `add`, `remove` and a
+  `public` that changes something then stop the tunnel's `ssh.exe` (found by the device key and ` agent v` on its
+  command line, as `remotehound-tasks.ps1` does); the watchdog connects again within seconds.
+- **The ACL check:** the command and the watchdog use `services.conf` only if it and the install folder are owned
+  by SYSTEM or Administrators, are no junction or symbolic link, and give no other SID a write-type right
+  (WriteData, AppendData, WriteEA, DeleteChild, WriteAttributes, Delete, WRITE_DAC, WRITE_OWNER, GENERIC_ALL,
+  GENERIC_WRITE; the mask `remotehound-tasks.ps1` uses). Otherwise the command refuses (exit 1) and the watchdog
+  logs a warning and reports **no `svc=` and no extra `-R`** at all (not `svc=none`, which would remove the
+  services on the server), until an Administrator deletes the file and adds the services again. The same holds
+  for a `services.conf` that is there but cannot be read at that moment (the sh watchdog reports `svc=none` then;
+  on Windows another process holding the file is more likely). Only a missing file is `svc=none`.
+- **The watchdog** (`tunnel.ps1`, running as SYSTEM) does what §14.1 and §14.2 say the sh watchdog does, at every
+  connect: re-checks every line, skips and logs one that is not valid, a second line for an identity and any line
+  after the 16th, resolves names again and passes `-R <identity>:<address>:<port>` with the checked IPv4 address
+  after the §2 forwards, and adds `svc=…` (or `svc=none`) as the last fact of the `agent v2` line, after `tasks=`.
+  The same `services.conf` and the same name answers give the same `svc=` and `-R` as the sh watchdog
+  (`client/test/run.sh` compares them).
+- **Enrolling again keeps `services.conf`** (unlike macOS and Linux, where only a reinstall in place keeps it),
+  as it keeps `tasks.conf`: Windows has no update mode (§12.9), so a newer client comes from running the install
+  command again, a new enrollment, and dropping the file would lose every service at each update. The new device
+  entry reports them with `svc=` and each waits for approval again. `uninstall.ps1` deletes the folder and with it
+  the command and the file.
+- Windows OpenSSH's `ssh.exe` sends `-R` as on other systems. RemoteHound supports it on Windows 10 1809 and later,
+  Windows 11, and Server 2019 and later (ADR-0021, decision 3).

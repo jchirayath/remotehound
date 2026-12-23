@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, connectEntries, labelFor, MAX_EXTRA,
+  stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, minClient, MIN_WINDOWS_CLIENT, countByState, connectEntries, labelFor, MAX_EXTRA,
   isWeb, webOff, MIN_WEB_CLIENT, certState,
 } from '../lib/extra-services-data.js'
 
@@ -33,16 +33,25 @@ test('@feature:devices the command runs on the machine, quoted for the Mac folde
   assert.equal(servicesCommand('linux', 'add', 'rdp 192.168.1.20:3389'), 'sudo sh /etc/remotehound/remotehound-services add rdp 192.168.1.20:3389')
   assert.equal(servicesCommand('macos', 'list'), 'sudo sh "/Library/Application Support/RemoteHound/remotehound-services" list')
   assert.equal(servicesCommand('linux', 'remove', '10001'), 'sudo sh /etc/remotehound/remotehound-services remove 10001')
+  // Windows (ADR-0021 5e): an Administrator PowerShell
+  assert.equal(servicesCommand('windows', 'add', 'rdp 192.168.1.20:3389'), 'powershell -ExecutionPolicy Bypass -File "C:\\ProgramData\\RemoteHound\\remotehound-services.ps1" add rdp 192.168.1.20:3389')
+  assert.equal(servicesCommand('windows', 'remove'), 'powershell -ExecutionPolicy Bypass -File "C:\\ProgramData\\RemoteHound\\remotehound-services.ps1" remove IDENTITY')
 })
 
-test('@feature:devices only system-scope macOS and Linux script installs can add services', () => {
+test('@feature:devices only system-scope macOS, Linux and Windows script installs can add services', () => {
   assert.equal(canAddOnDevice(device), true)
   assert.equal(canAddOnDevice({ ...device, install_scope: 'user' }), false)
-  assert.equal(canAddOnDevice({ ...device, os: 'windows' }), false)
+  assert.equal(canAddOnDevice({ ...device, os: 'windows' }), true)
+  assert.equal(canAddOnDevice({ ...device, os: 'windows', install_scope: 'user' }), false)
+  assert.equal(canAddOnDevice({ ...device, os: 'unknown' }), false)
   assert.equal(canAddOnDevice({ ...device, transport: 'ssh-manual' }), false)
   assert.equal(clientTooOld({ client_version: '12' }), true)
   assert.equal(clientTooOld({ client_version: '13' }), false)
   assert.equal(clientTooOld({}), true)
+  assert.equal(clientTooOld({ os: 'windows', client_version: '7' }), true)
+  assert.equal(clientTooOld({ os: 'windows', client_version: '8' }), false)
+  assert.equal(minClient({ os: 'windows' }), MIN_WINDOWS_CLIENT)
+  assert.equal(MIN_WINDOWS_CLIENT, 8)
 })
 
 test('@feature:devices the Connect bar lists approved added services after the primary ones', () => {

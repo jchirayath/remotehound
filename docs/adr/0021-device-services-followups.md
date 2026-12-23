@@ -165,6 +165,54 @@ Caddy's logs; the remaining page-script case is recorded in E10.
   are pending at once, a connection is still recorded without an owner, as before (ADR-0018). The full fix is a
   listener per Connect link, a separate change.
 
+### 5e as built (2026-12-22)
+
+- **Client:** Windows client version 8. `bootstrap.ps1` embeds `remotehound-services.ps1` and writes it only for
+  an Administrator install (next to `remotehound-tasks.ps1`); a per-user install gets none and reports no `svc=`.
+  Its commands, messages, exit codes, target rules, limits and `services.conf` format follow `bootstrap.sh`'s
+  `remotehound-services` line by line (CLIENT_PROTOCOL §14.4). `tunnel.ps1` reads `services.conf` at every connect,
+  adds one `-R <identity>:<address>:<port>` per valid entry after the §2 forwards and reports `svc=` last on its
+  `agent v2` line. After `add`, `remove` or a `public` that changes something, the command stops the tunnel's
+  `ssh.exe` (as `remotehound-tasks.ps1` does) and the watchdog connects again. Enrolling again deletes
+  `services.conf`; uninstalling deletes the folder.
+- **ACLs:** the existing helpers (`Test-RhTrustedDirectory`, `Set-RhProtectedAcl`) live inside the bootstrap's
+  enrollment function and are not available to the scripts it writes, so the watchdog and the command carry
+  their own small check (`Test-RhPrivatePath`, the rule and mask of the task runner's `Test-RhTrustedPath`
+  without TrustedInstaller): owner SYSTEM or Administrators, no link, no write-type right for another SID, for
+  both the folder and the file. A `services.conf` that fails it is not used at all: no `svc=` (so the server keeps
+  its services rather than deleting them) and no `-R`. The command writes a new file, gives it a protected DACL
+  with owner Administrators, swaps it in with `File.Replace` (never a moment without the file, which would report
+  `svc=none`) and sets the DACL again, since `Replace` keeps the old file's.
+- **Review follow-ups** (tunnel-security-reviewer: no P1; one P2, fixed): names are resolved with
+  `Resolve-DnsName -Type A -DnsOnly` instead of `Dns.GetHostAddresses`, so a machine on the LAN cannot answer an
+  LLMNR/NetBIOS/mDNS lookup and redirect an approved service; a single-label or `.local` name that only those know
+  does not resolve on Windows. A `services.conf` that cannot be read at that moment reports nothing instead of
+  `svc=none` (a deliberate difference from the sh watchdog). E9 now says the install scope is what the enroller
+  reported. The ACL check exists in two small copies (watchdog and command) besides the bootstrap's own; a
+  Windows run against a real folder with a `Users:(M)` entry is still to do.
+- **Server: one change after all.** The design said nothing changes on the server; that was wrong.
+  `Device.ExtraSupported` was `LoginSupported`, which is macOS and Linux only, so a Windows device's `svc=` was
+  ignored and its `-R` for an identity refused. It now takes system-wide script installs on Windows too;
+  `LoginSupported` (certificate sign-in) stays macOS and Linux. The console's **Added on the device** section shows
+  the Windows command for Windows devices, needs client 8 there (13 elsewhere), and the public-link hint names
+  client 8 on Windows. No version gate on the server needed changing: it checks entries, not client versions.
+- **Tested here:** `client/test/services_ps1.ps1` under pwsh 7 on macOS (132 checks): every command and refusal of
+  `services.sh` (public addresses, 169.254.x for web pages, `0x` labels, leading zeros, short and plain-number
+  addresses, IPv6, the 16-entry cap, identities, duplicates, ports, kinds, usage), `public on|off`, tampered
+  files, the lock, the ACL refusal (stubbed), not Administrator, a per-user folder, the watchdog's `-R` and `svc=`
+  for each case, the agent line under 2048 bytes with 16 longest entries, and `Invoke-Session` against a fake
+  `ssh` (argument order). It also writes its inputs and results, and `services.sh` runs the same through the sh
+  client: the same command sequence leaves a byte-identical `services.conf`, and each `services.conf` gives the
+  same `svc=` and `-R`. Server: `TestExtraServiceWindows` (integration) and `TestExtraSupported` (model).
+- **Not tested:** nothing ran on Windows. The ACL check itself (`Get-Acl` is Windows-only; only its fail-closed
+  path ran), the DACL the command sets, `File.Replace` over an existing file on NTFS, `Dns.GetHostAddresses` on
+  Windows, `Win32_Process` to stop `ssh.exe`, PowerShell 5.1 passing `--public` through `-File`, and above all
+  Windows OpenSSH's `-R` with these forwards on Windows 10 1809 and later, Windows 11 and Server 2019 and later
+  were **not** tested. That is required before release (see above). Windows has no signed client updates
+  (CLIENT_PROTOCOL §12.12 is macOS and Linux), so devices take version 8 when an Administrator runs the install
+  command again, which enrolls them afresh. That is also why enrolling again keeps `services.conf` on Windows (as
+  it keeps `tasks.conf`): the services come back on the new device entry, each waiting for approval again.
+
 ## Order
 5a first (it closes a known gap), then 5b, 5c, 5d and 5e. Each one needs a review by the `tunnel-security-reviewer`
 agent and the usual checks. 5c and 5e change what a key can do on the tunnel or on a device, so each also gets

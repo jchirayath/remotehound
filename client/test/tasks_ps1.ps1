@@ -838,7 +838,7 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 7" ($bsText -cmatch "\`$ClientVersion = '7'")
+Check "bootstrap: ClientVersion is 8" ($bsText -cmatch "\`$ClientVersion = '8'")
 
 # ---- security.posture (protocol 12.13): Defender, Security Center, firewall, BitLocker, through a stub ----
 Check 'catalog: security.posture is in the Windows catalog, takes no parameters, is idempotent' ($TaskParams.ContainsKey('security.posture') -and @($TaskParams['security.posture']).Count -eq 0 -and (Test-Idempotent 'security.posture') -and (Params 'security.posture' @{}).Err -eq '')

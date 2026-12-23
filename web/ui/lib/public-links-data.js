@@ -11,7 +11,7 @@
  * host, url (only on create), created_by, created_by_name, created_at, expires_at, live, ended_at?,
  * end_reason?}.
  */
-import { isWeb, servicesCommand } from './extra-services-data.js'
+import { isWeb, servicesCommand, deviceAdmin, MIN_WINDOWS_CLIENT } from './extra-services-data.js'
 import { relativeTime, absoluteTime } from './format.js'
 
 export const MIN_HOURS = 1
@@ -127,7 +127,7 @@ export function shareState(ex, { os = '', canUpdate = false, linksOn = null, lin
   if (!isWeb(ex)) return { show: false, ok: false, reason: 'not_web', title: 'Only web pages can be shared', detail: 'Public links are for http and https services.', command: '' }
   if (!ex.web_url) return no('web_off', 'Web pages are off on this server', 'An admin gives the server a service domain (RH_SERVICE_DOMAIN) first.')
   if (linksOn === false) return no('setting_off', 'Public links are off on this server', 'An admin turns them on in Settings → Public links.')
-  if (!ex.public) return no('device_not_allowed', 'The device does not allow public links to this page', 'Root on the device allows it with this command (client version 15 or later):', publicCommand(os, ex.identity, true))
+  if (!ex.public) return no('device_not_allowed', 'The device does not allow public links to this page', `${deviceAdmin(os)} allows it with this command (client version ${os === 'windows' ? MIN_WINDOWS_CLIENT : MIN_PUBLIC_CLIENT} or later):`, publicCommand(os, ex.identity, true))
   if (ex.state !== 'approved') return no('not_approved', 'Approve the page first', 'Only an approved web page can be shared.')
   if (!canUpdate) return no('no_permission', 'You cannot share this page', 'Sharing needs an operator or admin of the device’s group.')
   if (liveFor(links, ex.id, now) >= PER_SERVICE) return no('limit', `This page has ${PER_SERVICE} live links`, 'Revoke one to make another.')

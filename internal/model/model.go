@@ -277,13 +277,16 @@ func LoginAccountAllowed(name string) bool {
 	return loginAccountRe.MatchString(name) && !strings.EqualFold(name, "root")
 }
 
+// ExtraSupported reports whether the device may offer services added on
+// the device (ADR-0020): a system-wide script install, where only root (or,
+// on Windows, SYSTEM and Administrators; client 8, ADR-0021 5e) holds the
+// device key and writes services.conf.
+func (d *Device) ExtraSupported() bool {
+	return d.Transport == TransportScript && d.InstallScope == "system" && (d.OS == "macos" || d.OS == "linux" || d.OS == "windows")
+}
+
 // LoginSupported reports whether this device can have certificate sign-in at
 // all: a system-wide script install on macOS or Linux.
-// ExtraSupported reports whether the device may offer services added on
-// the device (ADR-0020): the same installs as LoginSupported, where only
-// root holds the device key.
-func (d *Device) ExtraSupported() bool { return d.LoginSupported() }
-
 func (d *Device) LoginSupported() bool {
 	return d.Transport == TransportScript && d.InstallScope == "system" && (d.OS == "macos" || d.OS == "linux")
 }

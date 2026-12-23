@@ -10,7 +10,9 @@
 #     remotehound-tasks.ps1 with the real parser (pwsh), checks the file is pure
 #     ASCII and uses no PowerShell 7-only syntax (PS 5.1 safe), and runs the
 #     Windows task runner's tests (tasks_ps1.ps1: parameters, package map, state
-#     machine, recovery, output cap, timeout, lock, the agent v2 line)
+#     machine, recovery, output cap, timeout, lock, the agent v2 line) and the
+#     Windows more-services tests (services_ps1.ps1: remotehound-services.ps1,
+#     tunnel.ps1's -R and svc=, the services.conf ACL refusal)
 # (c) functional: bootstrap.sh in RH_TEST_MODE against fake_server.py: files,
 #     permissions, the JSON it sent, hostile hostname, hostile server answers,
 #     refused code, re-enrollment, uninstall dry run; the diagnostics block and
@@ -30,7 +32,8 @@
 # (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
-# (j) more services (services.sh): remotehound-services (with --public), the watchdog's svc= and -R
+# (j) more services (services.sh): remotehound-services (with --public), the watchdog's svc= and -R,
+#     and the same inputs as the Windows client giving the same services.conf, svc= and -R
 # Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
 set -u
 LC_ALL=C; export LC_ALL
@@ -202,6 +205,16 @@ if [ -f "$PS" ]; then
       case $l in OK*) tpass "ps1 tasks: ${l#OK }" ;; SKIP*) echo "SKIP @feature:tasks ps1 tasks: ${l#SKIP }" ;; *) tfail "ps1 tasks: $l" ;; esac
     done <"$WORK/pstasks.out"
     tcheck "ps1 tasks: test exit status 0" test "$pst_rc" = 0
+    # Windows more services (ADR-0021 5e, protocol 14): remotehound-services.ps1 and
+    # tunnel.ps1's -R and svc= (services_ps1.ps1); it leaves parity cases that
+    # services.sh (section j) runs through the sh client too.
+    mkdir -p "$WORK/psservices"
+    "$PWSH" -NoProfile -NonInteractive -File "$HERE/services_ps1.ps1" "$PS" "$WORK/psservices" >"$WORK/psservices.out" 2>&1
+    pss_rc=$?
+    while IFS= read -r l; do
+      case $l in OK*) spass "ps1 services: ${l#OK }" ;; SKIP*) echo "SKIP @feature:services ps1 services: ${l#SKIP }" ;; *) sfail "ps1 services: $l" ;; esac
+    done <"$WORK/psservices.out"
+    scheck "ps1 services: test exit status 0" test "$pss_rc" = 0
   else
     echo "SKIP ps1 parse (pwsh not found)"
   fi
