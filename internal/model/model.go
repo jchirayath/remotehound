@@ -106,6 +106,16 @@ type Service struct {
 	// ADR-0020 §5). The device's own word, updated in place on every report;
 	// withdrawing it ends the service's links.
 	Public bool `json:"public,omitempty"`
+	// https only (ADR-0021 5b): the certificate remembered the first time the
+	// page was reached (SHA-256 as lowercase aa:bb:…, like CertFingerprint),
+	// a different one it presented since (until an admin accepts it), and an
+	// admin's choice to accept any certificate. A pin (CertFingerprint) wins
+	// over all of them. A new target is a new entry, so it starts over.
+	CertSeen      string     `json:"cert_seen,omitempty"`
+	CertSeenAt    *time.Time `json:"cert_seen_at,omitempty"`
+	CertChanged   string     `json:"cert_changed,omitempty"`
+	CertChangedAt *time.Time `json:"cert_changed_at,omitempty"`
+	CertAny       bool       `json:"cert_any,omitempty"`
 }
 
 // Key names the service in API paths, saved logins and their sealing AAD:

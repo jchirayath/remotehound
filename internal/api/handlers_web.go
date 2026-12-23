@@ -14,6 +14,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -77,26 +78,48 @@ func (s *Server) confirmWebOpen(w http.ResponseWriter, r *http.Request) {
 	s.WebProxy.Confirm(w, r, o)
 }
 
-// putExtraCertificate pins an https service's certificate (or unpins it with
-// ""). Admins only (device.certificates), step-up confirmed, audited by the
-// service.
+// putExtraCertificate sets how an https service's certificate is checked:
+// pin one (or unpin with ""), accept any, or accept the changed one the page
+// presented (ADR-0021 5b). Exactly one per request. Admins only
+// (device.certificates), step-up confirmed, audited by the service.
 func (s *Server) putExtraCertificate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Fingerprint *string `json:"fingerprint"`
+		Any         *bool   `json:"any"`
+		Accept      *string `json:"accept"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	var v validate.Collector
-	fp := ""
-	if in.Fingerprint == nil {
-		v.Add("/fingerprint", "REQUIRED", "The pinned SHA-256 fingerprint, or \"\" for none.")
-	} else if strings.TrimSpace(*in.Fingerprint) != "" {
-		var ok bool
-		if fp, ok = validate.CertFingerprint(*in.Fingerprint); !ok {
-			v.Add("/fingerprint", "INVALID", "A SHA-256 fingerprint: 64 hex digits, run together or in 32 pairs separated by : or -.")
+	var ch device.CertChange
+	n := 0
+	for _, set := range []bool{in.Fingerprint != nil, in.Any != nil, in.Accept != nil} {
+		if set {
+			n++
 		}
+	}
+	switch {
+	case n != 1:
+		v.Add("", "REQUIRED", "Send exactly one of fingerprint (pin, or \"\" for none), any, or accept.")
+	case in.Fingerprint != nil:
+		fp := ""
+		if strings.TrimSpace(*in.Fingerprint) != "" {
+			var ok bool
+			if fp, ok = validate.CertFingerprint(*in.Fingerprint); !ok {
+				v.Add("/fingerprint", "INVALID", "A SHA-256 fingerprint: 64 hex digits, run together or in 32 pairs separated by : or -.")
+			}
+		}
+		ch.Pin = &fp
+	case in.Any != nil:
+		ch.Any = in.Any
+	default:
+		fp, ok := validate.CertFingerprint(*in.Accept)
+		if !ok {
+			v.Add("/accept", "INVALID", "The changed certificate's SHA-256 fingerprint, as the device page shows it.")
+		}
+		ch.Accept = fp
 	}
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
@@ -110,7 +133,7 @@ func (s *Server) putExtraCertificate(w http.ResponseWriter, r *http.Request) {
 	if !s.stepUp(w, r, stepup.ActRDPCertificate) {
 		return
 	}
-	out, err := s.Devices.SetExtraCertificate(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), fp)
+	out, err := s.Devices.SetExtraCertificate(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), ch)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -168,6 +191,17 @@ func (h WebHooks) Opened(o svcproxy.Owner, t svcproxy.Target, addr string) strin
 	return h.S.Devices.WebOpened(o, t, addr)
 }
 func (h WebHooks) Closed(id string, in, out int64) { h.S.Devices.SessionClosed(id, in, out) }
+
+// Certificates remembered on first use (svcproxy.CertHooks, ADR-0021 5b).
+func (h WebHooks) CertSeen(t svcproxy.Target, fp string) string {
+	return h.S.Devices.WebCertSeen(t, fp)
+}
+func (h WebHooks) CertChanged(t svcproxy.Target, remembered, fp string) {
+	h.S.Devices.WebCertChanged(t, remembered, fp)
+}
+func (h WebHooks) CertContinued(r *http.Request, o svcproxy.Owner, t svcproxy.Target, remembered, fp string) {
+	h.S.Devices.WebCertContinued(r.Context(), o, t, remembered, fp)
+}
 
 // Public links (svcproxy.PublicHooks).
 func (h WebHooks) PublicResolve(label string) (svcproxy.PublicTarget, bool) {

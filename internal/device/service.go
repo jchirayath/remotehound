@@ -39,6 +39,12 @@ import (
 
 // Service is the device domain service.
 type Service struct {
+	// ADR-0021 5b: when each service's certificate change was last recorded
+	// and last mailed (in memory: a restart only allows one more of each).
+	certMu            sync.Mutex
+	certRecorded      map[string]time.Time
+	certBack          map[string]time.Time // the remembered certificate seen again
+	certMailed        map[string]time.Time
 	Store             store.Store
 	Audit             *audit.Log
 	Secrets           *secrets.Set

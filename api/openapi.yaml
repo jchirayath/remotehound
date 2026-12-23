@@ -366,22 +366,25 @@ paths:
       - { name: svc, in: path, required: true, schema: { type: string } }
     put:
       tags: [devices]
-      summary: "Pin (or unpin with \"\") an https web page's certificate (admins only: device.certificates; audited device.service_certificate). Dangerous action (ADR-0009, action device.rdp_certificate): may answer 403 STEPUP_REQUIRED. Open sign-ins on the page end at their next request."
+      summary: "How an https web page's certificate is checked (admins only: device.certificates; audited device.service_certificate). Send exactly one of: fingerprint (pin it, or unpin with \"\"), any (accept any certificate, or remember the first one again), accept (make the changed certificate the page presented the remembered one, ADR-0021 5b). Dangerous action (ADR-0009, action device.rdp_certificate): may answer 403 STEPUP_REQUIRED. Open sign-ins on the page end at their next request when the pin or any changes."
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [fingerprint]
+              minProperties: 1
+              maxProperties: 1
               properties:
-                fingerprint: { type: string, description: "SHA-256 of the certificate: 64 hex digits, run together or in 32 pairs joined by ':' or '-'; \"\" = none" }
+                fingerprint: { type: string, description: "SHA-256 of the certificate: 64 hex digits, run together or in 32 pairs joined by ':' or '-'; \"\" = none. A pin turns any off and settles a pending change; unpinning makes the pinned certificate the remembered one." }
+                any: { type: boolean, description: "true: accept any certificate, no warning when it changes (clears the pin); false: warn on a change again (the default). Either way what was remembered is forgotten: the next certificate is remembered." }
+                accept: { type: string, description: "the service's cert_changed fingerprint, as the device view shows it" }
       responses:
         "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
         "400": { description: VALIDATION_FAILED }
         "403": { description: "AUTH_FORBIDDEN (not an admin), STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: "DEVICE_NOT_FOUND, SERVICE_NOT_CONFIGURED" }
-        "409": { description: "VALIDATION_FAILED: not an https service" }
+        "409": { description: "VALIDATION_FAILED: not an https service, or accept names a certificate the page no longer presents (cert_changed differs)" }
   /internal/tls-ask:
     get:
       tags: [public]
@@ -1064,7 +1067,11 @@ components:
         decided_at: { type: string, format: date-time }
         decided_by: { type: string, description: "user ID" }
         web_url: { type: string, description: "http/https only, when the server has RH_SERVICE_DOMAIN: the page's own origin, https://<random label>.<service domain>, fixed for the service's life" }
-        cert_fingerprint: { type: string, description: "https only: the admin's pinned SHA-256 of the target's certificate (lowercase aa:bb:…); empty = any certificate" }
+        cert_fingerprint: { type: string, description: "https only: the admin's pinned SHA-256 of the target's certificate (lowercase aa:bb:…); empty = not pinned" }
+        cert_seen: { type: string, description: "https only (ADR-0021 5b): the certificate remembered the first time the page was reached; empty until then" }
+        cert_changed: { type: string, description: "https only: a different certificate the page presented since, until an admin accepts it (PUT …/certificate {accept})" }
+        cert_changed_at: { type: string, format: date-time }
+        cert_any: { type: boolean, description: "https only: an admin chose to accept any certificate (no warning on a change)" }
         public: { type: boolean, description: "http/https only: root on the device allows public links to it (ADR-0020 §5, client v15 `remotehound-services public <identity> on`)" }
     PublicLink:
       type: object

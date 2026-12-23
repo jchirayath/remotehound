@@ -93,6 +93,29 @@ open cookie, so two pages opened at once both work; a browser not signed in
 to the console is told to sign in there; `c=` and `r=` are masked in
 Caddy's logs; the remaining page-script case is recorded in E10.
 
+### 5b as built (2026-12-22)
+
+- The proxy checks the certificate once the TLS handshake is complete (so the service has proven it holds the
+  certificate's key; nothing is remembered, recorded or cleared for a certificate merely replayed) and before any
+  request is sent, so a page that fails the check never sees the person's request or cookies. The warning is a page of the proxy's own (409, not a server
+  error); **Continue anyway** is a same-origin POST that a person's click must send (`Sec-Fetch-User`; a script's
+  request never sees the fingerprint), and holds only for that sign-in and that certificate. A sign-in that continued
+  still reports the change to admins (under the same limits).
+- Pinning settles a pending change; unpinning makes the pinned certificate the remembered one; turning "any" on or
+  off forgets what was remembered, so the next certificate is remembered afresh.
+- Admins are mailed when the change is first seen (`service.cert_changed`), not when someone continues: a public
+  link's visitors never continue, and admins need to know either way. Each continue is audited
+  (`session.web_cert_changed`). Each distinct certificate is recorded (changes and restores together 4 at once, then one
+  every 30 seconds per service, for a page that keeps changing), the mail at most once every 10 minutes per service
+  and 3 an hour per device. Changes not mailed are counted in the security digest. The page
+  presenting its remembered certificate again clears the pending change; Accept refuses (409) a change older than
+  the last time the remembered certificate was seen, even before that is written (that sighting is kept in memory:
+  after a restart, only a restore that went unwritten because the page was flipping certificates is forgotten). An accept resets the limits.
+- Accept, any and pin share one endpoint (`PUT …/certificate`, one field per request) and its step-up action, as
+  the pin always had. Accept names the fingerprint the admin saw, so a newer change is never accepted by mistake.
+- The first certificate is remembered when the page is first reached through the proxy (an Open or a public link),
+  not when the service is approved: nothing connects to it before that.
+
 ## Order
 5a first (it closes a known gap), then 5b, 5c, 5d and 5e. Each one needs a review by the `tunnel-security-reviewer`
 agent and the usual checks. 5c and 5e change what a key can do on the tunnel or on a device, so each also gets

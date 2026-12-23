@@ -52,6 +52,8 @@ const (
 	// BackPath is where the console sends the browser back after checking
 	// that it belongs to the link's owner (ADR-0021 5a), with a second code.
 	BackPath = "/__remotehound/back"
+	// CertPath is the warning page's Continue (POST, ADR-0021 5b).
+	CertPath = "/__remotehound/certificate"
 	// ConfirmPath is the console's own route that makes that check.
 	ConfirmPath    = "/api/v1/web/confirm"
 	BounceTTL      = 30 * time.Second // each of the two hops through the console
@@ -71,9 +73,32 @@ type Target struct {
 	TargetHost string // as the device reported it ("localhost" for itself)
 	TargetPort int
 	// CertFingerprint pins an https target's certificate (lower-case hex
-	// pairs joined by ':'); "" accepts any certificate (the default: device
-	// services usually have self-signed ones).
+	// pairs joined by ':'): any other is refused. Without a pin, the first
+	// certificate is remembered (CertHooks) and a different one later shows
+	// a warning, unless CertAny says an admin chose to accept any (device
+	// services often make a new self-signed one at every start).
 	CertFingerprint string
+	CertAny         bool
+}
+
+// CertHooks remembers https certificates on first use (ADR-0021 5b). Hooks
+// that do not implement it accept any certificate without a pin.
+type CertHooks interface {
+	// CertSeen remembers fp as t's certificate when none is remembered yet,
+	// and returns the remembered one.
+	CertSeen(t Target, fp string) string
+	// CertChanged records that t presented fp, not the remembered one.
+	CertChanged(t Target, remembered, fp string)
+	// CertContinued records that o chose to open t anyway.
+	CertContinued(r *http.Request, o Owner, t Target, remembered, fp string)
+}
+
+// CertChangedError is a handshake refused because the certificate is not
+// the remembered one.
+type CertChangedError struct{ Remembered, Presented string }
+
+func (e *CertChangedError) Error() string {
+	return "the certificate is not the one remembered for this page"
 }
 
 // Owner is the person a link or sign-in belongs to, with their console
@@ -153,6 +178,10 @@ type grant struct {
 	conns     map[net.Conn]struct{}
 	ended     atomic.Bool
 	publicID  string // a public link's proxy (public.go): its link ID
+	// ADR-0021 5b: the changed certificate last shown on the warning page,
+	// and the one the person chose to continue with.
+	certPending atomic.Pointer[CertChangedError]
+	certOK      atomic.Pointer[string]
 }
 
 // Ended is one sign-in (or, with LinkID, one public link) that ended, for
@@ -316,6 +345,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-g.slots }()
 	g.lastUsed.Store(now.UnixNano())
+	if r.URL.Path == CertPath {
+		p.certContinue(w, r, g)
+		return
+	}
 	metrics.Default.Inc("remotehound_webproxy_requests_total", "Requests to device web pages (ADR-0020).", "outcome", "proxied")
 	g.proxy.ServeHTTP(w, r)
 }
@@ -355,7 +388,8 @@ func (p *Proxy) check(g *grant, t Target, now time.Time) string {
 		return "ended"
 	case now.After(g.expires):
 		return "expired"
-	case t.ServiceID != g.target.ServiceID || t.DeviceID != g.target.DeviceID || t.CertFingerprint != g.target.CertFingerprint:
+	case t.ServiceID != g.target.ServiceID || t.DeviceID != g.target.DeviceID || t.CertFingerprint != g.target.CertFingerprint ||
+		t.CertAny != g.target.CertAny:
 		return "service_changed"
 	}
 	return p.Hooks.Live(g.owner, g.target, time.Unix(0, g.lastUsed.Load()), now)
@@ -645,6 +679,10 @@ func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.
 				c.Close()
 				return nil, err
 			}
+			if err := p.certCheck(g, t, tc.ConnectionState()); err != nil {
+				tc.Close()
+				return nil, err
+			}
 			return tc, nil
 		}
 	}
@@ -683,6 +721,11 @@ func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.
 		ErrorLog:       slog.NewLogLogger(logx.L().Handler(), slog.LevelDebug),
 		ModifyResponse: func(res *http.Response) error { cleanResponse(res.Header, cookieName); return nil },
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			var ce *CertChangedError
+			if errors.As(err, &ce) {
+				p.certChanged(w, r, g, ce)
+				return
+			}
 			logx.L().WarnContext(r.Context(), "Device web page unreachable", logx.Event("webproxy.upstream_error"), logx.Err(err),
 				slog.String("app.device.id", t.DeviceID), slog.String("app.service", t.ServiceID))
 			metrics.Default.Inc("remotehound_webproxy_requests_total", "Requests to device web pages (ADR-0020).", "outcome", "upstream_error")
@@ -692,8 +735,35 @@ func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.
 	return g
 }
 
+// certCheck runs once the handshake is complete, so the device's service has
+// proven it holds the certificate's key, and before any request is sent
+// (ADR-0021 5b). Without a pin (upstreamTLS checks that) and without "any
+// certificate", the first certificate is remembered and a later different
+// one is refused until the person continues past the warning or an admin
+// accepts it.
+func (p *Proxy) certCheck(g *grant, t Target, cs tls.ConnectionState) error {
+	ch, ok := p.Hooks.(CertHooks)
+	if !ok || t.CertFingerprint != "" || t.CertAny {
+		return nil
+	}
+	if len(cs.PeerCertificates) == 0 {
+		return errors.New("no certificate")
+	}
+	fp := Fingerprint(cs.PeerCertificates[0].Raw)
+	seen := ch.CertSeen(t, fp)
+	if seen == "" || seen == fp {
+		return nil
+	}
+	if ok := g.certOK.Load(); ok != nil && *ok == fp {
+		ch.CertChanged(t, seen, fp) // still a change for admins (rate-limited there), only not for this sign-in
+		return nil
+	}
+	return &CertChangedError{Remembered: seen, Presented: fp}
+}
+
 // upstreamTLS: device services usually have self-signed certificates, so
-// any certificate is accepted unless an admin pinned one.
+// none is checked against a CA. An admin's pin must match (certCheck does
+// the rest).
 func upstreamTLS(t Target) *tls.Config {
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} // nosemgrep: std.go.tls-bypass -- device services have self-signed certificates; an admin may pin one (VerifyConnection below, ADR-0020 §2, THREAT_MODEL E10)
 	if h := t.TargetHost; h != "" && h != "localhost" && net.ParseIP(h) == nil {
@@ -976,4 +1046,80 @@ func (c *countConn) Close() error {
 		c.g.connMu.Unlock()
 	})
 	return c.Conn.Close()
+}
+
+// certChanged answers a request whose handshake met a certificate other
+// than the remembered one. Nothing was sent to the page. A person sees a
+// warning they may continue past; a public link's visitor cannot judge it,
+// so the link's page is gone until an admin accepts the certificate.
+func (p *Proxy) certChanged(w http.ResponseWriter, r *http.Request, g *grant, ce *CertChangedError) {
+	if ch, ok := p.Hooks.(CertHooks); ok {
+		ch.CertChanged(g.target, ce.Remembered, ce.Presented)
+	}
+	if g.publicID != "" {
+		countPublic("cert_changed")
+		p.publicPage(w, http.StatusNotFound, "This link has ended", "This shared page is no longer available. Ask the person who shared it for a new link.")
+		return
+	}
+	metrics.Default.Inc("remotehound_webproxy_requests_total", "Requests to device web pages (ADR-0020).", "outcome", "cert_changed")
+	if m := r.Header.Get("Sec-Fetch-Mode"); m != "" && (m != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document") {
+		// A script's request (perhaps the real page's, still open): no
+		// fingerprint to continue with, only that the page is held back.
+		p.page(w, http.StatusConflict, "The page's certificate changed", "Reload the page to see why it is held back.")
+		return
+	}
+	g.certPending.Store(ce)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Robots-Tag", "noindex, nofollow")
+	w.WriteHeader(http.StatusConflict) // not a server error: the page is up, its certificate is in question
+	console := ""
+	if p.ConsoleURL != "" {
+		console = `<p><a href="` + html.EscapeString(p.ConsoleURL) + `">Go back to RemoteHound</a></p>`
+	}
+	_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
+		"<title>The page's certificate changed</title><h1>The page's certificate changed</h1>" +
+		"<p>This page now presents a different certificate from the one RemoteHound remembered the first time it was opened. " +
+		"That is expected after the service was reinstalled or its certificate renewed. It can also mean something on the device's network " +
+		"is pretending to be the page, and would see what you type there.</p>" +
+		"<p>Remembered: <code>" + html.EscapeString(ce.Remembered) + "</code><br>Now: <code>" + html.EscapeString(ce.Presented) + "</code></p>" +
+		"<p>RemoteHound's admins were told. If you continue, this holds for your sign-in on this page only, and is recorded.</p>" +
+		"<form method=\"post\" action=\"" + CertPath + "\"><input type=\"hidden\" name=\"fp\" value=\"" + html.EscapeString(ce.Presented) + "\">" +
+		"<button type=\"submit\">Continue anyway</button></form>" + console + "</html>\n"))
+}
+
+// certContinue: the person continues past the warning, for this sign-in and
+// this certificate only (POST CertPath, from the warning page itself).
+func (p *Proxy) certContinue(w http.ResponseWriter, r *http.Request, g *grant) {
+	if r.Method != http.MethodPost {
+		p.page(w, http.StatusMethodNotAllowed, "Not allowed", "Continue from the warning page.")
+		return
+	}
+	// Only a person's click on the warning page continues: a browser marks it
+	// with Sec-Fetch-User, which no script can set (an older browser without
+	// Sec-Fetch headers is let in, as for sameOrigin).
+	if m := r.Header.Get("Sec-Fetch-Mode"); m != "" && (m != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document" || r.Header.Get("Sec-Fetch-User") != "?1") {
+		p.page(w, http.StatusForbidden, "Not allowed", "Continue from the warning page, with its button.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	fp := ""
+	if err := r.ParseForm(); err == nil {
+		fp = r.PostForm.Get("fp")
+	}
+	ce := g.certPending.Load()
+	if ce == nil || fp == "" || subtle.ConstantTimeCompare([]byte(fp), []byte(ce.Presented)) != 1 {
+		p.page(w, http.StatusConflict, "The certificate changed again", "Reload the page to see the certificate it presents now.")
+		return
+	}
+	g.certOK.Store(&ce.Presented)
+	if ch, ok := p.Hooks.(CertHooks); ok {
+		ch.CertContinued(r, g.owner, g.target, ce.Remembered, ce.Presented)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

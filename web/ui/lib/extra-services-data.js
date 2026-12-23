@@ -94,3 +94,23 @@ export function labelFor(device, key) {
   const e = (device?.extra_services || []).find(x => x.id === key)
   return e ? (e.name || serviceLabel(e.kind)) : serviceLabel(key)
 }
+
+/**
+ * How an https page's certificate is checked (ADR-0021 5b): pinned by an admin, any by an admin's choice,
+ * changed (waiting for an admin), remembered on first use, or not yet seen.
+ * @param {{kind:string, cert_fingerprint?:string, cert_any?:boolean, cert_seen?:string, cert_changed?:string}} ex
+ * @returns {{label:string, tone:string, icon:string, fingerprint:string, detail:string}|null}  null when not https
+ */
+export function certState(ex) {
+  if (ex.kind !== 'https') return null
+  if (ex.cert_fingerprint) return { label: 'Pinned', tone: 'success', icon: 'object.lock', fingerprint: ex.cert_fingerprint,
+    detail: 'The page opens only while it presents this certificate.' }
+  if (ex.cert_any) return { label: 'Any certificate', tone: 'neutral', icon: 'status.info', fingerprint: '',
+    detail: 'An admin chose to accept any certificate, for a page that makes a new one at every start.' }
+  if (ex.cert_changed) return { label: 'Changed', tone: 'warning', icon: 'status.warning', fingerprint: ex.cert_changed,
+    detail: 'The page presents a different certificate from the one remembered. People see a warning before it opens, and its public links are stopped.' }
+  if (ex.cert_seen) return { label: 'Remembered', tone: 'success', icon: 'status.success', fingerprint: ex.cert_seen,
+    detail: 'The certificate the page presented the first time it was opened. A different one shows a warning.' }
+  return { label: 'Not seen yet', tone: 'neutral', icon: 'status.info', fingerprint: '',
+    detail: 'Remembered the first time someone opens the page.' }
+}
