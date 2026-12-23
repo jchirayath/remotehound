@@ -231,6 +231,7 @@ does neither.
 - `auto` never fails because of this feature: someone who may not use it, or has no passkey, gets what they
   got before. `login: passkey` gives a certificate or an error.
 - The connection options' `enable-sftp` is dropped for a certificate session, since there is no SFTP yet.
+  (Superseded by ADR-0021 5d: it is kept, and SFTP signs in with the same certificate.)
 - The server refuses every certificate that would be valid for more than 20 minutes, whatever the settings.
 
 ## Settled while building the client

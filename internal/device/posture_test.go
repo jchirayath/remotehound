@@ -195,3 +195,21 @@ func TestBlobAllowedRefusesLostAccess(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0021 5d review: a Connect with SFTP leaves two pending entries (the
+// shell and guacd's SFTP login), so the SFTP login never uses up another
+// person's click. Here: A's shell and SFTP, then B's own connection.
+func TestSFTPLoginKeepsItsOwnPendingEntry(t *testing.T) {
+	s := &Service{}
+	s.addPending("dev_x", "ssh", "usr_a", "gcn_a", time.Minute, false)
+	s.addPending("dev_x", "ssh", "usr_a", "gcn_a", time.Minute, false) // SFTP's
+	for i := range 2 {
+		if u, c := s.claimPending("dev_x", "ssh"); u != "usr_a" || c != "gcn_a" {
+			t.Fatalf("connection %d: %q %q", i, u, c)
+		}
+	}
+	s.addPending("dev_x", "ssh", "usr_b", "gcn_b", time.Minute, false)
+	if u, c := s.claimPending("dev_x", "ssh"); u != "usr_b" || c != "gcn_b" {
+		t.Fatalf("B's connection: %q %q", u, c)
+	}
+}

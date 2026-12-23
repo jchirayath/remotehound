@@ -159,7 +159,8 @@ func TestPasskeyLoginOpensWithACertificate(t *testing.T) {
 	if a := lastAudit(t, h, "device.login_enable"); a["outcome"] != "success" || a["account"] != "ada" || a["who"] != "admins" {
 		t.Fatalf("audit: %v", a)
 	}
-	// A shared login with SFTP on: the certificate is used instead, without SFTP.
+	// A shared login with SFTP on: the certificate is used instead, and SFTP
+	// stays on (ADR-0021 5d: guacd signs in to SFTP with the same certificate).
 	sharedPW := "fixture-" + d.id
 	h.do("PUT", "/api/v1/devices/"+d.id+"/services/ssh", map[string]any{"remote_port": 22, "username": "shared", "password": sharedPW,
 		"options": map[string]string{"enable-sftp": "true", "font-size": "14"}}, 200, nil)
@@ -183,10 +184,13 @@ func TestPasskeyLoginOpensWithACertificate(t *testing.T) {
 	if p["username"] != "ada" || p["font-size"] != "14" {
 		t.Fatalf("username %q, font size %q", p["username"], p["font-size"])
 	}
-	for _, k := range []string{"password", "passphrase", "enable-sftp"} {
+	for _, k := range []string{"password", "passphrase"} {
 		if _, ok := p[k]; ok {
 			t.Errorf("%s is in a certificate connection", k)
 		}
+	}
+	if p["enable-sftp"] != "true" {
+		t.Errorf("enable-sftp %q in a certificate connection", p["enable-sftp"])
 	}
 	key, err := ssh.ParsePrivateKey([]byte(p["private-key"]))
 	if err != nil {
@@ -239,6 +243,56 @@ func TestPasskeyLoginOpensWithACertificate(t *testing.T) {
 }
 
 func second(_ int, b map[string]any) map[string]any { return b }
+
+// ADR-0021 5d review: SFTP never comes with a read-only session (guacd would
+// allow uploads), whatever the login, nor with a connect-anyway to a device
+// at risk (its override admits only one connection: SFTP's second login
+// would be refused and the whole session fail).
+func TestSFTPDroppedForReadOnlyAndConnectAnyway(t *testing.T) {
+	h := start(t)
+	setPolicy(t, h, "off", 200)
+	d, _ := certDevice(t, h, newGroup(t, h, "Lab"), "ada-desk")
+	put := func(opts map[string]string) {
+		h.do("PUT", "/api/v1/devices/"+d.id+"/services/ssh", map[string]any{"remote_port": 22, "username": "shared", "password": "fixture-" + d.id,
+			"options": opts}, 200, nil)
+	}
+	put(map[string]string{"enable-sftp": "true", "read-only": "true"})
+	if p := params(t, h, 200, second(connectSSH(h, d.id, "password"))); p["enable-sftp"] != "" || p["read-only"] != "true" {
+		t.Fatalf("read-only password session: sftp %q, read-only %q", p["enable-sftp"], p["read-only"])
+	}
+	a := wt.New(wt.ES256)
+	settledPasskey(t, h, a, "Ada key")
+	st, b := connectSSH(h, d.id, "passkey")
+	if st == 403 {
+		id, ch, _ := stepUpChallenge(t, st, b)
+		confirm(t, h, a, id, ch)
+		st, b = connectSSH(h, d.id, "passkey")
+	}
+	if p := params(t, h, st, b); p["enable-sftp"] != "" || p["public-key"] == "" {
+		t.Fatalf("read-only certificate session: sftp %q", p["enable-sftp"])
+	}
+	if ev := lastAudit(t, h, "session.open"); ev["sftp_dropped"] != "read_only" {
+		t.Fatalf("audit: %v", ev)
+	}
+
+	put(map[string]string{"enable-sftp": "true"})
+	if p := params(t, h, 200, second(connectSSH(h, d.id, "password"))); p["enable-sftp"] != "true" {
+		t.Fatalf("a plain session lost SFTP: %q", p["enable-sftp"])
+	}
+	h.do("POST", "/api/v1/devices/"+d.id+"/posture/quarantine", map[string]any{"note": "testing"}, 200, nil)
+	st, b = h.call("POST", "/api/v1/devices/"+d.id+"/connect", map[string]any{"service": "ssh", "login": "password", "posture_override": true})
+	if st == 403 && code(b) == "STEPUP_REQUIRED" {
+		id, ch, _ := stepUpChallenge(t, st, b)
+		confirm(t, h, a, id, ch)
+		st, b = h.call("POST", "/api/v1/devices/"+d.id+"/connect", map[string]any{"service": "ssh", "login": "password", "posture_override": true})
+	}
+	if p := params(t, h, st, b); p["enable-sftp"] != "" {
+		t.Fatalf("connect anyway kept SFTP: %q", p["enable-sftp"])
+	}
+	if ev := lastAudit(t, h, "session.open"); ev["sftp_dropped"] != "posture_override" || ev["posture_override"] != true {
+		t.Fatalf("audit: %v", ev)
+	}
+}
 
 // The step-up policy and RH_STEPUP_RECOVERY can switch other confirmations
 // off; never this one.
