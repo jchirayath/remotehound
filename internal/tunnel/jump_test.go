@@ -25,6 +25,19 @@ type fakeJump struct {
 	opened  []string          // session IDs
 	closed  map[string][2]int64
 	refuse  bool // AdmitJump says no
+	ca      ssh.PublicKey
+	serials map[uint64]string // live jump certificate serial -> user ID
+}
+
+func (j *fakeJump) JumpCA() ssh.PublicKey { j.mu.Lock(); defer j.mu.Unlock(); return j.ca }
+
+func (j *fakeJump) JumpCert(userID string, serial uint64, _ ssh.PublicKey) (string, bool, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.serials[serial] != userID {
+		return "", false, false
+	}
+	return "crt_1", j.live == "", true
 }
 
 func (j *fakeJump) JumpKey(userID string, key ssh.PublicKey) (string, bool, bool) {
@@ -368,5 +381,124 @@ func TestJumpClosesAfterTooManyRefusals(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("login stayed open after many refusals")
+	}
+}
+
+// jumpCert signs signer's key with ca as a jump certificate for login, and
+// returns a signer that presents it.
+func jumpCert(t *testing.T, ca ssh.Signer, signer ssh.Signer, mod func(*ssh.Certificate)) (ssh.Signer, uint64) {
+	t.Helper()
+	now := time.Now()
+	cert := &ssh.Certificate{Key: signer.PublicKey(), Serial: uint64(now.UnixNano()), CertType: ssh.UserCert, KeyId: "rh:usr_admin01:crt_1",
+		ValidPrincipals: []string{"usr_admin01+jump"}, ValidAfter: uint64(now.Add(-time.Minute).Unix()), ValidBefore: uint64(now.Add(time.Hour).Unix())}
+	if mod != nil {
+		mod(cert)
+	}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := ssh.NewCertSigner(cert, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs, cert.Serial
+}
+
+// ADR-0021 5c: a jump certificate signs in like a listed key; every other
+// certificate is refused (a device key inside one is the device layer's
+// IsDeviceKey check, tested in internal/integration).
+func TestJumpCertificateDeniedPaths(t *testing.T) {
+	srv, _, j, _ := jumpSetup(t)
+	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ca, _ := ssh.NewSignerFromKey(caPriv)
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	otherCA, _ := ssh.NewSignerFromKey(otherPriv)
+	fresh, _ := personKey(t)
+
+	// No CA yet: no certificate signs in.
+	good, serial := jumpCert(t, ca, fresh, nil)
+	j.mu.Lock()
+	j.serials = map[uint64]string{serial: "usr_admin01"}
+	j.mu.Unlock()
+	if _, err := dial(t, srv, "usr_admin01+jump", good); err == nil {
+		t.Fatal("a certificate signed in before any jump CA existed")
+	}
+	j.mu.Lock()
+	j.ca = ca.PublicKey()
+	j.mu.Unlock()
+	c, err := dial(t, srv, "usr_admin01+jump", good)
+	if err != nil {
+		t.Fatalf("a held jump certificate: %v", err)
+	}
+	if _, err := c.NewSession(); err == nil {
+		t.Fatal("session channel accepted on a certificate jump login")
+	}
+	if conn, err := c.Dial("tcp", "dev_test01.rh:22"); err != nil {
+		t.Fatalf("jump with a certificate: %v", err)
+	} else {
+		conn.Close()
+	}
+	c.Close()
+
+	hold := func(s uint64) {
+		j.mu.Lock()
+		j.serials[s] = "usr_admin01"
+		j.mu.Unlock()
+	}
+	for name, signer := range map[string]func() ssh.Signer{
+		"another CA": func() ssh.Signer { s, n := jumpCert(t, otherCA, fresh, nil); hold(n); return s },
+		"another login": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.ValidPrincipals = []string{"usr_other01+jump"} })
+			hold(n)
+			return s
+		},
+		"no principal (valid for any)": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.ValidPrincipals = nil })
+			hold(n)
+			return s
+		},
+		"expired": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.ValidBefore = uint64(time.Now().Add(-time.Second).Unix()) })
+			hold(n)
+			return s
+		},
+		"a host certificate": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.CertType = ssh.HostCert })
+			hold(n)
+			return s
+		},
+		"a critical option": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"force-command": "/bin/sh"} })
+			hold(n)
+			return s
+		},
+		"a serial not held (revoked)": func() ssh.Signer { s, _ := jumpCert(t, ca, fresh, nil); return s },
+		"two principals": func() ssh.Signer {
+			s, n := jumpCert(t, ca, fresh, func(c *ssh.Certificate) { c.ValidPrincipals = []string{"usr_admin01+jump", "usr_other01+jump"} })
+			hold(n)
+			return s
+		},
+		// A certificate inside a certificate is not tested here: x/crypto
+		// cannot marshal one (it panics), and its parser refuses one on the
+		// wire; authJumpCert refuses it as well.
+	} {
+		if c, err := dial(t, srv, "usr_admin01+jump", signer()); err == nil {
+			c.Close()
+			t.Errorf("%s: signed in", name)
+		}
+	}
+	// A device's own login with a jump certificate is still a device login
+	// attempt, and refused.
+	if c, err := dial(t, srv, "dev_test01", good); err == nil {
+		c.Close()
+		t.Fatal("a jump certificate signed in as a device")
+	}
+	// Outside the window: refused, as a key is.
+	j.mu.Lock()
+	j.live = "window_closed"
+	j.mu.Unlock()
+	if c, err := dial(t, srv, "usr_admin01+jump", good); err == nil {
+		c.Close()
+		t.Fatal("a certificate signed in with the window closed")
 	}
 }

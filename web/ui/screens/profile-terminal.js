@@ -3,12 +3,13 @@
  * your own SSH client may use RemoteHound as a jump host, and the command to use.
  *
  * Data: lib/api.js `terminal` — GET /api/v1/me/terminal; POST /api/v1/me/ssh-keys; DELETE
- * /api/v1/me/ssh-keys/{id}; POST and DELETE /api/v1/me/terminal. Every call answers the same view, so
+ * /api/v1/me/ssh-keys/{id}; POST and DELETE /api/v1/me/terminal; POST /api/v1/me/terminal/certificates
+ * (ADR-0021 5c: a key pair made here, its private half only ever saved to a file). Every call answers the same view, so
  * each change repaints from the response. Adding a key and opening the window always ask for a passkey
  * (opening: one at least 24 hours old); lib/api.js runs that prompt (STEPUP_REQUIRED) and retries.
  * States: loading, error (with request ID), off in Settings, no keys (empty), keys + window.
  */
-import { h, replace } from '../lib/dom.js'
+import { h, replace, saveText } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { terminal } from '../lib/api.js'
 import { session, can } from '../lib/session.js'
@@ -16,6 +17,7 @@ import { fieldHelp } from '../lib/help.js'
 import { button, iconButton, linkButton, badge, banner, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, field, formError, applyFieldErrors, codeBlock } from '../lib/ui.js'
 import { absoluteTime } from '../lib/format.js'
 import { TERMINAL_HOURS, DEFAULT_HOURS, MAX_SSH_KEYS, exampleCommand, windowOpen } from '../lib/terminal-data.js'
+import { newJumpKey, keyFileNames, agentCommand } from '../lib/ssh-cert-data.js'
 
 /**
  * The card, or null for people without terminal.use (it is admins only).
@@ -50,7 +52,47 @@ export function terminalCard(ctx) {
     replace(body,
       noPasskey ? banner('warning', 'Add a passkey first', fieldHelp('profile.terminal_no_passkey'),
         button({ label: 'Go to Passkeys', icon: 'object.lock', size: 'sm', onClick: () => document.getElementById('passkeys')?.scrollIntoView({ block: 'start' }) })) : null,
-      windowPart(v), commandPart(v), keysPart(v))
+      windowPart(v), certPart(v), commandPart(v), keysPart(v))
+  }
+
+  /*
+   * Certificates (ADR-0021 5c), while the window is open: make a key pair here, send only the public
+   * key, then offer the private key and the certificate as two downloads (one button each, so a
+   * browser's "several downloads" prompt cannot drop one). Nothing is kept once the card repaints.
+   */
+  function certPart(v) {
+    if (!windowOpen(v)) return null
+    const certs = v.certificates || []
+    const out = h('div', { class: 'terminal__cert' })
+    const get = button({ label: 'Get a certificate', icon: 'domain.object.credential', variant: 'secondary', busyLabel: 'Waiting for your passkey…',
+      onClick: async () => {
+        try {
+          const key = await newJumpKey(`rh-${host()}`)
+          const r = await terminal.issueCert(key.publicLine)
+          const names = keyFileNames(host(), r.data.valid_before)
+          const files = { [names.key]: key.privateKey, [names.cert]: r.data.certificate + '\n' }
+          toast('Certificate issued', { tone: 'success', detail: `Valid until ${absoluteTime(r.data.valid_before)}.` })
+          replace(out,
+            banner('warning', 'Save both files now', fieldHelp('profile.terminal_cert_files')),
+            h('div', { class: 'form__actions' },
+              button({ label: 'Download private key', icon: 'action.export', variant: 'primary', onClick: () => saveText(names.key, files[names.key]) }),
+              button({ label: 'Download certificate', icon: 'action.export', variant: 'secondary', onClick: () => saveText(names.cert, files[names.cert], 'text/plain') })),
+            h('p', { class: 'field__help' }, fieldHelp('profile.terminal_cert_agent')),
+            codeBlock(agentCommand(names, r.data.valid_before), { label: 'Copy command' }))
+        } catch (err) { toastError(err) }
+      } })
+    return h('div', { class: 'section' },
+      h('h3', { class: 'card__title' }, 'Certificate'),
+      h('p', { class: 'muted' }, fieldHelp('profile.terminal_cert')),
+      certs.length
+        ? h('ul', { class: 'passkeys__list', role: 'list' }, certs.map(c => h('li', { class: 'passkey' },
+          h('span', { class: 'passkey__mark', 'aria-hidden': 'true' }, icon('domain.object.credential')),
+          h('div', { class: 'passkey__text' },
+            h('span', { class: 'passkey__name' }, `Serial ${c.serial}`),
+            h('span', { class: 'passkey__sub' }, h('span', { class: 'mono' }, c.fingerprint), ' · issued ', relTime(c.issued_at), ' · until ', absoluteTime(c.valid_before))))))
+        : null,
+      h('div', { class: 'form__actions' }, get),
+      out)
   }
 
   /* the window: closed → hours + Open; open → until + Close */

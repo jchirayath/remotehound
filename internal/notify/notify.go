@@ -358,6 +358,14 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts(factOf("Account", e.UserEmail), factOf("Passkey", e.Attrs["name"]), factOf("From", e.ClientAddress)),
 			note:   "If the account's owner did not add it, delete it on their Profile (or an admin removes it under Users), then select Sign out, which ends every session of the account.",
 			action: "Open your Profile", url: urlRef("/profile")})
+	case "user.ssh_cert_issue":
+		// ADR-0021 5c: to the owner too, like an added key: a certificate
+		// reaches every service the account may connect to until the window ends.
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindTerminal, title: "SSH certificate issued: " + e.UserEmail, owner: e.UserEmail,
+			lead:   "An SSH certificate for terminal access was issued to this account. Until it expires, it reaches every service the account may connect to, from any SSH client that has it.",
+			facts:  facts(factOf("Account", e.UserEmail), factOf("Serial", e.Attrs["serial"]), factOf("Key", e.Attrs["fingerprint"]), factOf("Valid until", utcTime(e.Attrs["valid_before"])), factOf("From", e.ClientAddress)),
+			note:   "If the account's owner did not do this, an admin revokes every certificate at once by changing the account's role, disabling it, resetting its passkeys or turning terminal access off in Settings. The owner can also select Close on their Profile.",
+			action: "Open your Profile", url: urlRef("/profile")})
 	case "user.ssh_key_add", "user.terminal_open":
 		// ADR-0020 §4: to the owner too, whatever they opted out of. A stolen
 		// session with a fresh confirmation could add its own key and open a

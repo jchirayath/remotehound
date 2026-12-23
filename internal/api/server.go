@@ -235,6 +235,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/v1/me/terminal", priv(s.myTerminal))
 	mux.Handle("POST /api/v1/me/terminal", priv(s.openTerminal))
 	mux.Handle("DELETE /api/v1/me/terminal", priv(s.closeTerminal))
+	mux.Handle("POST /api/v1/me/terminal/certificates", priv(s.issueSSHCert))
 	mux.Handle("POST /api/v1/me/ssh-keys", priv(s.addSSHKey))
 	mux.Handle("DELETE /api/v1/me/ssh-keys/{id}", priv(s.deleteSSHKey))
 	mux.Handle("DELETE /api/v1/users/{id}/passkeys", priv(s.resetUserPasskeys))

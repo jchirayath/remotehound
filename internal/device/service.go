@@ -1525,6 +1525,13 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, key string, p
 		return ConnectResult{}, apierr.Internal(err)
 	}
 	s.addPending(id, key, a.UserID, connID, ttl, t.postureOverride)
+	if params["enable-sftp"] == "true" {
+		// guacd's SFTP login is a second connection on the same forward:
+		// give it its own pending entry, so it cannot use up someone else's
+		// click (which would leave that person's session without an owner).
+		// Never with an override, which drops SFTP above.
+		s.addPending(id, key, a.UserID, connID, ttl, false)
+	}
 	opened["credentials"] = credSource
 	s.Audit.Record(ctx, "session.open", audit.Success, "device:"+id, opened)
 	return ConnectResult{URL: guac.ConnectURL(s.GuacPublicPath, name, sealed), ExpiresAt: time.Now().Add(ttl).UTC(), ConnectionName: name}, nil

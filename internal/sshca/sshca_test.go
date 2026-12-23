@@ -3,6 +3,9 @@ package sshca
 // @feature:devices
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +113,52 @@ func TestIssueRefuses(t *testing.T) {
 func TestFingerprintOfGarbage(t *testing.T) {
 	if f := Fingerprint("not a key"); f != "" {
 		t.Fatalf("fingerprint %q", f)
+	}
+}
+
+// ADR-0021 5c: a jump certificate signs the person's own key, for one
+// principal, with no extensions or critical options, within 12 hours.
+func TestSignJumpCertificate(t *testing.T) {
+	caPEM, caLine, err := NewCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ssh.NewPublicKey(pub)
+	now := time.Now()
+	line, serial, err := Sign(caPEM, key, Request{Principal: "usr_abc+jump", KeyID: "rh:usr_abc:crt_1", NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(12 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := pk.(*ssh.Certificate)
+	ca, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(caLine))
+	if cert.Serial != serial || cert.CertType != ssh.UserCert || len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != "usr_abc+jump" ||
+		len(cert.Extensions) != 0 || len(cert.CriticalOptions) != 0 || !bytes.Equal(cert.Key.Marshal(), key.Marshal()) ||
+		!bytes.Equal(cert.SignatureKey.Marshal(), ca.Marshal()) {
+		t.Fatalf("certificate: %+v", cert)
+	}
+	checker := ssh.CertChecker{IsUserAuthority: func(a ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), ca.Marshal()) }}
+	if err := checker.CheckCert("usr_abc+jump", cert); err != nil {
+		t.Fatalf("does not verify: %v", err)
+	}
+	for name, r := range map[string]Request{
+		"no principal": {KeyID: "k", NotBefore: now, NotAfter: now.Add(time.Hour)},
+		"no key ID":    {Principal: "p", NotBefore: now, NotAfter: now.Add(time.Hour)},
+		"too long":     {Principal: "p", KeyID: "k", NotBefore: now, NotAfter: now.Add(13 * time.Hour)},
+		"backwards":    {Principal: "p", KeyID: "k", NotBefore: now, NotAfter: now.Add(-time.Minute)},
+	} {
+		if _, _, err := Sign(caPEM, key, r); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+	if _, _, err := Sign(caPEM, cert, Request{Principal: "p", KeyID: "k", NotBefore: now, NotAfter: now.Add(time.Hour)}); err == nil {
+		t.Error("signed a certificate again")
 	}
 }

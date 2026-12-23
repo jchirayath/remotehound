@@ -120,6 +120,9 @@ const ActServiceApproveNetwork = "device.service_approve_network"
 const (
 	ActSSHKeyAdd    = "user.ssh_key_add"
 	ActTerminalOpen = "user.terminal_open"
+	// ActSSHCertIssue (ADR-0021 5c): a certificate for a key made in the
+	// browser, as sensitive as adding a key.
+	ActSSHCertIssue = "user.ssh_cert_issue"
 )
 
 // ActPublicLinkCreate (ADR-0020 §5): share a device's web page with anyone
@@ -168,6 +171,7 @@ var Actions = []Action{
 	{ActServiceApproveNetwork, "Approve a service that reaches another machine on a device's network (always confirmed)"},
 	{ActSSHKeyAdd, "Add an SSH key for terminal access (always confirmed)"},
 	{ActTerminalOpen, "Open terminal access from your own SSH client (always confirmed)"},
+	{ActSSHCertIssue, "Get an SSH certificate for terminal access (always confirmed)"},
 	{ActPublicLinkCreate, "Share a device's web page with a public link (always confirmed)"},
 }
 
@@ -334,7 +338,7 @@ func needsSettled(action string) bool {
 	// shell: a passkey a stolen session just added must not do it.
 	// So is opening a path to a machine on a device's network (ADR-0020).
 	return action == ActPasskeyLogin || action == ActPostureClear || action == ActPostureOverride || action == ActServiceApproveNetwork ||
-		action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate
+		action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate || action == ActSSHCertIssue
 }
 
 // needsOwnConfirmation: actions a confirmation made for another action does
@@ -343,7 +347,7 @@ func needsSettled(action string) bool {
 // session, so a stolen session with a fresh grant must still face the passkey
 // for each, once per use.
 func needsOwnConfirmation(action string) bool {
-	return action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate
+	return action == ActTerminalOpen || action == ActSSHKeyAdd || action == ActPublicLinkCreate || action == ActSSHCertIssue
 }
 
 // CanConfirm reports whether the user has a passkey that can confirm action.

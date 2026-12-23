@@ -498,3 +498,27 @@ func TestWebCertificateChangeIsMailed(t *testing.T) {
 		t.Fatalf("no digest for a change that was not mailed: %d e-mails", len(m.msgs))
 	}
 }
+
+// ADR-0021 5c: an issued SSH certificate is mailed to its owner and the
+// admins at once.
+//
+// @feature:passkeys
+func TestSSHCertificateIssueIsMailed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "user.ssh_cert_issue", Outcome: audit.Success, Resource: "user:usr_bo", UserEmail: "bo@example.com",
+		ClientAddress: "198.51.100.5", Attrs: map[string]any{"serial": "1234", "fingerprint": "SHA256:abc", "valid_before": now.Add(8 * time.Hour)}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	to := map[string]bool{}
+	for _, msg := range m.msgs {
+		to[msg.to] = true
+		if !strings.Contains(msg.subject, "SSH certificate issued: bo@example.com") || !strings.Contains(msg.body, "1234") {
+			t.Fatalf("e-mail: %+v", msg)
+		}
+	}
+	if !to["bo@example.com"] || !to["ada@example.com"] {
+		t.Fatalf("sent to %v", to)
+	}
+}

@@ -491,6 +491,56 @@ type User struct {
 	// TerminalOpenedAt: when the window was last opened. A key added after it
 	// signs in only once the window is opened again (with its own passkey).
 	TerminalOpenedAt time.Time `json:"terminal_opened_at,omitzero"`
+	// SSHCerts: jump certificates issued to this person (ADR-0021 5c) that
+	// may still sign in: a certificate signs in only while its serial is
+	// here. Expired ones are dropped at the next issue; closing the window,
+	// signing out, an access change and a passkey reset drop them all.
+	SSHCerts []UserSSHCert `json:"ssh_certs,omitempty"`
+}
+
+// UserSSHCert is one jump certificate (ADR-0021 5c): its serial and the
+// fingerprint of the person's own key it signs. The certificate and the key
+// are not kept; the private key never reached the server.
+type UserSSHCert struct {
+	ID          string    `json:"id"`
+	Serial      string    `json:"serial"` // decimal, as in the audit trail and sshd logs
+	Fingerprint string    `json:"fingerprint"`
+	IssuedAt    time.Time `json:"issued_at"`
+	ValidBefore time.Time `json:"valid_before"`
+	// Window: the TerminalOpenedAt of the window it was issued in. It works
+	// only in that window, so opening a new one before it expires does not
+	// bring it back.
+	Window time.Time `json:"window"`
+}
+
+// SSHCertPrefix starts a jump certificate's ID ("crt_…").
+const SSHCertPrefix = "crt"
+
+// MaxSSHCerts is how many live jump certificates one person may hold.
+const MaxSSHCerts = 10
+
+// LiveSSHCert returns the person's live jump certificate with serial, or nil.
+func (u *User) LiveSSHCert(serial string, now time.Time) *UserSSHCert {
+	for i := range u.SSHCerts {
+		if c := &u.SSHCerts[i]; c.Serial == serial && u.CertUsable(*c, now) {
+			return c
+		}
+	}
+	return nil
+}
+
+// CertUsable: c has not expired and belongs to the window open now.
+func (u *User) CertUsable(c UserSSHCert, now time.Time) bool {
+	return now.Before(c.ValidBefore) && c.Window.Equal(u.TerminalOpenedAt)
+}
+
+// JumpCA is the server's CA for terminal-access certificates (ADR-0021 5c),
+// made when the first one is issued. The private key is sealed (AAD
+// "jump-ca"), like a device's login CA.
+type JumpCA struct {
+	Public    string    `json:"public"` // ssh-ed25519 AAAA…
+	Sealed    string    `json:"sealed"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // KeyUsable reports whether k may sign in during the current window: it was
@@ -1337,7 +1387,10 @@ type State struct {
 	// field, so a rollback past this version loses the allowlist (RUNBOOK).
 	FirewallEntries map[string]*FirewallEntry   `json:"firewall_entries"`
 	KnockCreds      map[string]*KnockCredential `json:"knock_credentials"`
-	KnockOpenings   map[string]*KnockOpening    `json:"knock_openings"`
+	// JumpCA signs terminal-access certificates (ADR-0021 5c); nil until the
+	// first is issued.
+	JumpCA        *JumpCA                  `json:"jump_ca,omitempty"`
+	KnockOpenings map[string]*KnockOpening `json:"knock_openings"`
 	// Passkeys (ADR-0009), keyed by Passkey.ID. Added without a schema bump,
 	// like FirewallEntries (an older binary's next write drops them).
 	Passkeys map[string]*Passkey `json:"passkeys"`
