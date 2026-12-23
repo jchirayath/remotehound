@@ -1,7 +1,7 @@
 # ADR-0021 — Device services, the follow-ups (ADR-0020 phase 5)
 
-Status: **proposed** (2026-12-22). Nothing is built. Each part ships alone, as its own PR, behind its own setting
-where it adds a way in, with its own threat-model entries.
+Status: **accepted** (2026-12-22, see "Decisions"). Nothing is built yet. Each part ships alone, as its own PR,
+behind its own setting where it adds a way in, with its own threat-model entries.
 
 ## Context
 ADR-0020 shipped in four phases: services added on the device (1), web pages (2), terminal access (3) and public
@@ -32,15 +32,20 @@ This closes residual 7. It costs one more redirect (about 50 ms) when a page is 
 
 ### 5b. https certificates remembered on first use
 An `https` target with no pin gets its certificate remembered the first time it is reached (`cert_seen`, the
-SHA-256 shown on the device page). A different certificate later is refused, like a wrong pin, with a page that
-says the certificate changed. The device's admins get an e-mail, and an admin can **Accept the new certificate**
-(a passkey confirmation; audited `device.service_certificate` with `accepted: true`). An admin pin still wins.
-Turning a device service off and on again, or the device reporting another target (a new service ID), starts
-over. Public links (phase 4) use the same check.
+SHA-256 shown on the device page). When a later certificate differs, the person opening the page first sees a
+warning page of the proxy's own: the certificate changed, the old and new fingerprints, and what that can mean.
+They can **Continue anyway**, which holds for their sign-in on that page only; it is audited
+(`session.web_cert_changed`) and the device's admins get an e-mail. The page stays in warning for everyone until an
+admin selects **Accept the new certificate** (a passkey confirmation; audited `device.service_certificate` with
+`accepted: true`), which makes it the remembered one. An admin pin still wins and is still a hard refusal. The
+device reporting another target (a new service ID) starts over.
 
-This narrows residual 1 to the very first connection. A device whose page makes a new self-signed certificate at
-every start trips it each time; the device page says so, and the admin can pin "any" for it (today's behavior,
-by choice).
+Public links (phase 4) never show the warning to visitors: a changed certificate stops the link's page (404 page
+of the proxy's own, like a link that ended) until an admin accepts it, because a visitor cannot judge it.
+
+This narrows residual 1 to the very first connection, and makes a change visible instead of silent. A device
+whose page makes a new self-signed certificate at every start shows the warning each time; the device page says
+so, and an admin can set "any certificate" for it (today's behavior, by choice).
 
 ### 5c. Downloadable SSH certificates for terminal access
 On the Profile, while the person's terminal window is open, **Get a certificate** makes an ed25519 key pair in
@@ -88,8 +93,11 @@ denied-path tests in `internal/tunnel/server_test.go`.
 - Admins get a new e-mail when a page's certificate changes (5b) and when a certificate is issued (5c).
 - Windows client version 8 needs signing like the others before devices can take it (5e).
 
-## Open questions
-1. 5b: refuse on a changed certificate (proposed), or warn and let the page open?
-2. 5c: allow downloading the private key the browser made, or only offer it to the browser's own download (the
-   same thing in practice)? Proposed: a download, named for the server and the window's end.
-3. 5e: which Windows versions must work: Windows 10/11 and Server 2019+ (proposed), or also Server 2016?
+## Decisions (2026-12-22)
+1. **5b: warn, then open.** A changed certificate shows a warning the person can continue past, for their own
+   sign-in, audited and mailed to admins, until an admin accepts it. An admin pin stays a hard refusal, and public
+   links stop instead of warning visitors.
+2. **5c: a download.** The browser offers the private key it made and the certificate as files, named for the
+   server and the window's end, with the `ssh -i` command. The server never sees the private key.
+3. **5e: Windows 10 and 11, and Server 2019 or later.** These have the built-in OpenSSH with a working `-R`.
+   Server 2016 is not supported.
