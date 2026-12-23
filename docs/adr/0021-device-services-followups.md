@@ -82,6 +82,17 @@ private address, names resolved at each connect). Nothing changes on the server:
 system-scope script device. Windows OpenSSH's `-R` is tested on Windows 10 1809 and later, and on Server 2019 and
 later, before release.
 
+### 5a as built (2026-12-22)
+As above, plus one thing the design missed: the console's way back (`/__remotehound/back?r=…`) could itself be
+forwarded by the link's owner, so the first hop also sets a one-time host-only cookie (`__Host-rh_svc_open_<id>`, one per link, 60 s)
+and the way back needs it. Each hop's code is single-use, kept as its SHA-256, and lasts 30 seconds. A server with no
+public URL refuses to open pages instead of skipping the check. THREAT_MODEL E10 residual 7 is closed.
+
+Review follow-ups (tunnel-security-reviewer, P3 only): each link gets its own
+open cookie, so two pages opened at once both work; a browser not signed in
+to the console is told to sign in there; `c=` and `r=` are masked in
+Caddy's logs; the remaining page-script case is recorded in E10.
+
 ## Order
 5a first (it closes a known gap), then 5b, 5c, 5d and 5e. Each one needs a review by the `tunnel-security-reviewer`
 agent and the usual checks. 5c and 5e change what a key can do on the tunnel or on a device, so each also gets

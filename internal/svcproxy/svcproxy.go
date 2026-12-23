@@ -45,10 +45,16 @@ import (
 
 // Limits.
 const (
-	LinkTTL        = 60 * time.Second // a one-time link
-	MaxSignIn      = 8 * time.Hour    // a sign-in on a service host, at most
-	MaxConns       = 32               // concurrent requests per sign-in
-	OpenPath       = "/__remotehound/open"
+	LinkTTL   = 60 * time.Second // a one-time link
+	MaxSignIn = 8 * time.Hour    // a sign-in on a service host, at most
+	MaxConns  = 32               // concurrent requests per sign-in
+	OpenPath  = "/__remotehound/open"
+	// BackPath is where the console sends the browser back after checking
+	// that it belongs to the link's owner (ADR-0021 5a), with a second code.
+	BackPath = "/__remotehound/back"
+	// ConfirmPath is the console's own route that makes that check.
+	ConfirmPath    = "/api/v1/web/confirm"
+	BounceTTL      = 30 * time.Second // each of the two hops through the console
 	maxLinks       = 10000
 	maxGrants      = 10000
 	labelLen       = 10
@@ -111,6 +117,8 @@ type Proxy struct {
 	Now          func() time.Time
 
 	mu      sync.Mutex
+	bounces map[string]*link  // sha256(code) -> a link redeemed, on its way through the console (ADR-0021 5a)
+	backs   map[string]*link  // sha256(code) -> a link the console confirmed, on its way back
 	links   map[string]*link  // sha256(token) -> link
 	grants  map[string]*grant // sha256(cookie) -> grant
 	pub     map[string]*grant // public link host label -> its proxy (public.go)
@@ -123,6 +131,10 @@ type link struct {
 	target  Target
 	label   string
 	expires time.Time
+	// browser: SHA-256 of the one-time cookie set on the page's host when the
+	// link was redeemed; the way back from the console needs that same
+	// browser, so a confirmed code cannot be forwarded either (ADR-0021 5a).
+	browser string
 }
 
 type grant struct {
@@ -166,6 +178,19 @@ func (p *Proxy) cookieName() string {
 		return "rh_svc"
 	}
 	return "__Host-rh_svc"
+}
+
+// openCookie marks the browser that redeemed l, until it comes back from
+// the console. Each link has its own (named from the nonce's hash), so two
+// pages opened at once do not overwrite each other. Its name starts with
+// cookieName, so the device never sees it nor can set it by a header; a
+// page's own script can still plant one on its host (THREAT_MODEL E10).
+func (p *Proxy) openCookie(l *link) string { return p.cookieName() + "_open_" + l.browser[:8] }
+
+// ownCookie: the proxy's own cookies on a host are every name that starts
+// with its cookie name (rh_svc, rh_svc_open; rh_pub on a public link).
+func ownCookie(name, prefix string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), strings.ToLower(prefix))
 }
 
 func hash(s string) string {
@@ -260,6 +285,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == OpenPath {
 		p.redeem(w, r, label, t)
+		return
+	}
+	if r.URL.Path == BackPath {
+		p.finish(w, r, label, t)
 		return
 	}
 	if !sameOrigin(r) {
@@ -378,6 +407,140 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 	case subtle.ConstantTimeCompare([]byte(l.label), []byte(label)) != 1 || l.target.ServiceID != t.ServiceID:
 		p.Hooks.Denied(r, "wrong_host", map[string]any{"service": l.target.ServiceID})
 		p.signedOut(w, r, "bad_link")
+		return
+	}
+	if reason := p.Hooks.Live(l.owner, t, now, now); reason != "" {
+		p.Hooks.Denied(r, reason, map[string]any{"service": t.ServiceID})
+		p.signedOut(w, r, reason)
+		return
+	}
+	// ADR-0021 5a: the link alone signs nobody in. The browser goes to the
+	// console, top level, where its own session cookie shows whose it is;
+	// only the link's owner is sent back with a second code. A link sent to
+	// someone else (login CSRF) ends there.
+	if p.ConsoleURL == "" {
+		p.page(w, http.StatusServiceUnavailable, "Not set up", "This server has no public URL, so it cannot check who opens this page.")
+		return
+	}
+	nonce := ids.Hex(32)
+	l.browser = hash(nonce)
+	code := p.stash(&p.bounces, l, now)
+	if code == "" {
+		p.page(w, http.StatusServiceUnavailable, "Busy", "Too many pages are being opened at once. Try again in a moment.")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: p.openCookie(l), Value: nonce, Path: "/", HttpOnly: true, Secure: !p.Insecure,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(2 * BounceTTL / time.Second)})
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, strings.TrimSuffix(p.ConsoleURL, "/")+ConfirmPath+"?"+url.Values{"c": {code}}.Encode(), http.StatusSeeOther)
+}
+
+// stash keeps l under a new one-time code for BounceTTL and returns the code
+// ("" when too many are waiting).
+func (p *Proxy) stash(m *map[string]*link, l *link, now time.Time) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if *m == nil {
+		*m = map[string]*link{}
+	}
+	for k, x := range *m {
+		if now.After(x.expires) {
+			delete(*m, k)
+		}
+	}
+	if len(*m) >= maxLinks {
+		return ""
+	}
+	code := ids.Hex(32)
+	c := *l
+	c.expires = now.Add(BounceTTL)
+	(*m)[hash(code)] = &c
+	return code
+}
+
+// take removes and returns the link kept under code, if it has not expired.
+func (p *Proxy) take(m map[string]*link, code string, now time.Time) *link {
+	if code == "" || len(code) > 128 {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	l := m[hash(code)]
+	delete(m, hash(code)) // one use, whatever happens next
+	if l == nil || now.After(l.expires) {
+		return nil
+	}
+	return l
+}
+
+// Confirm is the console's half of opening a page (GET ConfirmPath?c=):
+// o is the browser's console sign-in (nil when it has none). Only the
+// link's owner, in the same console session, is sent back to the page's
+// host; anyone else gets a page that says so, and the link is spent.
+func (p *Proxy) Confirm(w http.ResponseWriter, r *http.Request, o *Owner) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	now := p.now()
+	l := p.take(p.bounces, r.URL.Query().Get("c"), now)
+	switch {
+	case l == nil:
+		p.Hooks.Denied(r, "bad_link", nil)
+		p.page(w, http.StatusForbidden, "Open it from RemoteHound", "This link has expired or was already used. Open the page from the device's page in RemoteHound.")
+		return
+	case o == nil:
+		p.Hooks.Denied(r, "wrong_browser", map[string]any{"service": l.target.ServiceID, "owner": l.owner.UserID})
+		p.page(w, http.StatusForbidden, "Sign in to RemoteHound",
+			"This browser is not signed in to RemoteHound at "+p.ConsoleURL+". Sign in there, then open the page again from the device's page.")
+		return
+	case o.UserID != l.owner.UserID || o.SID != l.owner.SID || o.Gen != l.owner.Gen:
+		p.Hooks.Denied(r, "wrong_browser", map[string]any{"service": l.target.ServiceID, "owner": l.owner.UserID})
+		p.page(w, http.StatusForbidden, "This link is not yours",
+			"This page was opened by another RemoteHound user, or in another browser. Open it yourself from the device's page in RemoteHound.")
+		return
+	}
+	code := p.stash(&p.backs, l, now)
+	if code == "" {
+		p.page(w, http.StatusServiceUnavailable, "Busy", "Too many pages are being opened at once. Try again in a moment.")
+		return
+	}
+	http.Redirect(w, r, p.URL(l.label)+BackPath+"?"+url.Values{"r": {code}}.Encode(), http.StatusSeeOther)
+}
+
+// finish signs the browser in on the page's host once the console has
+// confirmed it (GET BackPath?r=).
+func (p *Proxy) finish(w http.ResponseWriter, r *http.Request, label string, t Target) {
+	if r.Method != http.MethodGet {
+		p.page(w, http.StatusMethodNotAllowed, "Not allowed", "Open this page from RemoteHound.")
+		return
+	}
+	if m := r.Header.Get("Sec-Fetch-Mode"); m != "" && (m != "navigate" || r.Header.Get("Sec-Fetch-Dest") != "document") {
+		p.Hooks.Denied(r, "not_navigation", nil)
+		p.signedOut(w, r, "bad_link")
+		return
+	}
+	now := p.now()
+	l := p.take(p.backs, r.URL.Query().Get("r"), now)
+	switch {
+	case l == nil:
+		p.Hooks.Denied(r, "bad_link", nil)
+		p.signedOut(w, r, "bad_link")
+		return
+	case subtle.ConstantTimeCompare([]byte(l.label), []byte(label)) != 1 || l.target.ServiceID != t.ServiceID:
+		p.Hooks.Denied(r, "wrong_host", map[string]any{"service": l.target.ServiceID})
+		p.signedOut(w, r, "bad_link")
+		return
+	}
+	nonce := ""
+	if c, err := r.Cookie(p.openCookie(l)); err == nil {
+		nonce = c.Value
+		http.SetCookie(w, &http.Cookie{Name: p.openCookie(l), Value: "", Path: "/", HttpOnly: true, Secure: !p.Insecure,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+	if nonce == "" || subtle.ConstantTimeCompare([]byte(hash(nonce)), []byte(l.browser)) != 1 {
+		p.Hooks.Denied(r, "wrong_browser", map[string]any{"service": t.ServiceID, "owner": l.owner.UserID})
+		p.page(w, http.StatusForbidden, "This link is not yours",
+			"This page was opened in another browser. Open it yourself from the device's page in RemoteHound.")
 		return
 	}
 	if reason := p.Hooks.Live(l.owner, t, now, now); reason != "" {
@@ -586,7 +749,7 @@ func dropCookie(h http.Header, name string) {
 		for _, part := range strings.Split(v, ";") {
 			part = strings.TrimSpace(part)
 			n, _, _ := strings.Cut(part, "=")
-			if part == "" || strings.TrimSpace(n) == name {
+			if part == "" || ownCookie(n, name) {
 				continue
 			}
 			kept = append(kept, part)
@@ -609,7 +772,7 @@ func cleanResponse(h http.Header, cookieName string) {
 		h.Del("Set-Cookie")
 		for _, v := range vs {
 			c, err := http.ParseSetCookie(v)
-			if err != nil || c.Domain != "" || strings.EqualFold(c.Name, cookieName) || hasDomainAttr(v) {
+			if err != nil || c.Domain != "" || ownCookie(c.Name, cookieName) || hasDomainAttr(v) {
 				continue
 			}
 			h.Add("Set-Cookie", v)

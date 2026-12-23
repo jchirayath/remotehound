@@ -138,6 +138,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/approve", priv(s.decideExtraService(device.DecisionApprove)))
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/refuse", priv(s.decideExtraService(device.DecisionRefuse)))
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/open", s.requireAuth(s.limit(connect, http.HandlerFunc(s.openWebService))))
+	// ADR-0021 5a: not requireAuth: a browser that is not signed in gets a page that says so, not a 401.
+	mux.Handle("GET "+svcproxy.ConfirmPath, s.limit(connect, http.HandlerFunc(s.confirmWebOpen)))
 	mux.Handle("PUT /api/v1/devices/{id}/extra-services/{svc}/certificate", priv(s.putExtraCertificate))
 	mux.Handle("POST /api/v1/devices/{id}/extra-services/{svc}/public-links", priv(s.createPublicLink))
 	mux.Handle("GET /api/v1/devices/{id}/public-links", priv(s.listPublicLinks))

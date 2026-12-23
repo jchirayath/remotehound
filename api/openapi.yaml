@@ -330,6 +330,16 @@ paths:
         "200": { description: revoked, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/PublicLink" } } } } } }
         "403": { description: AUTH_FORBIDDEN }
         "404": { description: "DEVICE_NOT_FOUND, PUBLIC_LINK_NOT_FOUND" }
+  /api/v1/web/confirm:
+    get:
+      tags: [devices]
+      summary: "The console's hop when a web-page link is opened (ADR-0021 5a). A page's host sends the browser here, top level, with a one-time code; if the browser's console session is the link owner's, it is sent back to the page's host with a second one-time code (30 s), otherwise it gets a page saying the link is not theirs and the link is spent. Not called by the UI. A denial is audited session.web_denied with reason wrong_browser."
+      parameters:
+        - { name: c, in: query, required: true, schema: { type: string } }
+      responses:
+        "303": { description: "back to the page's host (/__remotehound/back?r=…)" }
+        "403": { description: "an HTML page: expired, already used, or not this browser's link" }
+        "404": { description: "web pages are off on this server" }
   /api/v1/devices/{id}/extra-services/{svc}/open:
     parameters:
       - { $ref: "#/components/parameters/Id" }

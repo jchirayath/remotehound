@@ -72,14 +72,21 @@ type browser struct {
 	h      *harness
 	host   string
 	cookie string
+	open   string // the one-time cookie between the first hop and the way back
 }
 
 func (b *browser) get(path string) (int, http.Header, string) {
 	b.t.Helper()
 	req, _ := http.NewRequest("GET", b.h.srv.URL+path, nil)
 	req.Host = b.host
-	if b.cookie != "" {
-		req.Header.Set("Cookie", b.cookie)
+	var cks []string
+	for _, c := range []string{b.cookie, b.open} {
+		if c != "" {
+			cks = append(cks, c)
+		}
+	}
+	if len(cks) > 0 {
+		req.Header.Set("Cookie", strings.Join(cks, "; "))
 	}
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := c.Do(req)
@@ -89,11 +96,36 @@ func (b *browser) get(path string) (int, http.Header, string) {
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
 	for _, ck := range res.Cookies() {
-		if ck.Name == "rh_svc" {
+		switch {
+		case ck.Name == "rh_svc":
 			b.cookie = ck.Name + "=" + ck.Value
+		case strings.HasPrefix(ck.Name, "rh_svc_open_") && ck.MaxAge > 0:
+			b.open = ck.Name + "=" + ck.Value
+		case strings.HasPrefix(ck.Name, "rh_svc_open_"):
+			b.open = ""
 		}
 	}
 	return res.StatusCode, res.Header, string(body)
+}
+
+// confirm is the console's hop (ADR-0021 5a): h's own console session
+// answers the page host's redirect; it returns where the console sends the
+// browser next (or "" with the status when it refuses).
+func confirmHop(t *testing.T, h *harness, location string) (int, string) {
+	t.Helper()
+	u, err := url.Parse(location)
+	if err != nil || u.Path != "/api/v1/web/confirm" {
+		t.Fatalf("redeem went to %q", location)
+	}
+	req, _ := http.NewRequest("GET", h.srv.URL+u.RequestURI(), nil)
+	c := *h.client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode, res.Header.Get("Location")
 }
 
 // open asks the console for a link and follows it on the service host.
@@ -110,8 +142,17 @@ func open(t *testing.T, h *harness, devID, svcID string) *browser {
 		t.Fatalf("link %q", o.Data.URL)
 	}
 	b := &browser{t: t, h: h, host: u.Host}
-	if st, hdr, _ := b.get(u.RequestURI()); st != 303 || hdr.Get("Location") != "/" || b.cookie == "" {
+	st, hdr, _ := b.get(u.RequestURI())
+	if st != 303 || b.open == "" {
 		t.Fatalf("redeem: %d %v", st, hdr)
+	}
+	st, back := confirmHop(t, h, hdr.Get("Location"))
+	bu, err := url.Parse(back)
+	if st != 303 || err != nil || bu.Host != u.Host || bu.Path != "/__remotehound/back" {
+		t.Fatalf("confirm: %d %q", st, back)
+	}
+	if st, hdr, _ := b.get(bu.RequestURI()); st != 303 || hdr.Get("Location") != "/" || b.cookie == "" || b.open != "" {
+		t.Fatalf("back: %d %v", st, hdr)
 	}
 	return b
 }
@@ -327,4 +368,49 @@ func serveWebPage(t *testing.T, d *taskDevice) {
 	}), ReadHeaderTimeout: 5 * time.Second}
 	go srv.Serve(ln) //nolint:errcheck // ends with the test's tunnel
 	t.Cleanup(func() { srv.Close() })
+}
+
+// ADR-0021 5a: a link Open made for one person signs in nobody else, even
+// someone who may open the same page, and not a browser without a console
+// sign-in (THREAT_MODEL E10, login CSRF).
+func TestWebServiceLinkBoundToItsOwner(t *testing.T) {
+	h := startWith(t, map[string]string{"RH_SERVICE_DOMAIN": webDomain})
+	d, ex := webDevice(t, h)
+	var o struct {
+		Data struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	mint := func() *url.URL {
+		h.do("POST", "/api/v1/devices/"+d.id+"/extra-services/"+ex.ID+"/open", nil, 200, &o)
+		u, _ := url.Parse(o.Data.URL)
+		return u
+	}
+	other := h.as(newUser(t, h, "bo@example.com", model.RoleAdmin))
+	anon := &harness{t: t, srv: h.srv, client: &http.Client{}}
+	for name, who := range map[string]*harness{"another admin": other, "not signed in": anon} {
+		u := mint()
+		b := &browser{t: t, h: who, host: u.Host}
+		st, hdr, _ := b.get(u.RequestURI())
+		if st != 303 {
+			t.Fatalf("%s: redeem %d", name, st)
+		}
+		if st, back := confirmHop(t, who, hdr.Get("Location")); st != 403 || back != "" {
+			t.Fatalf("%s: the console sent them back (%d %q)", name, st, back)
+		}
+		if st, _, body := b.get("/"); st == 200 || strings.Contains(body, "DEVICE-PAGE") {
+			t.Fatalf("%s: signed in", name)
+		}
+	}
+	wantAudit(t, h, "session.web_denied", "", 2)
+	// The owner's own way back, sent to another browser: refused there.
+	u := mint()
+	b := &browser{t: t, h: h, host: u.Host}
+	_, hdr, _ := b.get(u.RequestURI())
+	_, back := confirmHop(t, h, hdr.Get("Location"))
+	bu, _ := url.Parse(back)
+	thief := &browser{t: t, h: other, host: u.Host}
+	if st, _, _ := thief.get(bu.RequestURI()); st != 403 || thief.cookie != "" {
+		t.Fatalf("a forwarded way back signed in: %d", st)
+	}
 }

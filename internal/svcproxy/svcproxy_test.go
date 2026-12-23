@@ -110,16 +110,71 @@ func signIn(t *testing.T, p *Proxy, h *fakeHooks) string {
 	if u.Host != label+".rh-services.net" || u.Path != OpenPath || u.Scheme != "https" {
 		t.Fatalf("link %s", link)
 	}
-	w := do(p, "GET", link, nil)
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+	return follow(t, p, link, owner, nil)
+}
+
+// follow takes a link through all three hops (ADR-0021 5a): the page's host
+// (which marks the browser and sends it to the console), the console's
+// check with the browser's console sign-in o, and back. It returns the
+// sign-in cookie to send.
+func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string) string {
+	t.Helper()
+	w := do(p, "GET", link, hdr)
+	loc := w.Header().Get("Location")
+	if w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, p.ConsoleURL+ConfirmPath+"?c=") {
 		t.Fatalf("redeem: %d %s", w.Code, w.Body)
 	}
-	c := w.Result().Cookies()
-	if len(c) != 1 || c[0].Name != "__Host-rh_svc" || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode ||
-		c[0].Domain != "" || c[0].Path != "/" {
+	open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
+	if !open.Secure || !open.HttpOnly || open.Domain != "" || open.MaxAge <= 0 || open.MaxAge > 60 {
+		t.Fatalf("open cookie %+v", open)
+	}
+	cw := httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", loc, nil), &o)
+	back := cw.Header().Get("Location")
+	if cw.Code != http.StatusSeeOther || !strings.HasPrefix(back, "https://"+label+".rh-services.net"+BackPath+"?r=") {
+		t.Fatalf("confirm: %d %s", cw.Code, cw.Body)
+	}
+	h2 := map[string]string{"Cookie": open.Name + "=" + open.Value}
+	for k, v := range hdr {
+		if k == "Cookie" {
+			v = h2["Cookie"] + "; " + v
+		}
+		h2[k] = v
+	}
+	w = do(p, "GET", back, h2)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+		t.Fatalf("back: %d %s", w.Code, w.Body)
+	}
+	c := cookieNamed(t, w, "__Host-rh_svc")
+	if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Domain != "" || c.Path != "/" {
 		t.Fatalf("cookie %+v", c)
 	}
-	return c[0].Name + "=" + c[0].Value
+	if cookiePrefixed(t, w, "__Host-rh_svc_open_").MaxAge >= 0 {
+		t.Fatal("the open cookie was not cleared")
+	}
+	return c.Name + "=" + c.Value
+}
+
+func cookiePrefixed(t *testing.T, w *httptest.ResponseRecorder, prefix string) *http.Cookie {
+	t.Helper()
+	for _, c := range w.Result().Cookies() {
+		if strings.HasPrefix(c.Name, prefix) {
+			return c
+		}
+	}
+	t.Fatalf("no cookie %s* in %v", prefix, w.Result().Cookies())
+	return nil
+}
+
+func cookieNamed(t *testing.T, w *httptest.ResponseRecorder, name string) *http.Cookie {
+	t.Helper()
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no cookie %s in %v", name, w.Result().Cookies())
+	return nil
 }
 
 func TestHostsOutsideTheServiceDomain(t *testing.T) {
@@ -363,7 +418,7 @@ func TestHTTPSPin(t *testing.T) {
 	}{{"", 200}, {right, 200}, {strings.Repeat("ab:", 31) + "ab", http.StatusBadGateway}} {
 		h := &fakeHooks{addr: up.Listener.Addr().String(),
 			target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "https", TargetHost: "192.168.1.1", TargetPort: 443, CertFingerprint: tc.pin}}
-		p := &Proxy{Domain: "rh-services.net", Hooks: h}
+		p := &Proxy{Domain: "rh-services.net", ConsoleURL: "https://rh.example.com", Hooks: h}
 		ck := signIn(t, p, h)
 		w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck})
 		if w.Code != tc.want {
@@ -469,13 +524,160 @@ func TestRedeemOnlyByNavigationAndNeverSwapsPeople(t *testing.T) {
 		t.Fatalf("image redeemed a link: %d", w.Code)
 	}
 	ck := signIn(t, p, h)
+	// Signed in to the console as someone else, a person cannot sign in
+	// with another's link at all; and a browser already signed in on the page
+	// as one person is never switched to another (both: login CSRF).
 	other := Owner{UserID: "usr_attacker", Gen: 1, IssuedAt: time.Now()}
 	link, _ = p.Mint(other, h.target, label)
 	w := do(p, "GET", link, map[string]string{"Cookie": ck, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
-	if w.Code != http.StatusConflict || len(w.Result().Cookies()) != 0 {
-		t.Fatalf("someone else's link replaced a sign-in: %d", w.Code)
+	cw := httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), &owner)
+	if cw.Code != http.StatusForbidden || cw.Header().Get("Location") != "" {
+		t.Fatalf("another person's link confirmed by this browser: %d", cw.Code)
+	}
+	link, _ = p.Mint(other, h.target, label)
+	w = do(p, "GET", link, nil)
+	open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
+	cw = httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), &other)
+	w = do(p, "GET", cw.Header().Get("Location"), map[string]string{"Cookie": ck + "; " + open.Name + "=" + open.Value,
+		"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("someone else's sign-in replaced this one: %d", w.Code)
 	}
 	if w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck}); w.Code != 200 {
 		t.Fatalf("the person's own sign-in was ended: %d", w.Code)
+	}
+}
+
+// ADR-0021 5a: a link, or the code the console sends back, forwarded to
+// another browser signs nobody in there.
+func TestForwardedLinksSignNobodyIn(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "DEVICE-CONTENT") }))
+	victim := Owner{UserID: "usr_victim", SID: "sid_v", Gen: 1, IssuedAt: time.Now()}
+	// 1. The link itself, opened by someone signed in to the console as
+	// themselves, or not signed in at all.
+	for name, o := range map[string]*Owner{"another person": &victim, "not signed in": nil, "another session": {UserID: owner.UserID, SID: "other", Gen: owner.Gen}} {
+		link, _ := p.Mint(owner, h.target, label)
+		w := do(p, "GET", link, nil)
+		cw := httptest.NewRecorder()
+		p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), o)
+		want := "not yours"
+		if o == nil {
+			want = "Sign in to RemoteHound"
+		}
+		if cw.Code != http.StatusForbidden || cw.Header().Get("Location") != "" || !strings.Contains(cw.Body.String(), want) {
+			t.Fatalf("%s: %d %s", name, cw.Code, cw.Body)
+		}
+	}
+	// 2. The way back, confirmed in the owner's browser and then sent on:
+	// the other browser lacks the cookie the first hop set.
+	link, _ := p.Mint(owner, h.target, label)
+	w := do(p, "GET", link, nil)
+	cw := httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), &owner)
+	back := cw.Header().Get("Location")
+	if w := do(p, "GET", back, nil); w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("a forwarded way back: %d %v", w.Code, w.Result().Cookies())
+	}
+	// Spent: not even the right browser can use it afterwards.
+	open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
+	if w := do(p, "GET", back, map[string]string{"Cookie": open.Name + "=" + open.Value}); w.Code != http.StatusForbidden {
+		t.Fatalf("a spent way back: %d", w.Code)
+	}
+	// 3. The console's code used twice, or late.
+	link, _ = p.Mint(owner, h.target, label)
+	loc := do(p, "GET", link, nil).Header().Get("Location")
+	p.Confirm(httptest.NewRecorder(), httptest.NewRequest("GET", loc, nil), &owner)
+	cw = httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", loc, nil), &owner)
+	if cw.Code != http.StatusForbidden {
+		t.Fatalf("confirm twice: %d", cw.Code)
+	}
+	now := time.Now()
+	p.Now = func() time.Time { return now }
+	link, _ = p.Mint(owner, h.target, label)
+	loc = do(p, "GET", link, nil).Header().Get("Location")
+	p.Now = func() time.Time { return now.Add(BounceTTL + time.Second) }
+	cw = httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", loc, nil), &owner)
+	if cw.Code != http.StatusForbidden {
+		t.Fatalf("confirm late: %d", cw.Code)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := strings.Count(strings.Join(h.denied, ","), "wrong_browser"); n != 4 {
+		t.Fatalf("wrong_browser audited %d times: %v", n, h.denied)
+	}
+}
+
+// The device never sees the proxy's cookies and cannot set any of them.
+func TestOwnCookiesStayOwn(t *testing.T) {
+	hd := http.Header{}
+	hd.Set("Cookie", "__Host-rh_svc=a; __Host-rh_svc_open=b; app=1")
+	dropCookie(hd, "__Host-rh_svc")
+	if hd.Get("Cookie") != "app=1" {
+		t.Fatalf("sent to the device: %q", hd.Get("Cookie"))
+	}
+	rh := http.Header{}
+	rh.Add("Set-Cookie", "__Host-rh_svc_open=x; Path=/")
+	rh.Add("Set-Cookie", "__host-RH_SVC=y; Path=/")
+	rh.Add("Set-Cookie", "app=2; Path=/")
+	cleanResponse(rh, "__Host-rh_svc")
+	if vs := rh.Values("Set-Cookie"); len(vs) != 1 || !strings.HasPrefix(vs[0], "app=2") {
+		t.Fatalf("set by the device: %v", vs)
+	}
+}
+
+// Two pages opened at once (a double click) both sign in: each link has its
+// own open cookie.
+func TestTwoOpensAtOnce(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	var backs, opens []string
+	for i := 0; i < 2; i++ {
+		link, _ := p.Mint(owner, h.target, label)
+		w := do(p, "GET", link, nil)
+		open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
+		cw := httptest.NewRecorder()
+		p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), &owner)
+		backs, opens = append(backs, cw.Header().Get("Location")), append(opens, open.Name+"="+open.Value)
+	}
+	if strings.Split(opens[0], "=")[0] == strings.Split(opens[1], "=")[0] {
+		t.Fatal("two links share one open cookie")
+	}
+	jar := opens[0] + "; " + opens[1]
+	for i, back := range backs {
+		if w := do(p, "GET", back, map[string]string{"Cookie": jar}); w.Code != http.StatusSeeOther {
+			t.Fatalf("open %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+}
+
+// The way back works only for the service it was made for: a host that now
+// serves another service refuses it.
+func TestWayBackForAnotherService(t *testing.T) {
+	p, h, _ := setup(t, http.NotFoundHandler())
+	link, _ := p.Mint(owner, h.target, label)
+	w := do(p, "GET", link, nil)
+	open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
+	cw := httptest.NewRecorder()
+	p.Confirm(cw, httptest.NewRequest("GET", w.Header().Get("Location"), nil), &owner)
+	h.mu.Lock()
+	h.target.ServiceID = "svc_2"
+	h.denied = nil
+	h.mu.Unlock()
+	w = do(p, "GET", cw.Header().Get("Location"), map[string]string{"Cookie": open.Name + "=" + open.Value})
+	if w.Code == http.StatusSeeOther {
+		t.Fatalf("a way back used for another service: %d", w.Code)
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-rh_svc" && c.MaxAge > 0 {
+			t.Fatal("signed in to another service")
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.denied) != 1 || h.denied[0] != "wrong_host" {
+		t.Fatalf("audited: %v", h.denied)
 	}
 }
