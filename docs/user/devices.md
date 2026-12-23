@@ -69,7 +69,7 @@ Continue only if it is the same machine: from then on, RemoteHound sends those p
 
 On a Mac or Linux machine, you can open a terminal with your passkey instead of the machine's password. It is off until someone with root turns it on there, for one account.
 
-**Connecting.** When it applies to you, **Connect SSH** says *as ada, with your passkey*. Select it, confirm with your passkey, and the session opens in a new tab. If your browser holds the tab back, select **Open the session**. One confirmation covers 5 minutes. **Connect with a password instead** is below the button. If you saved your own login, that is used first, and **Connect as ada with my passkey** is below it.
+**Connecting.** When it applies to you, **Connect SSH** says *as ada, with your passkey*. Select it, confirm with your passkey, and the session opens in a new tab. If your browser holds the tab back, select **Open the session**. One confirmation covers 5 minutes. **Connect with a password instead** is below the button. If you saved your own login, that is used first, and **Connect as ada with my passkey** is below it. File transfer works in these sessions too, when **Enable file transfer (SFTP)** is on for the service.
 
 **What you need.** A [passkey](passkeys.md) added **at least 24 hours ago**. The wait gives everyone time to notice a passkey that somebody else added. Only admins can use it at first; an admin can allow operators too.
 

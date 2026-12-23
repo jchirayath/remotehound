@@ -1469,8 +1469,21 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, key string, p
 			params[k] = v
 		}
 	}
-	if passkeyConfirmed {
-		delete(params, "enable-sftp") // guacd opens SFTP with its own login, which has no certificate (ADR-0012)
+	// A certificate session keeps the service's enable-sftp (ADR-0021 5d):
+	// for SSH, guacd opens SFTP as a second login right after the first, with
+	// the same user, so the same certificate (still valid then), and the
+	// device's cert-authority line (restrict,pty) allows the sftp subsystem.
+	// Certificate sign-in is SSH only, so RDP and VNC never get here.
+	// Whatever the login, SFTP is dropped from a read-only session (guacd
+	// gives the owner upload and download whatever read-only says) and from
+	// an at-risk "connect anyway" (the override admits one connection, so
+	// guacd's SFTP login would be refused and the whole session fail).
+	if params["enable-sftp"] != "" && (params["read-only"] == "true" || t.postureOverride) {
+		delete(params, "enable-sftp")
+		opened["sftp_dropped"] = "posture_override"
+		if params["read-only"] == "true" {
+			opened["sftp_dropped"] = "read_only"
+		}
 	}
 	if v, ok := params["security"]; ok {
 		params["security"] = strings.ToLower(strings.TrimSpace(v)) // guacd's values are lowercase; older stored spellings too

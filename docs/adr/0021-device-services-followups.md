@@ -70,7 +70,7 @@ get `enable-sftp` back: guacd needs no second login. For **RDP** and **VNC**, SF
 device. RemoteHound signs a second certificate for it, with the same lifetime and principals as the session's
 own, and passes it as `sftp-private-key` / `sftp-public-key` in the sealed connection. This needs a guacd that
 reads `sftp-public-key`. If the bundled guacd does not, the RDP/VNC part waits, and the ADR says so once it has
-been tested. Uploads and downloads are audited per session, as today.
+been tested. (As built, transfers are not audited one by one: the session is, as for password sessions.)
 
 ### 5e. remotehound-services on Windows
 Windows client version 8 gains `remotehound-services.ps1`, run by an Administrator, with the same commands and
@@ -115,6 +115,29 @@ Caddy's logs; the remaining page-script case is recorded in E10.
   the pin always had. Accept names the fingerprint the admin saw, so a newer change is never accepted by mistake.
 - The first certificate is remembered when the page is first reached through the proxy (an Open or a public link),
   not when the service is approved: nothing connects to it before that.
+
+### 5d as built (2026-12-22)
+
+- **SSH only.** Certificate sign-in (ADR-0012) is SSH only (`passkeyAllowed`), so RDP and VNC never have a
+  certificate session, and the second certificate this section planned for them is not needed. It would be, if
+  certificate sign-in ever covered RDP or VNC.
+- **No second certificate for SSH either.** guacd 1.6.0 opens SFTP as a second SSH login straight after the first
+  (`src/protocols/ssh/ssh.c`, "Reconnecting for SFTP"), with the same user, so the same private key and
+  certificate (`public-key`), which is valid for the connect link's lifetime plus a grace. So the change is that a
+  certificate session keeps the service's `enable-sftp` option instead of dropping it.
+- **The device allows it.** The device's `cert-authority,restrict,pty` line does not block subsystems; checked against
+  a real OpenSSH sshd (download and upload worked with the certificate, and were refused without it).
+- The second login comes from guacd's address for the same device and service as a session that just started, so
+  it is recorded like the SFTP login of a password session today (ADR-0018: a Guacamole reconnect, no alert).
+- SFTP gives the account's files, which the shell already gives: nothing new is reachable, except in a read-only
+  session, where guacd still lets the owner upload and download. So SFTP is dropped from every read-only session,
+  whatever the login (a password session had the same gap). It is dropped from an at-risk "connect anyway" too:
+  the override admits one connection, guacd's SFTP login would be refused and guacd ends the whole session (it
+  already did so for password sessions). `session.open` says so (`sftp_dropped`: `read_only` or `posture_override`).
+- **Known, not fixed here:** guacd's SFTP login can claim another person's pending Connect on the same device and
+  service if both are waiting at once, so that second connection is recorded under the wrong person, and the
+  other person's own connection is recorded without an owner (ADR-0018). A password session with SFTP always
+  could. The proper fix is a listener per Connect link, a separate change.
 
 ## Order
 5a first (it closes a known gap), then 5b, 5c, 5d and 5e. Each one needs a review by the `tunnel-security-reviewer`
