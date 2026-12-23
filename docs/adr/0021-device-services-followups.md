@@ -116,6 +116,31 @@ Caddy's logs; the remaining page-script case is recorded in E10.
 - The first certificate is remembered when the page is first reached through the proxy (an Open or a public link),
   not when the service is approved: nothing connects to it before that.
 
+### 5c as built (2026-12-22)
+
+- **A live list, not a revocation list.** The jump login takes a certificate only if its serial is one of the
+  person's live certificates (`users[].ssh_certs`, with the key's fingerprint), so revoking is clearing that list:
+  closing the window, removing a listed key, signing out, any access change, a passkey reset and terminal access
+  turned off in Settings. Each certificate is also bound to the
+  window it was issued in (`terminal_opened_at`), and opening a window clears the list, so one issued in an earlier
+  window never works again even if it has not expired. Expired entries are pruned when the next one is issued. At
+  most 10 live at once.
+- **What the CA signs.** Exactly one principal, `<user ID>+jump`, no extensions and no critical options, valid from
+  5 minutes before issue until the window ends (12 h 10 m at most). The login refuses a certificate whose principal
+  list is not exactly its own login: x/crypto treats an empty list as valid for any login. It also refuses a host
+  certificate, a certificate inside a certificate, a device key, and an unknown serial; every listed-key check
+  (setting, admin role, window, every 15 s) applies unchanged.
+- **The CA** is ed25519, made on first use (`server.jump_ca_create`), sealed with AAD `jump-ca`, separate from the
+  device login CAs. ed25519 and not a post-quantum signature: OpenSSH certificates have none yet, and ADR-0012's
+  login CA is ed25519 too.
+- **Only ed25519 keys are certified.** That is what the page makes with WebCrypto; an RSA key or a device's key is
+  refused (400).
+- **`ssh-add`, not `ssh -i`.** OpenSSH does not pass `-i` on to the jump login it starts for `-J`, so the card shows a
+  command that loads both files into the agent until the window ends (`ssh-add -t`) and deletes them. The files are
+  two downloads, one button each, so a browser's "several downloads" prompt cannot drop one.
+- **Opening the window still needs one listed key** (`NO_SSH_KEY`), as in ADR-0020 §4: getting a certificate is done
+  inside a window, never instead of opening one.
+
 ## Order
 5a first (it closes a known gap), then 5b, 5c, 5d and 5e. Each one needs a review by the `tunnel-security-reviewer`
 agent and the usual checks. 5c and 5e change what a key can do on the tunnel or on a device, so each also gets

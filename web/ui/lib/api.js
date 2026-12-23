@@ -332,6 +332,12 @@ export const terminal = {
   /** @param {number} hours 1–12 */
   open: (hours) => request('POST', '/api/v1/me/terminal', { body: { hours } }),
   close: () => request('DELETE', '/api/v1/me/terminal'),
+  /**
+   * A certificate for a key made in the browser (ADR-0021 5c): only the public key is sent.
+   * Resolves to {certificate, id, serial, fingerprint, valid_before, terminal}.
+   * @param {string} publicKey one ssh-ed25519 authorized_keys line
+   */
+  issueCert: (publicKey) => request('POST', '/api/v1/me/terminal/certificates', { body: { public_key: publicKey } }),
 }
 
 /* ───────────────────────── public links (ADR-0020 §5) ───────────────────────── */

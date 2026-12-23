@@ -1384,8 +1384,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		// turning it on again opens nothing until people open it themselves.
 		_ = s.Store.Update(func(st *model.State) error {
 			for _, u := range st.Users {
-				if !u.TerminalUntil.IsZero() {
-					u.TerminalUntil = time.Time{}
+				if !u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0 {
+					u.TerminalUntil, u.SSHCerts = time.Time{}, nil // and every jump certificate (ADR-0021 5c)
 					u.Touch(time.Now().UTC())
 				}
 			}

@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +19,11 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/posture"
+	"github.com/jchirayath/remotehound/internal/sshca"
 )
 
 // JumpTargetSuffix ends every jump target name: `<device or service ID>.rh`.
@@ -86,6 +89,46 @@ func (s *Service) JumpKey(userID string, key ssh.PublicKey) (string, bool, bool)
 	return keyID, open, true
 }
 
+// JumpCA implements tunnel.Jump: the jump CA's public key, nil before the
+// first certificate is issued.
+func (s *Service) JumpCA() ssh.PublicKey {
+	var line string
+	s.Store.View(func(st *model.State) {
+		if st.JumpCA != nil {
+			line = st.JumpCA.Public
+		}
+	})
+	if line == "" {
+		return nil
+	}
+	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		return nil
+	}
+	return pk
+}
+
+// JumpCert implements tunnel.Jump: the certificate with serial is still the
+// person's, for this key, and not a device's key.
+func (s *Service) JumpCert(userID string, serial uint64, key ssh.PublicKey) (string, bool, bool) {
+	id, known, open := "", false, false
+	now := time.Now()
+	s.Store.View(func(st *model.State) {
+		u, ok := st.Users[userID]
+		if !ok || IsDeviceKey(st, key) {
+			return
+		}
+		c := u.LiveSSHCert(strconv.FormatUint(serial, 10), now)
+		if c == nil || c.Fingerprint != ssh.FingerprintSHA256(key) {
+			return
+		}
+		id, known = c.ID, true
+		_, why := terminalReason(st, userID, now)
+		open = why == ""
+	})
+	return id, open, known
+}
+
 // AdmitJump implements tunnel.Jump: the service still approved and the
 // device not at risk, without taking a pending "connect anyway".
 func (s *Service) AdmitJump(deviceID, svcKey string) bool {
@@ -107,6 +150,18 @@ func (s *Service) JumpLive(userID, keyID string) string {
 	s.Store.View(func(st *model.State) {
 		var u *model.User
 		if u, why = terminalReason(st, userID, time.Now()); why != "" {
+			return
+		}
+		if strings.HasPrefix(keyID, model.SSHCertPrefix+"_") {
+			for _, c := range u.SSHCerts {
+				if c.ID == keyID {
+					if !u.CertUsable(c, time.Now()) {
+						why = "certificate_expired"
+					}
+					return
+				}
+			}
+			why = "certificate_revoked"
 			return
 		}
 		for _, k := range u.SSHKeys {
@@ -217,3 +272,111 @@ func (s *Service) JumpOpened(sessionID, userID, deviceID, svcKey, clientAddr str
 
 // JumpClosed implements tunnel.Jump.
 func (s *Service) JumpClosed(sessionID string, in, out int64) { s.SessionClosed(sessionID, in, out) }
+
+// jumpCAAAD binds the sealed jump CA to its place in the state.
+const jumpCAAAD = "jump-ca"
+
+// certSkewJump: a certificate starts this early, for clocks that run behind.
+const certSkewJump = 5 * time.Minute
+
+// JumpCertIssued is a certificate made for a person's own key.
+type JumpCertIssued struct {
+	Cert        model.UserSSHCert
+	Certificate string // ssh-ed25519-cert-v01@openssh.com AAAA…
+}
+
+// IssueJumpCert signs key, the person's own public key (made in their
+// browser), as a jump certificate valid until their terminal window ends
+// (ADR-0021 5c). The caller has checked the key's type and confirmed the
+// passkey. Audited user.ssh_cert_issue.
+func (s *Service) IssueJumpCert(ctx context.Context, userID string, key ssh.PublicKey) (JumpCertIssued, error) {
+	refuse := func(err error) (JumpCertIssued, error) {
+		s.Audit.Record(ctx, "user.ssh_cert_issue", outcomeOf(err), "user:"+userID, map[string]any{"fingerprint": ssh.FingerprintSHA256(key)})
+		return JumpCertIssued{}, err
+	}
+	now := time.Now().UTC()
+	var until, window time.Time
+	var why string
+	var deviceKey bool
+	live := 0
+	var ca *model.JumpCA
+	s.Store.View(func(st *model.State) {
+		var u *model.User
+		if u, why = terminalReason(st, userID, now); why != "" {
+			return
+		}
+		until, window, deviceKey, ca = u.TerminalUntil, u.TerminalOpenedAt, IsDeviceKey(st, key), st.JumpCA
+		for _, c := range u.SSHCerts {
+			if u.CertUsable(c, now) {
+				live++
+			}
+		}
+	})
+	switch {
+	case why == "terminal_off":
+		return refuse(apierr.Conflict(apierr.CodeTerminalOff, "Terminal access is off on this server."))
+	case why == "window_closed":
+		return refuse(apierr.Conflict(apierr.CodeValidation, "Open terminal access first: a certificate lasts until the window closes."))
+	case why != "":
+		return refuse(apierr.Forbidden("You may not use terminal access."))
+	case deviceKey:
+		return refuse(apierr.Validation([]apierr.FieldError{{Pointer: "/public_key", Code: "NOT_ALLOWED", Detail: "This is a device's key. Use a key of your own."}}))
+	case live >= model.MaxSSHCerts:
+		return refuse(apierr.Conflict(apierr.CodeValidation, "You hold 10 certificates that still work. Close terminal access to revoke them, then open it again."))
+	}
+	if ca == nil {
+		priv, pub, err := sshca.NewCA()
+		if err != nil {
+			return refuse(apierr.Internal(err))
+		}
+		sealed, err := s.Secrets.Seal(priv, jumpCAAAD)
+		if err != nil {
+			return refuse(apierr.Internal(err))
+		}
+		made := false
+		if err := s.Store.Update(func(st *model.State) error {
+			if st.JumpCA == nil { // another issue may have made it first
+				st.JumpCA, made = &model.JumpCA{Public: pub, Sealed: sealed, CreatedAt: now}, true
+			}
+			ca = st.JumpCA
+			return nil
+		}); err != nil {
+			return refuse(apierr.Internal(err))
+		}
+		if made {
+			s.Audit.Record(ctx, "server.jump_ca_create", audit.Success, "", map[string]any{"ca_fingerprint": sshca.Fingerprint(ca.Public)})
+		}
+	}
+	caPEM, err := s.Secrets.Open(ca.Sealed, jumpCAAAD)
+	if err != nil {
+		return refuse(apierr.Internal(err))
+	}
+	id := ids.New(model.SSHCertPrefix)
+	line, serial, err := sshca.Sign(caPEM, key, sshca.Request{Principal: userID + "+jump", KeyID: "rh:" + userID + ":" + id,
+		NotBefore: now.Add(-certSkewJump), NotAfter: until})
+	if err != nil {
+		return refuse(apierr.Internal(err))
+	}
+	c := model.UserSSHCert{ID: id, Serial: strconv.FormatUint(serial, 10), Fingerprint: ssh.FingerprintSHA256(key), IssuedAt: now, ValidBefore: until, Window: window}
+	err = s.Store.Update(func(st *model.State) error {
+		u, why := terminalReason(st, userID, now)
+		if why != "" || !u.TerminalUntil.Equal(until) || !u.TerminalOpenedAt.Equal(window) {
+			return apierr.Conflict(apierr.CodeValidation, "Your terminal window changed meanwhile. Try again.")
+		}
+		kept := u.SSHCerts[:0]
+		for _, old := range u.SSHCerts {
+			if u.CertUsable(old, now) { // expired, or from an earlier window: gone
+				kept = append(kept, old)
+			}
+		}
+		u.SSHCerts = append(kept, c)
+		u.Touch(now)
+		return nil
+	})
+	if err != nil {
+		return refuse(err)
+	}
+	s.Audit.Record(ctx, "user.ssh_cert_issue", audit.Success, "user:"+userID, map[string]any{"certificate_id": id, "serial": c.Serial,
+		"key_id": "rh:" + userID + ":" + id, "fingerprint": c.Fingerprint, "valid_before": until})
+	return JumpCertIssued{Cert: c, Certificate: line}, nil
+}
