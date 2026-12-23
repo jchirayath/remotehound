@@ -38,13 +38,29 @@ You need OpenSSH 7.3 or later (`ssh -V`), which has `-J`.
 1. Paste one line from your client's public key file (for example `id_ed25519.pub` in your `.ssh` folder) into **Public key**, give it a **Name**, and select **Add key**. Never paste the private key.
 2. Confirm with your passkey: adding a key always asks, whatever the step-up policy.
 
-Keys must be ed25519, or RSA of 3072 bits or more. You can have up to 5. **Remove** (the bin icon) takes a key away at once and ends your open terminal logins.
+Keys must be ed25519, or RSA of 3072 bits or more. You can have up to 5. **Remove** (the bin icon) takes a key away at once, ends your open terminal logins and revokes any certificates you got (below).
 
 ### The window
 
 Choose how long (1, 2, 4, 8 or 12 hours; 8 by default) and select **Open terminal access**. It always asks for your passkey, and only a passkey you added **at least 24 hours ago** counts (`PASSKEY_TOO_NEW` otherwise), so a passkey somebody else slipped onto your account cannot open it. You need at least one SSH key (`NO_SSH_KEY`).
 
 While it is open the card says **Open until** a time. It closes, and your open terminal logins end at once, when the time runs out, when you select **Close**, when you sign out of RemoteHound, or when your role changes. Removing an SSH key, or an admin turning terminal access off in Settings, also ends your open terminal logins at once.
+
+### A certificate instead of a key on this computer
+
+When you are on a computer whose key you have not added (a borrowed laptop, a fresh install), you can get a certificate while your window is open:
+
+1. Select **Get a certificate** and confirm with your passkey. It always asks, and needs a passkey you added at least 24 hours ago.
+2. The page makes a new ed25519 key pair itself and sends RemoteHound only the public half. Select **Download private key** and **Download certificate**. Keep both files together: OpenSSH finds `<key>-cert.pub` next to the key. RemoteHound never sees the private key and cannot show it again.
+3. Run the command the card shows, for example:
+
+   ```
+   chmod 600 ~/Downloads/rh-rh.example.com-20261222-1805 && ssh-add -t 3600 ~/Downloads/rh-rh.example.com-20261222-1805 && rm ~/Downloads/rh-rh.example.com-20261222-1805 ~/Downloads/rh-rh.example.com-20261222-1805-cert.pub
+   ```
+
+   It loads the key and its certificate into your SSH agent until the window ends, then deletes the files. After that the commands below work as they are. (`ssh -i` alone is not enough with `-J`: OpenSSH does not pass it on to the jump login, so use the agent.)
+
+The certificate works only for your jump login and only until your window ends. Closing the window, removing any SSH key, signing out, a change to your role, a passkey reset and an admin turning terminal access off revoke it at once, even if the files are still somewhere. You can hold up to 10 at once. The card lists the ones still valid, and you and every admin are e-mailed for each one. It is still a second way into your account for as long as the window is open, so delete the files once loaded. You still need one SSH key listed to open the window.
 
 ### The commands
 

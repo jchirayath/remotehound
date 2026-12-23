@@ -50,10 +50,21 @@ type terminalView struct {
 	// to add before the first connection instead of trusting it on first use.
 	KnownHosts []string     `json:"known_hosts"`
 	Keys       []sshKeyView `json:"keys"`
+	// Certificates: the person's jump certificates that still work (ADR-0021 5c).
+	Certificates []sshCertView `json:"certificates"`
+}
+
+type sshCertView struct {
+	ID          string    `json:"id"`
+	Serial      string    `json:"serial"`
+	Fingerprint string    `json:"fingerprint"`
+	IssuedAt    time.Time `json:"issued_at"`
+	ValidBefore time.Time `json:"valid_before"`
 }
 
 func (s *Server) terminalViewFor(userID string, a *authz.Actor) terminalView {
-	v := terminalView{Allowed: authz.Can(a, authz.TerminalUse, authz.Any), Login: userID + "+jump", Keys: []sshKeyView{}, KnownHosts: []string{}}
+	v := terminalView{Allowed: authz.Can(a, authz.TerminalUse, authz.Any), Login: userID + "+jump", Keys: []sshKeyView{}, KnownHosts: []string{},
+		Certificates: []sshCertView{}}
 	now := time.Now()
 	s.Store.View(func(st *model.State) {
 		v.Enabled, v.Host, v.Port = st.Settings.TerminalAccess, st.Settings.SSHPublicHost, st.Settings.SSHPublicPort
@@ -69,6 +80,11 @@ func (s *Server) terminalViewFor(userID string, a *authz.Actor) terminalView {
 			typ := strings.SplitN(k.PublicKey, " ", 2)[0]
 			v.Keys = append(v.Keys, sshKeyView{ID: k.ID, Name: k.Name, Type: typ, Fingerprint: k.Fingerprint, AddedAt: k.AddedAt,
 				Waiting: v.Open && !u.KeyUsable(k)})
+		}
+		for _, c := range u.SSHCerts {
+			if u.CertUsable(c, now) {
+				v.Certificates = append(v.Certificates, sshCertView{ID: c.ID, Serial: c.Serial, Fingerprint: c.Fingerprint, IssuedAt: c.IssuedAt, ValidBefore: c.ValidBefore})
+			}
 		}
 	})
 	if s.Tunnel != nil && v.Host != "" && v.Port > 0 {
@@ -182,11 +198,14 @@ func (s *Server) addSSHKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteSSHKey: DELETE /api/v1/me/ssh-keys/{id}. Anyone may remove their own
-// key (it only narrows); open jump logins end at once.
+// key (it only narrows); open jump logins end at once, and the person's jump
+// certificates are revoked too: someone removing a key for a lost laptop
+// expects every way in from it to stop.
 func (s *Server) deleteSSHKey(w http.ResponseWriter, r *http.Request) {
 	a := authz.ActorFrom(r.Context())
 	id := r.PathValue("id")
 	var fp string
+	var certs int
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[a.UserID]
 		if !ok {
@@ -198,6 +217,8 @@ func (s *Server) deleteSSHKey(w http.ResponseWriter, r *http.Request) {
 		}
 		fp = u.SSHKeys[i].Fingerprint
 		u.SSHKeys = slices.Delete(u.SSHKeys, i, i+1)
+		certs = len(u.SSHCerts)
+		u.SSHCerts = nil
 		u.Touch(time.Now().UTC())
 		return nil
 	})
@@ -206,7 +227,7 @@ func (s *Server) deleteSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ended := s.endJump(a.UserID, "key_removed")
-	s.Audit.Record(r.Context(), "user.ssh_key_delete", audit.Success, "user:"+a.UserID, map[string]any{"key_id": id, "fingerprint": fp, "logins_ended": ended})
+	s.Audit.Record(r.Context(), "user.ssh_key_delete", audit.Success, "user:"+a.UserID, map[string]any{"key_id": id, "fingerprint": fp, "logins_ended": ended, "certificates_revoked": certs})
 	writeJSON(w, http.StatusOK, s.terminalViewFor(a.UserID, a), nil)
 }
 
@@ -250,7 +271,9 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return apierr.NotFound(apierr.CodeUserNotFound, "User not found.")
 		}
-		u.TerminalUntil, u.TerminalOpenedAt = until, time.Now().UTC()
+		// A new window: certificates from an earlier one never work again
+		// (ADR-0021 5c; they are bound to it as well).
+		u.TerminalUntil, u.TerminalOpenedAt, u.SSHCerts = until, time.Now().UTC(), nil
 		u.Touch(time.Now().UTC())
 		return nil
 	})
@@ -270,12 +293,13 @@ func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.terminalViewFor(a.UserID, a), nil)
 }
 
-// closeTerminalFor closes userID's terminal window and ends their jump
-// logins (Close, sign out, access changes). It returns how many logins ended.
+// closeTerminalFor closes userID's terminal window, revokes their jump
+// certificates (ADR-0021 5c) and ends their jump logins (Close, sign out,
+// access changes). It returns how many logins ended.
 func (s *Server) closeTerminalFor(userID, reason string) int {
 	_ = s.Store.Update(func(st *model.State) error {
-		if u, ok := st.Users[userID]; ok && !u.TerminalUntil.IsZero() {
-			u.TerminalUntil = time.Time{}
+		if u, ok := st.Users[userID]; ok && (!u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0) {
+			u.TerminalUntil, u.SSHCerts = time.Time{}, nil
 			u.Touch(time.Now().UTC())
 		}
 		return nil
@@ -288,4 +312,51 @@ func (s *Server) endJump(userID, reason string) int {
 		return 0
 	}
 	return s.Tunnel.EndJump(userID, reason)
+}
+
+// issueSSHCert: POST /api/v1/me/terminal/certificates {public_key} (ADR-0021
+// 5c). The browser made the key pair; only the public key comes here. Always
+// confirmed with a passkey, its own confirmation; mailed to the owner and the
+// admins. The certificate lasts until the window ends.
+func (s *Server) issueSSHCert(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		PublicKey string `json:"public_key"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.terminalAllowed(w, r) {
+		return
+	}
+	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(in.PublicKey)))
+	switch {
+	case err != nil || len(strings.TrimSpace(string(rest))) > 0 || len(in.PublicKey) > 16<<10:
+		s.fail(w, r, apierr.Validation([]apierr.FieldError{{Pointer: "/public_key", Code: "INVALID", Detail: "One public key line."}}))
+		return
+	case key.Type() != ssh.KeyAlgoED25519:
+		s.fail(w, r, apierr.Validation([]apierr.FieldError{{Pointer: "/public_key", Code: "NOT_ALLOWED", Detail: "An ed25519 key, as the page makes."}}))
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	open := false
+	s.Store.View(func(st *model.State) {
+		if u, ok := st.Users[a.UserID]; ok {
+			open = u.TerminalOpen(time.Now())
+		}
+	})
+	if !open { // before the passkey prompt: nothing to confirm
+		s.fail(w, r, apierr.Conflict(apierr.CodeValidation, "Open terminal access first: a certificate lasts until the window closes."))
+		return
+	}
+	if !s.stepUpGate(w, r, stepup.ActSSHCertIssue, true) {
+		return
+	}
+	out, err := s.Devices.IssueJumpCert(r.Context(), a.UserID, key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"certificate": out.Certificate, "id": out.Cert.ID, "serial": out.Cert.Serial,
+		"fingerprint": out.Cert.Fingerprint, "valid_before": out.Cert.ValidBefore, "terminal": s.terminalViewFor(a.UserID, a)}, nil)
 }

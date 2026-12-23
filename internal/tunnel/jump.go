@@ -4,11 +4,16 @@ package tunnel
 // server, so the whole policy is here:
 //
 //   - A PERSON, never a device: the login `<user ID>+jump` with one of that
-//     person's SSH public keys (ed25519, or RSA of 3072 bits or more). The
-//     Jump hooks decide, at sign-in and again every jumpTick and before every
-//     channel: terminal access on in Settings, the user an enabled admin
-//     (terminal.use), their terminal window open, the key still theirs. A
-//     "no" closes the login and everything it carries.
+//     person's SSH public keys (ed25519, or RSA of 3072 bits or more), or
+//     with a jump certificate (ADR-0021 5c): a user certificate signed by the
+//     server's jump CA for exactly that login, within its validity, with no
+//     critical options, on an allowed key that is no device's, and whose
+//     serial the person still holds (closing the window, signing out, an
+//     access change and a passkey reset take them all away). The Jump hooks
+//     decide, at sign-in and again every jumpTick and before every channel:
+//     terminal access on in Settings, the user an enabled admin
+//     (terminal.use), their terminal window open, the key or certificate
+//     still theirs. A "no" closes the login and everything it carries.
 //   - It may open only "direct-tcpip" channels to `<device or service ID>.rh`
 //     at a service's identity port (`dev_….rh:22`, `svc_….rh:10003`), each
 //     checked like a Connect (device.connect, enabled, not at risk, approved,
@@ -27,6 +32,7 @@ package tunnel
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/subtle"
 	"errors"
 	"io"
 	"log/slog"
@@ -51,6 +57,13 @@ type Jump interface {
 	// known: the key is one of userID's even though it may not sign in now
 	// (window closed, setting off): a policy refusal, not a failure signal.
 	JumpKey(userID string, key ssh.PublicKey) (keyID string, ok, known bool)
+	// JumpCA is the jump CA's public key (ADR-0021 5c), nil before the
+	// first certificate is issued: then no certificate signs in.
+	JumpCA() ssh.PublicKey
+	// JumpCert reports whether the jump certificate with serial, on key,
+	// may sign in as userID now, and its ID ("crt_…"); known as for JumpKey.
+	// The tunnel has checked the CA's signature, principal and validity.
+	JumpCert(userID string, serial uint64, key ssh.PublicKey) (certID string, ok, known bool)
 	// JumpLive is "" while userID, signed in with keyID, may keep the login;
 	// otherwise why not.
 	JumpLive(userID, keyID string) string
@@ -125,6 +138,9 @@ func (s *Server) authJump(meta ssh.ConnMetadata, userID string, key ssh.PublicKe
 	if !userRe.MatchString(userID) {
 		return authFail(meta, "malformed jump login")
 	}
+	if cert, ok := key.(*ssh.Certificate); ok {
+		return s.authJumpCert(meta, j, userID, cert)
+	}
 	if !PersonKeyAllowed(key) {
 		return authFail(meta, "jump key is not ed25519 or RSA (3072+ bits)")
 	}
@@ -138,6 +154,45 @@ func (s *Server) authJump(meta ssh.ConnMetadata, userID string, key ssh.PublicKe
 	}
 	countJump("signed_in")
 	return &ssh.Permissions{Extensions: map[string]string{"jump_user": userID, "jump_key": keyID, "key_fp": ssh.FingerprintSHA256(key)}}, nil
+}
+
+// authJumpCert admits `<user ID>+jump` with a jump certificate (ADR-0021 5c).
+// The SSH layer has already checked that the client holds cert.Key's
+// private key; here the certificate itself is checked, then the person.
+func (s *Server) authJumpCert(meta ssh.ConnMetadata, j Jump, userID string, cert *ssh.Certificate) (*ssh.Permissions, error) {
+	ca := j.JumpCA()
+	if ca == nil {
+		return authFail(meta, "no jump certificate was issued")
+	}
+	// Exactly one principal, this login: x/crypto (like OpenSSH) treats a
+	// certificate without principals as valid for any.
+	if len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != meta.User() {
+		return authFail(meta, "jump certificate is not for this login")
+	}
+	if cert.CertType != ssh.UserCert || !PersonKeyAllowed(cert.Key) {
+		return authFail(meta, "jump certificate is not a user certificate on an allowed key")
+	}
+	if _, nested := cert.Key.(*ssh.Certificate); nested {
+		return authFail(meta, "jump certificate on a certificate")
+	}
+	want := ca.Marshal()
+	checker := ssh.CertChecker{IsUserAuthority: func(auth ssh.PublicKey) bool { return subtle.ConstantTimeCompare(auth.Marshal(), want) == 1 }}
+	// CheckCert: signed by the jump CA, for exactly this login, within its
+	// validity, and no critical option (none is supported).
+	if err := checker.CheckCert(meta.User(), cert); err != nil || !checker.IsUserAuthority(cert.SignatureKey) {
+		return authFail(meta, "jump certificate refused")
+	}
+	certID, ok, known := j.JumpCert(userID, cert.Serial, cert.Key)
+	if !ok {
+		countJump("denied")
+		if known {
+			return authRefuse(meta, "terminal access not open")
+		}
+		return authFail(meta, "jump certificate not held")
+	}
+	countJump("signed_in_certificate")
+	return &ssh.Permissions{Extensions: map[string]string{"jump_user": userID, "jump_key": certID, "key_fp": ssh.FingerprintSHA256(cert.Key),
+		"jump_serial": strconv.FormatUint(cert.Serial, 10)}}, nil
 }
 
 // jumpConn is one open jump login.

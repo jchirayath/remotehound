@@ -351,11 +351,11 @@ func (s *Server) resetUserPasskeys(w http.ResponseWriter, r *http.Request) {
 	var fps []string
 	err = s.Store.Update(func(st *model.State) error {
 		fps = fps[:0]
-		if u, ok := st.Users[id]; ok && (len(u.SSHKeys) > 0 || !u.TerminalUntil.IsZero()) {
+		if u, ok := st.Users[id]; ok && (len(u.SSHKeys) > 0 || !u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0) {
 			for _, k := range u.SSHKeys {
 				fps = append(fps, k.Fingerprint)
 			}
-			u.SSHKeys, u.TerminalUntil = nil, time.Time{}
+			u.SSHKeys, u.TerminalUntil, u.SSHCerts = nil, time.Time{}, nil // jump certificates too (ADR-0021 5c)
 			u.Touch(time.Now().UTC())
 		}
 		return nil

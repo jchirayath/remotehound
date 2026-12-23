@@ -65,6 +65,22 @@ export function replace(el, ...children) {
 }
 
 /** Short-hand for a DocumentFragment of children. */
+/**
+ * Offer text made in the page as a file download (no network): a Blob URL, clicked, then revoked.
+ * @param {string} name @param {string} text @param {string} [type]
+ */
+export function saveText(name, text, type = 'application/octet-stream') {
+  const href = URL.createObjectURL(new Blob([text], { type }))
+  const a = document.createElement('a')
+  a.href = href
+  a.download = name
+  a.rel = 'noopener'
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(href), 10000)
+}
+
 export function frag(...children) {
   const f = document.createDocumentFragment()
   return append(f, children)
