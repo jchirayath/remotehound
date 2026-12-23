@@ -381,6 +381,29 @@ func (n *Notifier) OnAudit(e audit.Event) {
 				factOf("Works until", utcTime(e.Attrs["expires_at"])), factOf("From", e.ClientAddress)),
 			note:   "If this is not expected, revoke the link on the device's page, under Services. Turning public links off in Settings ends every link at once.",
 			action: "Review the device", url: urlRef("/devices/" + strings.TrimPrefix(e.Resource, "device:") + "?tab=services")})
+	case "service.cert_changed":
+		// ADR-0021 5b: an https page presented another certificate than the
+		// one remembered. People see a warning; public links stop. The device
+		// layer says which records are worth a mail (mail false: the page went
+		// back to its certificate, or one more change within 10 minutes, which
+		// the digest counts).
+		if mail, ok := e.Attrs["mail"].(bool); ok && !mail {
+			if restored, _ := e.Attrs["restored"].(bool); !restored {
+				n.foldLocked(CatSecurity) // one more change within 10 minutes: in the digest
+			}
+			return
+		}
+		// A device's pages together get perSourceHour of the shared budget.
+		if !n.takeKeyLocked("cert:"+e.Resource, perSourceHour, n.now()) {
+			n.foldLocked(CatSecurity)
+			return
+		}
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindWebCert, title: "Web page certificate changed: {{DEVICE}}",
+			lead: "A device's web page presented a different certificate from the one RemoteHound remembered. People opening it see a warning they can continue past; its public links stop until an admin accepts the new certificate.",
+			facts: facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Service", e.Attrs["service"]), factOf("Remembered", e.Attrs["remembered"]),
+				factOf("Now", e.Attrs["fingerprint"])),
+			note:   "Expected after the service was reinstalled or its certificate renewed: then select Accept the new certificate under Services. Otherwise something on the device's network may be pretending to be the page.",
+			action: "Review the device", url: urlRef("/devices/" + strings.TrimPrefix(e.Resource, "device:") + "?tab=services")})
 	case "device.login_enable":
 		// ADR-0012: root on the device turned it on; nobody here did.
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindPasskeyLogin, title: "Passkey sign-in turned on: {{DEVICE}}",

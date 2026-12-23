@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, connectEntries, labelFor, MAX_EXTRA,
-  isWeb, webOff, MIN_WEB_CLIENT,
+  isWeb, webOff, MIN_WEB_CLIENT, certState,
 } from '../lib/extra-services-data.js'
 
 const local = { id: 'svc_a', name: 'SSH on port 2222', kind: 'ssh', identity: 10000, target_host: 'localhost', target_port: 2222, local: true, state: 'approved', forwarded: true }
@@ -69,4 +69,16 @@ test('web pages: recognized, kept out of the Connect bar, off without a service 
   const ids = connectEntries({ services: [{ kind: 'ssh' }], extra_services: [web, off, ssh] }).map(x => x['key'])
   assert.deepEqual(ids, ['ssh', 'svc_ssh'])
   assert.equal(MIN_WEB_CLIENT, 14)
+})
+
+test('@feature:devices an https page\'s certificate: pinned wins, then any, then a change, then remembered (ADR-0021 5b)', () => {
+  const fp = 'aa:'.repeat(31) + 'aa'
+  const nw = 'bb:'.repeat(31) + 'bb'
+  assert.equal(certState({ kind: 'http' }), null)
+  assert.equal(certState({ kind: 'https' }).label, 'Not seen yet')
+  assert.deepEqual([certState({ kind: 'https', cert_seen: fp }).label, certState({ kind: 'https', cert_seen: fp }).fingerprint], ['Remembered', fp])
+  const changed = certState({ kind: 'https', cert_seen: fp, cert_changed: nw })
+  assert.deepEqual([changed.label, changed.tone, changed.fingerprint], ['Changed', 'warning', nw])
+  assert.equal(certState({ kind: 'https', cert_seen: fp, cert_changed: nw, cert_any: true }).label, 'Any certificate')
+  assert.equal(certState({ kind: 'https', cert_seen: fp, cert_changed: nw, cert_any: true, cert_fingerprint: fp }).label, 'Pinned')
 })

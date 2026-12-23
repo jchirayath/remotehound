@@ -462,3 +462,39 @@ func TestPublicLinksAreMailedAndCounted(t *testing.T) {
 		t.Fatal("a digest was sent for live links alone")
 	}
 }
+
+// ADR-0021 5b: a changed web page certificate is mailed to admins at once.
+//
+// @feature:devices
+func TestWebCertificateChangeIsMailed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	n, m := newN(&now)
+	n.OnAudit(audit.Event{Event: "service.cert_changed", Outcome: audit.Success, Resource: "device:dev_ada",
+		Attrs: map[string]any{"service": "svc_1", "remembered": "aa:bb", "fingerprint": "cc:dd"}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "certificate changed: Ada laptop") || !strings.Contains(m.msgs[0].body, "cc:dd") ||
+		!strings.Contains(m.msgs[0].body, "Accept the new certificate") || !strings.HasPrefix(m.msgs[0].subject, "🔏") ||
+		strings.Contains(m.msgs[0].subject, "🔗") {
+		t.Fatalf("e-mail: %+v", m.msgs)
+	}
+	// Records the device layer marks mail false (a restore, or one more
+	// change within 10 minutes) send nothing.
+	n.OnAudit(audit.Event{Event: "service.cert_changed", Outcome: audit.Success, Resource: "device:dev_ada",
+		Attrs: map[string]any{"service": "svc_1", "remembered": "aa:bb", "fingerprint": "ee:ff", "mail": false}})
+	if err := n.SendQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 1 {
+		t.Fatalf("mail false sent %d e-mails", len(m.msgs)-1)
+	}
+	// ...but a change not mailed is counted in the security digest.
+	now = now.Add(25 * time.Hour)
+	if err := n.Digest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.msgs) != 2 {
+		t.Fatalf("no digest for a change that was not mailed: %d e-mails", len(m.msgs))
+	}
+}

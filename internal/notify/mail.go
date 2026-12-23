@@ -32,6 +32,7 @@ const (
 	kindPasskey      = "passkey"       // a passkey was added to an account
 	kindTerminal     = "terminal"      // an SSH key was added or terminal access opened (ADR-0020 §4)
 	kindPublicLink   = "public_link"   // a device's web page was shared with a public link (ADR-0020 §5)
+	kindWebCert      = "web_cert"      // a device's https page presented another certificate (ADR-0021 5b)
 	kindKnock        = "knock"         // a knock command opened an address, or was created
 	kindFirewall     = "firewall"      // allowlist changes
 	kindSecurity     = "security"      // the security digest
@@ -60,6 +61,7 @@ var kinds = map[string]kind{
 	kindPasskey:      withLabel(warning, "Passkey added", "🔑"),
 	kindTerminal:     withLabel(warning, "Terminal access", "🔑"),
 	kindPublicLink:   withLabel(warning, "Public link", "🔗"),
+	kindWebCert:      withLabel(warning, "Certificate changed", "🔏"),
 	kindKnock:        withLabel(warning, "Knock", "🔓"),
 	kindFirewall:     withLabel(warning, "Firewall", "🛡️"),
 	kindSecurity:     withLabel(danger, "Security alert", "🚨"),

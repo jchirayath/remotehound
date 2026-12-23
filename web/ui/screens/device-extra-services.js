@@ -4,7 +4,8 @@
  * never add one or change its target. Approving a target on the device's network asks for a passkey,
  * which api.js handles (STEPUP_REQUIRED).
  * Data: device.extra_services; POST /devices/{id}/extra-services/{svc}/approve|refuse|open,
- * PUT /devices/{id}/extra-services/{svc} and …/certificate (an https page's pinned certificate, admins).
+ * PUT /devices/{id}/extra-services/{svc} and …/certificate (an https page's certificate: pin, any, or accept a
+ * changed one — ADR-0021 5b; admins).
  * Web pages (http, https; ADR-0020 §2) open in a new tab on their own address, through a one-time link.
  * Sharing a web page with a public link (§5) is device-public-links.js; its part sits in the page's card.
  */
@@ -15,7 +16,7 @@ import { fieldHelp } from '../lib/help.js'
 import { icon } from '../lib/icons.js'
 import { badge, banner, button, codeBlock, confirmDialog, drawer, field, formError, applyFieldErrors, iconButton, kv, toast, toastError } from '../lib/ui.js'
 import { serviceLabel } from '../lib/format.js'
-import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, isWeb, webOff, MAX_EXTRA } from '../lib/extra-services-data.js'
+import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, isWeb, webOff, certState, MAX_EXTRA } from '../lib/extra-services-data.js'
 
 /**
  * The Services tab's "Added on the device" section, or null when the device cannot have any and has none.
@@ -62,6 +63,39 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
     } finally { btn.disabled = false }
   }
 
+  // ADR-0021 5b: make the changed certificate the remembered one (admins; a dangerous action).
+  const acceptCert = async (ex, btn) => {
+    const ok = await confirmDialog({ title: `Accept the new certificate for ${ex.name}?`,
+      body: `From now on ${ex.cert_changed} is the certificate this page is expected to present, and nobody sees the warning. Accept it only if you know why it changed, for example the service was reinstalled or renewed its certificate.`,
+      confirmLabel: 'Accept the new certificate', tone: 'danger' })
+    if (!ok) return
+    btn.disabled = true
+    try {
+      const r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { accept: ex.cert_changed })
+      toast('New certificate accepted', { tone: 'success' })
+      onChanged(r.data)
+    } catch (err) { toastError(err) } finally { btn.disabled = false }
+  }
+
+  const certPart = (ex) => {
+    const c = certState(ex)
+    if (!c) return null
+    return h('span', null, badge(c.label, c.tone, c.icon), ' ', c.fingerprint ? h('span', { class: 'mono' }, c.fingerprint) : null)
+  }
+
+  const certBanner = (ex) => {
+    const c = certState(ex)
+    if (!c || c.label !== 'Changed') return null
+    let accept = null
+    if (can('device.certificates')) {
+      accept = button({ label: 'Accept the new certificate', icon: 'status.success', variant: 'secondary', size: 'sm' })
+      accept.addEventListener('click', () => acceptCert(ex, accept))
+    }
+    return h('div', null,
+      banner('warning', 'The page\'s certificate changed', `${c.detail} Remembered: ${ex.cert_seen}. Now: ${ex.cert_changed}.`),
+      accept ? h('div', { class: 'btn-row' }, accept) : null)
+  }
+
   const row = (ex) => {
     const st = stateOf(ex.state)
     const web = isWeb(ex)
@@ -97,10 +131,11 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
         ['Forwards to', h('span', { class: 'mono' }, targetLabel(ex)), fieldHelp(ex.local ? 'device.extra_target_local' : 'device.extra_target_network')],
         ['Identity', h('span', { class: 'mono' }, String(ex.identity)), fieldHelp('device.extra_identity')],
         web && ex.web_url ? ['Address', h('span', { class: 'mono' }, ex.web_url), fieldHelp('device.extra_web_url')] : null,
-        ex.kind === 'https' ? ['Certificate', ex.cert_fingerprint ? h('span', { class: 'mono' }, ex.cert_fingerprint) : h('span', { class: 'muted' }, 'Any (not pinned)'), fieldHelp('device.extra_cert_fingerprint')] : null,
+        ex.kind === 'https' ? ['Certificate', certPart(ex), fieldHelp('device.extra_cert')] : null,
         ex.state === 'approved' && !web ? ['Username', ex.username ? h('span', { class: 'mono' }, ex.username) : null] : null,
         ex.state === 'approved' && !web ? ['Password', ex.has_credential ? badge('Stored', 'info', 'object.lock') : h('span', { class: 'muted' }, 'Asked at connect')] : null,
       ].filter(Boolean)),
+      certBanner(ex),
       web && publicLinks ? publicLinks.rowPart(ex) : null)
   }
 
@@ -109,11 +144,14 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
   const webForm = (ex) => {
     const f = { name: field({ id: 'device.extra_name', label: 'Name', value: ex.name, maxlength: 64, required: true }) }
     const pinnable = ex.kind === 'https' && can('device.certificates')
-    if (pinnable) f.fingerprint = field({ id: 'device.extra_cert_fingerprint', label: 'Pinned certificate (SHA-256)', value: ex.cert_fingerprint || '', maxlength: 128, autocomplete: 'off', placeholder: 'Empty: any certificate' })
+    if (pinnable) {
+      f.fingerprint = field({ id: 'device.extra_cert_fingerprint', label: 'Pinned certificate (SHA-256)', value: ex.cert_fingerprint || '', maxlength: 128, autocomplete: 'off', placeholder: 'Empty: remember the first one' })
+      f.any = field({ id: 'device.extra_cert_any', label: 'Accept any certificate (no warning when it changes)', type: 'checkbox', value: !!ex.cert_any })
+    }
     const msg = h('div', { class: 'form__msg' })
     const form = h('form', { class: 'form', novalidate: true, id: 'extra-form' }, msg,
       h('p', { class: 'muted' }, `Forwards to ${targetLabel(ex)}. Only root on the device can change that. The page asks for its own login.`),
-      f.name.el, f.fingerprint?.el || null)
+      f.name.el, f.fingerprint?.el || null, f.any?.el || null)
     const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'extra-form')
     const d = drawer({ title: `Edit ${ex.name}`, content: form,
@@ -124,11 +162,20 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
       const name = f.name.get().trim()
       if (!name) { f.name.setError('Give it a name.'); f.name.input.focus(); return }
       f.name.setError('')
+      if (pinnable && f.fingerprint.get().trim() && f.any.get() && !ex.cert_any) {
+        f.any.setError('A pinned certificate is checked exactly. Empty the pin first to accept any certificate.')
+        return
+      }
+      if (pinnable) f.any.setError('')
       save.disabled = true
       try {
         let r = await api.put(`${path}/${encodeURIComponent(ex.id)}`, { name })
         const fp = pinnable ? f.fingerprint.get().trim() : null
-        if (pinnable && fp !== (ex.cert_fingerprint || '')) r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { fingerprint: fp })
+        const any = pinnable ? !!f.any.get() : null
+        // A pin wins: setting one turns "any" off on the server; "any" on clears the pin.
+        if (pinnable && fp && fp !== (ex.cert_fingerprint || '')) r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { fingerprint: fp })
+        else if (pinnable && any !== !!ex.cert_any) r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { any })
+        else if (pinnable && fp !== (ex.cert_fingerprint || '')) r = await api.put(`${path}/${encodeURIComponent(ex.id)}/certificate`, { fingerprint: fp })
         d.close()
         toast(`${name} saved`, { tone: 'success' })
         onChanged(r.data)

@@ -190,8 +190,18 @@ ends at once when you sign out, when you can no longer connect to the device, wh
 changed, or when the device is put at risk. An admin or the session's owner can also **End** it under
 **Sessions**, where each opening counts as one session.
 
-For an `https` page an admin can pin its certificate under **Edit** (the SHA-256 fingerprint, as for RDP): the page
-then opens only while it presents that certificate.
+For an `https` page RemoteHound remembers the certificate the page presents the first time it is opened
+(**Certificate: Remembered**). If it presents a different one later, the page shows **Certificate: Changed**:
+
+- People opening it first see a warning with both fingerprints. **Continue anyway** opens it for their own sign-in
+  only, and is recorded.
+- Admins get an e-mail, and the page's public links stop until the change is accepted.
+- An admin selects **Accept the new certificate** when the change is expected (the service was reinstalled or
+  renewed its certificate). The new one is remembered and nobody sees the warning.
+
+Under **Edit** an admin can instead pin the certificate (the SHA-256 fingerprint, as for RDP): the page then opens
+only while it presents that certificate, with no way past. For a page that makes a new self-signed certificate at
+every start, **Accept any certificate** turns the check off.
 
 Web pages need the server to have a **service domain** (`RH_SERVICE_DOMAIN`, a domain separate from
 RemoteHound's own, with wildcard DNS). Without one, web pages show **Web pages are off on this server** and cannot be

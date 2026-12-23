@@ -276,6 +276,12 @@ type ExtraServiceView struct {
 	// and the pinned certificate of an https target.
 	WebURL          string `json:"web_url,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`
+	// https only (ADR-0021 5b): the certificate remembered on first use, a
+	// changed one waiting for an admin to accept it, and "any certificate".
+	CertSeen      string     `json:"cert_seen,omitempty"`
+	CertChanged   string     `json:"cert_changed,omitempty"`
+	CertChangedAt *time.Time `json:"cert_changed_at,omitempty"`
+	CertAny       bool       `json:"cert_any"`
 	// Public: the device allows public links to this web service (ADR-0020 §5).
 	Public bool `json:"public"`
 }
@@ -291,7 +297,8 @@ func (s *Service) extraViews(d *model.Device, fwd map[int]int) []ExtraServiceVie
 		out = append(out, ExtraServiceView{ID: ex.ID, Name: ex.Name, Kind: ex.Kind, Identity: ex.RemotePort, TargetHost: ex.TargetHost,
 			TargetPort: ex.TargetPort, Local: ex.LocalTarget(), State: ex.State, Forwarded: bound && ex.State == model.ServiceApproved,
 			Username: ex.Username, HasCredential: ex.CredentialSealed != "", Options: opts, ReportedAt: ex.ReportedAt,
-			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy, CertFingerprint: ex.CertFingerprint, Public: ex.Public})
+			DecidedAt: ex.DecidedAt, DecidedBy: ex.DecidedBy, CertFingerprint: ex.CertFingerprint, Public: ex.Public,
+			CertSeen: ex.CertSeen, CertChanged: ex.CertChanged, CertChangedAt: ex.CertChangedAt, CertAny: ex.CertAny})
 		if model.WebKind(ex.Kind) && ex.WebHost != "" && s.WebDomain != "" {
 			out[len(out)-1].WebURL = "https://" + ex.WebHost + "." + s.WebDomain
 		}
@@ -328,19 +335,55 @@ func extraCertGate(st *model.State, a *authz.Actor, id, key string) (*model.Devi
 	return d, ex, nil
 }
 
+// CertChange is one change to how an https service's certificate is checked
+// (exactly one field set; fingerprints already normalized by
+// validate.CertFingerprint).
+type CertChange struct {
+	Pin    *string // pin this SHA-256; "" unpins
+	Any    *bool   // accept any certificate (true) or remember the next one again (false); either forgets what was remembered
+	Accept string  // make the changed certificate the page presented the remembered one
+}
+
 // SetExtraCertificate pins (or, with "", unpins) an https service's
-// certificate: its SHA-256, already normalized by validate.CertFingerprint.
-// Admins only. Open sign-ins on the service end at their next request.
-func (s *Service) SetExtraCertificate(ctx context.Context, a *authz.Actor, id, key, fingerprint string) (View, error) {
+// certificate, accepts any, or accepts the changed one (ADR-0021 5b).
+// Admins only. Open sign-ins on the service end at their next request when
+// the pin or "any" changes.
+func (s *Service) SetExtraCertificate(ctx context.Context, a *authz.Actor, id, key string, ch CertChange) (View, error) {
 	var out *model.Device
-	var was string
+	var was model.Service
 	err := s.Store.Update(func(st *model.State) error {
 		d, ex, err := extraCertGate(st, a, id, key)
 		if err != nil {
 			return err
 		}
-		was, ex.CertFingerprint = ex.CertFingerprint, fingerprint
-		d.Touch(time.Now().UTC())
+		was = *ex
+		now := time.Now().UTC()
+		switch {
+		case ch.Pin != nil:
+			// Pinning settles any change; unpinning remembers the pinned
+			// certificate, so the check goes on from what the admin knew.
+			if *ch.Pin != "" {
+				ex.CertAny = false
+			} else if ex.CertFingerprint != "" {
+				ex.CertSeen, ex.CertSeenAt = ex.CertFingerprint, &now
+			}
+			ex.CertFingerprint, ex.CertChanged, ex.CertChangedAt = *ch.Pin, "", nil
+		case ch.Any != nil:
+			// Either way, start over: the next certificate is remembered.
+			ex.CertAny = *ch.Any
+			if *ch.Any {
+				ex.CertFingerprint = ""
+			}
+			if was.CertAny != *ch.Any {
+				ex.CertSeen, ex.CertSeenAt, ex.CertChanged, ex.CertChangedAt = "", nil, "", nil
+			}
+		default:
+			if ex.CertChanged == "" || ex.CertChanged != ch.Accept || s.certStale(ex.ID, ex.CertChangedAt) {
+				return apierr.Conflict(apierr.CodeValidation, "The page presents no such changed certificate any more. Reload the device page to see the one it presents now.")
+			}
+			ex.CertSeen, ex.CertSeenAt, ex.CertChanged, ex.CertChangedAt = ch.Accept, &now, "", nil
+		}
+		d.Touch(now)
 		cp := *d
 		cp.ExtraServices = append([]model.Service(nil), d.ExtraServices...)
 		out = &cp
@@ -350,8 +393,17 @@ func (s *Service) SetExtraCertificate(ctx context.Context, a *authz.Actor, id, k
 		s.Audit.Record(ctx, "device.service_certificate", outcomeOf(err), "device:"+id, map[string]any{"service": key})
 		return View{}, err
 	}
-	s.Audit.Record(ctx, "device.service_certificate", audit.Success, "device:"+id, map[string]any{"service": key, "fingerprint": fingerprint,
-		"fingerprint_changed": was != fingerprint})
+	s.certReset(key) // an admin decided: the next change is recorded and mailed at once
+	attrs := map[string]any{"service": key}
+	switch {
+	case ch.Pin != nil:
+		attrs["fingerprint"], attrs["fingerprint_changed"] = *ch.Pin, was.CertFingerprint != *ch.Pin
+	case ch.Any != nil:
+		attrs["any"], attrs["any_changed"] = *ch.Any, was.CertAny != *ch.Any
+	default:
+		attrs["accepted"], attrs["fingerprint"], attrs["was"] = true, ch.Accept, was.CertSeen
+	}
+	s.Audit.Record(ctx, "device.service_certificate", audit.Success, "device:"+id, attrs)
 	return s.ToView(out), nil
 }
 
