@@ -6,8 +6,11 @@
 import { installDir } from './tasks-data.js'
 import { serviceLabel } from './format.js'
 
-/** The first client version that has remotehound-services. */
+/** The first client version that has remotehound-services (macOS, Linux). */
 export const MIN_CLIENT = 13
+
+/** The first Windows client version that has remotehound-services.ps1, web pages and public links (ADR-0021 5e). */
+export const MIN_WINDOWS_CLIENT = 8
 
 /** The first client version that can add web pages (http, https; ADR-0020 §2). */
 export const MIN_WEB_CLIENT = 14
@@ -47,22 +50,42 @@ export function approveNeedsPasskey(ex) {
   return !!ex && !ex.local
 }
 
-/** The command someone with root runs on the machine. The console can never add a service. */
+/** Where the Windows command lives (an Administrator install). */
+export const WINDOWS_SERVICES = 'C:\\ProgramData\\RemoteHound\\remotehound-services.ps1'
+
+/**
+ * The command someone with root (on Windows, an Administrator PowerShell) runs on the machine.
+ * The console can never add a service.
+ */
 export function servicesCommand(os, action = 'add', arg = '') {
+  if (os === 'windows') {
+    const rest = action === 'add' ? ` ${arg || 'rdp 192.168.1.20:3389'}` : action === 'remove' ? ` ${arg || 'IDENTITY'}` : ''
+    return `powershell -ExecutionPolicy Bypass -File "${WINDOWS_SERVICES}" ${action}${rest}`
+  }
   const dir = installDir(os)
   const script = os === 'macos' ? `"${dir}/remotehound-services"` : `${dir}/remotehound-services`
   const rest = action === 'add' ? ` ${arg || 'rdp 192.168.1.20:3389'}` : action === 'remove' ? ` ${arg || 'IDENTITY'}` : ''
   return `sudo sh ${script} ${action}${rest}`
 }
 
-/** Whether this device can add services at all: macOS or Linux, a system-scope script install. */
+/** Whether this device can add services at all: macOS, Linux or Windows, a system-scope script install. */
 export function canAddOnDevice(device) {
-  return !!device && (device.os === 'macos' || device.os === 'linux') && device.transport === 'ssh-r' && device.install_scope === 'system'
+  return !!device && ['macos', 'linux', 'windows'].includes(device.os) && device.transport === 'ssh-r' && device.install_scope === 'system'
+}
+
+/** The first client version with the command on this device's OS. */
+export function minClient(device) {
+  return device?.os === 'windows' ? MIN_WINDOWS_CLIENT : MIN_CLIENT
 }
 
 /** Whether the device's client is too old to have the command. */
 export function clientTooOld(device) {
-  return !(Number(device?.client_version) >= MIN_CLIENT)
+  return !(Number(device?.client_version) >= minClient(device))
+}
+
+/** Who runs the command on the device: root, or on Windows an Administrator. */
+export function deviceAdmin(os) {
+  return os === 'windows' ? 'An Administrator on the device' : 'Root on the device'
 }
 
 /** Counts per state, for the tab's heading. */

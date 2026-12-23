@@ -16,7 +16,7 @@ import { fieldHelp } from '../lib/help.js'
 import { icon } from '../lib/icons.js'
 import { badge, banner, button, codeBlock, confirmDialog, drawer, field, formError, applyFieldErrors, iconButton, kv, toast, toastError } from '../lib/ui.js'
 import { serviceLabel } from '../lib/format.js'
-import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, countByState, isWeb, webOff, certState, MAX_EXTRA } from '../lib/extra-services-data.js'
+import { stateOf, targetLabel, approveNeedsPasskey, servicesCommand, canAddOnDevice, clientTooOld, minClient, countByState, isWeb, webOff, certState, MAX_EXTRA } from '../lib/extra-services-data.js'
 
 /**
  * The Services tab's "Added on the device" section, or null when the device cannot have any and has none.
@@ -240,7 +240,7 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
   const howTo = canAddOnDevice(device)
     ? h('div', { class: 'section' }, h('h3', { class: 'card__title' }, 'Add one on the device'),
       h('p', { class: 'muted' }, fieldHelp('device.extra_add')),
-      clientTooOld(device) ? banner('info', 'Update the client first', `This device runs client version ${device.client_version || 'unknown'}. Adding services needs version 13 or later.`) : null,
+      clientTooOld(device) ? banner('info', 'Update the client first', `This device runs client version ${device.client_version || 'unknown'}. Adding services needs version ${minClient(device)} or later.`) : null,
       codeBlock(servicesCommand(device.os, 'add'), { label: 'Copy command' }),
       h('p', { class: 'muted' }, 'To take one away again, on the device:'),
       codeBlock(servicesCommand(device.os, 'remove'), { label: 'Copy command' }))

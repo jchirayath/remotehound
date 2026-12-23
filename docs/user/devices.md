@@ -147,7 +147,8 @@ Adding or changing a service asks for your passkey when step-up confirmation app
 ### Services added on the device
 
 Besides SSH, RDP and VNC, someone with root on a Mac or Linux machine (client version 13 or later, installed
-for the whole machine) can add up to 16 more services there: another port on the machine itself, or a
+for the whole machine), or an Administrator on a Windows PC (client version 8 or later, below), can add up to 16
+more services there: another port on the machine itself, or a
 machine on its own network that is not enrolled, such as a NAS or a Windows PC next to it.
 
 ```
@@ -157,6 +158,21 @@ sudo sh /etc/remotehound/remotehound-services add rdp 192.168.1.20:3389
 On a Mac the folder is `"/Library/Application Support/RemoteHound"`. `list` shows what is there and `remove
 <identity>` takes one away. Only private addresses (192.168.x.x, 10.x.x.x, 172.16–31.x.x, 169.254.x.x) and
 names that resolve to them are accepted.
+
+On **Windows** (client version 8 or later, installed from an Administrator PowerShell), an Administrator runs the
+same commands with PowerShell:
+
+```
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" add rdp 192.168.1.20:3389
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" list
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" remove 10000
+```
+
+The rules are the same as on a Mac or Linux machine. The list is kept in `C:\ProgramData\RemoteHound\services.conf`,
+which only SYSTEM and Administrators may change: if anyone else can, RemoteHound stops using it (the device's
+log says so) until an Administrator deletes it and adds the services again. A Windows install made without
+Administrator rights cannot add services. Running the install command again (also to get a newer client)
+enrolls the machine afresh, without its added services.
 
 The service then shows under **Added on the device**, **waiting for approval**. Nothing can reach it until an
 operator or admin of the device's group selects **Approve**. Approving one that leads to another machine always
@@ -170,7 +186,7 @@ one are deleted. If the device stops reporting it, it disappears.
 
 ### Web pages on the device
 
-With client version 14, root can also add a **web page**: a router's admin page, Home Assistant, a NAS console or
+With client version 14 (Windows: 8), root (on Windows, an Administrator) can also add a **web page**: a router's admin page, Home Assistant, a NAS console or
 a dev server on the machine.
 
 ```
@@ -223,7 +239,8 @@ Three agreements are needed, and any one of them can end it:
    ```
 
    or added the page with `--public` (`remotehound-services add https 192.168.1.1:443 --public`). On a Mac the
-   folder is `"/Library/Application Support/RemoteHound"`. `public <identity> off` withdraws it again. Each web
+   folder is `"/Library/Application Support/RemoteHound"`. On Windows (client version 8 or later), an
+   Administrator runs `powershell -ExecutionPolicy Bypass -File "C:\ProgramData\RemoteHound\remotehound-services.ps1" public <identity> on`. `public <identity> off` withdraws it again. Each web
    page's card shows **Sharing allowed by the device** or **Sharing not allowed by the device**, with the exact
    command for this device. The console can never allow it on the device's behalf.
 3. **An operator or admin of the device's group** makes the link: **Share…** on the approved page, choose how

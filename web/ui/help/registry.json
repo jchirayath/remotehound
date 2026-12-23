@@ -844,7 +844,7 @@
     "device.install_command": "Run this on the device, in Terminal, to keep it connected after restarts. It asks for an administrator password, fetches the install script over the same pinned ssh connection (no download from the web, so it also works on OS X 10.9 and 10.10), and installs the background service with a new key of its own (the key the typed command made stops working). You can also run it yourself through this device's SSH session; that session drops once and can reconnect when the service takes over.",
     "device.extra_name": "What this service is called in the console and in Guacamole's tab title, for example \"NAS admin\". Up to 64 characters. Only the name changes; where it leads is set on the device.",
     "device.extra_identity": "The port number the device asks the tunnel for (10000 to 10999). It only names the service; nothing listens on it on the device.",
-    "device.extra_add": "Someone with root on the machine runs this. Name the protocol (ssh, rdp or vnc) and where it leads: localhost and a port for another port on the machine itself, or the address and port of a machine on its network (private addresses only). The service then waits here until someone approves it. The console can never add one.",
+    "device.extra_add": "Someone with root on the machine (on Windows, an Administrator PowerShell) runs this. Name the protocol (ssh, rdp, vnc, http or https) and where it leads: localhost and a port for another port on the machine itself, or the address and port of a machine on its network (private addresses only). The service then waits here until someone approves it. The console can never add one.",
     "device.extra_target_local": "The device forwards this to a port on itself. Approving it needs no passkey.",
     "device.extra_web_url": "The page's own address. Open signs you in there for up to 8 hours, never longer than your RemoteHound sign-in, and only while you can still connect to this device. The address is a separate site from RemoteHound, so the page can never act as you in the console.",
     "device.extra_cert_fingerprint": "An https page usually has a self-signed certificate, so none is checked against a certificate authority. An admin can pin its SHA-256 fingerprint: the page then opens only while the device's service presents that exact certificate. Empty: the first certificate is remembered.",
@@ -910,7 +910,7 @@
     "settings.default_group_id": "Group for new devices when the enrollment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
     "settings.terminal_access": "Off by default. When on, admins can add SSH keys and open a window (1 to 12 hours) on their Profile to reach SSH, RDP and VNC services from their own SSH client through RemoteHound. Turning it on may ask for your passkey; turning it off ends every open terminal login at once.",
-    "settings.public_links": "Off by default. When on, operators and admins can share a device's web page with anyone who has a link, for 1 hour to 7 days, but only for pages root on the device allowed (remotehound-services public <identity> on, client version 15 or later). Every link is confirmed with a passkey at least a day old, and admins are e-mailed. Turning it on may ask for your passkey; turning it off ends every public link at once.",
+    "settings.public_links": "Off by default. When on, operators and admins can share a device's web page with anyone who has a link, for 1 hour to 7 days, but only for pages root on the device allowed (remotehound-services public <identity> on; client version 15 or later, Windows client 8 or later). Every link is confirmed with a passkey at least a day old, and admins are e-mailed. Turning it on may ask for your passkey; turning it off ends every public link at once.",
     "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
     "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
     "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours. Their remote sessions end at the same time, even with a desktop open.",
@@ -1503,7 +1503,7 @@
     },
     "SERVICE_NOT_PUBLIC": {
       "title": "This page cannot be shared",
-      "fix": "Only web pages (http, https) that root on the device allowed can be shared. Root on the device runs remotehound-services public <identity> on (client version 15 or later; the page's card on the Services tab shows the exact command), then try again once the device has reconnected.",
+      "fix": "Only web pages (http, https) that root on the device allowed can be shared. Root on the device (on Windows, an Administrator) runs remotehound-services public <identity> on (client version 15 or later, Windows client 8 or later; the page's card on the Services tab shows the exact command), then try again once the device has reconnected.",
       "doc": "/docs/devices"
     },
     "PUBLIC_LINK_NOT_FOUND": {

@@ -138,10 +138,10 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
     pages are served through an authenticating proxy on a separate registrable domain. Admins get terminal
     access through a passkey-opened `+jump` login, and expiring public links are off by default. Every byte
     still goes through the server: no direct device-to-device paths.
-23. **Device services, the follow-ups** ([ADR-0021](adr/0021-device-services-followups.md); accepted, not built
-    yet): web-page links bound to the console session, https certificates remembered on first use, downloadable
+23. **Device services, the follow-ups** ([ADR-0021](adr/0021-device-services-followups.md); accepted, built one PR
+    at a time): web-page links bound to the console session, https certificates remembered on first use, downloadable
     SSH certificates for terminal access, SFTP for certificate sign-in sessions, and `remotehound-services` on
-    Windows. One PR each.
+    Windows (`remotehound-services.ps1`, Windows client 8; not yet tried on a real Windows machine).
 
 ## 4. Components inside the binary
 

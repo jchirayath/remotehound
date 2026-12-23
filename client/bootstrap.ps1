@@ -46,7 +46,9 @@
 #   firewall uses knocking: this device's own knock secret (private like the
 #   key), so the tunnel can let itself back in when this PC's public address
 #   changes. Admin installs also get remotehound-tasks.ps1 and tasks.conf
-#   (device tasks; see below) and, once tasks run, a tasks folder.
+#   (device tasks; see below), once tasks run a tasks folder, and
+#   remotehound-services.ps1 (more services; see below; it writes
+#   services.conf).
 #
 #  DEVICE TASKS (off unless you turn them on; Administrator installs only)
 #   RemoteHound can install and update software (Chocolatey) and restart this
@@ -55,6 +57,14 @@
 #       $env:RH_TASKS = 'catalog'; irm https://<server>/e/<code> | iex
 #   Later, as Administrator:
 #       powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-tasks.ps1" enable catalog | disable
+#
+#  MORE SERVICES (Administrator installs only; protocol section 14)
+#   An Administrator here can let RemoteHound reach up to 16 more services:
+#   another port on this PC or a machine on its own network. Each waits for
+#   approval in the RemoteHound console. As Administrator:
+#       powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-services.ps1" add rdp 192.168.1.20:3389 | remove 10000 | list
+#       powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-services.ps1" add https localhost:8443 --public
+#       powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-services.ps1" public 10000 on | off
 #
 #  HOW TO UNDO
 #   powershell -ExecutionPolicy Bypass -File "<folder>\uninstall.ps1"
@@ -83,7 +93,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '7'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing
+    $ClientVersion = '8'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing; 8: more services, remotehound-services.ps1 (section 14)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -620,7 +630,12 @@ function Invoke-RemoteHoundEnrol {
         Stop-OldTunnel $dir
         $key = Join-Path $dir 'id_ed25519'
         # Delete-then-create for every file (see Write-TextFile); old logs go too.
-        foreach ($old in @($key, "$key.pub", 'tunnel.log', 'tunnel.log.1', 'state', 'knock.conf', '.knock_window')) {
+        # services.conf is kept, like tasks.conf: running the install again is
+        # how Windows updates (section 12.9), so dropping it would lose every
+        # service at each update. Each one waits for approval again on the new
+        # device entry, and the tunnel checks the file's ACLs and every target
+        # again at each connect.
+        foreach ($old in @($key, "$key.pub", 'tunnel.log', 'tunnel.log.1', 'state', 'knock.conf', '.knock_window', 'services.conf.tmp', '.services_lock')) {
             $oldPath = $old; if (-not [IO.Path]::IsPathRooted($old)) { $oldPath = Join-Path $dir $old }
             if (Test-Path -LiteralPath $oldPath) { Remove-Item -LiteralPath $oldPath -Force }
         }
@@ -652,6 +667,10 @@ function Invoke-RemoteHoundEnrol {
                 Write-TextFile (Join-Path $dir 'tasks.conf') ("RH_TASKS={0}`nRH_TASKS_PAUSED=0`n" -f $lv)
             }
             $wrote = $wrote + ', remotehound-tasks.ps1, tasks.conf'
+            # More services (protocol section 14): the command; services.conf is
+            # written by it, never here.
+            Write-TextFile (Join-Path $dir 'remotehound-services.ps1') $servicesPs1
+            $wrote = $wrote + ', remotehound-services.ps1'
         }
         Write-TextFile (Join-Path $dir 'tunnel.ps1') $tunnelPs1
         Write-TextFile (Join-Path $dir 'uninstall.ps1') $uninstallPs1
@@ -732,6 +751,8 @@ function Invoke-RemoteHoundEnrol {
                         try { if (([IO.File]::ReadAllText((Join-Path $dir 'tasks.conf'))) -cmatch '(?m)^RH_TASKS=catalog\r?$') { $tl = 'catalog' } } catch { }
                         Info ("Device tasks: {0}. To change it (as Administrator):" -f $tl)
                         Info ('  powershell -ExecutionPolicy Bypass -File "{0}" enable catalog | disable' -f (Join-Path $dir 'remotehound-tasks.ps1'))
+                        Info 'More services (another port here, or a machine on this network), as Administrator:'
+                        Info ('  powershell -ExecutionPolicy Bypass -File "{0}" add <ssh|rdp|vnc|http|https> <host>:<port> | list' -f (Join-Path $dir 'remotehound-services.ps1'))
                     }
                     $global:LASTEXITCODE = 0    # nothing above sets it, and build scripts test it
                     return
@@ -794,6 +815,14 @@ $tunnelPs1 = @'
 #    itself, and after every "ok" it lets the runner re-send results. The
 #    runner is started through WMI, outside this Scheduled Task, so stopping
 #    the tunnel never stops a running task.
+#  - More services (system install only; protocol section 14): at every
+#    connect it reads services.conf (written by an Administrator with
+#    remotehound-services.ps1), checks every line again, adds one -R per valid
+#    entry and reports them as svc=<identity>:<kind>:<host>:<port>[:public],...
+#    (svc=none when there are none). A name is resolved again here and ssh
+#    gets the checked IPv4 address, never the name. A services.conf (or
+#    folder) that an account other than SYSTEM and Administrators can write
+#    is not used at all: nothing is reported or forwarded from it.
 #  - "revoked": writes "revoked" to .\state, disables the task and exits 0.
 #    Re-running the enrol command resets it.
 #  - Reconnects with exponential backoff, 2 s doubling to 5 min, plus random
@@ -816,6 +845,8 @@ $KnockConf = Join-Path $Dir 'knock.conf'
 $KnockWin = Join-Path $Dir '.knock_window'
 $TasksPs1 = Join-Path $Dir 'remotehound-tasks.ps1'
 $TasksConf = Join-Path $Dir 'tasks.conf'
+$SvcPs1 = Join-Path $Dir 'remotehound-services.ps1'
+$SvcConf = Join-Path $Dir 'services.conf'
 $TaskName = 'RemoteHound Tunnel'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $script:TasksOn = $false
@@ -947,11 +978,156 @@ function Get-TaskLevel {
     if ($paused) { return 'off' }
     return $lvl
 }
-# The login and command of protocol sections 4 and 12.2.
-function Get-AgentArgs($c, [string]$Level) {
+
+# ---- more services (protocol section 14; Windows client 8) ----------------------
+# The same rules as the macOS/Linux watchdog (svc_setup in bootstrap.sh).
+# Test-SvcV4 ADDR: 0 a private IPv4 address, 2 loopback, 1 anything else
+# (dotted quad only, no leading zeros, nothing longer than 3 digits).
+function Test-SvcV4([string]$A) {
+    if ($A -cnotmatch '^[0-9.]+\z' -or $A.StartsWith('.') -or $A.EndsWith('.') -or $A.Contains('..')) { return 1 }
+    $q = $A.Split('.')
+    if ($q.Count -ne 4) { return 1 }
+    foreach ($x in $q) {
+        if ($x -cne '0' -and ($x.StartsWith('0') -or $x.Length -gt 3)) { return 1 }
+        if ([int]$x -gt 255) { return 1 }
+    }
+    $a = [int]$q[0]; $b = [int]$q[1]
+    if ($a -eq 127) { return 2 }
+    if ($a -eq 10) { return 0 }
+    if ($a -eq 172 -and $b -ge 16 -and $b -le 31) { return 0 }
+    if ($a -eq 192 -and $b -eq 168) { return 0 }
+    if ($a -eq 169 -and $b -eq 254) { return 0 }
+    return 1
+}
+# A target services.conf may hold here: localhost, a private IPv4 address
+# (not 127.x: the command writes that as localhost) or a host name. 0x... is
+# refused: Windows, like inet_aton, reads it as a number (0x8.0x8.0x8.0x8 is 8.8.8.8).
+function Test-SvcHost([string]$H) {
+    if ($H -ceq 'localhost') { return $true }
+    if ($H -cmatch '^[0-9.]*\z') { return ((Test-SvcV4 $H) -eq 0) }
+    if (('.' + $H) -match '\.0[xX]') { return $false }
+    return ($H.Length -le 63 -and $H -cmatch '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z')
+}
+# The IPv4 addresses a name resolves to here: A records from DNS (and the
+# hosts file) only. -DnsOnly: never LLMNR, NetBIOS or mDNS, which any machine
+# on the local network could answer for a name DNS does not know.
+function Get-SvcAddrs([string]$Name) {
+    try { return @(Resolve-DnsName -Name $Name -Type A -DnsOnly -ErrorAction Stop | Where-Object { [string]$_.Type -eq 'A' -and $_.IP4Address } | ForEach-Object { [string]$_.IP4Address }) }
+    catch { return @() }
+}
+# A name's first IPv4 address (sorted, as sort -u does), only if every one is
+# on this network (web: and none is link-local, 169.254.x, where cloud
+# metadata answers); else $null.
+function Resolve-SvcName([string]$Name, [bool]$Web) {
+    $all = [string[]]@(Get-SvcAddrs $Name | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    [Array]::Sort($all, [StringComparer]::Ordinal)
+    $first = $null; $prev = $null; $n = 0
+    foreach ($a in $all) {
+        if ($a -ceq $prev) { continue }
+        $prev = $a; $n++
+        if ($n -gt 32) { break }
+        if ((Test-SvcV4 $a) -eq 1) { return $null }
+        if ($Web -and $a.StartsWith('169.254.')) { return $null }
+        if ($null -eq $first) { $first = $a }
+    }
+    return $first
+}
+# $true only if every path is owned by SYSTEM or Administrators, is no link,
+# and no Allow entry gives write-type rights to any other SID (the folder's
+# and services.conf's own ACLs: the tunnel runs as SYSTEM and must not take
+# its forwards from a file another account could have written).
+function Test-RhPrivatePath([string[]]$Paths) {
+    $ok = @('S-1-5-18', 'S-1-5-32-544')
+    try {
+        foreach ($p in $Paths) {
+            $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
+            if ($ok -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                $sid = $rule.IdentityReference.Value
+                if ($ok -contains $sid) { continue }
+                if ($sid -eq 'S-1-3-0' -and ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+                if (([int]$rule.FileSystemRights -band 0x500D0156) -ne 0) { return $false }
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+# The extra -R arguments and the svc= value, from services.conf, each line
+# checked again. Only a system install (SYSTEM, remotehound-services.ps1 next
+# to this file) reports svc=; anything else reports nothing (Svc ''). A line
+# "public <identity>" is root's (an Administrator's) consent to public links
+# for that http/https service: its svc= entry ends in :public.
+function Get-SvcSetup {
+    $out = @{ R = @(); Svc = '' }
+    if (-not ((Test-RhSystem) -and (Test-Path -LiteralPath $SvcPs1))) { return $out }
+    $out.Svc = 'none'
+    if (-not (Test-Path -LiteralPath $SvcConf)) { return $out }
+    if (-not (Test-RhPrivatePath @($Dir, $SvcConf))) {
+        Write-Log 'WARN' 'services.conf: it or its folder can be written by an account other than SYSTEM and Administrators; not used (no services reported or forwarded). Delete it as Administrator and add the services again.'
+        $out.Svc = ''
+        return $out
+    }
+    # A file that is there but cannot be read now (an Administrator's change at
+    # that moment, backup or antivirus software) reports nothing: svc=none would
+    # make the server remove every service.
+    try { $lines = @([IO.File]::ReadAllLines($SvcConf)) }
+    catch { Write-Log 'WARN' ('services.conf: cannot read it now ({0}); nothing reported or forwarded' -f (Clean $_.Exception.Message 200)); $out.Svc = ''; return $out }
+    $pub = @{}
+    foreach ($l in $lines) {
+        $f = @($l.Trim() -split '[ \t]+')
+        if ($f.Count -eq 2 -and $f[0] -ceq 'public' -and $f[1] -cmatch '^1[0-9]{4}\z') { $pub[$f[1]] = $true }
+    }
+    $seen = @{}; $n = 0; $svc = @()
+    foreach ($l in $lines) {
+        $t = $l.Trim()
+        if (-not $t) { continue }
+        $f = @($t -split '[ \t]+', 5)
+        if ($f.Count -eq 2 -and $f[0] -ceq 'public' -and $f[1] -cmatch '^1[0-9]{4}\z') { continue }   # read above
+        $si = $f[0]; $sk = ''; $sv = ''; $sp = ''
+        if ($f.Count -ge 2) { $sk = $f[1] }; if ($f.Count -ge 3) { $sv = $f[2] }; if ($f.Count -ge 4) { $sp = $f[3] }
+        if ($f.Count -ne 4 -or $si -cnotmatch '^1[0-9]{4}\z' -or [int]$si -gt 10999 -or $sk -cnotmatch '^(ssh|rdp|vnc|http|https)\z' -or
+            $sp -cnotmatch '^[0-9]{1,5}\z' -or [int]$sp -lt 1 -or [int]$sp -gt 65535 -or -not (Test-SvcHost $sv)) {
+            Write-Log 'WARN' ('services.conf: skipped a line that is not valid ({0})' -f (Clean ($f -join ' ') 120)); continue
+        }
+        if ($seen.ContainsKey($si)) { Write-Log 'WARN' "services.conf: skipped a second line for $si"; continue }
+        if ($n -ge 16) { Write-Log 'WARN' "services.conf: more than 16 entries; skipped $si"; continue }
+        $seen[$si] = $true; $n++
+        # A name is resolved now and ssh gets the address, so what it connects to
+        # is what was checked. If it does not resolve to this network now, it is
+        # still reported (svc=) but not forwarded: a lookup failing at boot must
+        # not delete the service. Web pages never reach 169.254.x.
+        $web = ($sk -ceq 'http' -or $sk -ceq 'https')
+        $sa = $sv
+        if ($sv -cne 'localhost') {
+            if ($sv -cnotmatch '^[0-9.]+\z') { $sa = Resolve-SvcName $sv $web }
+            elseif ($web -and $sv.StartsWith('169.254.')) { $sa = $null }
+        }
+        if ($sa) { $out.R += ('{0}:{1}:{2}' -f $si, $sa, $sp) }
+        elseif ($sv -cnotmatch '^[0-9.]+\z') {
+            $why = ''; if ($web) { $why = ' (169.254.x not counted for web pages)' }
+            Write-Log 'WARN' ('services.conf: {0}: {1} does not resolve to an address on this network now{2}; not forwarded' -f $si, (Clean $sv 64), $why)
+        } else { Write-Log 'WARN' "services.conf: ${si}: web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata); not forwarded" }
+        $se = '{0}:{1}:{2}:{3}' -f $si, $sk, $sv, $sp
+        if ($pub.ContainsKey($si)) {
+            if ($web) { $se = $se + ':public' }
+            else { Write-Log 'WARN' "services.conf: ${si}: public links are only for web pages (http, https); ignored" }
+        }
+        $svc += $se
+    }
+    if ($svc.Count -gt 0) { $out.Svc = $svc -join ',' }
+    return $out
+}
+
+# The login and command of protocol sections 4, 12.2 and 14.2.
+function Get-AgentArgs($c, [string]$Level, [string]$Svc = '') {
     $hostFact = ($env:COMPUTERNAME -replace '[^A-Za-z0-9._-]', '')
-    return @(('{0}@{1}' -f $c['RH_DEVICE_ID'], $c['RH_SSH_HOST']), 'agent', 'v2', 'os=windows',
+    $a = @(('{0}@{1}' -f $c['RH_DEVICE_ID'], $c['RH_SSH_HOST']), 'agent', 'v2', 'os=windows',
         ('ver=' + $c['RH_CLIENT_VERSION']), ('host=' + $hostFact), ('services=' + $c['ServicesCsv']), ('tasks=' + $Level))
+    if ($Svc) { $a += ('svc=' + $Svc) }
+    return $a
 }
 # Starts remotehound-tasks.ps1 with WMI (Win32_Process.Create): the process is
 # not part of this Scheduled Task, so stopping or restarting the tunnel never
@@ -997,7 +1173,9 @@ function Invoke-Session($c) {
         '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
         '-o', 'ConnectTimeout=15', '-o', 'LogLevel=ERROR', '-p', $c['RH_SSH_PORT'])
     foreach ($f in $c['Forwards']) { $a += @('-R', $f) }
-    $a += Get-AgentArgs $c (Get-TaskLevel)
+    $sv = Get-SvcSetup
+    foreach ($f in $sv.R) { $a += @('-R', $f) }      # checked by Get-SvcSetup: no spaces or quotes
+    $a += Get-AgentArgs $c (Get-TaskLevel) $sv.Svc
 
     $tail = @()
     if (Test-Path -LiteralPath $Log) {
@@ -1096,8 +1274,9 @@ try {
 $uninstallPs1 = @'
 # RemoteHound uninstaller for Windows: stops the tunnel and the task runner,
 # removes the Scheduled Task "RemoteHound Tunnel" and deletes this folder (key,
-# config, logs, the task runner, tasks.conf and every run folder). Changes a
-# task made (installed software, a planned restart) stay.
+# config, logs, the task runner, tasks.conf, every run folder,
+# remotehound-services.ps1 and services.conf). Changes a task made (installed
+# software, a planned restart) stay.
 # It does NOT turn off Remote Desktop or the OpenSSH Server: you may rely on them.
 # Run from an Administrator PowerShell if RemoteHound was installed as Administrator:
 #   powershell -ExecutionPolicy Bypass -File "<this folder>\uninstall.ps1"
@@ -1116,9 +1295,10 @@ if ($isAdmin) {   # a Microsoft Store install that was cut short
 $key = Join-Path $Dir 'id_ed25519'
 $script = Join-Path $Dir 'tunnel.ps1'
 $runner = Join-Path $Dir 'remotehound-tasks.ps1'
+$services = Join-Path $Dir 'remotehound-services.ps1'
 try {
     Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner)) } |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services)) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 } catch { }
 Start-Sleep -Seconds 1
@@ -1127,6 +1307,382 @@ Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath $Dir) { Write-Host "Some files in $Dir could not be removed; delete the folder by hand." }
 Write-Host 'RemoteHound has been removed from this computer.'
 Write-Host 'Remote Desktop / OpenSSH Server were left as they are; turn them off in Settings if you no longer need them.'
+'@
+
+# -----------------------------------------------------------------------------
+#  remotehound-services.ps1 - more services, added by an Administrator here
+#  (ADR-0020, ADR-0021 5e, protocol section 14). Written verbatim, system-wide
+#  installs only.
+# -----------------------------------------------------------------------------
+$servicesPs1 = @'
+# RemoteHound: more services for Windows (written by the RemoteHound bootstrap;
+# protocol section 14). Besides Remote Desktop, SSH and VNC on this computer, an
+# Administrator can let RemoteHound reach up to 16 more: another port here, or
+# a machine on this computer's own network. Nothing is reachable until a person
+# approves it in the RemoteHound console; the server can never add one or
+# change where it leads.
+#
+# From an Administrator PowerShell:
+#   powershell -ExecutionPolicy Bypass -File remotehound-services.ps1 add <ssh|rdp|vnc|http|https> <host>:<port> [--public]
+#   powershell -ExecutionPolicy Bypass -File remotehound-services.ps1 public <identity> on|off
+#   powershell -ExecutionPolicy Bypass -File remotehound-services.ps1 remove <identity>
+#   powershell -ExecutionPolicy Bypass -File remotehound-services.ps1 list
+#
+# --public (http and https only): this computer allows public links for this
+# web page, links anyone can open without signing in. Without it the console
+# can never make one; "public <identity> off" withdraws it, which ends every
+# public link of that service at once.
+#
+# <host> is localhost, a private IPv4 address (10.x, 172.16-31.x, 192.168.x,
+# 169.254.x) or a name that resolves here only to such addresses. Public
+# addresses and IPv6 are refused, so this computer never becomes a way into the
+# internet. Web pages (http, https) are never at 169.254.x: link-local
+# addresses include cloud metadata (169.254.169.254). services.conf (only
+# SYSTEM and Administrators can read or write it) holds one line per service:
+# <identity> <kind> <host> <port>, then "public <identity>" for each web page
+# that allows public links. The same format as on macOS and Linux.
+$ErrorActionPreference = 'Stop'
+$Dir = $PSScriptRoot
+$Self = Join-Path $Dir 'remotehound-services.ps1'
+$SConf = Join-Path $Dir 'services.conf'
+$LockPath = Join-Path $Dir '.services_lock'
+$Key = Join-Path $Dir 'id_ed25519'
+$Max = 16
+$NameRe = '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z'
+$IsWin = ($env:OS -eq 'Windows_NT')
+$Utf8 = New-Object System.Text.UTF8Encoding $false
+$SidSystem = 'S-1-5-18'; $SidAdmins = 'S-1-5-32-544'
+$LinkLocal = 'web pages cannot be reached at 169.254.x (link-local addresses include cloud metadata)'
+$NotWeb = 'public links are only for web pages (http, https)'
+$script:LockStream = $null
+
+function Clean([string]$Text, [int]$Max) {
+    if ($null -eq $Text) { return '' }
+    $t = $Text -replace '[^\x20-\x7e]', ''
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) }
+    return $t
+}
+function Say([string]$Line) { [Console]::Out.WriteLine($Line) }
+function Stop-Svc([string]$Message) { throw (New-Object System.Exception ('RHS:' + $Message)) }
+function Test-RhAdmin {
+    if (-not $IsWin) { return $false }
+    try {
+        $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($id.User.Value -eq $SidSystem) { return $true }
+        return (New-Object System.Security.Principal.WindowsPrincipal $id).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+# The system-wide install folder (the per-user one never gets this script).
+function Test-RhSystemInstall {
+    if (-not $IsWin -or -not $env:ProgramData) { return $false }
+    return [string]::Equals($Dir.TrimEnd('\'), (Join-Path $env:ProgramData 'RemoteHound'), [StringComparison]::OrdinalIgnoreCase)
+}
+# The same check as tunnel.ps1's: owned by SYSTEM or Administrators, no link,
+# no write-type right for any other SID.
+function Test-RhPrivatePath([string[]]$Paths) {
+    $ok = @($SidSystem, $SidAdmins)
+    try {
+        foreach ($p in $Paths) {
+            $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
+            if ($ok -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                $sid = $rule.IdentityReference.Value
+                if ($ok -contains $sid) { continue }
+                if ($sid -eq 'S-1-3-0' -and ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+                if (([int]$rule.FileSystemRights -band 0x500D0156) -ne 0) { return $false }
+            }
+        }
+        return $true
+    } catch { return $false }
+}
+# services.conf gets exactly: owner Administrators, full control for SYSTEM
+# and Administrators, nothing inherited.
+function Set-RhPrivateAcl([string]$Path) {
+    if (-not $IsWin) { return }
+    $sec = New-Object System.Security.AccessControl.FileSecurity
+    $sec.SetOwner((New-Object System.Security.Principal.SecurityIdentifier $SidAdmins))
+    $sec.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($SidSystem, $SidAdmins)) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $sec
+}
+function Assert-Admin([string]$What) {
+    if (-not (Test-RhAdmin)) { Stop-Svc ("run this from an Administrator PowerShell: powershell -ExecutionPolicy Bypass -File `"{0}`" {1}" -f $Self, (Clean $What 80)) }
+    if (-not (Test-RhSystemInstall)) { Stop-Svc 'this needs a system-wide install (the enroll command run from an Administrator PowerShell)' }
+}
+# The tunnel does not use a services.conf that another account could have
+# written; neither does this.
+function Assert-Private {
+    if (-not (Test-RhPrivatePath @($Dir))) { Stop-Svc ("{0} can be changed by an account other than SYSTEM and Administrators: run the enroll command again from an Administrator PowerShell" -f $Dir) }
+    if ((Test-Path -LiteralPath $SConf) -and -not (Test-RhPrivatePath @($SConf))) {
+        Stop-Svc ("{0} can be changed by an account other than SYSTEM and Administrators, so the tunnel does not use it: delete it and add the services again" -f $SConf)
+    }
+}
+
+# One change at a time: two "add" could take the same identity. The lock is
+# a file held open with FileShare.None in the private folder.
+function Enter-Lock {
+    for ($n = 0; $n -lt 15; $n++) {
+        try { $script:LockStream = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None'); return } catch { Start-Sleep -Seconds 1 }
+    }
+    Stop-Svc ("another remotehound-services is still running (if not, delete {0})" -f $LockPath)
+}
+function Exit-Lock {
+    if ($script:LockStream) {
+        $script:LockStream.Close(); $script:LockStream = $null
+        Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-SvcV4([string]$A) {     # 0 a private IPv4 address, 2 loopback, 1 anything else
+    if ($A -cnotmatch '^[0-9.]+\z' -or $A.StartsWith('.') -or $A.EndsWith('.') -or $A.Contains('..')) { return 1 }
+    $q = $A.Split('.')
+    if ($q.Count -ne 4) { return 1 }
+    foreach ($x in $q) {
+        if ($x -cne '0' -and ($x.StartsWith('0') -or $x.Length -gt 3)) { return 1 }
+        if ([int]$x -gt 255) { return 1 }
+    }
+    $a = [int]$q[0]; $b = [int]$q[1]
+    if ($a -eq 127) { return 2 }
+    if ($a -eq 10) { return 0 }
+    if ($a -eq 172 -and $b -ge 16 -and $b -le 31) { return 0 }
+    if ($a -eq 192 -and $b -eq 168) { return 0 }
+    if ($a -eq 169 -and $b -eq 254) { return 0 }
+    return 1
+}
+function Test-Shape([string]$H) {     # a target services.conf may hold (no lookup)
+    if ($H -ceq 'localhost') { return $true }
+    if ($H -cmatch '^[0-9.]*\z') { return ((Test-SvcV4 $H) -eq 0) }
+    return ($H.Length -le 63 -and $H -cmatch $NameRe)
+}
+# The IPv4 addresses a name resolves to here: A records from DNS (and the hosts
+# file) only, never LLMNR, NetBIOS or mDNS (as tunnel.ps1). Get-SortedAddrs
+# sorts them (ordinal), once each, at most 32.
+function Get-SvcAddrs([string]$Name) {
+    try { return @(Resolve-DnsName -Name $Name -Type A -DnsOnly -ErrorAction Stop | Where-Object { [string]$_.Type -eq 'A' -and $_.IP4Address } | ForEach-Object { [string]$_.IP4Address }) }
+    catch { return @() }
+}
+function Get-SortedAddrs([string]$Name) {
+    $all = [string[]]@(Get-SvcAddrs $Name | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    [Array]::Sort($all, [StringComparer]::Ordinal)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($a in $all) { if ($out.Count -lt 32 -and -not $out.Contains($a)) { [void]$out.Add($a) } }
+    return $out.ToArray()
+}
+# Resolve-Target HOST WEB: what services.conf holds for HOST, or stops with the
+# reason. WEB (http, https): 169.254.x is refused, also as one of a name's addresses.
+function Resolve-Target([string]$H, [bool]$Web) {
+    if ($H.Contains(':') -or $H.Contains('[') -or $H.Contains(']')) { Stop-Svc 'IPv6 targets are not offered in this version: use an IPv4 address or a name' }
+    if ($H -ceq 'localhost') { return 'localhost' }
+    if ($H -cmatch '^[0-9.]*\z') {
+        switch (Test-SvcV4 $H) {
+            0 { if ($Web -and $H.StartsWith('169.254.')) { Stop-Svc $LinkLocal }; return $H }
+            2 { return 'localhost' }
+        }
+        Stop-Svc ("{0} is not a private IPv4 address (10.x, 172.16-31.x, 192.168.x, 169.254.x or 127.x)" -f (Clean $H 64))
+    }
+    if ($H.Length -gt 63 -or $H -cnotmatch $NameRe -or ('.' + $H) -match '\.0[xX]') {    # 0x... is read as a number
+        Stop-Svc ("'{0}' is not a host name or IPv4 address this accepts" -f (Clean $H 64))
+    }
+    $found = $false
+    foreach ($a in @(Get-SortedAddrs $H)) {
+        if ((Test-SvcV4 $a) -eq 1) { Stop-Svc ("{0} resolves to {1}, which is not on this computer's own network" -f $H, (Clean $a 40)) }
+        if ($Web -and $a.StartsWith('169.254.')) { Stop-Svc ("{0} resolves to {1}: {2}" -f $H, $a, $LinkLocal) }
+        $found = $true
+    }
+    if (-not $found) { Stop-Svc ("{0} does not resolve to an IPv4 address on this computer" -f $H) }
+    return $H
+}
+
+# The list functions below return their items one by one; callers wrap them in @().
+function Read-ConfLines {
+    if (-not (Test-Path -LiteralPath $SConf)) { return }
+    return [IO.File]::ReadAllLines($SConf)
+}
+function Get-Fields([string]$Line) { $t = $Line.Trim(); if ($t) { return ($t -split '[ \t]+') } }
+# The entries of services.conf that are valid, as @{ I; K; H; P } (file order).
+function Get-Entries([string[]]$Lines) {
+    $out = @()
+    foreach ($l in $Lines) {
+        $f = @(Get-Fields $l)
+        if ($f.Count -ne 4) { continue }
+        if ($f[0] -cmatch '^1[0-9]{4}\z' -and [int]$f[0] -le 10999 -and $f[1] -cmatch '^(ssh|rdp|vnc|http|https)\z' -and $f[3] -cmatch '^[0-9]{1,5}\z' -and
+            [int]$f[3] -ge 1 -and [int]$f[3] -le 65535 -and (Test-Shape $f[2])) {
+            $out += , @{ I = $f[0]; K = $f[1]; H = $f[2]; P = $f[3] }
+        }
+    }
+    return $out
+}
+# The identities of the web pages (http, https) allowed public links: the
+# "public <identity>" lines that name such an entry, once each, in file order.
+function Get-Pubs([string[]]$Lines) {
+    $web = @{}
+    foreach ($e in @(Get-Entries $Lines)) { if ($e.K -ceq 'http' -or $e.K -ceq 'https') { $web[$e.I] = $true } }
+    $out = @()
+    foreach ($l in $Lines) {
+        $f = @(Get-Fields $l)
+        if ($f.Count -eq 2 -and $f[0] -ceq 'public' -and $f[1] -cmatch '^1[0-9]{4}\z' -and $web.ContainsKey($f[1]) -and $out -notcontains $f[1]) { $out += $f[1] }
+    }
+    return $out
+}
+# services.conf becomes the entry lines, then "public <identity>" for each in $Pubs.
+# A new file in the private folder, given its own protected ACL, then put in
+# place with File.Replace (never a moment without the file: the tunnel would
+# report no services, and the server would remove them).
+function Write-Conf($Entries, [string[]]$Pubs) {
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($e in $Entries) { [void]$sb.Append(('{0} {1} {2} {3}' -f $e.I, $e.K, $e.H, $e.P) + "`n") }
+    foreach ($p in $Pubs) { if ($p) { [void]$sb.Append("public $p`n") } }
+    $tmp = "$SConf.tmp"
+    try {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+        $bytes = $Utf8.GetBytes($sb.ToString())
+        $fs = New-Object System.IO.FileStream($tmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Close() }
+        Set-RhPrivateAcl $tmp
+        if (Test-Path -LiteralPath $SConf) { [IO.File]::Replace($tmp, $SConf, [NullString]::Value) } else { [IO.File]::Move($tmp, $SConf) }
+        Set-RhPrivateAcl $SConf        # Replace keeps the old file's ACL; set it again
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Stop-Svc ("could not write {0}: {1}" -f $SConf, (Clean $_.Exception.Message 200))
+    }
+}
+
+# Ends the tunnel's ssh (never a task login): the watchdog connects again within
+# seconds and reports the change.
+function Invoke-Reconnect {
+    $n = 0
+    if ($IsWin) {
+        try {
+            Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction Stop |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Key) -and $_.CommandLine.Contains(' agent v') } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }
+        } catch { }
+    }
+    if ($n -gt 0) { Say 'The tunnel reconnects now, so RemoteHound sees the change in a few seconds.' }
+    else { Say 'RemoteHound sees the change the next time the tunnel connects.' }
+}
+
+function Invoke-CmdAdd([string]$Kind, [string]$Target, [bool]$Public) {
+    $what = "add $Kind $Target"; if ($Public) { $what = "$what --public" }
+    Assert-Admin $what
+    if ($Kind -cnotmatch '^(ssh|rdp|vnc|http|https)\z') { Stop-Svc ("the kind is ssh, rdp, vnc, http or https, not '{0}'" -f (Clean $Kind 20)) }
+    $web = ($Kind -ceq 'http' -or $Kind -ceq 'https')
+    if ($Public -and -not $web) { Stop-Svc ("{0}, not {1}: add it without --public" -f $NotWeb, $Kind) }
+    $i = $Target.LastIndexOf(':')
+    if ($i -lt 0) { Stop-Svc 'give the target as <host>:<port>, for example 192.168.1.20:3389' }
+    $port = $Target.Substring($i + 1); $h = $Target.Substring(0, $i)
+    if ($port -cnotmatch '^[1-9][0-9]{0,4}\z' -or [int]$port -gt 65535) { Stop-Svc 'the port must be a number from 1 to 65535' }
+    $hostT = Resolve-Target $h $web
+    Assert-Private
+    Enter-Lock
+    $lines = @(Read-ConfLines)
+    $entries = @(Get-Entries $lines)
+    $ids = @{}
+    foreach ($e in $entries) {
+        $ids[$e.I] = $true
+        if ($e.K -ceq $Kind -and $e.H -ceq $hostT -and $e.P -ceq $port) { Stop-Svc ("{0} to {1}:{2} is already service {3}" -f $Kind, $hostT, $port, $e.I) }
+    }
+    if ($entries.Count -ge $Max) { Stop-Svc "there are already $Max services; remove one first" }
+    $id = 10000
+    while ($ids.ContainsKey([string]$id)) { $id++ }
+    $p = @(Get-Pubs $lines)
+    if ($Public) { $p += [string]$id }
+    Write-Conf ($entries + , @{ I = [string]$id; K = $Kind; H = $hostT; P = $port }) $p
+    Say "Added service ${id}: $Kind to ${hostT}:$port."
+    Say 'It is waiting for approval in the RemoteHound console; nothing can reach it until then.'
+    if ($Public) { Say 'Public links are allowed for it: once approved, the console may share it with a link that needs no sign-in (an admin must turn public links on too).' }
+    Invoke-Reconnect
+}
+
+function Invoke-CmdPublic([string]$Id, [string]$OnOff) {
+    Assert-Admin "public $Id $OnOff"
+    if ($Id -cnotmatch '^1[0-9]{4}\z') { Stop-Svc "give the identity of a service (see 'list')" }
+    Assert-Private
+    Enter-Lock
+    $lines = @(Read-ConfLines)
+    $entries = @(Get-Entries $lines)
+    $k = $null
+    foreach ($e in $entries) { if ($e.I -ceq $Id) { $k = $e.K; break } }
+    if (-not $k) { Stop-Svc "there is no service $Id (see 'list')" }
+    if ($k -cne 'http' -and $k -cne 'https') { Stop-Svc "$NotWeb; service $Id is $k" }
+    $p = @(Get-Pubs $lines)
+    if ($OnOff -ceq 'on') {
+        if ($p -contains $Id) { Say "Service $Id already allows public links."; return }
+        Write-Conf $entries ($p + $Id)
+        Say "Service $Id now allows public links: the console may share it with a link that needs no sign-in (an admin must turn public links on too)."
+    } else {
+        if ($p -notcontains $Id) { Say "Service $Id already does not allow public links."; return }
+        Write-Conf $entries @($p | Where-Object { $_ -cne $Id })
+        Say "Service $Id no longer allows public links: every public link to it ends once the tunnel reconnects."
+    }
+    Invoke-Reconnect
+}
+
+function Invoke-CmdRemove([string]$Id) {
+    Assert-Admin "remove $Id"
+    if ($Id -cnotmatch '^1[0-9]{4}\z') { Stop-Svc "give the identity of a service (see 'list')" }
+    Assert-Private
+    Enter-Lock
+    $lines = @(Read-ConfLines)
+    $entries = @(Get-Entries $lines)
+    if (@($entries | Where-Object { $_.I -ceq $Id }).Count -eq 0) { Stop-Svc "there is no service $Id (see 'list')" }
+    Write-Conf @($entries | Where-Object { $_.I -cne $Id }) @(Get-Pubs $lines | Where-Object { $_ -cne $Id })
+    Say "Removed service $Id."
+    Invoke-Reconnect
+}
+
+function Invoke-CmdList {
+    try { $lines = @(Read-ConfLines) }
+    catch { Stop-Svc ("cannot read {0}: run this from an Administrator PowerShell" -f $SConf) }
+    $entries = @(Get-Entries $lines)
+    if ($entries.Count -eq 0) {
+        Say ("No more services. To add one (as Administrator):  powershell -ExecutionPolicy Bypass -File `"{0}`" add <ssh|rdp|vnc|http|https> <host>:<port> [--public]" -f $Self)
+        return
+    }
+    $p = @(Get-Pubs $lines)
+    Say ('{0,-9} {1,-5} {2}' -f 'IDENTITY', 'KIND', 'TARGET')
+    foreach ($e in $entries) {
+        $line = '{0,-9} {1,-5} {2}' -f $e.I, $e.K, ('{0}:{1}' -f $e.H, $e.P)
+        if ($p -contains $e.I) { $line = $line + '   (public links allowed)' }
+        Say $line
+    }
+}
+
+function Invoke-Main([string[]]$A) {
+    $usage = 'usage: remotehound-services.ps1 add <ssh|rdp|vnc|http|https> <host>:<port> [--public] | public <identity> on|off | remove <identity> | list'
+    $verb = ''; if ($A.Count -ge 1) { $verb = [string]$A[0] }
+    try {
+        switch -CaseSensitive ($verb) {
+            'add' {
+                # --public anywhere after add (also after the target), at most once.
+                $pub = $false; $rest = @(); $twice = $false
+                foreach ($x in @($A | Select-Object -Skip 1)) {
+                    if ([string]$x -ceq '--public') { if ($pub) { $twice = $true }; $pub = $true } else { $rest += [string]$x }
+                }
+                if ($twice -or $rest.Count -ne 2) { break }
+                Invoke-CmdAdd $rest[0] $rest[1] $pub; return 0
+            }
+            'public' { if ($A.Count -ne 3 -or ([string]$A[2] -cne 'on' -and [string]$A[2] -cne 'off')) { break }; Invoke-CmdPublic ([string]$A[1]) ([string]$A[2]); return 0 }
+            'remove' { if ($A.Count -ne 2) { break }; Invoke-CmdRemove ([string]$A[1]); return 0 }
+            'list' { if ($A.Count -ne 1) { break }; Invoke-CmdList; return 0 }
+        }
+        [Console]::Error.WriteLine($usage)
+        return 2
+    } catch {
+        $m = $_.Exception.Message
+        if ($m.StartsWith('RHS:')) { $m = $m.Substring(4) }
+        [Console]::Error.WriteLine('remotehound-services: ' + $m)
+        return 1
+    } finally { Exit-Lock }
+}
+
+# Dot-sourced (the client tests): define everything, run nothing.
+if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-Main $args) }
 '@
 
 # -----------------------------------------------------------------------------
@@ -2638,5 +3194,5 @@ if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-Main $args) }
 
 Invoke-RemoteHoundEnrol
 # Leave nothing behind in the PowerShell session that ran `| iex`.
-Remove-Variable -Name tunnelPs1, uninstallPs1, tasksPs1 -ErrorAction SilentlyContinue
+Remove-Variable -Name tunnelPs1, uninstallPs1, tasksPs1, servicesPs1 -ErrorAction SilentlyContinue
 Remove-Item -Path Function:\Invoke-RemoteHoundEnrol -ErrorAction SilentlyContinue

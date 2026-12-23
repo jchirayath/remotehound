@@ -56,6 +56,17 @@ install (protocol §12.9). Levels `off` (default) and `catalog` only: `software.
 with `powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-tasks.ps1" enable catalog`,
 `disable`, `pause`, `resume`, `status`, `history`. Tests: `test/tasks_ps1.ps1` (run by `run.sh` under
 pwsh; the runner dot-sourced with stubs for WMI, ACLs, ssh, Chocolatey and shutdown).
+
+### More services on Windows (Administrator installs only)
+
+`bootstrap.ps1` (client v8) also writes `remotehound-services.ps1` for an Administrator install (protocol
+§14.4): `add <ssh|rdp|vnc|http|https> <host>:<port> [--public]`, `public <identity> on|off`, `remove
+<identity>` and `list`, from an Administrator PowerShell with `powershell -ExecutionPolicy Bypass -File
+"<folder>\remotehound-services.ps1" …`. The same rules and `services.conf` as the sh client's
+`remotehound-services`; `tunnel.ps1` adds the `-R` and `svc=`, and ignores a `services.conf` that an account
+other than SYSTEM and Administrators can write. Tests: `test/services_ps1.ps1` (run by `run.sh` under pwsh,
+with stubs for the admin check, ACLs, name lookups and WMI); `test/services.sh` runs its inputs through the sh
+client and compares.
 | `embed.go` | Embeds the scripts into the server binary (owned by the server, not described here). |
 
 The server serves these files at `GET /e/{code}`. It replaces exactly two placeholders: the base URL
@@ -158,6 +169,7 @@ SYSTEM + Administrators, or you + SYSTEM, have access):
 | `uninstall.sh` / `uninstall.ps1` | Removes everything listed here. |
 | `ssh_config` (Windows only) | Empty file passed as `-F`, so your own ssh settings cannot change the tunnel. The Unix watchdog uses `-F /dev/null`. |
 | `tunnel.pid` (Unix) | PID of the running watchdog. Used by re-enrolment and uninstall when no service manager exists. |
+| `remotehound-services` / `remotehound-services.ps1`, `services.conf` | System-wide installs only (root; on Windows, Administrator): more services added on the device (protocol §14). `services.conf` is root's (600) or, on Windows, SYSTEM and Administrators only. |
 
 ### The watchdog
 

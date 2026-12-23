@@ -322,6 +322,30 @@ EOF
   rm -f "$V/remotehound-services"; swd fail 1
   scheck "[$s] watchdog, no remotehound-services (user install, older client): no svc=" sh -c "grep -qx v2 '$SV/args' && ! grep -q '^svc=' '$SV/args'"
 
+  # -- the same input as the Windows client (ADR-0021 5e) ---------------------------------------
+  # services_ps1.ps1 (run.sh section b) left its inputs and what remotehound-services.ps1
+  # and tunnel.ps1 made of them in $WORK/psservices/parity; the sh client must make the same.
+  PP="$WORK/psservices/parity"
+  if [ -f "$PP/cmd.seq" ]; then
+    sreset; cp "$PP/cmd.resolve" "$SV/resolve"
+    while IFS= read -r c; do
+      # shellcheck disable=SC2086
+      [ -z "$c" ] || srun $c
+    done <"$PP/cmd.seq"
+    scheck "[$s] same as Windows: the same commands leave the same services.conf" cmp -s "$PP/cmd.conf" "$SCF"
+    for cf in "$PP"/wd-*.conf; do
+      b=${cf%.conf}
+      cp "$cf" "$SCF"; cp "$b.resolve" "$SV/resolve"
+      swd fail 1
+      # svc= and the -R after the section 2 forward (22:localhost:22, from device.conf)
+      { printf '%s\n' "$(grep '^svc=' "$SV/args")"
+        awk 'p == "-R" { n++; if (n > 1) r = r (r == "" ? "" : " ") $0 } { p = $0 } END { print r }' "$SV/args"; } >"$SV/parity.out"
+      scheck "[$s] same as Windows: ${b##*/} gives the same svc= and -R as tunnel.ps1" cmp -s "$b.out" "$SV/parity.out"
+    done
+  else
+    echo "SKIP @feature:services [$s] same as Windows (pwsh not found)"
+  fi
+
   # -- enrollment, reinstall and update ------------------------------------------------------------
   sbs() {   # sbs CODE ROOT: the bootstrap against the fake server, in $ST/enr
     mkbs "$1"

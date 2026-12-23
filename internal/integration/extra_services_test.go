@@ -325,6 +325,43 @@ func TestExtraServiceUserScopeIgnored(t *testing.T) {
 	}
 }
 
+// Windows client 8 (ADR-0021 5e): an Administrator (system-wide) install
+// reports svc= like root on macOS/Linux, and its -R for an identity is held
+// until approved. A per-user Windows install is ignored, as on macOS/Linux,
+// and certificate sign-in stays macOS/Linux only.
+func TestExtraServiceWindows(t *testing.T) {
+	h := start(t)
+	ops := newGroup(t, h, "Ops")
+	sys := enrollTaskDevice(t, h, ops, "win-gw", "")
+	usr := enrollTaskDevice(t, h, ops, "win-laptop", "")
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Devices[sys.id].OS = "windows"
+		st.Devices[usr.id].OS, st.Devices[usr.id].InstallScope, st.Devices[usr.id].InstallUser = "windows", "user", "ada"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sys.connect(t, h, "agent v2 os=windows ver=8 host=WIN-GW tasks=off svc=10000:rdp:192.168.1.20:3389,10001:https:nas.lan:443:public")
+	es := waitExtras(t, h, sys.id, func(es []extraView) bool { return len(es) == 2 })
+	if es[0].Identity != 10000 || es[0].Kind != "rdp" || es[0].TargetHost != "192.168.1.20" || es[0].State != model.ServiceWaiting ||
+		es[1].Identity != 10001 || es[1].Kind != "https" {
+		t.Fatalf("windows extras: %+v", es)
+	}
+	if _, err := sys.client.Listen("tcp", "localhost:10000"); err != nil {
+		t.Fatalf("a Windows system install's extra forward was refused: %v", err)
+	}
+	if deviceOf(t, h, sys.id).LoginSupported() {
+		t.Fatal("certificate sign-in offered on Windows")
+	}
+	usr.connect(t, h, "agent v2 os=windows ver=8 svc=10000:rdp:192.168.1.5:3389")
+	if _, err := usr.client.Listen("tcp", "localhost:10000"); err == nil {
+		t.Fatal("a per-user Windows device's extra forward was accepted")
+	}
+	if es := extras(t, h, usr.id); len(es) != 0 {
+		t.Fatalf("a per-user Windows device's svc= created services: %+v", es)
+	}
+}
+
 // Refusing closes a connection that is open through the service, not only
 // the listener; a Guacamole token minted before the refusal cannot reopen it.
 func TestExtraServiceRefuseClosesOpenConnection(t *testing.T) {
