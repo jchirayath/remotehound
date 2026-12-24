@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jchirayath/remotehound/internal/auth"
 	"github.com/jchirayath/remotehound/internal/core/apierr"
@@ -175,11 +176,17 @@ func (s *Server) observe(next http.Handler) http.Handler {
 	})
 }
 
+// truncate cuts s to at most n bytes, at a rune boundary: the result (a
+// User-Agent in logs and audit records) stays valid UTF-8.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	if len(s) <= n {
+		return s
 	}
-	return s
+	cut := n
+	for cut > 0 && cut > n-(utf8.UTFMax-1) && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // logPath is the request path as logged: a Guacamole file stream
