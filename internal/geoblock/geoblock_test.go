@@ -13,12 +13,17 @@ import (
 )
 
 type fakeGeo struct {
-	ready bool
-	m     map[string]string
+	ready   bool
+	m       map[string]string
+	lookups int
 }
 
-func (f *fakeGeo) Country(a string) (string, bool) { c, ok := f.m[a]; return c, ok && f.ready }
-func (f *fakeGeo) Ready() bool                     { return f.ready }
+func (f *fakeGeo) Country(a string) (string, bool) {
+	f.lookups++
+	c, ok := f.m[a]
+	return c, ok && f.ready
+}
+func (f *fakeGeo) Ready() bool { return f.ready }
 
 var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
@@ -35,6 +40,14 @@ func rig(t *testing.T, mode string, countries ...string) (*Gate, *store.FileStor
 	gate := &Gate{Geo: g, Store: st, Now: func() time.Time { return now }}
 	gate.Refresh()
 	return gate, st, g
+}
+
+// Check looks a listed address up once, not again inside Evaluate.
+func TestCheckLooksUpOnce(t *testing.T) {
+	g, _, geo := rig(t, model.GeoEnforce, "CN")
+	if d := g.Check(SurfaceWeb, "203.0.113.1"); !d.Block || geo.lookups != 1 {
+		t.Fatalf("decision %+v after %d lookups", d, geo.lookups)
+	}
 }
 
 func TestDefaultsBlockNothing(t *testing.T) {
