@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -45,9 +47,10 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 		}
 	}
 	unshared := []string{}
+	var shareErr error
 	if granted {
 		now := time.Now().UTC()
-		_ = s.Store.Update(func(st *model.State) error {
+		shareErr = s.Store.Update(func(st *model.State) error {
 			unshared = unshared[:0]
 			for _, ss := range st.Sessions {
 				kept := ss.Shares[:0]
@@ -71,13 +74,23 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 		revoked = s.GuacSessions.Revoke(ctx, userID)
 	}
 	web := s.revokeWeb(userID, "access_changed")
-	jump := s.closeTerminalFor(userID, "access_changed") // the window closes too: open it again with a passkey
-	if len(ended) == 0 && len(unshared) == 0 && revoked == 0 && web == 0 && jump == 0 {
+	jump, termErr := s.closeTerminalFor(userID, "access_changed") // the window closes too: open it again with a passkey
+	if shareErr != nil {
+		unshared = []string{} // the store kept them
+	}
+	err := errors.Join(shareErr, termErr)
+	if err == nil && len(ended) == 0 && len(unshared) == 0 && revoked == 0 && web == 0 && jump == 0 {
 		return
 	}
-	s.Audit.Record(ctx, "user.sessions_ended", audit.Success, "user:"+userID,
-		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked, "web_sign_ins": web,
-			"terminal_logins": jump})
+	attrs := map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "guacamole_sessions": revoked, "web_sign_ins": web,
+		"terminal_logins": jump}
+	if err != nil {
+		logx.L().WarnContext(ctx, "Access change not fully saved", logx.Event("user.sessions_ended"), logx.Err(err))
+		attrs["error"] = err.Error()
+		s.Audit.Record(ctx, "user.sessions_ended", audit.Failure, "user:"+userID, attrs)
+		return
+	}
+	s.Audit.Record(ctx, "user.sessions_ended", audit.Success, "user:"+userID, attrs)
 }
 
 // EndDeviceAccessLost is EndUserAccess seen from the device: it is called

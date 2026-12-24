@@ -185,7 +185,7 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 		return "", time.Time{}, failed(webauthn.ReasonOf(err), pk.ID)
 	}
 	now := s.now().UTC()
-	_ = s.Store.Update(func(st *model.State) error {
+	if err := s.Store.Update(func(st *model.State) error {
 		p, ok := st.Passkeys[pk.ID]
 		if !ok {
 			return errors.New("gone")
@@ -196,7 +196,10 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 		p.BackedUp = res.BackedUp
 		p.LastUsedAt = &now
 		return nil
-	}) // best effort: the assertion already verified
+	}); err != nil { // best effort: the assertion already verified
+		// A sign count not saved weakens clone detection next time.
+		logx.L().WarnContext(ctx, "Passkey sign count not saved", logx.Event("stepup.sign_count"), logx.Err(err))
+	}
 	attrs := map[string]any{"action": action, "passkey": pk.Name}
 	if res.CountRegressed {
 		attrs["sign_count_regressed"] = true
