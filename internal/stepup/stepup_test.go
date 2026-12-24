@@ -371,3 +371,34 @@ func TestPasskeyDeletedDuringConfirmationIsRefused(t *testing.T) {
 		t.Fatalf("audit %+v", evs)
 	}
 }
+
+// revokeDuring revokes the user's grants while the sign count is saved: after
+// the assertion was checked, before the grant is made.
+type revokeDuring struct {
+	store.Store
+	s *Service
+}
+
+func (r revokeDuring) Update(fn func(*model.State) error) error {
+	err := r.Store.Update(fn)
+	r.s.RevokeUser("usr_ada")
+	return err
+}
+
+func TestRevokeDuringConfirmationLeavesNoGrant(t *testing.T) {
+	s, _ := newService(t, model.StepUpAdmins)
+	a := wt.New(wt.EdDSA)
+	register(t, s, "usr_ada", "sid1", a)
+	o, _, _ := s.BeginAssertion("usr_ada", "sid1", ActUserRole)
+	s.Store = revokeDuring{s.Store, s}
+	tok, _, err := s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o))
+	if err == nil || codeOf(err) != apierr.CodeStepUpFailed || s.Granted("usr_ada", "sid1", tok, ActUserRole) {
+		t.Fatalf("a grant outlived the revocation: %v", err)
+	}
+	// The next confirmation, with nothing revoked meanwhile, works.
+	s.Store = s.Store.(revokeDuring).Store
+	o, _, _ = s.BeginAssertion("usr_ada", "sid1", ActUserRole)
+	if tok, _, err = s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o)); err != nil || !s.Granted("usr_ada", "sid1", tok, ActUserRole) {
+		t.Fatalf("after: %v", err)
+	}
+}

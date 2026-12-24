@@ -218,10 +218,14 @@ type Service struct {
 	Audit *audit.Log
 	Now   func() time.Time
 
-	mu            sync.Mutex
-	challenges    map[string]*challenge
-	seq           uint64
-	grants        map[string]*grant
+	mu         sync.Mutex
+	challenges map[string]*challenge
+	seq        uint64
+	grants     map[string]*grant
+	// revoked counts RevokeUser calls per user, so a confirmation that was
+	// being checked while its user's grants were revoked makes none. One
+	// number per user ever revoked; never deleted (users are few).
+	revoked       map[string]uint64
 	recoveryUntil time.Time
 }
 

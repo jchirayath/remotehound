@@ -157,6 +157,9 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 	if !ok {
 		return "", time.Time{}, failed("challenge", "")
 	}
+	s.mu.Lock()
+	gen := s.revoked[userID]
+	s.mu.Unlock()
 	rp, err := s.RP()
 	if err != nil {
 		return "", time.Time{}, failed(webauthn.ReasonOrigin, "")
@@ -216,6 +219,10 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 	token := ids.Hex(32)
 	exp := now.Add(Window)
 	s.mu.Lock()
+	if s.revoked[userID] != gen { // revoked (a passkey removed) while this was checked
+		s.mu.Unlock()
+		return "", time.Time{}, failed(webauthn.ReasonCredential, pk.ID)
+	}
 	if s.grants == nil {
 		s.grants = map[string]*grant{}
 	}
@@ -327,6 +334,10 @@ func (s *Service) RevokeSession(sid string) {
 func (s *Service) RevokeUser(userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.revoked == nil {
+		s.revoked = map[string]uint64{}
+	}
+	s.revoked[userID]++
 	for k, g := range s.grants {
 		if g.userID == userID {
 			delete(s.grants, k)
