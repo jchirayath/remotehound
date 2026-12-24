@@ -636,6 +636,47 @@ func TestOneExecAndOneSessionChannelPerTunnel(t *testing.T) {
 	_ = h
 }
 
+// A second exec on the same session channel is refused (false reply) and
+// does not replace the first command's facts.
+func TestSecondExecOnTheSameChannelIsRefused(t *testing.T) {
+	srv, signer, h := setup(t)
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ch, reqs, err := c.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	go ssh.DiscardRequests(reqs)
+	go io.Copy(io.Discard, ch) //nolint:errcheck // the control stream
+	exec := func(cmd string) bool {
+		ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{cmd}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !exec("agent v1 os=linux") {
+		t.Fatal("first exec refused")
+	}
+	osOf := func() string { h.mu.Lock(); defer h.mu.Unlock(); return h.facts.OS }
+	for i := 0; i < 400 && osOf() == ""; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, cmd := range []string{"agent v1 os=windows", "hello v1", "agent v1 os=linux"} {
+		if exec(cmd) {
+			t.Fatalf("second exec %q accepted", cmd)
+		}
+	}
+	osName := osOf()
+	if osName != "linux" {
+		t.Fatalf("a refused exec changed the facts: os=%q", osName)
+	}
+}
+
 // Probes run over a direct channel and are never recorded as sessions.
 func TestProbeDoesNotCreateSessions(t *testing.T) {
 	srv, signer, h := setup(t)
