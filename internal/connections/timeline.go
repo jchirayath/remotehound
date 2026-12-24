@@ -112,22 +112,19 @@ func (r *Recorder) Timelines(devs []Device, span time.Duration) []Timeline {
 // the total. The caller has checked that the actor may read the device.
 func (r *Recorder) Connections(deviceID string, pageSize int, token string) ([]Connection, string, int) {
 	h := r.view(deviceID)
-	order := make([]string, 0, len(h.Conns))
-	byID := make(map[string]record, len(h.Conns))
+	newest := make([]record, 0, len(h.Conns))
 	for _, c := range slices.Backward(h.Conns) {
-		order = append(order, c.ID)
-		byID[c.ID] = c
+		newest = append(newest, c)
 	}
-	page, next := store.Page(order, pageSize, token)
+	page, next := store.PageOf(newest, func(c record) string { return c.ID }, pageSize, token)
 	out := make([]Connection, len(page))
-	for i, id := range page {
-		c := byID[id]
+	for i, c := range page {
 		out[i] = Connection{ID: c.ID, StartedAt: c.Start, Reason: c.Reason, ClientAddress: c.Addr, ClientVersion: c.Version}
 		if !c.End.IsZero() {
 			out[i].EndedAt = &c.End
 		}
 	}
-	return out, next, len(order)
+	return out, next, len(newest)
 }
 
 type interval struct{ start, end time.Time }

@@ -15,9 +15,11 @@ import (
 	"net/netip"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jchirayath/remotehound/internal/auth"
 	"github.com/jchirayath/remotehound/internal/core/apierr"
@@ -168,31 +170,25 @@ func (s *Server) observe(next http.Handler) http.Handler {
 				slog.String("client.address", ip), slog.String("user_agent.original", truncate(r.UserAgent(), 256)),
 				slog.Int64("app.duration_ms", dur.Milliseconds()))
 			metrics.Default.Observe("http_server_request_duration_seconds", "HTTP server request duration.", dur.Seconds(),
-				"http_request_method", r.Method, "http_route", route, "http_response_status_code", itoa(sw.status))
+				"http_request_method", r.Method, "http_route", route, "http_response_status_code", strconv.Itoa(sw.status))
 		}()
 		next.ServeHTTP(sw, r)
 	})
 }
 
+// truncate cuts s to at most n bytes, at a rune boundary, after replacing
+// invalid UTF-8 with U+FFFD: the result (a User-Agent in logs and audit
+// records) is always valid UTF-8.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
 	}
-	return s
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+	cut := n
+	for cut > 0 && cut > n-(utf8.UTFMax-1) && !utf8.RuneStart(s[cut]) {
+		cut--
 	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
+	return s[:cut]
 }
 
 // logPath is the request path as logged: a Guacamole file stream

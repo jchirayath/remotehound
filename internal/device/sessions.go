@@ -113,8 +113,11 @@ func toSessionView(a *authz.Actor, ss *model.Session, st *model.State, now time.
 // with them, and (admins) every session's metadata.
 func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, string, int) {
 	now := time.Now().UTC()
-	var all []SessionView
+	var out []SessionView
+	var next string
+	total := 0
 	s.Store.View(func(st *model.State) {
+		var all []*model.Session // the live state's: sorted and paged inside View
 		for _, ss := range st.Sessions {
 			if !authz.CanSeeSession(a, ss, now) || (f.DeviceID != "" && ss.DeviceID != f.DeviceID) {
 				continue
@@ -133,21 +136,18 @@ func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, 
 					continue
 				}
 			}
-			all = append(all, toSessionView(a, ss, st, now))
+			all = append(all, ss)
 		}
+		sort.Slice(all, func(i, j int) bool { return all[i].StartedAt.After(all[j].StartedAt) })
+		var page []*model.Session
+		page, next = store.PageOf(all, func(ss *model.Session) string { return ss.ID }, f.PageSize, f.PageToken)
+		out = make([]SessionView, len(page))
+		for i, ss := range page {
+			out[i] = toSessionView(a, ss, st, now) // only the page's views are built
+		}
+		total = len(all)
 	})
-	sort.Slice(all, func(i, j int) bool { return all[i].StartedAt.After(all[j].StartedAt) })
-	order := make([]string, len(all))
-	byID := map[string]SessionView{}
-	for i, v := range all {
-		order[i], byID[v.ID] = v.ID, v
-	}
-	page, next := store.Page(order, f.PageSize, f.PageToken)
-	out := make([]SessionView, len(page))
-	for i, id := range page {
-		out[i] = byID[id]
-	}
-	return out, next, len(all)
+	return out, next, total
 }
 
 func (s *Service) sessionNotFound() error {

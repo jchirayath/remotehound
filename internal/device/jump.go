@@ -40,16 +40,12 @@ func terminalReason(st *model.State, userID string, now time.Time) (*model.User,
 		return nil, "user_deleted"
 	case u.Disabled:
 		return nil, "user_disabled"
-	case !authz.Can(actorOf(u), authz.TerminalUse, authz.Any):
+	case !authz.Can(authz.ActorOf(u), authz.TerminalUse, authz.Any):
 		return nil, "not_allowed"
 	case !u.TerminalOpen(now):
 		return nil, "window_closed"
 	}
 	return u, ""
-}
-
-func actorOf(u *model.User) *authz.Actor {
-	return &authz.Actor{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Role: u.Role, GroupIDs: append([]string{}, u.GroupIDs...)}
 }
 
 // IsDeviceKey reports whether key is any device's key: a device key may
@@ -192,7 +188,7 @@ func (s *Service) JumpTarget(ctx context.Context, userID, host string, port int)
 		if u, why = terminalReason(st, userID, time.Now()); why != "" {
 			return
 		}
-		a = actorOf(u)
+		a = authz.ActorOf(u)
 		if d, ok := st.Devices[name]; ok {
 			for _, svc := range d.Services {
 				if svc.RemotePort == port {
@@ -255,7 +251,7 @@ func (s *Service) JumpOpened(sessionID, userID, deviceID, svcKey, clientAddr str
 		if !ok {
 			return errors.New("user gone")
 		}
-		a = actorOf(u)
+		a = authz.ActorOf(u)
 		st.Sessions[sess.ID] = sess
 		return nil
 	})

@@ -152,6 +152,12 @@ func (g *Gate) Evaluate(surface, addr string, set model.Settings, st *model.Stat
 	if !ok || !slices.Contains(set.GeoCountries, code) {
 		return Decision{}
 	}
+	return g.evaluateListed(surface, addr, code, set, st)
+}
+
+// evaluateListed is Evaluate once the rule is active on surface and addr's
+// country code is on the list (Check has looked it up already).
+func (g *Gate) evaluateListed(surface, addr, code string, set model.Settings, st *model.State) Decision {
 	d := Decision{Country: code, Mode: set.GeoMode}
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
@@ -211,11 +217,12 @@ func (g *Gate) Check(surface, addr string) Decision {
 	if set == nil || g.StateOf(*set) != StateActive || (surface == SurfaceWeb && !set.GeoWeb) {
 		return Decision{}
 	}
-	if code, ok := g.Geo.Country(addr); !ok || !slices.Contains(set.GeoCountries, code) {
+	code, ok := g.Geo.Country(addr)
+	if !ok || !slices.Contains(set.GeoCountries, code) {
 		return Decision{}
 	}
 	var d Decision
-	g.Store.View(func(st *model.State) { d = g.Evaluate(surface, addr, *set, st) })
+	g.Store.View(func(st *model.State) { d = g.evaluateListed(surface, addr, code, *set, st) })
 	if d.Counts() {
 		g.record(surface, addr, d)
 	}

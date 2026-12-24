@@ -291,13 +291,11 @@ func (s *Service) Prune() {
 			}
 		}
 		if !changed {
-			return errNoChange
+			return store.ErrNoChange
 		}
 		return nil
 	})
 }
-
-var errNoChange = errors.New("no change")
 
 // JobName is the posture job (CORE-10).
 const JobName = "posture-sync"

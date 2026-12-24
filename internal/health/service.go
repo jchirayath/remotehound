@@ -278,11 +278,11 @@ func (s *Service) Evaluate(ctx context.Context) error {
 			}
 		}
 		if !changed {
-			return errNoChange
+			return store.ErrNoChange
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, errNoChange) {
+	if err != nil {
 		return err
 	}
 	for _, a := range alerts {
@@ -294,5 +294,3 @@ func (s *Service) Evaluate(ctx context.Context) error {
 	}
 	return nil
 }
-
-var errNoChange = errors.New("no change")

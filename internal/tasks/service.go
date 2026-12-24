@@ -1001,11 +1001,11 @@ func (s *Service) Tick(ctx context.Context) error {
 			changed = true
 		}
 		if !changed {
-			return errNoChange // nothing to write: the state file is not rewritten every 30 s
+			return store.ErrNoChange // nothing to write: the state file is not rewritten every 30 s
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, errNoChange) {
+	if err != nil {
 		return err
 	}
 	if sealErr != nil {
@@ -1066,8 +1066,6 @@ func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) (changed b
 	}
 	return changed
 }
-
-var errNoChange = errors.New("no change")
 
 // runAAD is the seal label of a run's password (AAD), apart from every other
 // subsystem's labels.
@@ -1978,13 +1976,10 @@ func (s *Service) ensureSystemSchedule(ctx context.Context, byUserID string, spe
 			created = sch.ID
 		}
 		if created == "" && stopped == "" && !changed {
-			return errNoChange
+			return store.ErrNoChange
 		}
 		return nil
 	})
-	if errors.Is(err, errNoChange) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}

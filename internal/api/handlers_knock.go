@@ -122,12 +122,15 @@ type knockInput struct {
 // name or IPv4 literal; the settings validator already allows no more).
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 
+// knockSecretRe: a knock secret is 32 bytes, lower-case hex.
+var knockSecretRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // knockCommandsFor renders the one-liners. Every value is allow-listed
 // (hex secret, ID by regex, host by regex, integers) and single-quoted.
 // PowerShell variable names are case-insensitive: no two may differ only in
 // case ($h for the hash once overwrote $H, the host).
 func knockCommandsFor(secret, id, host string, base, rng int) *knockCommands {
-	if !hostRe.MatchString(host) || !firewall.ValidKnockID(id) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(secret) || rng <= 0 {
+	if !hostRe.MatchString(host) || !firewall.ValidKnockID(id) || !knockSecretRe.MatchString(secret) || rng <= 0 {
 		return nil
 	}
 	b, rg := strconv.Itoa(base), strconv.Itoa(rng)

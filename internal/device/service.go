@@ -139,7 +139,19 @@ func (s *Service) Device(id string) *model.Device {
 
 // AllocatePort implements tunnel.Hooks: stable per (device, kind).
 func (s *Service) AllocatePort(deviceID, key string, avoid []int) (int, error) {
+	// Every reconnect asks again: a port already allocated is read without
+	// rewriting the state file. Update below re-checks under the write lock.
 	var port int
+	s.Store.View(func(st *model.State) {
+		if d, ok := st.Devices[deviceID]; ok {
+			if svc := d.ServiceByKey(key); svc != nil && svc.InternalPort != 0 && !slices.Contains(avoid, svc.InternalPort) {
+				port = svc.InternalPort
+			}
+		}
+	})
+	if port != 0 {
+		return port, nil
+	}
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
@@ -772,17 +784,9 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 		all = kept
 	}
 	sortViews(all, f.OrderBy)
-	byID := map[string]View{}
-	order := make([]string, len(all))
-	for i, v := range all {
-		order[i] = v.ID
-		byID[v.ID] = v
-	}
-	page, next := store.Page(order, f.PageSize, f.PageToken)
+	page, next := store.PageOf(all, func(v View) string { return v.ID }, f.PageSize, f.PageToken)
 	out := make([]View, len(page))
-	for i, id := range page {
-		out[i] = byID[id]
-	}
+	copy(out, page)
 	return out, next, len(all)
 }
 

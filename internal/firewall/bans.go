@@ -362,27 +362,31 @@ func (s *Service) ProcessBans(ctx context.Context) error {
 	var made []model.FirewallBan
 	var skipped []string
 	err := s.Store.Update(func(x *model.State) error {
+		// One record per address (only this loop creates them): looked up
+		// by address instead of scanning every ban per candidate.
+		byAddr := make(map[string]*model.FirewallBan, len(x.FirewallBans))
+		for _, b := range x.FirewallBans {
+			byAddr[b.Addr] = b
+		}
 		for _, c := range cands {
 			if why := s.exempt(c.addr, p, x, always, now); why != "" {
 				skipped = append(skipped, c.addr.String()+": "+why)
 				continue
 			}
-			var rec *model.FirewallBan
-			for _, b := range x.FirewallBans {
-				if b.Addr == c.addr.String() {
-					rec = b
-				}
-			}
+			rec := byAddr[c.addr.String()]
 			if rec != nil && rec.Active(now) {
 				continue // already banned
 			}
 			mins := p.Minutes
 			if rec == nil {
 				if len(x.FirewallBans) >= MaxBans {
-					evictSoonestBan(x)
+					if gone := evictSoonestBan(x); gone != nil && byAddr[gone.Addr] == gone {
+						delete(byAddr, gone.Addr)
+					}
 				}
 				rec = &model.FirewallBan{ID: ids.New("ban"), Addr: c.addr.String()}
 				x.FirewallBans[rec.ID] = rec
+				byAddr[rec.Addr] = rec
 			} else {
 				mins = p.RepeatMinutes // a repeat offender (banned within BanMemory)
 			}
@@ -414,8 +418,9 @@ func (s *Service) ProcessBans(ctx context.Context) error {
 	return nil
 }
 
-// evictSoonestBan drops the record that expires first (bounded table).
-func evictSoonestBan(x *model.State) {
+// evictSoonestBan drops the record that expires first (bounded table) and
+// returns it (nil when there is none).
+func evictSoonestBan(x *model.State) *model.FirewallBan {
 	var first *model.FirewallBan
 	for _, b := range x.FirewallBans {
 		if first == nil || b.ExpiresAt.Before(first.ExpiresAt) {
@@ -425,6 +430,7 @@ func evictSoonestBan(x *model.State) {
 	if first != nil {
 		delete(x.FirewallBans, first.ID)
 	}
+	return first
 }
 
 // activeBans lists bans in force at now (for the desired state).
