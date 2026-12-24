@@ -1270,6 +1270,32 @@ func macSharingPath(osVersion string) string {
 	return "System Settings → General → Sharing"
 }
 
+// sftpHome is the home folder of login user on a device running deviceOS,
+// where guacd puts files dropped on an SSH session: "" (guacd's default)
+// when the OS does not say where homes live (Windows, or another machine
+// than the device) or the name is not a plain account name.
+func sftpHome(deviceOS, user string) string {
+	if user == "" || user == "." || user == ".." || user[0] == '-' {
+		return ""
+	}
+	for _, c := range user {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return ""
+		}
+	}
+	switch {
+	case deviceOS == "macos" && user == "root":
+		return "/var/root"
+	case deviceOS == "macos":
+		return "/Users/" + user
+	case deviceOS == "linux" && user == "root":
+		return "/root"
+	case deviceOS == "linux":
+		return "/home/" + user
+	}
+	return ""
+}
+
 // missingLogin explains why a session cannot start without a saved login, or
 // returns "". guacd would ask the browser for these ("required"), but
 // Guacamole's page never shows that form, so the tab would wait forever.
@@ -1483,6 +1509,13 @@ func (s *Service) Connect(ctx context.Context, a *authz.Actor, id, key string, p
 		opened["sftp_dropped"] = "posture_override"
 		if params["read-only"] == "true" {
 			opened["sftp_dropped"] = "read_only"
+		}
+	}
+	if kind == model.ServiceSSH && params["enable-sftp"] == "true" {
+		// guacd uploads a file dropped on the session to sftp-directory, "/"
+		// when unset, which a normal login cannot write.
+		if dir := sftpHome(targetOS, params["username"]); dir != "" {
+			params["sftp-directory"] = dir
 		}
 	}
 	if v, ok := params["security"]; ok {

@@ -99,6 +99,19 @@ func auditHas(t *testing.T, h *harness, event, outcome string) bool {
 	return false
 }
 
+// countAudit counts event's records among the newest 200.
+func countAudit(t *testing.T, h *harness, event string) int {
+	var aud struct{ Data []struct{ Event string } }
+	h.do("GET", "/api/v1/audit?page_size=200", nil, 200, &aud)
+	n := 0
+	for _, e := range aud.Data {
+		if e.Event == event {
+			n++
+		}
+	}
+	return n
+}
+
 // S1: demoting the owner ends their live session, and the owner can no longer
 // rejoin with control (Join checks device.connect for the owner too).
 func TestDemotedOwnerCannotRejoinWithControl(t *testing.T) {

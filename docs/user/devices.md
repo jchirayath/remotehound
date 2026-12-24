@@ -137,7 +137,7 @@ For each service you can set the **Port on the device**, a shared **Username**, 
 
 - **RDP security mode**: `any` works for most machines; try `nla` for modern Windows.
 - **Color depth**: fewer colors for slow connections.
-- **Enable file transfer (SFTP)**: drag files in and out of the session.
+- **Enable file transfer (SFTP)**: drag files in and out of the session. In an SSH session to a Mac or Linux machine, a file you drop on the session lands in the login's home folder (`/Users/<login>` or `/home/<login>`); otherwise open the session menu (Ctrl+Alt+Shift), go to the folder you want and select **Upload Files**.
 - **View only**: watch without sending keyboard or mouse input.
 
 After adding a service, use **Diagnostics → Ask device to reconnect** so the device starts forwarding it.

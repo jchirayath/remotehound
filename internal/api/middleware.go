@@ -164,7 +164,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			}
 			logx.L().Log(ctx, lvl, "HTTP request", logx.Event("http.request"),
 				slog.String("http.request.method", r.Method), slog.String("http.route", route),
-				slog.Int("http.response.status_code", sw.status), slog.String("url.path", r.URL.Path),
+				slog.Int("http.response.status_code", sw.status), slog.String("url.path", logPath(r.URL.Path)),
 				slog.String("client.address", ip), slog.String("user_agent.original", truncate(r.UserAgent(), 256)),
 				slog.Int64("app.duration_ms", dur.Milliseconds()))
 			metrics.Default.Observe("http_server_request_duration_seconds", "HTTP server request duration.", dur.Seconds(),
@@ -193,6 +193,21 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// logPath is the request path as logged: a Guacamole file stream
+// (…/api/session/tunnels/<tunnel>/streams/<index>/<filename>, an upload chunk
+// or a download) loses its file name, which can say what a person moved.
+func logPath(p string) string {
+	_, rest, ok := strings.Cut(p, "/api/session/tunnels/")
+	if !ok {
+		return p
+	}
+	seg := strings.SplitN(rest, "/", 4)
+	if len(seg) == 4 && seg[1] == "streams" {
+		return p[:len(p)-len(seg[3])] + "…"
+	}
+	return p
 }
 
 // guacPrefix is set from config at startup (the proxied Guacamole path).
