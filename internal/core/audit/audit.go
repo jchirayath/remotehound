@@ -333,6 +333,9 @@ func (l *Log) Verify() (records int, err error) {
 	return records, sc.Err()
 }
 
+// rename is os.Rename (a seam for tests).
+var rename = os.Rename
+
 // Prune drops records older than cutoff by rewriting the file with the kept
 // lines byte-for-byte unchanged, so their hashes still verify. The chain then
 // starts at the first kept record (Verify accepts any prev_hash on record 1);
@@ -377,13 +380,18 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		return 0, err
 	}
 	out.Close()
-	l.f.Close()
-	if err := os.Rename(tmp, l.path); err != nil {
+	// Rename over the live file first: if that fails the old handle (and
+	// file) are untouched and Record keeps working.
+	if err := rename(tmp, l.path); err != nil {
+		_ = os.Remove(tmp)
 		return 0, err
 	}
-	if l.f, err = os.OpenFile(l.path, os.O_APPEND|os.O_WRONLY, 0o600); err != nil { // #nosec G304 -- fixed path
+	nf, err := os.OpenFile(l.path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- fixed path
+	if err != nil {
 		return dropped, err
 	}
+	l.f.Close()
+	l.f = nf
 	l.recent = nil
 	return dropped, l.load()
 }
