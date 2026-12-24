@@ -1,7 +1,7 @@
 package integration
 
 // @kind:integration
-// @feature:auth
+// @feature:audit
 
 import (
 	"errors"
