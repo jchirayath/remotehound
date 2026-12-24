@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -168,7 +169,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 				slog.String("client.address", ip), slog.String("user_agent.original", truncate(r.UserAgent(), 256)),
 				slog.Int64("app.duration_ms", dur.Milliseconds()))
 			metrics.Default.Observe("http_server_request_duration_seconds", "HTTP server request duration.", dur.Seconds(),
-				"http_request_method", r.Method, "http_route", route, "http_response_status_code", itoa(sw.status))
+				"http_request_method", r.Method, "http_route", route, "http_response_status_code", strconv.Itoa(sw.status))
 		}()
 		next.ServeHTTP(sw, r)
 	})
@@ -179,20 +180,6 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }
 
 // logPath is the request path as logged: a Guacamole file stream

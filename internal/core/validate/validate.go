@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -44,7 +45,7 @@ func (c *Collector) Required(p, v string) bool {
 // MaxLen fails when v is longer than n characters.
 func (c *Collector) MaxLen(p, v string, n int) bool {
 	if utf8.RuneCountInString(v) > n {
-		c.Add(p, "TOO_LONG", "Use at most "+itoa(n)+" characters.")
+		c.Add(p, "TOO_LONG", "Use at most "+strconv.Itoa(n)+" characters.")
 		return false
 	}
 	return true
@@ -67,7 +68,7 @@ func (c *Collector) OneOf(p, v string, allowed ...string) bool {
 // Range fails when v is outside [lo, hi].
 func (c *Collector) Range(p string, v, lo, hi int) bool {
 	if v < lo || v > hi {
-		c.Add(p, "OUT_OF_RANGE", "Must be between "+itoa(lo)+" and "+itoa(hi)+".")
+		c.Add(p, "OUT_OF_RANGE", "Must be between "+strconv.Itoa(lo)+" and "+strconv.Itoa(hi)+".")
 		return false
 	}
 	return true
@@ -275,7 +276,7 @@ func (c *Collector) Tags(p string, tags []string) bool {
 	}
 	for i, t := range tags {
 		if !tagRe.MatchString(t) {
-			c.Add(p+"/"+itoa(i), "INVALID_TAG", "Tags are lower-case letters, numbers and dashes (max 32).")
+			c.Add(p+"/"+strconv.Itoa(i), "INVALID_TAG", "Tags are lower-case letters, numbers and dashes (max 32).")
 			return false
 		}
 	}
@@ -338,26 +339,4 @@ func (c *Collector) ID(p, v, prefix string) bool {
 		return false
 	}
 	return true
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b [20]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
 }
