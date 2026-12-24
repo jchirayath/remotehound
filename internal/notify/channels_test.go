@@ -134,13 +134,14 @@ func TestValidateChannelURL(t *testing.T) {
 
 // A port outside 1-65535, or one that is not a number, is refused.
 func TestValidateChannelURLPorts(t *testing.T) {
-	for _, ok := range []string{"https://ntfy.sh:1/x", "https://ntfy.sh:65535/x", "https://ntfy.sh:443/x"} {
+	for _, ok := range []string{"https://ntfy.sh:1/x", "https://ntfy.sh:65535/x", "https://ntfy.sh:443/x", "https://203.0.113.10:8443/hook"} {
 		if _, err := ValidateChannelURL(ok); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"https://ntfy.sh:0/x", "https://ntfy.sh:65536/x", "https://ntfy.sh:99999/x", "https://ntfy.sh:00000/x",
-		"https://ntfy.sh:-1/x", "https://ntfy.sh:abc/x", "https://ntfy.sh:44 3/x"} {
+		"https://ntfy.sh:-1/x", "https://ntfy.sh:abc/x", "https://ntfy.sh:44 3/x",
+		"https://203.0.113.10:0/hook", "https://203.0.113.10:65536/hook", "https://[2001:db8::1]:0/hook"} {
 		if _, err := ValidateChannelURL(bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
