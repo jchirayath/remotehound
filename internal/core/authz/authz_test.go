@@ -95,4 +95,49 @@ func TestSessionRules(t *testing.T) {
 	if CanJoinSession(owner, s, "grp_a", now) || CanShareSession(owner, s) {
 		t.Fatal("ended session joinable/shareable")
 	}
+
+	// No one signed in, or no session: nothing is visible or endable, even
+	// for an actor that is otherwise allowed.
+	for name, a := range map[string]*Actor{"nil actor": nil, "no user ID": {Role: model.RoleAdmin}} {
+		if CanSeeSession(a, s, now) || CanEndSession(a, s) || CanShareSession(a, s) {
+			t.Errorf("%s: sees, ends or shares a session", name)
+		}
+	}
+	if CanSeeSession(admin, nil, now) || CanEndSession(admin, nil) || CanShareSession(owner, nil) {
+		t.Error("a missing session is visible, endable or shareable")
+	}
+}
+
+// Certificate sign-in (ADR-0012): device.connect on the device's group, and
+// unless the device allows operators, admins only; off means nobody.
+func TestCanPasskeyLogin(t *testing.T) {
+	admin := &Actor{UserID: "usr_admin", Role: model.RoleAdmin}
+	op := &Actor{UserID: "usr_op", Role: model.RoleOperator, GroupIDs: []string{"grp_a"}}
+	outsider := &Actor{UserID: "usr_out", Role: model.RoleOperator, GroupIDs: []string{"grp_b"}}
+	viewer := &Actor{UserID: "usr_view", Role: model.RoleViewer, GroupIDs: []string{"grp_a"}}
+	dev := func(who string) *model.Device { return &model.Device{GroupID: "grp_a", LoginWho: who} }
+	for _, c := range []struct {
+		name string
+		a    *Actor
+		who  string
+		want bool
+	}{
+		{"admin, admins", admin, model.LoginWhoAdmins, true},
+		{"admin, operators", admin, model.LoginWhoOperators, true},
+		{"admin, off", admin, model.LoginWhoOff, false},
+		{"admin, never set", admin, "", false},
+		{"operator, operators", op, model.LoginWhoOperators, true},
+		{"operator, admins", op, model.LoginWhoAdmins, false},
+		{"operator, off", op, model.LoginWhoOff, false},
+		{"other group's operator, operators", outsider, model.LoginWhoOperators, false},
+		{"other group's operator, admins", outsider, model.LoginWhoAdmins, false},
+		{"viewer, operators", viewer, model.LoginWhoOperators, false},
+		{"viewer, admins", viewer, model.LoginWhoAdmins, false},
+		{"anonymous, operators", nil, model.LoginWhoOperators, false},
+		{"unknown setting", admin, "everyone", false},
+	} {
+		if got := CanPasskeyLogin(c.a, dev(c.who)); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
 }

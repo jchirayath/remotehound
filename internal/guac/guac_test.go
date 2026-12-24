@@ -69,6 +69,43 @@ func TestOpenRejectsTamperingAndWrongKey(t *testing.T) {
 	if _, err := Seal([]byte("short"), AuthData{}); err == nil {
 		t.Fatal("short key accepted")
 	}
+
+	// Ciphertext that decrypts to bad PKCS#7 padding is refused, never a
+	// panic: padding byte 0, over the block size, over the data, bytes that
+	// disagree; and padding that leaves less than the HMAC.
+	enc := func(plain []byte) string {
+		block, _ := aes.NewCipher(key)
+		out := make([]byte, len(plain))
+		cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize)).CryptBlocks(out, plain)
+		return base64.StdEncoding.EncodeToString(out)
+	}
+	body := bytes.Repeat([]byte{'a'}, 48)
+	withTail := func(tail ...byte) []byte { return append(append([]byte{}, body[:48-len(tail)]...), tail...) }
+	for name, plain := range map[string][]byte{
+		"padding 0":                  withTail(0),
+		"padding 17":                 withTail(17),
+		"padding 255":                withTail(255),
+		"padding bytes disagree":     withTail(4, 4, 3, 4),
+		"padding over a short input": append(bytes.Repeat([]byte{'a'}, 15), 16+1),
+		"only padding":               bytes.Repeat([]byte{16}, 16),
+		"less than the HMAC left":    append(bytes.Repeat([]byte{'a'}, 16), bytes.Repeat([]byte{16}, 16)...),
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: Open panicked: %v", name, r)
+				}
+			}()
+			if _, err := Open(key, enc(plain)); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}()
+	}
+	for name, n := range map[string]int{"empty": 0, "not a whole block": 17} {
+		if _, err := Open(key, base64.StdEncoding.EncodeToString(make([]byte, n))); err == nil {
+			t.Errorf("%s ciphertext accepted", name)
+		}
+	}
 }
 
 func TestConnectURLShape(t *testing.T) {
