@@ -363,7 +363,8 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		return 0, err
 	}
 	tmp := l.path + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- fixed path
+	// O_APPEND: after the rename this handle becomes the live log.
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- fixed path
 	if err != nil {
 		return 0, err
 	}
@@ -379,19 +380,16 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		out.Close()
 		return 0, err
 	}
-	out.Close()
-	// Rename over the live file first: if that fails the old handle (and
-	// file) are untouched and Record keeps working.
+	// Rename over the live file, then keep writing through the temp file's
+	// own handle (now the file at l.path): nothing can fail after the rename.
+	// If the rename fails the old handle and file are untouched.
 	if err := rename(tmp, l.path); err != nil {
+		out.Close()
 		_ = os.Remove(tmp)
 		return 0, err
 	}
-	nf, err := os.OpenFile(l.path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- fixed path
-	if err != nil {
-		return dropped, err
-	}
 	l.f.Close()
-	l.f = nf
+	l.f = out
 	l.recent = nil
 	return dropped, l.load()
 }
