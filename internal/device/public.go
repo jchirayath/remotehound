@@ -391,7 +391,8 @@ func (s *Service) ExpirePublicLinks(ctx context.Context, now time.Time) []Public
 	s.auditPublicEnds(ctx, ended, err)
 	if err != nil {
 		logx.L().ErrorContext(ctx, "Public links not ended", logx.Event("service.public_end"), logx.Err(err))
-		return nil
+		// Still hand them back: these links are past their end either way, so the caller closes their
+		// live connections now rather than leaving that to the proxy's own expiry check alone.
 	}
 	return ended
 }
