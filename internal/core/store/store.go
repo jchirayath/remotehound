@@ -406,6 +406,12 @@ func migrate(s *model.State) error {
 // Page applies cursor pagination over a sorted slice of IDs. The token is the
 // last ID of the previous page.
 func Page(ids []string, pageSize int, token string) (page []string, next string) {
+	return PageOf(ids, func(id string) string { return id }, pageSize, token)
+}
+
+// PageOf is Page over sorted items, id giving each item's ID. An unknown
+// token starts at the first item, as in Page.
+func PageOf[T any](items []T, id func(T) string, pageSize int, token string) (page []T, next string) {
 	if pageSize <= 0 {
 		pageSize = 50
 	}
@@ -414,18 +420,18 @@ func Page(ids []string, pageSize int, token string) (page []string, next string)
 	}
 	start := 0
 	if token != "" {
-		for i, id := range ids {
-			if id == token {
+		for i, it := range items {
+			if id(it) == token {
 				start = i + 1
 				break
 			}
 		}
 	}
 	end := start + pageSize
-	if end >= len(ids) {
-		return ids[start:], ""
+	if end >= len(items) {
+		return items[start:], ""
 	}
-	return ids[start:end], ids[end-1]
+	return items[start:end], id(items[end-1])
 }
 
 // Contains reports whether q (lower-cased) appears in any field (filter helper).

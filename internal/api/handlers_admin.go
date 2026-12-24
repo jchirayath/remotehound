@@ -550,16 +550,11 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].Email < all[j].Email })
-	order := make([]string, len(all))
-	byID := map[string]*model.User{}
-	for i, u := range all {
-		order[i], byID[u.ID] = u.ID, u
-	}
 	size, token := pageParams(r)
-	page, next := store.Page(order, size, token)
+	page, next := store.PageOf(all, func(u *model.User) string { return u.ID }, size, token)
 	out := make([]userView, len(page))
-	for i, id := range page {
-		out[i] = toUserView(byID[id])
+	for i, u := range page {
+		out[i] = toUserView(u)
 		out[i].EmailShared = emails[strings.ToLower(out[i].Email)] > 1
 	}
 	writeJSON(w, http.StatusOK, out, &meta{NextPageToken: next, Total: len(all)})

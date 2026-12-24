@@ -344,9 +344,13 @@ func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	a := authz.ActorFrom(r.Context())
 	size, token := pageParams(r)
-	var all []*model.TaskRun
-	byID := map[string]runView{}
+	var out []runView
+	var next string
+	total := 0
 	s.Store.View(func(st *model.State) {
+		// Sorted, paged and turned into views inside View: the runs are the
+		// live state's (no pointer outlives the read lock).
+		var all []*model.TaskRun
 		for _, run := range st.TaskRuns {
 			if (devID != "" && run.DeviceID != devID) || (schID != "" && run.ScheduleID != schID) || (status != "" && run.Status != status) {
 				continue
@@ -355,25 +359,22 @@ func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			all = append(all, run)
-			byID[run.ID] = toRunView(st, run)
 		}
-	})
-	sort.Slice(all, func(i, j int) bool {
-		if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
-			return all[i].CreatedAt.After(all[j].CreatedAt)
+		sort.Slice(all, func(i, j int) bool {
+			if !all[i].CreatedAt.Equal(all[j].CreatedAt) {
+				return all[i].CreatedAt.After(all[j].CreatedAt)
+			}
+			return all[i].ID < all[j].ID
+		})
+		var page []*model.TaskRun
+		page, next = store.PageOf(all, func(r *model.TaskRun) string { return r.ID }, size, token)
+		out = make([]runView, 0, len(page))
+		for _, run := range page {
+			out = append(out, toRunView(st, run))
 		}
-		return all[i].ID < all[j].ID
+		total = len(all)
 	})
-	order := make([]string, len(all))
-	for i, run := range all {
-		order[i] = run.ID
-	}
-	page, next := store.Page(order, size, token)
-	out := make([]runView, 0, len(page))
-	for _, id := range page {
-		out = append(out, byID[id])
-	}
-	writeJSON(w, http.StatusOK, out, &meta{NextPageToken: next, Total: len(all)})
+	writeJSON(w, http.StatusOK, out, &meta{NextPageToken: next, Total: total})
 }
 
 func (s *Server) getTaskRun(w http.ResponseWriter, r *http.Request) {

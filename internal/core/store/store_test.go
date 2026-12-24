@@ -127,6 +127,48 @@ func TestPage(t *testing.T) {
 	}
 }
 
+// PageOf pages items exactly as Page pages their IDs, including an unknown
+// token (back to the first page) and the size limits.
+func TestPageOfMatchesPage(t *testing.T) {
+	type item struct{ id string }
+	var items []item
+	var ids []string
+	for i := range 230 {
+		id := fmt.Sprintf("x%03d", i)
+		items, ids = append(items, item{id}), append(ids, id)
+	}
+	idOf := func(it item) string { return it.id }
+	for _, size := range []int{-1, 0, 1, 2, 50, 200, 201, 500} {
+		for _, tok := range []string{"", "x000", "x001", "x228", "x229", "unknown"} {
+			want, wantNext := Page(ids, size, tok)
+			got, next := PageOf(items, idOf, size, tok)
+			if next != wantNext || len(got) != len(want) {
+				t.Fatalf("size %d tok %q: %d items next %q, want %d next %q", size, tok, len(got), next, len(want), wantNext)
+			}
+			for i := range got {
+				if got[i].id != want[i] {
+					t.Fatalf("size %d tok %q: item %d = %q, want %q", size, tok, i, got[i].id, want[i])
+				}
+			}
+		}
+	}
+	if p, next := PageOf(items[:3], idOf, 2, "unknown"); len(p) != 2 || p[0].id != "x000" || next != "x001" {
+		t.Fatalf("unknown cursor: %v %q", p, next)
+	}
+	if p, next := PageOf(items, idOf, 500, ""); len(p) != 200 || next != "x199" {
+		t.Fatalf("size capped at 200: %d %q", len(p), next)
+	}
+	if p, next := PageOf(items, idOf, 0, "x199"); len(p) != 30 || p[0].id != "x200" || next != "" {
+		t.Fatalf("default size, last page: %d %q", len(p), next)
+	}
+	if p, next := PageOf(items, idOf, -1, ""); len(p) != 50 || next != "x049" {
+		t.Fatalf("default size 50: %d %q", len(p), next)
+	}
+	if p, next := PageOf([]item(nil), idOf, 2, ""); len(p) != 0 || next != "" {
+		t.Fatalf("empty: %v %q", p, next)
+	}
+}
+
 func TestSnapshotKeepsSeven(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := Open(dir, nil)

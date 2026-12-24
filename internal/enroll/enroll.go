@@ -277,15 +277,10 @@ func (s *Service) List(a *authz.Actor, state string, pageSize int, token string)
 		}
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.After(all[j].CreatedAt) })
-	byID := map[string]*model.Enrollment{}
-	order := make([]string, len(all))
-	for i, e := range all {
-		order[i], byID[e.ID] = e.ID, e
-	}
-	page, next := store.Page(order, pageSize, token)
+	page, next := store.PageOf(all, func(e *model.Enrollment) string { return e.ID }, pageSize, token)
 	out := make([]View, len(page))
-	for i, id := range page {
-		out[i] = toView(byID[id], now, a.UserID, present)
+	for i, e := range page {
+		out[i] = toView(e, now, a.UserID, present)
 		out[i].CreatedByName = names[out[i].CreatedBy]
 	}
 	return out, next

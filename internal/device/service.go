@@ -784,17 +784,9 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 		all = kept
 	}
 	sortViews(all, f.OrderBy)
-	byID := map[string]View{}
-	order := make([]string, len(all))
-	for i, v := range all {
-		order[i] = v.ID
-		byID[v.ID] = v
-	}
-	page, next := store.Page(order, f.PageSize, f.PageToken)
+	page, next := store.PageOf(all, func(v View) string { return v.ID }, f.PageSize, f.PageToken)
 	out := make([]View, len(page))
-	for i, id := range page {
-		out[i] = byID[id]
-	}
+	copy(out, page)
 	return out, next, len(all)
 }
 
