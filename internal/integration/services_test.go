@@ -418,3 +418,31 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+// Restarting RemoteHound answers first and runs after: the audit records the
+// outcome once rh-control has answered, exactly once, not before it ran.
+func TestSelfRestartAuditedAfterItRuns(t *testing.T) {
+	h, eng := startWithControl(t)
+	eng.SlowActions(500 * time.Millisecond)
+	outcomes := func() []string {
+		var aud struct {
+			Data []struct{ Outcome, Resource string }
+		}
+		h.do("GET", "/api/v1/audit?event=service.action", nil, 200, &aud)
+		var got []string
+		for _, e := range aud.Data {
+			if e.Resource == "service:remotehound" {
+				got = append(got, e.Outcome)
+			}
+		}
+		return got
+	}
+	h.do("POST", "/api/v1/services/remotehound/actions/restart", nil, 202, nil)
+	if got := outcomes(); len(got) != 0 {
+		t.Fatalf("audited %v before the restart ran", got)
+	}
+	waitFor(t, "the restart's audit record", func() bool { return len(outcomes()) > 0 })
+	if got := outcomes(); len(got) != 1 || got[0] != "success" || !contains(eng.CallsSnapshot(), "restart c-rh") {
+		t.Fatalf("audit %v calls %v", got, eng.CallsSnapshot())
+	}
+}
