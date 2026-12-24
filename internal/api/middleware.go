@@ -176,9 +176,11 @@ func (s *Server) observe(next http.Handler) http.Handler {
 	})
 }
 
-// truncate cuts s to at most n bytes, at a rune boundary: the result (a
-// User-Agent in logs and audit records) stays valid UTF-8.
+// truncate cuts s to at most n bytes, at a rune boundary, after replacing
+// invalid UTF-8 with U+FFFD: the result (a User-Agent in logs and audit
+// records) is always valid UTF-8.
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
