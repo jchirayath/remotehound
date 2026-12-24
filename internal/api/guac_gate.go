@@ -38,6 +38,12 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 		if sess := sessionFrom(r.Context()); sess != nil {
 			owner.SID, owner.Gen, owner.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
 		}
+		if r.Header.Get("Content-Type") == "" && guac.IsStreamUpload(r, s.GuacPath) {
+			// A file-upload chunk (an untyped Blob from Guacamole's app): its
+			// bytes are the file, never form fields. Typed explicitly, so
+			// Guacamole reads it as nothing else; its ?token= is checked below.
+			r.Header.Set("Content-Type", "application/octet-stream")
+		}
 		form, err := formOf(r)
 		if errors.Is(err, errBodyType) {
 			// Fail closed: a body we cannot read for a token= field is refused

@@ -192,6 +192,11 @@ func TestPasskeyLoginOpensWithACertificate(t *testing.T) {
 	if p["enable-sftp"] != "true" {
 		t.Errorf("enable-sftp %q in a certificate connection", p["enable-sftp"])
 	}
+	// Files dropped on the session land in the login's home folder, not in
+	// "/" (guacd's default, which the login cannot write).
+	if p["sftp-directory"] != "/home/ada" {
+		t.Errorf("sftp-directory %q, want /home/ada", p["sftp-directory"])
+	}
 	key, err := ssh.ParsePrivateKey([]byte(p["private-key"]))
 	if err != nil {
 		t.Fatal("the private key does not parse")

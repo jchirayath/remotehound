@@ -28,6 +28,7 @@ type fakeGuac struct {
 	lastToken string
 	loginSeen string // token / content type the last data= login reached Guacamole with
 	otherSeen string // tokens the last other request reached Guacamole with
+	upload    string // the last file-stream upload: content type and body as Guacamole read them
 }
 
 func newFakeGuac(t *testing.T) *fakeGuac {
@@ -66,6 +67,10 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 			fmt.Fprintf(w, `{"authToken":%q,"username":"u","dataSource":"json","availableDataSources":["json"]}`, tok)
 		case r.Method == "DELETE" && r.URL.Path == "/guacamole/api/session":
 			f.revoked = append(f.revoked, r.Header.Get("Guacamole-Token"))
+			w.WriteHeader(204)
+		case r.Method == "POST" && strings.Contains(r.URL.Path, "/streams/"):
+			b, _ := io.ReadAll(r.Body)
+			f.upload = "ct=" + r.Header.Get("Content-Type") + " token=" + r.URL.Query().Get("token") + " body=" + string(b)
 			w.WriteHeader(204)
 		default:
 			b, _ := io.ReadAll(r.Body)
@@ -296,6 +301,126 @@ func TestGuacamoleTokensAreBoundToTheUser(t *testing.T) {
 	}
 	if c, _ := guacDo(t, h2, "POST", "/guacamole/api/tokens/", url.Values{"data": {sealFor(t, h, "dev@localhost")}}); c != 403 {
 		t.Fatalf("/api/tokens/ (trailing slash): %d", c)
+	}
+}
+
+// Guacamole 1.6.0's web app uploads a file in 4 MiB chunks, each a POST of a
+// bare Blob slice (no Content-Type) to <ctx>/api/session/tunnels/<tunnel>/
+// streams/<index>/<filename>?token=…. The gate lets exactly that request
+// through, typed as octet-stream, still checked for the token's owner; any
+// other untyped body stays refused. Found testing browser file transfer on
+// betty, 2026-12-23.
+func TestGuacamoleFileUploadChunk(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator"}, 201, &u)
+	op := h.as(u.Data.ID)
+	_, tok := redeem(t, h, sealFor(t, h, "dev@localhost"))
+
+	post := func(as *harness, path, ct, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", h.srv.URL+path, strings.NewReader(body))
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		resp, err := as.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	up := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/3/rh-test.bin?token=" + tok
+	if c := post(h, up, "", "token=FILE-BYTES"); c != 204 {
+		t.Fatalf("upload chunk refused: %d", c)
+	}
+	fg.mu.Lock()
+	got := fg.upload
+	fg.upload = ""
+	fg.mu.Unlock()
+	if got != "ct=application/octet-stream token="+tok+" body=token=FILE-BYTES" {
+		t.Fatalf("guacamole read the chunk as %q", got)
+	}
+	// The token is still checked: another user's upload with it is refused,
+	// in the query or in the header.
+	if c := post(op, up, "", "x"); c != 403 {
+		t.Fatalf("cross-user upload chunk: %d", c)
+	}
+	bare := strings.Split(up, "?")[0]
+	hdrPost := func(as *harness, tokHdr string, chunked bool) int {
+		t.Helper()
+		var body io.Reader = strings.NewReader("chunk")
+		if chunked {
+			body = io.MultiReader(strings.NewReader("chu"), strings.NewReader("nk")) // no length: sent chunked
+		}
+		req, _ := http.NewRequest("POST", h.srv.URL+bare, body)
+		req.Header.Set("Guacamole-Token", tokHdr)
+		resp, err := as.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := hdrPost(op, tok, false); c != 403 {
+		t.Fatalf("cross-user upload chunk (header token): %d", c)
+	}
+	if c := hdrPost(h, tok, true); c != 204 {
+		t.Fatalf("own chunked upload (header token): %d", c)
+	}
+	fg.mu.Lock()
+	got, fg.upload = fg.upload, ""
+	fg.mu.Unlock()
+	if got != "ct=application/octet-stream token= body=chunk" {
+		t.Fatalf("guacamole read the chunked upload as %q", got)
+	}
+	// A stale token on an upload is stripped like any other: the chunk goes on
+	// unauthenticated (Guacamole then refuses it) and nothing is audited.
+	denials := countAudit(t, h, "session.guacamole_denied")
+	if c := post(h, bare+"?token=STALE", "", "x"); c != 204 {
+		t.Fatalf("stale-token upload chunk: %d", c)
+	}
+	fg.mu.Lock()
+	got, fg.upload = fg.upload, ""
+	fg.mu.Unlock()
+	if got != "ct=application/octet-stream token= body=x" {
+		t.Fatalf("stale token reached guacamole: %q", got)
+	}
+	if n := countAudit(t, h, "session.guacamole_denied"); n != denials {
+		t.Fatalf("stale-token upload audited as a denial (%d → %d)", denials, n)
+	}
+	// Near misses keep the untyped-body refusal: not POST, extra or missing
+	// segments, a non-numeric index, a path parameter, another prefix.
+	for _, p := range []string{
+		"/guacamole/api/session/tunnels/T/streams/3/f/extra?token=" + tok,
+		"/guacamole/api/session/tunnels/T/streams/3?token=" + tok,
+		"/guacamole/api/session/tunnels/T/streams/x/f?token=" + tok,
+		"/guacamole/api/session/tunnels/T/streams/3/f;a=b?token=" + tok,
+		"/guacamole/api/session/tunnels/T;a=b/streams/3/f?token=" + tok,
+		"/guacamole/api/session/tunnels//streams/3/f?token=" + tok,
+		"/guacamole/tunnel/api/session/tunnels/T/streams/3/f?token=" + tok,
+	} {
+		// 415 from the gate, or the router's redirect of an unclean path:
+		// either way the body never reaches Guacamole.
+		if c := post(h, p, "", "token="+tok); c != 415 && c != 307 {
+			t.Errorf("untyped body to %s: %d, want 415", p, c)
+		}
+		fg.mu.Lock()
+		leaked := fg.upload + fg.otherSeen
+		fg.upload, fg.otherSeen = "", ""
+		fg.mu.Unlock()
+		if leaked != "" {
+			t.Errorf("untyped body to %s reached guacamole: %q", p, leaked)
+		}
+	}
+	// A typed body on the upload path is classified as before: a form body is
+	// read for token= (and the owner checked), multipart stays refused.
+	if c := post(h, up, "multipart/form-data; boundary=x", "x"); c != 415 {
+		t.Fatalf("multipart upload: %d", c)
+	}
+	if c := post(op, strings.Split(up, "?")[0], "application/x-www-form-urlencoded", "token="+tok); c != 403 {
+		t.Fatalf("cross-user token in a form-typed upload: %d", c)
 	}
 }
 

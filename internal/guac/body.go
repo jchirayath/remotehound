@@ -3,6 +3,7 @@ package guac
 import (
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -22,6 +23,32 @@ func AmbiguousTokensPath(r *http.Request) bool {
 	p := strings.ToLower(r.URL.Path)
 	return strings.HasSuffix(p, "/api/tokens/") || (strings.Contains(p, "/api/tokens") && strings.Contains(p, ";")) ||
 		(strings.HasSuffix(p, "/api/tokens") && !strings.HasSuffix(r.URL.Path, "/api/tokens"))
+}
+
+// IsStreamUpload reports Guacamole's file-upload request, spelled exactly:
+// POST <base>/api/session/tunnels/<tunnel>/streams/<index>/<filename>, with
+// no path parameter (";") anywhere. Guacamole 1.6.0's web app sends each
+// 4 MiB chunk of a file there as a bare Blob slice, so with no Content-Type;
+// the token rides in ?token=. Neither Tomcat nor Jersey reads form fields from
+// an untyped body, so the chunk carries no token the gate could miss.
+func IsStreamUpload(r *http.Request, base string) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	p := r.URL.EscapedPath()
+	if strings.Contains(p, ";") || strings.Contains(strings.ToLower(p), "%3b") {
+		return false
+	}
+	rest, ok := strings.CutPrefix(p, base+"/api/session/tunnels/")
+	if !ok {
+		return false
+	}
+	seg := strings.Split(rest, "/")
+	if len(seg) != 4 || seg[0] == "" || seg[1] != "streams" || seg[3] == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(seg[2], 10, 31)
+	return err == nil
 }
 
 // Body kinds of a request headed for Guacamole. The gate (which looks for

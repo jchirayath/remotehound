@@ -175,6 +175,42 @@ func TestBodyKind(t *testing.T) {
 	}
 }
 
+// Only Guacamole's file-upload path, spelled exactly, is a stream upload.
+func TestIsStreamUpload(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/guacamole/api/session/tunnels/abc-123/streams/0/f.bin":         true,
+		"/guacamole/api/session/tunnels/abc-123/streams/17/a%20b%25c":    true,
+		"/guacamole/api/session/tunnels/abc/streams/1/f/g":               false,
+		"/guacamole/api/session/tunnels/abc/streams/1/":                  false,
+		"/guacamole/api/session/tunnels/abc/streams/-1/f":                false,
+		"/guacamole/api/session/tunnels/abc/streams/1/f;x":               false,
+		"/guacamole/api/session/tunnels/abc/streams/1/f%3Bx":             false,
+		"/guacamole/api/session/tunnels/abc/stream/1/f":                  false,
+		"/other/api/session/tunnels/abc/streams/1/f":                     false,
+		"/guacamole/x/api/session/tunnels/abc/streams/1/f":               false,
+		"/guacamole/api/session/tunnels/abc/streams/99999999999999999/f": false,
+		"/guacamole/api/session/tunnels/abc/Streams/1/f":                 false,
+		"/guacamole/api/session/tunnels/abc/STREAMS/1/f":                 false,
+		"/guacamole/api/session/tunnels/a%2Fb/streams/1/f":               true, // one segment; Tomcat refuses %2F itself
+		"/guacamole/api/session/tunnels/abc/streams/1/a%2Fb":             true,
+		"/guacamole/api/session/tunnels/abc/streams/1/f/":                false,
+		"/guacamole/api/session/tunnels/abc/streams/+1/f":                false,
+		"/guacamole/api/session/tunnels/abc/streams/%201/f":              false,
+	} {
+		r := httptest.NewRequest("POST", p, nil)
+		if got := IsStreamUpload(r, "/guacamole"); got != want {
+			t.Errorf("%s: %v, want %v", p, got, want)
+		}
+	}
+	if IsStreamUpload(httptest.NewRequest("PUT", "/guacamole/api/session/tunnels/a/streams/1/f", nil), "/guacamole") {
+		t.Error("PUT counted as an upload")
+	}
+	r := httptest.NewRequest("POST", "/rh/guac/api/session/tunnels/a/streams/1/f", nil)
+	if !IsStreamUpload(r, "/rh/guac") || IsStreamUpload(r, "/guacamole") {
+		t.Error("the base path is not honored")
+	}
+}
+
 // Form bodies only in a charset both sides decode identically, and the
 // login path spelled exactly.
 func TestBodyKindCharsetAndTokensPath(t *testing.T) {
