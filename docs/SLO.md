@@ -10,4 +10,7 @@
 | Tunnel freshness | devices online / devices seen in the last 24 h | ≥ 95 % |
 
 Alerts fire on **error-budget burn rate** (fast: 14× over 1 h; slow: 6× over 6 h), never on single errors.
+The exceptions are failures that lose data rather than availability, which alert on any increase (OBSERVABILITY.md, LOG-9):
+`increase(remotehound_audit_write_failures_total[5m]) > 0` (a gap in the audit trail) and
+`increase(remotehound_store_persist_failures_total[5m]) > 0` (changes refused because state.json cannot be written).
 When the monthly budget is spent, reliability work takes priority (REL-2).

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -182,4 +183,32 @@ func TestMigrateMovesIgnoreCertOutOfOptions(t *testing.T) {
 	if b.CertMode != "" || len(b.Options) != 0 {
 		t.Fatalf("b: %+v", b)
 	}
+}
+
+func TestPersistFailureIsCounted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	dir := t.TempDir()
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	before := metrics.Default.Value("remotehound_store_persist_failures_total")
+	err = s.Update(func(st *model.State) error { st.Groups["grp_a"] = &model.Group{Name: "A"}; return nil })
+	if err == nil {
+		t.Fatal("write into a read-only directory succeeded")
+	}
+	if got := metrics.Default.Value("remotehound_store_persist_failures_total"); got != before+1 {
+		t.Fatalf("persist failures counter = %v, want %v", got, before+1)
+	}
+	s.View(func(st *model.State) {
+		if _, ok := st.Groups["grp_a"]; ok {
+			t.Error("failed write applied to the in-memory state")
+		}
+	})
 }
