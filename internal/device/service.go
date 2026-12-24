@@ -139,7 +139,19 @@ func (s *Service) Device(id string) *model.Device {
 
 // AllocatePort implements tunnel.Hooks: stable per (device, kind).
 func (s *Service) AllocatePort(deviceID, key string, avoid []int) (int, error) {
+	// Every reconnect asks again: a port already allocated is read without
+	// rewriting the state file. Update below re-checks under the write lock.
 	var port int
+	s.Store.View(func(st *model.State) {
+		if d, ok := st.Devices[deviceID]; ok {
+			if svc := d.ServiceByKey(key); svc != nil && svc.InternalPort != 0 && !slices.Contains(avoid, svc.InternalPort) {
+				port = svc.InternalPort
+			}
+		}
+	})
+	if port != 0 {
+		return port, nil
+	}
 	err := s.Store.Update(func(st *model.State) error {
 		d, ok := st.Devices[deviceID]
 		if !ok {
