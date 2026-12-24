@@ -9,7 +9,7 @@ import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { api } from '../lib/api.js'
 import { can } from '../lib/session.js'
-import { page, grid, filterSelect, badge, button, toggle, iconButton, banner } from '../lib/ui.js'
+import { page, grid, filterSelect, filterUnavailable, badge, button, toggle, iconButton, banner } from '../lib/ui.js'
 import { absoluteTime, timeOfDay, deviceLabels } from '../lib/format.js'
 
 const LEVEL_TONE = { DEBUG: 'neutral', INFO: 'info', WARN: 'warning', ERROR: 'danger' }
@@ -105,7 +105,7 @@ export default function render(ctx) {
       const labels = deviceLabels(r.data)
       for (const d of r.data || []) sel.append(h('option', { value: d.id }, labels.get(d.id)))
       sel.value = filters.device_id
-    }).catch(() => deviceFilter.classList.add('is-unavailable'))
+    }).catch((err) => filterUnavailable(deviceFilter, 'Devices', err))
   }
 
   const requestFilter = text('request_id', 'Request ID', 'Paste a request ID', 64)

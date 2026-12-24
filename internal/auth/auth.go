@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 		if !ok || u.Disabled || u.SessionGen != sess.Gen {
 			return
 		}
-		actor = actorOf(u)
+		actor = authz.ActorOf(u)
 	})
 	if forged {
 		a.signalForged(r.Context(), sess, claimed)
@@ -83,10 +84,6 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 		return nil, nil
 	}
 	return actor, sess
-}
-
-func actorOf(u *model.User) *authz.Actor {
-	return &authz.Actor{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Role: u.Role, GroupIDs: append([]string{}, u.GroupIDs...)}
 }
 
 // TrustedPeer reports whether the direct peer is a configured proxy.
@@ -156,25 +153,13 @@ func (a *Authenticator) fromProxy(r *http.Request) (*authz.Actor, *Session) {
 	if err != nil {
 		return nil, nil
 	}
-	sid := "proxy:" + u.ID + ":" + itoa(u.SessionGen)
-	return actorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
+	sid := "proxy:" + u.ID + ":" + strconv.Itoa(u.SessionGen)
+	return authz.ActorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
 }
 
 // ProxySubjectProvider is the identity namespace for proxy users keyed on
 // RH_PROXY_SUBJECT_HEADER (email-keyed proxy users are "proxy").
 const ProxySubjectProvider = "proxy-sub"
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
-}
 
 // Resolve maps a verified identity to a user:
 //  1. the user who already has this provider identity linked;

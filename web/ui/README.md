@@ -30,6 +30,7 @@ lib/
   routes.js           the route table (pure data; tests read it)
   session.js          signed-in user, can(permission), cached groups
   format.js           UX-6 formatting: relative/absolute time, bytes, durations, CSV cells
+  options-data.js     the one "list could not be loaded" hint (with request ID) for pickers (pure)
   log.js              the only module allowed to call console.* (structured, redacted ring buffer)
   connections-data.js connection history: words, uptime figures and bar positions (pure)
   timeline.js         the one timeline chart (device page, Connections screen)

@@ -368,7 +368,7 @@ paths:
       - { name: svc, in: path, required: true, schema: { type: string } }
     put:
       tags: [devices]
-      summary: "How an https web page's certificate is checked (admins only: device.certificates; audited device.service_certificate). Send exactly one of: fingerprint (pin it, or unpin with \"\"), any (accept any certificate, or remember the first one again), accept (make the changed certificate the page presented the remembered one, ADR-0021 5b). Dangerous action (ADR-0009, action device.rdp_certificate): may answer 403 STEPUP_REQUIRED. Open sign-ins on the page end at their next request when the pin or any changes."
+      summary: "How an https web page's certificate is checked (admins only: device.certificates; audited device.service_certificate). Send exactly one of: fingerprint (pin it, or unpin with \"\"), any (accept any certificate, or remember the first one again), accept (make the changed certificate the page presented the remembered one, ADR-0021 5b). Dangerous action (ADR-0009, action device.service_certificate): may answer 403 STEPUP_REQUIRED. Open sign-ins on the page end at their next request when the pin or any changes."
       requestBody:
         required: true
         content:

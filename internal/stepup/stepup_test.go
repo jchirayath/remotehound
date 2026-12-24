@@ -336,3 +336,69 @@ func TestAAGUIDString(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// deleteFirst deletes every passkey just before the next write: a passkey
+// removed after its assertion was checked, before its sign count is saved.
+type deleteFirst struct{ store.Store }
+
+func (d deleteFirst) Update(fn func(*model.State) error) error {
+	if err := d.Store.Update(func(st *model.State) error {
+		for id := range st.Passkeys {
+			delete(st.Passkeys, id)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return d.Store.Update(fn)
+}
+
+func TestPasskeyDeletedDuringConfirmationIsRefused(t *testing.T) {
+	s, _ := newService(t, model.StepUpAdmins)
+	a := wt.New(wt.EdDSA)
+	register(t, s, "usr_ada", "sid1", a)
+	o, _, _ := s.BeginAssertion("usr_ada", "sid1", ActUserRole)
+	s.Store = deleteFirst{s.Store}
+	tok, _, err := s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o))
+	if err == nil || s.Granted("usr_ada", "sid1", tok, ActUserRole) {
+		t.Fatal("a deleted passkey confirmed the action")
+	}
+	if codeOf(err) != apierr.CodeStepUpFailed {
+		t.Fatalf("code %q", codeOf(err))
+	}
+	evs, _ := s.Audit.List(audit.Query{Event: "stepup.failed"})
+	if len(evs) != 1 || evs[0].Outcome != audit.Failure {
+		t.Fatalf("audit %+v", evs)
+	}
+}
+
+// revokeDuring revokes the user's grants while the sign count is saved: after
+// the assertion was checked, before the grant is made.
+type revokeDuring struct {
+	store.Store
+	s *Service
+}
+
+func (r revokeDuring) Update(fn func(*model.State) error) error {
+	err := r.Store.Update(fn)
+	r.s.RevokeUser("usr_ada")
+	return err
+}
+
+func TestRevokeDuringConfirmationLeavesNoGrant(t *testing.T) {
+	s, _ := newService(t, model.StepUpAdmins)
+	a := wt.New(wt.EdDSA)
+	register(t, s, "usr_ada", "sid1", a)
+	o, _, _ := s.BeginAssertion("usr_ada", "sid1", ActUserRole)
+	s.Store = revokeDuring{s.Store, s}
+	tok, _, err := s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o))
+	if err == nil || codeOf(err) != apierr.CodeStepUpFailed || s.Granted("usr_ada", "sid1", tok, ActUserRole) {
+		t.Fatalf("a grant outlived the revocation: %v", err)
+	}
+	// The next confirmation, with nothing revoked meanwhile, works.
+	s.Store = s.Store.(revokeDuring).Store
+	o, _, _ = s.BeginAssertion("usr_ada", "sid1", ActUserRole)
+	if tok, _, err = s.FinishAssertion(context.Background(), "usr_ada", "sid1", answer(t, a, o)); err != nil || !s.Granted("usr_ada", "sid1", tok, ActUserRole) {
+		t.Fatalf("after: %v", err)
+	}
+}

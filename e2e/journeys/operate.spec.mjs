@@ -219,7 +219,7 @@ test('@feature:help save, edit and delete my own login for a device', async ({ p
 
   await row.getByRole('button', { name: 'Edit' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete login' }).click()
   await expect(page.getByText('Saved login deleted')).toBeVisible()
   await expect(page.getByRole('row', { name: new RegExp(SEED_DEVICE) })).toHaveCount(0)
 

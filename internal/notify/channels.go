@@ -91,6 +91,11 @@ func ValidateChannelURL(raw string) (*url.URL, error) {
 	if u.Fragment != "" {
 		return nil, errors.New("the URL must not have a #fragment")
 	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("not a valid port")
+		}
+	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if a, err := netip.ParseAddr(host); err == nil {
 		if !httpx.PublicAddr(a) {
@@ -104,11 +109,6 @@ func ValidateChannelURL(raw string) (*url.URL, error) {
 	for _, suf := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa"} {
 		if strings.HasSuffix(host, suf) {
 			return nil, errors.New("private host names are not allowed")
-		}
-	}
-	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return nil, errors.New("not a valid port")
 		}
 	}
 	return u, nil

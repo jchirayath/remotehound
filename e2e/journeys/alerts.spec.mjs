@@ -94,7 +94,7 @@ test('@feature:notifications an admin adds a Slack channel, tests it and removes
   await expect(alert).toBeVisible()
   await alert.getByRole('button', { name: 'Dismiss notification' }).click()
   await card.getByRole('button', { name: 'Remove e2e Ada Slack' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove channel' }).click()
   await expect(card.getByText('e2e Ada Slack')).toHaveCount(0)
   expect((await auditFor(request, 'notify.channel_delete', `notify_channel:${ch.id}`)).length).toBe(1)
 })

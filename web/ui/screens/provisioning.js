@@ -11,7 +11,7 @@ import { api } from '../lib/api.js'
 import { groups, groupMap } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import {
-  field, button, codeBlock, badge, grid, relTime, groupPill, confirmDialog, toast, toastError, applyFieldErrors, formError, banner,
+  field, button, codeBlock, badge, grid, relTime, groupPill, confirmDialog, toast, toastError, applyFieldErrors, formError, banner, optionsUnavailable,
 } from '../lib/ui.js'
 import { osLabel } from '../lib/format.js'
 import {
@@ -40,7 +40,7 @@ export function provisioningForm(o) {
     keep_newest: field({ id: 'provisioning.keep_newest', label: 'Keep only the newest machines', type: 'number', min: 1, max: PROV_LIMITS.maxKeep, value: '', placeholder: 'Off: keep every machine' }),
   }
   groups().then(list => { for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name)) })
-    .catch(() => f.group_id.setError('Groups could not be loaded; the default group will be used.'))
+    .catch((err) => f.group_id.setError(optionsUnavailable('Groups', err, 'the default group will be used')))
   const msg = h('div', { class: 'form__msg' })
   const form = h('form', { class: 'form', novalidate: true },
     h('h2', { id: 'enroll-h', class: 'card__title' }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, '1'), 'Create a provisioning code'),

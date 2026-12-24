@@ -224,3 +224,19 @@ func TestVerifierFlagsThrottledSources(t *testing.T) {
 		t.Fatalf("flagged twice: %v", f)
 	}
 }
+
+// evictSoonestBan drops and returns the record that expires first, so
+// ProcessBans can forget it by address too.
+func TestEvictSoonestBanReturnsIt(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	x := &model.State{FirewallBans: map[string]*model.FirewallBan{
+		"ban_a": {ID: "ban_a", Addr: "203.0.113.1", ExpiresAt: now.Add(time.Hour)},
+		"ban_b": {ID: "ban_b", Addr: "203.0.113.2", ExpiresAt: now.Add(time.Minute)},
+	}}
+	if gone := evictSoonestBan(x); gone == nil || gone.ID != "ban_b" || x.FirewallBans["ban_b"] != nil || len(x.FirewallBans) != 1 {
+		t.Fatalf("evicted %+v, left %v", gone, x.FirewallBans)
+	}
+	if gone := evictSoonestBan(&model.State{FirewallBans: map[string]*model.FirewallBan{}}); gone != nil {
+		t.Fatalf("evicted from an empty table: %+v", gone)
+	}
+}

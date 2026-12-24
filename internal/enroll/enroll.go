@@ -13,7 +13,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -239,7 +241,7 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 		return nil
 	})
 	if err != nil {
-		s.Audit.Record(ctx, "enrollment.create", audit.Denied, "", nil)
+		s.Audit.Record(ctx, "enrollment.create", refusal(err), "", map[string]any{"reason": errCode(err)})
 		return Created{}, err
 	}
 	view := toView(out, now, a.UserID, nil)
@@ -277,15 +279,10 @@ func (s *Service) List(a *authz.Actor, state string, pageSize int, token string)
 		}
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.After(all[j].CreatedAt) })
-	byID := map[string]*model.Enrollment{}
-	order := make([]string, len(all))
-	for i, e := range all {
-		order[i], byID[e.ID] = e.ID, e
-	}
-	page, next := store.Page(order, pageSize, token)
+	page, next := store.PageOf(all, func(e *model.Enrollment) string { return e.ID }, pageSize, token)
 	out := make([]View, len(page))
-	for i, id := range page {
-		out[i] = toView(byID[id], now, a.UserID, present)
+	for i, e := range page {
+		out[i] = toView(e, now, a.UserID, present)
 		out[i].CreatedByName = names[out[i].CreatedBy]
 	}
 	return out, next
@@ -929,7 +926,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 		res = RedeemResult{DeviceID: d.ID, DeviceName: d.Name, SSHHost: st.SSHPublicHost, SSHPort: st.SSHPublicPort,
 			KnownHostsLine: s.Tunnel.KnownHostsLine(st.SSHPublicHost, st.SSHPublicPort), Fingerprint: d.KeyFingerprint, ClientIP: scriptIP(ip)}
 		for _, sv := range services {
-			res.Forwards = append(res.Forwards, itoa(sv.RemotePort)+":localhost:"+itoa(sv.RemotePort))
+			res.Forwards = append(res.Forwards, strconv.Itoa(sv.RemotePort)+":localhost:"+strconv.Itoa(sv.RemotePort))
 		}
 		// The plan must still match the host:port the watchdog dials
 		// (settings may have changed since).
@@ -992,7 +989,7 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 	for _, g := range trimmed {
 		s.Devices.AfterRemoved(g.ID)
 		s.Audit.Record(ctx, "device.delete", audit.Success, "device:"+g.ID, map[string]any{"by": "system",
-			"reason": "pool: kept newest " + itoa(pc.KeepNewest) + " of code " + pc.Label, "trimmed_by": dev.ID,
+			"reason": "pool: kept newest " + strconv.Itoa(pc.KeepNewest) + " of code " + pc.Label, "trimmed_by": dev.ID,
 			"keep_newest": pc.KeepNewest, "name": g.Name, "provisioning_code": pc.ID})
 	}
 	s.Audit.Record(ctx, "enrollment.redeem", audit.Success, "device:"+dev.ID, detail)
@@ -1018,13 +1015,11 @@ func (s *Service) Status(deviceID, fingerprint string) (online bool, forwards []
 		return false, nil, apierr.NotFound(apierr.CodeDeviceNotFound, "Unknown device.")
 	}
 	for rp := range s.Tunnel.Forwarded(deviceID) {
-		forwards = append(forwards, itoa(rp)+":localhost:"+itoa(rp))
+		forwards = append(forwards, strconv.Itoa(rp)+":localhost:"+strconv.Itoa(rp))
 	}
 	sort.Strings(forwards)
 	return s.Tunnel.Online(deviceID), forwards, nil
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 func osLabel(os string) string {
 	switch os {
@@ -1036,4 +1031,23 @@ func osLabel(os string) string {
 		return "Windows"
 	}
 	return "an unknown OS"
+}
+
+// refusal is the audit outcome of err: denied for 403/404, else failure (a
+// store write that did not land is not a refusal).
+func refusal(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) && (e.Status == http.StatusForbidden || e.Status == http.StatusNotFound) {
+		return audit.Denied
+	}
+	return audit.Failure
+}
+
+// errCode is err's stable code, or store_write_failed when untyped.
+func errCode(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return "store_write_failed"
 }

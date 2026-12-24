@@ -304,3 +304,37 @@ func TestPayloadParsing(t *testing.T) {
 		t.Fatal("valid payload refused")
 	}
 }
+
+// RH_KNOCK_PORTS: empty is off; otherwise LOW-HIGH, unprivileged, within
+// 65535, and holding 64 to 4096 ports.
+func TestParsePortRange(t *testing.T) {
+	for _, c := range []struct {
+		in        string
+		base, rng int
+		ok        bool
+	}{
+		{"", 0, 0, true},
+		{"   ", 0, 0, true},
+		{"40000-41023", 40000, 1024, true},
+		{" 40000-40063 ", 40000, 64, true}, // the fewest
+		{"1024-5119", 1024, 4096, true},    // the most, from the lowest port
+		{"61440-65535", 61440, 4096, true}, // up to the highest port
+		{"40000", 0, 0, false},             // no dash
+		{"40000:41023", 0, 0, false},       // wrong separator
+		{"40000-", 0, 0, false},            // no high
+		{"-41023", 0, 0, false},            // no low
+		{"a-b", 0, 0, false},               // not numbers
+		{"1023-2000", 0, 0, false},         // low under 1024
+		{"65000-65536", 0, 0, false},       // high over 65535
+		{"41023-40000", 0, 0, false},       // high under low
+		{"40000-40062", 0, 0, false},       // 63 ports
+		{"40000-40000", 0, 0, false},       // one port
+		{"40000-44096", 0, 0, false},       // 4097 ports
+		{"40000-41023-42000", 0, 0, false}, // two dashes
+	} {
+		base, rng, err := ParsePortRange(c.in)
+		if (err == nil) != c.ok || base != c.base || rng != c.rng {
+			t.Errorf("ParsePortRange(%q) = %d, %d, %v; want %d, %d, ok=%v", c.in, base, rng, err, c.base, c.rng, c.ok)
+		}
+	}
+}

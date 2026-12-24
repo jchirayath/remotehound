@@ -19,6 +19,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -326,7 +327,7 @@ func (s *Service) PublicEnded(linkID, _ string, in, out int64) {
 	ctx := context.Background()
 	var ended []PublicEnd
 	now := time.Now().UTC()
-	_ = s.Store.Update(func(st *model.State) error {
+	err := s.Store.Update(func(st *model.State) error {
 		l, ok := st.PublicLinks[linkID]
 		if !ok {
 			return nil
@@ -338,7 +339,10 @@ func (s *Service) PublicEnded(linkID, _ string, in, out int64) {
 		}
 		return nil
 	})
-	s.auditPublicEnds(ctx, ended)
+	if err != nil {
+		logx.L().WarnContext(ctx, "Public link traffic not saved", logx.Event("service.public_end"), logx.Err(err))
+	}
+	s.auditPublicEnds(ctx, ended, err)
 }
 
 // PublicEnd is one link the sweep ended, for the audit trail and the API.
@@ -364,7 +368,7 @@ func (s *Service) ExpirePublicLinks(ctx context.Context, now time.Time) []Public
 		return nil
 	}
 	var ended []PublicEnd
-	_ = s.Store.Update(func(st *model.State) error {
+	err := s.Store.Update(func(st *model.State) error {
 		ended = nil
 		for id, l := range st.PublicLinks {
 			if !l.EndedAt.IsZero() {
@@ -384,7 +388,12 @@ func (s *Service) ExpirePublicLinks(ctx context.Context, now time.Time) []Public
 		}
 		return nil
 	})
-	s.auditPublicEnds(ctx, ended)
+	s.auditPublicEnds(ctx, ended, err)
+	if err != nil {
+		logx.L().ErrorContext(ctx, "Public links not ended", logx.Event("service.public_end"), logx.Err(err))
+		// Still hand them back: these links are past their end either way, so the caller closes their
+		// live connections now rather than leaving that to the proxy's own expiry check alone.
+	}
 	return ended
 }
 
@@ -401,9 +410,17 @@ func endPublicLocked(st *model.State, match func(*model.PublicLink) bool, reason
 	return out
 }
 
-func (s *Service) auditPublicEnds(ctx context.Context, ended []PublicEnd) {
+// auditPublicEnds records each end; with err (the store write failed) each
+// is a failure: the link was not ended in the store.
+func (s *Service) auditPublicEnds(ctx context.Context, ended []PublicEnd, err error) {
 	for _, e := range ended {
-		s.Audit.Record(ctx, "service.public_end", audit.Success, "device:"+e.DeviceID, map[string]any{"link": e.LinkID, "service": e.ServiceID, "reason": e.Reason})
+		attrs := map[string]any{"link": e.LinkID, "service": e.ServiceID, "reason": e.Reason}
+		if err != nil {
+			attrs["error"] = err.Error()
+			s.Audit.Record(ctx, "service.public_end", audit.Failure, "device:"+e.DeviceID, attrs)
+			continue
+		}
+		s.Audit.Record(ctx, "service.public_end", audit.Success, "device:"+e.DeviceID, attrs)
 	}
 }
 
@@ -411,11 +428,15 @@ func (s *Service) auditPublicEnds(ctx context.Context, ended []PublicEnd) {
 // turning them on again brings none of them back.
 func (s *Service) EndAllPublicLinks(ctx context.Context, reason string) []PublicEnd {
 	var ended []PublicEnd
-	_ = s.Store.Update(func(st *model.State) error {
+	err := s.Store.Update(func(st *model.State) error {
 		ended = endPublicLocked(st, func(*model.PublicLink) bool { return true }, reason, time.Now().UTC())
 		return nil
 	})
-	s.auditPublicEnds(ctx, ended)
+	s.auditPublicEnds(ctx, ended, err)
+	if err != nil {
+		logx.L().ErrorContext(ctx, "Public links not ended", logx.Event("service.public_end"), logx.Err(err))
+		return nil
+	}
 	return ended
 }
 

@@ -4,8 +4,11 @@ package sshca
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/pem"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +111,55 @@ func TestIssueRefuses(t *testing.T) {
 	if _, err := Issue("not a key", request(now)); err == nil {
 		t.Error("issued with a broken CA key")
 	}
+	ecCA := ecdsaCAPEM(t)
+	if _, err := Issue(ecCA, request(now)); err == nil {
+		t.Error("issued with an ECDSA CA key")
+	}
+
+	// Sign (jump certificates) refuses the same inputs, and keys that are
+	// not a plain public key.
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	key, _ := ssh.NewPublicKey(pub)
+	jr := Request{Principal: "usr_ada01+jump", KeyID: "rh:usr_ada01:crt_1", NotBefore: now, NotAfter: now.Add(time.Hour)}
+	issued, err := Issue(caPEM, request(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := parseCert(t, issued.Certificate)
+	for name, c := range map[string]struct {
+		ca  string
+		key ssh.PublicKey
+		r   Request
+	}{
+		"nil key":                 {caPEM, nil, jr},
+		"a certificate as key":    {caPEM, cert, jr},
+		"CA that does not parse":  {"not a key", key, jr},
+		"CA PEM cut short":        {caPEM[:len(caPEM)/2], key, jr},
+		"ECDSA CA":                {ecCA, key, jr},
+		"no principal":            {caPEM, key, Request{KeyID: jr.KeyID, NotBefore: jr.NotBefore, NotAfter: jr.NotAfter}},
+		"longer than jump window": {caPEM, key, Request{Principal: jr.Principal, KeyID: jr.KeyID, NotBefore: now, NotAfter: now.Add(MaxJumpValidity + time.Second)}},
+	} {
+		if line, _, err := Sign(c.ca, c.key, c.r); err == nil || line != "" {
+			t.Errorf("Sign with %s: %q, %v", name, line, err)
+		}
+	}
+	if _, _, err := Sign("not a key", key, jr); err == nil || strings.Contains(err.Error(), "not a key") {
+		t.Errorf("a parse error quotes the CA input: %v", err)
+	}
+}
+
+// ecdsaCAPEM is an OpenSSH PEM for a P-256 key: a CA of the wrong type.
+func ecdsaCAPEM(t *testing.T) string {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ssh.MarshalPrivateKey(k, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(b))
 }
 
 func TestFingerprintOfGarbage(t *testing.T) {

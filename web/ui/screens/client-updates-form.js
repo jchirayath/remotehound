@@ -102,13 +102,13 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
   }
 
   async function removeKey(v, k) {
-    if (!await confirmDialog({ title: `Remove key ${k.id}?`, confirmLabel: 'Remove', tone: 'danger',
+    if (!await confirmDialog({ title: `Remove key ${k.id}?`, confirmLabel: 'Remove key', tone: 'danger',
       body: 'New devices no longer get it, and versions signed with it are no longer sent. Devices that are already enrolled keep trusting it until they get an update that drops it.' })) return
     try { await saveKeys(v, v.own_keys.filter(o => o.id !== k.id).map(o => o.public_key)); toast('Key removed', { tone: 'success' }) } catch (err) { toastError(err); if (err.status === 412) load() }
   }
 
   async function removeVersion(c) {
-    if (!await confirmDialog({ title: `Remove client v${c.version}?`, body: 'It is no longer sent to devices. Devices that have it keep it.', confirmLabel: 'Remove', tone: 'danger' })) return
+    if (!await confirmDialog({ title: `Remove client v${c.version}?`, body: 'It is no longer sent to devices. Devices that have it keep it.', confirmLabel: 'Remove version', tone: 'danger' })) return
     try { await api.del(`/api/v1/client-updates/versions/${encodeURIComponent(c.id)}`); toast(`Client v${c.version} removed`, { tone: 'success' }) } catch (err) { toastError(err) }
     load()
   }

@@ -73,7 +73,7 @@ export function openEntryForm(o) {
 export async function deleteEntry(e, onDone) {
   const ok = await confirmDialog({ title: `Remove ${e.cidr} from the allowlist?`,
     body: `${e.label}: it can no longer reach ${e.profiles.join(', ')} once the firewall enforces (unless another entry or a knock allows it).`,
-    confirmLabel: 'Remove', tone: 'danger' })
+    confirmLabel: 'Remove entry', tone: 'danger' })
   if (!ok) return
   try {
     await api.del(`/api/v1/firewall/entries/${encodeURIComponent(e.id)}`)

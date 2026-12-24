@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	wt "github.com/jchirayath/remotehound/internal/webauthn/webauthntest"
 )
 
 type certView struct {
@@ -194,5 +196,11 @@ func TestWebServiceCertificateRememberedOnFirstUse(t *testing.T) {
 	}
 	if st, _, body := open(t, h, d.id, ex.ID).get("/"); st != 502 || strings.Contains(body, "Continue anyway") {
 		t.Fatalf("pin: %d %q", st, body)
+	}
+	// With a passkey, a change is confirmed under its own step-up action.
+	registerPasskey(t, h, wt.New(wt.ES256), "Ada key")
+	code, resp := h.call("PUT", base+"/certificate", map[string]any{"fingerprint": ""})
+	if _, _, action := stepUpChallenge(t, code, resp); action != "device.service_certificate" {
+		t.Fatalf("step-up action %q", action)
 	}
 }

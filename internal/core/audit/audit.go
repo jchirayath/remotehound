@@ -22,10 +22,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 )
 
 // Outcomes (app.outcome).
@@ -141,16 +143,16 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	e := Event{
 		ID:            ids.New("aud"),
 		Timestamp:     time.Now().UTC(),
-		Event:         event,
+		Event:         validText(event),
 		Outcome:       outcome,
-		ClientAddress: o.ClientAddress,
-		UserAgent:     o.UserAgent,
+		ClientAddress: validText(o.ClientAddress),
+		UserAgent:     validText(o.UserAgent),
 		Resource:      resource,
 		Attrs:         sanitize(attrs),
-		RequestID:     sc.RequestID,
+		RequestID:     validText(sc.RequestID),
 	}
 	if a != nil && !a.Anonymous() {
-		e.UserID, e.UserEmail, e.UserRoles = a.UserID, a.Email, []string{a.Role}
+		e.UserID, e.UserEmail, e.UserRoles = validText(a.UserID), validText(a.Email), []string{validText(a.Role)}
 	}
 
 	lvl := slog.LevelInfo
@@ -175,6 +177,7 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 		_, err = l.f.Write(append(line, '\n'))
 	}
 	if err != nil {
+		metrics.Default.Inc("remotehound_audit_write_failures_total", "Audit records that could not be written to audit.jsonl (LOG-9).")
 		logx.L().ErrorContext(ctx, "Audit write failed", logx.Event("audit.write_failed"), logx.Err(err))
 		return
 	}
@@ -246,9 +249,56 @@ func sanitize(attrs map[string]any) map[string]any {
 		if strings.Contains(strings.ToLower(k), "password") || strings.Contains(strings.ToLower(k), "secret") {
 			v = "[REDACTED]"
 		}
-		out[k] = v
+		out[validText(k)] = validValue(v)
 	}
 	return out
+}
+
+// validText replaces invalid UTF-8 with U+FFFD. The chain hash is taken over
+// json.Marshal of the record and Verify re-marshals what it reads back; if a
+// string held invalid bytes, the two encodings could differ (notably for map
+// keys, whose order and identity change once replaced), and an honest record
+// would fail Verify. Every text that reaches the record goes through here.
+func validText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
+// validValue applies validText to the strings inside the attr shapes producers
+// use (string, []string, []any, map[string]any, map[string]string), keeping
+// every other type, numbers included, as it is.
+func validValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return validText(t)
+	case []string:
+		out := make([]string, len(t))
+		for i, s := range t {
+			out[i] = validText(s)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = validValue(x)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[validText(k)] = validValue(x)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, x := range t {
+			out[validText(k)] = validText(x)
+		}
+		return out
+	}
+	return v
 }
 
 func chainHash(e Event) string {
@@ -333,6 +383,9 @@ func (l *Log) Verify() (records int, err error) {
 	return records, sc.Err()
 }
 
+// rename is os.Rename (a seam for tests).
+var rename = os.Rename
+
 // Prune drops records older than cutoff by rewriting the file with the kept
 // lines byte-for-byte unchanged, so their hashes still verify. The chain then
 // starts at the first kept record (Verify accepts any prev_hash on record 1);
@@ -360,7 +413,8 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		return 0, err
 	}
 	tmp := l.path + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- fixed path
+	// O_APPEND: after the rename this handle becomes the live log.
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- fixed path
 	if err != nil {
 		return 0, err
 	}
@@ -376,14 +430,16 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		out.Close()
 		return 0, err
 	}
-	out.Close()
-	l.f.Close()
-	if err := os.Rename(tmp, l.path); err != nil {
+	// Rename over the live file, then keep writing through the temp file's
+	// own handle (now the file at l.path): nothing can fail after the rename.
+	// If the rename fails the old handle and file are untouched.
+	if err := rename(tmp, l.path); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
 		return 0, err
 	}
-	if l.f, err = os.OpenFile(l.path, os.O_APPEND|os.O_WRONLY, 0o600); err != nil { // #nosec G304 -- fixed path
-		return dropped, err
-	}
+	l.f.Close()
+	l.f = out
 	l.recent = nil
 	return dropped, l.load()
 }

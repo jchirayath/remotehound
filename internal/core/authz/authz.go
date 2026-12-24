@@ -114,6 +114,11 @@ type Actor struct {
 	GroupIDs []string
 }
 
+// ActorOf is the actor for user u (its group list copied).
+func ActorOf(u *model.User) *Actor {
+	return &Actor{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Role: u.Role, GroupIDs: append([]string{}, u.GroupIDs...)}
+}
+
 // Session rules (not role grants): joining a session is decided ONLY by
 // ownership and the owner's share — no role, including admin, can join
 // someone else's session. Admins may see every session and end any of them.

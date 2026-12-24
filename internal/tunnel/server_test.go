@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -636,6 +637,47 @@ func TestOneExecAndOneSessionChannelPerTunnel(t *testing.T) {
 	_ = h
 }
 
+// A second exec on the same session channel is refused (false reply) and
+// does not replace the first command's facts.
+func TestSecondExecOnTheSameChannelIsRefused(t *testing.T) {
+	srv, signer, h := setup(t)
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ch, reqs, err := c.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	go ssh.DiscardRequests(reqs)
+	go io.Copy(io.Discard, ch) //nolint:errcheck // the control stream
+	exec := func(cmd string) bool {
+		ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{cmd}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !exec("agent v1 os=linux") {
+		t.Fatal("first exec refused")
+	}
+	osOf := func() string { h.mu.Lock(); defer h.mu.Unlock(); return h.facts.OS }
+	for i := 0; i < 400 && osOf() == ""; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, cmd := range []string{"agent v1 os=windows", "hello v1", "agent v1 os=linux"} {
+		if exec(cmd) {
+			t.Fatalf("second exec %q accepted", cmd)
+		}
+	}
+	osName := osOf()
+	if osName != "linux" {
+		t.Fatalf("a refused exec changed the facts: os=%q", osName)
+	}
+}
+
 // Probes run over a direct channel and are never recorded as sessions.
 func TestProbeDoesNotCreateSessions(t *testing.T) {
 	srv, signer, h := setup(t)
@@ -968,4 +1010,95 @@ func TestAuthFailureSignalForCodesAndRetries(t *testing.T) {
 		t.Fatalf("unknown device carried a retry key: %v", fl.users)
 	}
 	_ = h
+}
+
+func refusedCount(kind string) float64 {
+	return metrics.Default.Value("remotehound_tunnel_refused_total", "kind", kind)
+}
+
+// Detection only: refused global requests and channels answer exactly as
+// before, and each is counted under a fixed kind label.
+func TestRefusedRequestsAndChannelsAreCounted(t *testing.T) {
+	srv, signer, _ := setup(t)
+	c, err := dial(t, srv, "dev_test01", signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	global := refusedCount("global_request")
+	ok, _, err := c.SendRequest("streamlocal-forward@openssh.com", true, ssh.Marshal(struct{ Path string }{"/tmp/x.sock"}))
+	if err != nil || ok {
+		t.Fatalf("streamlocal-forward: ok=%v err=%v, want a false reply", ok, err)
+	}
+	if got := refusedCount("global_request"); got < global+1 {
+		t.Fatalf("global_request refusals = %v, want at least %v", got, global+1)
+	}
+
+	forward := refusedCount("forward")
+	ok, _, err = c.SendRequest("tcpip-forward", true, []byte{0xff, 0x00, 0x01})
+	if err != nil || ok {
+		t.Fatalf("garbage tcpip-forward: ok=%v err=%v, want a false reply", ok, err)
+	}
+	if got := refusedCount("forward"); got < forward+1 {
+		t.Fatalf("forward refusals = %v, want at least %v", got, forward+1)
+	}
+
+	channel := refusedCount("channel")
+	if _, err := c.Dial("tcp", "127.0.0.1:22"); err == nil {
+		t.Fatal("local forward (direct-tcpip) accepted")
+	}
+	if got := refusedCount("channel"); got < channel+1 {
+		t.Fatalf("channel refusals = %v, want at least %v", got, channel+1)
+	}
+
+	request := refusedCount("request")
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := sess.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"})); err != nil || ok {
+		t.Fatalf("subsystem: ok=%v err=%v, want a false reply", ok, err)
+	}
+	if got := refusedCount("request"); got < request+1 {
+		t.Fatalf("request refusals = %v, want at least %v", got, request+1)
+	}
+}
+
+func TestRefusedLogIsRateLimitedPerKey(t *testing.T) {
+	var r refusedLog
+	now := time.Now()
+	if ok, _ := r.allow("dev_a\x00channel", now); !ok {
+		t.Fatal("first refusal not logged")
+	}
+	for i := 0; i < 3; i++ {
+		if ok, _ := r.allow("dev_a\x00channel", now.Add(time.Second)); ok {
+			t.Fatal("repeat inside the window logged")
+		}
+	}
+	if ok, _ := r.allow("dev_b\x00channel", now); !ok {
+		t.Fatal("another device held back by the first")
+	}
+	ok, held := r.allow("dev_a\x00channel", now.Add(refusedLogEvery))
+	if !ok || held != 3 {
+		t.Fatalf("after the window: ok=%v held=%d, want true 3", ok, held)
+	}
+	for i := 0; i < refusedLogMax+10; i++ {
+		r.allow(strconv.Itoa(i), now)
+	}
+	if len(r.m) > refusedLogMax {
+		t.Fatalf("refused log holds %d keys, cap %d", len(r.m), refusedLogMax)
+	}
+}
+
+func TestRoutineRefusalsAreCountedApart(t *testing.T) {
+	for _, c := range []struct {
+		kind, typ string
+		want      bool
+	}{{refusedRequest, "pty-req", true}, {refusedRequest, "env", true}, {refusedGlobal, "no-more-sessions@openssh.com", true},
+		{refusedRequest, "subsystem", false}, {refusedGlobal, "env", false}, {refusedChannel, "pty-req", false}} {
+		if got := routineRefusal(c.kind, c.typ); got != c.want {
+			t.Errorf("routineRefusal(%q, %q) = %v, want %v", c.kind, c.typ, got, c.want)
+		}
+	}
 }

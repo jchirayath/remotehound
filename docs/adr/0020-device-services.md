@@ -227,8 +227,8 @@ contract. Differences from §2:
   history with its bytes; End in the console ends it.
 - **Link-local addresses are refused for web kinds** (on the device and by the server), because 169.254.169.254
   is cloud metadata. Other kinds keep accepting them.
-- **The certificate pin** reuses the RDP pin's format and step-up action (`device.rdp_certificate`), audited as
-  `device.service_certificate`; changing it ends open sign-ins on the page.
+- **The certificate pin** reuses the RDP pin's format; it has its own step-up action and audit event,
+  `device.service_certificate` (gated like `device.rdp_certificate`); changing it ends open sign-ins on the page.
 - **Idle limit:** use of the page counts as activity; the absolute limit and the 8-hour cap still apply.
 - **No setting of its own:** `RH_SERVICE_DOMAIN` is the switch. Without it, web kinds cannot be approved or opened
   (`WEB_PAGES_OFF`), `/internal/tls-ask` answers 404 and nothing else changes.

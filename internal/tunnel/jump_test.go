@@ -502,3 +502,106 @@ func TestJumpCertificateDeniedPaths(t *testing.T) {
 		t.Fatal("a certificate signed in with the window closed")
 	}
 }
+
+// An RSA person key under 3072 bits never signs in, even when it is the
+// person's listed key; 3072 does.
+func TestJumpRefusesSmallRSAKeys(t *testing.T) {
+	srv, _, j, _ := jumpSetup(t)
+	for _, c := range []struct {
+		bits int
+		ok   bool
+	}{{2048, false}, {3072, true}} {
+		k, err := rsa.GenerateKey(rand.Reader, c.bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, _ := ssh.NewSignerFromKey(k)
+		j.mu.Lock()
+		j.keys["usr_admin01"] = string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
+		j.mu.Unlock()
+		cl, err := dial(t, srv, "usr_admin01+jump", signer)
+		if err == nil {
+			cl.Close()
+		}
+		if (err == nil) != c.ok {
+			t.Errorf("RSA %d: signed in = %v, want %v (%v)", c.bits, err == nil, c.ok, err)
+		}
+	}
+}
+
+// A certificate whose key is itself a certificate is refused. x/crypto
+// cannot sign one (it panics), so the check is driven directly, with the
+// jump CA set and the serial held: only the nesting is wrong.
+func TestJumpCertificateOnACertificateIsRefused(t *testing.T) {
+	srv, _, j, _ := jumpSetup(t)
+	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ca, _ := ssh.NewSignerFromKey(caPriv)
+	fresh, _ := personKey(t)
+	inner, serial := jumpCert(t, ca, fresh, nil)
+	j.mu.Lock()
+	j.ca = ca.PublicKey()
+	j.serials = map[uint64]string{serial: "usr_admin01"}
+	j.mu.Unlock()
+	innerCert := inner.PublicKey().(*ssh.Certificate)
+	now := time.Now()
+	outer := &ssh.Certificate{Key: innerCert, Serial: serial, CertType: ssh.UserCert, KeyId: "rh:usr_admin01:crt_1",
+		ValidPrincipals: []string{"usr_admin01+jump"}, ValidAfter: uint64(now.Add(-time.Minute).Unix()), ValidBefore: uint64(now.Add(time.Hour).Unix()),
+		SignatureKey: ca.PublicKey()}
+	meta := fakeMeta{user: "usr_admin01+jump", addr: "127.0.0.1:50000"}
+	if perms, err := srv.authJumpCert(meta, j, "usr_admin01", outer); err == nil || perms != nil {
+		t.Fatalf("a certificate on a certificate signed in: %+v", perms)
+	}
+	// The inner certificate on its own is the control: it is accepted.
+	if _, err := srv.authJumpCert(meta, j, "usr_admin01", innerCert); err != nil {
+		t.Fatalf("the inner certificate on its own: %v", err)
+	}
+}
+
+// direct-tcpip with port 0, a port over 65535 or a payload that does not
+// parse is refused as malformed before any target lookup; the login stays
+// usable.
+func TestJumpRefusesMalformedTargets(t *testing.T) {
+	srv, _, j, person := jumpSetup(t)
+	j.mu.Lock() // the fake would approve these, so only the payload check refuses them
+	j.targets["dev_test01.rh:0"] = "ssh"
+	j.targets["dev_test01.rh:70000"] = "ssh"
+	j.mu.Unlock()
+	c, err := dial(t, srv, "usr_admin01+jump", person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	payload := func(port uint32) []byte {
+		return ssh.Marshal(directTCPPayload{Host: "dev_test01.rh", Port: port, OriginAddr: "127.0.0.1", OriginPort: 5000})
+	}
+	for name, extra := range map[string][]byte{
+		"port 0":     payload(0),
+		"port 70000": payload(70000),
+		"garbage":    []byte("not an ssh payload"),
+		"empty":      nil,
+		"truncated":  payload(22)[:10],
+		"host only":  ssh.Marshal(struct{ Host string }{"dev_test01.rh"}),
+	} {
+		ch, _, err := c.OpenChannel("direct-tcpip", extra)
+		if err == nil {
+			ch.Close()
+			t.Errorf("%s: channel opened", name)
+			continue
+		}
+		var oe *ssh.OpenChannelError
+		if !errors.As(err, &oe) || oe.Reason != ssh.ConnectionFailed || oe.Message != "malformed target" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	j.mu.Lock()
+	n := len(j.opened)
+	j.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("malformed targets recorded %d sessions", n)
+	}
+	conn, err := c.Dial("tcp", "dev_test01.rh:22")
+	if err != nil {
+		t.Fatalf("the login is unusable after refusals: %v", err)
+	}
+	conn.Close()
+}

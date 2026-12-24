@@ -78,6 +78,21 @@ func (r *Registry) Add(name, help string, v float64, labels ...string) {
 	r.get(name, help, "counter", labelString(labels)).value += v
 }
 
+// Value returns a counter's current value for a label set (0 when it has
+// never been incremented). Tests use it to check a code path was counted.
+func (r *Registry) Value(name string, labels ...string) float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, ok := r.families[name]
+	if !ok {
+		return 0
+	}
+	if s, ok := f.series[labelString(labels)]; ok {
+		return s.value
+	}
+	return 0
+}
+
 // Observe records a histogram sample (seconds).
 func (r *Registry) Observe(name, help string, v float64, labels ...string) {
 	r.mu.Lock()

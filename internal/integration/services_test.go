@@ -418,3 +418,45 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+// Restarting RemoteHound answers first and runs after. A restart that works
+// ends this process inside the helper's call, so the request is audited
+// before it (requested); a failed one adds exactly one failure record.
+func TestSelfRestartAudited(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		h, eng := startWithControl(t)
+		eng.SlowActions(300 * time.Millisecond)
+		eng.FailActions(fail)
+		type rec struct {
+			Outcome, Resource string
+			Attrs             map[string]any
+		}
+		records := func() []rec {
+			var aud struct{ Data []rec }
+			h.do("GET", "/api/v1/audit?event=service.action", nil, 200, &aud)
+			var got []rec
+			for _, e := range aud.Data {
+				if e.Resource == "service:remotehound" {
+					got = append(got, e)
+				}
+			}
+			return got
+		}
+		h.do("POST", "/api/v1/services/remotehound/actions/restart", nil, 202, nil)
+		if got := records(); len(got) != 1 || got[0].Outcome != "success" || got[0].Attrs["requested"] != true {
+			t.Fatalf("fail=%v: not audited as requested before it ran: %+v", fail, got)
+		}
+		waitFor(t, "the restart call", func() bool { return contains(eng.CallsSnapshot(), "restart c-rh") })
+		if !fail {
+			time.Sleep(200 * time.Millisecond) // nothing more is recorded after a success
+			if got := records(); len(got) != 1 {
+				t.Fatalf("success recorded again: %+v", got)
+			}
+			continue
+		}
+		waitFor(t, "the failure record", func() bool { return len(records()) == 2 })
+		if got := records(); got[0].Outcome != "failure" || got[0].Attrs["error"] == nil {
+			t.Fatalf("failure not audited: %+v", got)
+		}
+	}
+}

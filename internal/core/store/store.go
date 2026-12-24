@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -206,6 +207,10 @@ func (fs *FileStore) View(fn func(s *model.State)) {
 	fn(fs.state)
 }
 
+// ErrNoChange, returned by an Update fn, means nothing changed: the state is
+// not written and Update returns nil.
+var ErrNoChange = errors.New("no change")
+
 // Update runs fn transactionally on a copy and persists on success.
 func (fs *FileStore) Update(fn func(s *model.State) error) error {
 	fs.mu.Lock()
@@ -215,6 +220,9 @@ func (fs *FileStore) Update(fn func(s *model.State) error) error {
 		return err
 	}
 	if err := fn(cp); err != nil {
+		if errors.Is(err, ErrNoChange) {
+			return nil
+		}
 		return err
 	}
 	if err := fs.persist(cp); err != nil {
@@ -222,6 +230,15 @@ func (fs *FileStore) Update(fn func(s *model.State) error) error {
 	}
 	fs.state = cp
 	return nil
+}
+
+// persistFailed reports a state write that did not land: the change is
+// refused and the in-memory state kept as it was, so without this a full or
+// read-only disk shows only as API errors. The error names the file, never
+// the state's contents.
+func persistFailed(err error) {
+	metrics.Default.Inc("remotehound_store_persist_failures_total", "State writes (state.json) that failed; the change was refused.")
+	logx.L().Error("Could not write the state file", logx.Event("store.persist_failed"), logx.Err(err))
 }
 
 func clone(s *model.State) (*model.State, error) {
@@ -237,8 +254,14 @@ func clone(s *model.State) (*model.State, error) {
 	return cp, nil
 }
 
-// persist writes atomically and rotates the previous file to .bak.
-func (fs *FileStore) persist(s *model.State) error {
+// persist writes atomically and rotates the previous file to .bak. Every
+// failure is reported (persistFailed) whichever caller asked for the write.
+func (fs *FileStore) persist(s *model.State) (err error) {
+	defer func() {
+		if err != nil {
+			persistFailed(err)
+		}
+	}()
 	b, err := json.MarshalIndent(s, "", " ")
 	if err != nil {
 		return err
@@ -399,6 +422,12 @@ func migrate(s *model.State) error {
 // Page applies cursor pagination over a sorted slice of IDs. The token is the
 // last ID of the previous page.
 func Page(ids []string, pageSize int, token string) (page []string, next string) {
+	return PageOf(ids, func(id string) string { return id }, pageSize, token)
+}
+
+// PageOf is Page over sorted items, id giving each item's ID. An unknown
+// token starts at the first item, as in Page.
+func PageOf[T any](items []T, id func(T) string, pageSize int, token string) (page []T, next string) {
 	if pageSize <= 0 {
 		pageSize = 50
 	}
@@ -407,18 +436,18 @@ func Page(ids []string, pageSize int, token string) (page []string, next string)
 	}
 	start := 0
 	if token != "" {
-		for i, id := range ids {
-			if id == token {
+		for i, it := range items {
+			if id(it) == token {
 				start = i + 1
 				break
 			}
 		}
 	}
 	end := start + pageSize
-	if end >= len(ids) {
-		return ids[start:], ""
+	if end >= len(items) {
+		return items[start:], ""
 	}
-	return ids[start:end], ids[end-1]
+	return items[start:end], id(items[end-1])
 }
 
 // Contains reports whether q (lower-cased) appears in any field (filter helper).
