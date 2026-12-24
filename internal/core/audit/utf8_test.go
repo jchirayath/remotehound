@@ -9,9 +9,10 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/authz"
 )
 
-// Invalid UTF-8 in a User-Agent, a string attr or a nested value still
-// verifies: chainHash and the written line both go through json.Marshal,
-// which writes the same replacement characters in both.
+// Invalid UTF-8 in a User-Agent, an e-mail, a string attr or a nested map key
+// still verifies: Record replaces invalid bytes before hashing, so the hash is
+// over exactly what Verify reads back. Without that, Go 1.26's encoding/json
+// broke the chain for the nested key (Go 1.27 happened not to).
 func TestInvalidUTF8RecordVerifies(t *testing.T) {
 	l, err := Open(t.TempDir())
 	if err != nil {

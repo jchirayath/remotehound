@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
@@ -142,16 +143,16 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	e := Event{
 		ID:            ids.New("aud"),
 		Timestamp:     time.Now().UTC(),
-		Event:         event,
+		Event:         validText(event),
 		Outcome:       outcome,
-		ClientAddress: o.ClientAddress,
-		UserAgent:     o.UserAgent,
+		ClientAddress: validText(o.ClientAddress),
+		UserAgent:     validText(o.UserAgent),
 		Resource:      resource,
 		Attrs:         sanitize(attrs),
-		RequestID:     sc.RequestID,
+		RequestID:     validText(sc.RequestID),
 	}
 	if a != nil && !a.Anonymous() {
-		e.UserID, e.UserEmail, e.UserRoles = a.UserID, a.Email, []string{a.Role}
+		e.UserID, e.UserEmail, e.UserRoles = validText(a.UserID), validText(a.Email), []string{validText(a.Role)}
 	}
 
 	lvl := slog.LevelInfo
@@ -248,9 +249,56 @@ func sanitize(attrs map[string]any) map[string]any {
 		if strings.Contains(strings.ToLower(k), "password") || strings.Contains(strings.ToLower(k), "secret") {
 			v = "[REDACTED]"
 		}
-		out[k] = v
+		out[validText(k)] = validValue(v)
 	}
 	return out
+}
+
+// validText replaces invalid UTF-8 with U+FFFD. The chain hash is taken over
+// json.Marshal of the record and Verify re-marshals what it reads back; if a
+// string held invalid bytes, the two encodings could differ (notably for map
+// keys, whose order and identity change once replaced), and an honest record
+// would fail Verify. Every text that reaches the record goes through here.
+func validText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
+// validValue applies validText to the strings inside the attr shapes producers
+// use (string, []string, []any, map[string]any, map[string]string), keeping
+// every other type, numbers included, as it is.
+func validValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return validText(t)
+	case []string:
+		out := make([]string, len(t))
+		for i, s := range t {
+			out[i] = validText(s)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = validValue(x)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[validText(k)] = validValue(x)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, x := range t {
+			out[validText(k)] = validText(x)
+		}
+		return out
+	}
+	return v
 }
 
 func chainHash(e Event) string {
