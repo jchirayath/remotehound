@@ -235,6 +235,10 @@ func (a *App) retention(ctx context.Context) error {
 	if dropped > 0 {
 		a.Audit.Record(ctx, "audit.retention", audit.Success, "audit", map[string]any{"dropped": dropped})
 	}
+	if expired+sessions+conns+recs > 0 { // what else retention deleted, once per run
+		a.Audit.Record(ctx, "data.retention", audit.Success, "retention", map[string]any{"enrollments": expired, "sessions": sessions,
+			"recordings": recs, "connections": conns})
+	}
 	if a.Cfg.BundleLog != "" {
 		// vector's file sink does not rotate; cap it so the volume cannot fill.
 		if fi, err := os.Stat(a.Cfg.BundleLog); err == nil && fi.Size() > 100<<20 {

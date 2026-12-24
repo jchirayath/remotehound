@@ -226,4 +226,13 @@ func TestRetentionGoesOnWhenHistoryFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the old recording's removal", func() bool { _, err := os.Stat(old); return os.IsNotExist(err) })
+	// What it deleted is in the audit trail, once.
+	waitFor(t, "the retention audit record", func() bool { return countAudit(t, h, "data.retention") == 1 })
+	var aud struct {
+		Data []struct{ Attrs map[string]any }
+	}
+	h.do("GET", "/api/v1/audit?event=data.retention", nil, 200, &aud)
+	if a := aud.Data[0].Attrs; a["recordings"] != float64(1) || a["sessions"] != float64(0) {
+		t.Fatalf("attrs %v", a)
+	}
 }
