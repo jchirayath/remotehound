@@ -65,21 +65,22 @@ const (
 	ActOpeningClose        = "firewall.opening_close"
 	ActDeviceDelete        = "device.delete"
 	ActDeviceDisable       = "device.disable"
-	ActUserRole            = "user.role"                // changing a role, or creating an admin
-	ActUserDelete          = "user.delete"              //
-	ActUserPasskeysReset   = "user.passkeys_reset"      // an admin removing someone's passkeys
-	ActRecordingDownload   = "recording.download"       //
-	ActSettingsSecurity    = "settings.security"        // public URL, sign-in roles, session lifetimes, recording, retention, RDP certificates, signed client updates, this policy
-	ActPasskeyRegister     = "passkey.register"         // adding a passkey when you already have one
-	ActPasskeyDelete       = "passkey.delete"           //
-	ActPolicyRequired      = "settings.stepup_required" // always confirmed, whatever the current policy
-	ActTaskRun             = "task.run"                 // schedule, run now, retry or resume a device task that can change the device (read-only catalog tasks are exempt)
-	ActTaskScript          = "task.script"              // add a custom script or a new version of one
-	ActChannelCreate       = "notify.channel_create"    // a push/chat channel receives security notifications
-	ActEnrollmentCreate    = "enrollment.create"        // a one-time code that lets a new machine join
-	ActDeviceService       = "device.service"           // add or change a device's service: port, shared login or options
-	ActLoginsMove          = "device.logins_move"       // move saved logins to a machine's new entry after it was enrolled again (ADR-0017)
-	ActRDPCertificate      = "device.rdp_certificate"   // change a device's RDP certificate checking or pinned fingerprint
+	ActUserRole            = "user.role"                  // changing a role, or creating an admin
+	ActUserDelete          = "user.delete"                //
+	ActUserPasskeysReset   = "user.passkeys_reset"        // an admin removing someone's passkeys
+	ActRecordingDownload   = "recording.download"         //
+	ActSettingsSecurity    = "settings.security"          // public URL, sign-in roles, session lifetimes, recording, retention, RDP certificates, signed client updates, this policy
+	ActPasskeyRegister     = "passkey.register"           // adding a passkey when you already have one
+	ActPasskeyDelete       = "passkey.delete"             //
+	ActPolicyRequired      = "settings.stepup_required"   // always confirmed, whatever the current policy
+	ActTaskRun             = "task.run"                   // schedule, run now, retry or resume a device task that can change the device (read-only catalog tasks are exempt)
+	ActTaskScript          = "task.script"                // add a custom script or a new version of one
+	ActChannelCreate       = "notify.channel_create"      // a push/chat channel receives security notifications
+	ActEnrollmentCreate    = "enrollment.create"          // a one-time code that lets a new machine join
+	ActDeviceService       = "device.service"             // add or change a device's service: port, shared login or options
+	ActLoginsMove          = "device.logins_move"         // move saved logins to a machine's new entry after it was enrolled again (ADR-0017)
+	ActRDPCertificate      = "device.rdp_certificate"     // change a device's RDP certificate checking or pinned fingerprint
+	ActServiceCertificate  = "device.service_certificate" // pin, unpin, accept any or accept a changed certificate of a device's https web page
 )
 
 // SSH sign-in with certificates (ADR-0012). Connecting is confirmed whatever
@@ -160,6 +161,7 @@ var Actions = []Action{
 	{ActDeviceService, "Add or change a device's service (port, shared login or options)"},
 	{ActLoginsMove, "Move saved logins to a machine that was enrolled again"},
 	{ActRDPCertificate, "Change a device's RDP certificate checking or pinned fingerprint"},
+	{ActServiceCertificate, "Change how a device's https web page certificate is checked"},
 	{ActProvisioningCreate, "Create a provisioning code (reusable enrollment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},
 	{ActClientUpdates, "Change the keys for signed client updates, or add or remove a signed version"},

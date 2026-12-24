@@ -130,7 +130,7 @@ func (s *Server) putExtraCertificate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if !s.stepUp(w, r, stepup.ActRDPCertificate) {
+	if !s.stepUp(w, r, stepup.ActServiceCertificate) {
 		return
 	}
 	out, err := s.Devices.SetExtraCertificate(r.Context(), a, r.PathValue("id"), r.PathValue("svc"), ch)
