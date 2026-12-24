@@ -32,7 +32,7 @@ import { can, groups, groupMap } from '../lib/session.js'
 import {
   page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
   banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock,
-  load,
+  load, optionsUnavailable,
 } from '../lib/ui.js'
 import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
@@ -253,11 +253,11 @@ export default function render(ctx) {
 
   /** A drawer with one note field that POSTs {note} to posture/<what>. */
   function postureNoteDrawer({ title, intro, what, required, label, done }) {
-    const note = field({ id: 'posture.note', label: required ? 'Note (required)' : 'Note', type: 'textarea', maxlength: 500, required, rows: 3 })
+    const note = field({ id: 'posture.note', label: 'Note', type: 'textarea', maxlength: 500, required, rows: 3 })
     const err = h('div')
     const submit = button({ label, variant: what === 'clear' ? 'primary' : 'danger' })
     const form = h('form', { class: 'form', novalidate: true }, h('p', null, intro), note.el, err)
-    const d = drawer({ title, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'secondary', onClick: () => d.close() }), submit) })
+    const d = drawer({ title, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), submit) })
     const send = async (ev) => {
       ev?.preventDefault()
       replace(err)
@@ -479,7 +479,7 @@ export default function render(ctx) {
     groups().then(list => {
       for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name))
       f.group_id.set(device.group_id || '')
-    }).catch(() => f.group_id.setError('Groups could not be loaded; the current group is kept.'))
+    }).catch((err) => f.group_id.setError(optionsUnavailable('Groups', err, 'the current group is kept')))
     const msg = h('div', { class: 'form__msg' })
     const form = h('form', { class: 'form card', 'aria-labelledby': 'edit-h', novalidate: true },
       h('h2', { id: 'edit-h', class: 'card__title' }, 'Details'),
@@ -704,7 +704,7 @@ export default function render(ctx) {
   }
 
   async function removeService(s) {
-    const ok = await confirmDialog({ title: `Remove ${serviceLabel(s.kind)} from ${device.name}?`, body: 'Sessions using it end and the stored credential is deleted. You can add it again later.', confirmLabel: 'Remove', tone: 'danger' })
+    const ok = await confirmDialog({ title: `Remove ${serviceLabel(s.kind)} from ${device.name}?`, body: 'Sessions using it end and the stored credential is deleted. You can add it again later.', confirmLabel: 'Remove service', tone: 'danger' })
     if (!ok) return
     try {
       const r = await api.del(`${path}/services/${s.kind}`)

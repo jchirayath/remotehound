@@ -8,7 +8,8 @@
  *  Data grid       grid(opts) → {el, reload(query), refresh(), rows()}  — filter, sort, cursor paging,
  *                  column ⓘ help, CSV/JSON export, drill-down, stacked cards on compact widths
  *  Controls        button, iconButton, linkButton, copyButton, tabs, segmented, toggle
- *  Forms           field(spec) → {el, input, get, set, setError}, applyFieldErrors(fields, err), formError(err)
+ *  Forms           field(spec) → {el, input, get, set, setError}, applyFieldErrors(fields, err), formError(err),
+ *                  optionsUnavailable(label, err, note) / filterUnavailable(filterEl, label, err) for pickers whose list failed
  *  Display         badge, presenceDot, groupPill, serviceChip, osIcon, relTime, statCard, kv, codeBlock
  *  Overlays        drawer, confirmDialog, toast (from overlay.js), toastError(err, fallback)
  *
@@ -20,10 +21,11 @@ import { icon } from './icons.js'
 import { fieldHelp, columnHelp, emptyHelp, errorHelp, openHelp, openDoc } from './help.js'
 import { relativeTime, dateTimeTitle, osLabel, serviceLabel, csvCell } from './format.js'
 import { drawer, confirmDialog, toast } from './overlay.js'
+import { optionsUnavailable } from './options-data.js'
 import { can } from './session.js'
 import { log } from './log.js'
 
-export { drawer, confirmDialog, toast }
+export { drawer, confirmDialog, toast, optionsUnavailable }
 
 /* ───────────────────────── page chrome ───────────────────────── */
 
@@ -123,11 +125,11 @@ export function deviceLink(row, label) {
 /**
  * Copy-to-clipboard button. Announces the result via a toast.
  * @param {string|(() => string)} text
- * @param {{label?:string, compact?:boolean, variant?:string}} [o]
+ * @param {{label?:string, compact?:boolean, variant?:string, size?:'sm'|'lg'}} [o]
  */
 export function copyButton(text, o = {}) {
   const label = o.label || 'Copy'
-  const b = h('button', { type: 'button', class: ['btn', `btn--${o.variant || 'secondary'}`, o.compact && 'btn--icon', 'copy-btn'], 'aria-label': o.compact ? label : null, title: label },
+  const b = h('button', { type: 'button', class: ['btn', `btn--${o.variant || 'secondary'}`, o.size && `btn--${o.size}`, o.compact && 'btn--icon', 'copy-btn'], 'aria-label': o.compact ? label : null, title: label },
     icon('action.copy'), o.compact ? null : h('span', { class: 'btn__label' }, label))
   b.addEventListener('click', async () => {
     const value = typeof text === 'function' ? text() : text
@@ -539,8 +541,21 @@ export function applyFieldErrors(fields, err) {
 export function formError(err) {
   const d = describeError(err)
   return h('div', { class: 'banner banner--danger', role: 'alert' }, icon('status.danger'),
-    h('div', null, h('strong', null, d.title), d.detail ? h('p', null, d.detail) : null, d.fix ? h('p', null, d.fix) : null,
+    h('div', { class: 'banner__text' }, h('strong', null, d.title), d.detail ? h('p', null, d.detail) : null, d.fix ? h('p', null, d.fix) : null,
       d.requestId ? h('p', { class: 'muted' }, 'Request ID ', h('code', null, d.requestId)) : null))
+}
+
+/*
+ * optionsUnavailable(label, err, note) → the one hint (with request ID) for a picker whose list failed
+ * to load; lib/options-data.js, re-exported above. Fields show it with setError(); grid filters with:
+ */
+
+/** Disable a filterSelect() whose options failed to load and show optionsUnavailable() text under it. */
+export function filterUnavailable(filterEl, label, err) {
+  const sel = filterEl.querySelector('select')
+  const id = uid('flt-note')
+  if (sel) { sel.disabled = true; sel.setAttribute('aria-describedby', id) }
+  filterEl.append(h('p', { id, class: 'filter__note', role: 'status' }, optionsUnavailable(label, err)))
 }
 
 /** Generic banner. @param {'info'|'warning'|'danger'|'success'} tone */

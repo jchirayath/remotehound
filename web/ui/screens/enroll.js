@@ -16,7 +16,7 @@ import { can, groups, groupMap } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import {
   page, field, button, linkButton, codeBlock, tabs, badge, grid, segmented, relTime, groupPill, confirmDialog,
-  toast, toastError, applyFieldErrors, formError, banner, emptyState, deviceLink, drawer,
+  toast, toastError, applyFieldErrors, formError, banner, emptyState, deviceLink, drawer, copyButton, optionsUnavailable,
 } from '../lib/ui.js'
 import { countdown, toDate } from '../lib/format.js'
 import { baseFromCommand, MSG_DATA, MSG_READY } from '../lib/guide-data.js'
@@ -83,7 +83,7 @@ export default function render(ctx) {
     }
     f.mode.input.addEventListener('change', () => { if (f.mode.get() === 'provisioning') stepProvision() })
     groups().then(list => { for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name)) })
-      .catch(() => f.group_id.setError('Groups could not be loaded; the default group will be used.'))
+      .catch((err) => f.group_id.setError(optionsUnavailable('Groups', err, 'the default group will be used')))
     const msg = h('div', { class: 'form__msg' })
     const again = String(ctx.query?.name || '').slice(0, 64)
     if (again) replace(msg, banner('info', `Registering ${again} again`, 'Select Create code, then run the command it shows on that machine. After it joins, delete the old entry if it still exists.'))
@@ -225,7 +225,7 @@ export default function render(ctx) {
           attended ? h('p', null, badge('One-time session', 'info'), ' Nothing is installed on the device.') : null,
           h('div', { class: 'btn-row' },
             guideAvailable(enr) ? button({ label: 'Setup guide', icon: 'action.export', variant: 'ghost', size: 'sm', onClick: () => openGuide(enr) }) : null,
-            button({ label: 'Copy code', icon: 'action.copy', variant: 'ghost', size: 'sm', onClick: () => navigator.clipboard.writeText(enr.code).then(() => toast('Code copied', { tone: 'success', timeout: 2000 }), () => toast('Copy failed — select the code manually', { tone: 'warning' })) }),
+            copyButton(enr.code, { label: 'Copy code', variant: 'ghost', size: 'sm' }),
             can('enrollment.delete') ? button({ label: 'Revoke', icon: 'domain.action.revoke', variant: 'ghost', size: 'sm', onClick: async () => {
               if (!(await confirmDialog({ title: 'Revoke this code?', body: 'Anyone who has it can no longer enroll a device with it.', confirmLabel: 'Revoke', tone: 'danger' }))) return
               stopWaiting()
@@ -328,7 +328,7 @@ export default function render(ctx) {
     const open = e.state === 'open'
     const ok = await confirmDialog(open
       ? { title: `Revoke code ••••${e.code_hint || ''}?`, body: 'Anyone who has it can no longer enroll a device with it.', confirmLabel: 'Revoke', tone: 'danger' }
-      : { title: `Delete this ${e.state} code?`, body: `Removes the ${e.name || 'unnamed'} code from this list.${e.device_id && !e.device_deleted ? ' The device it enrolled stays.' : ''}`, confirmLabel: 'Delete', tone: 'danger' })
+      : { title: `Delete this ${e.state} code?`, body: `Removes the ${e.name || 'unnamed'} code from this list.${e.device_id && !e.device_deleted ? ' The device it enrolled stays.' : ''}`, confirmLabel: 'Delete code', tone: 'danger' })
     if (!ok) return
     const shown = waitingFor && e.id === waitingFor.id ? waitingFor : null // step 2's code: stop its poll before it can fetch a 404
     if (shown) stopWaiting()
@@ -363,7 +363,7 @@ export default function render(ctx) {
     groups().then(list => {
       for (const g of list) f.group_id.input.append(h('option', { value: g.id }, g.name))
       f.group_id.input.value = e.group_id || ''
-    }).catch(() => f.group_id.setError('Groups could not be loaded.'))
+    }).catch((err) => f.group_id.setError(optionsUnavailable('Groups', err)))
     const msg = h('div', { class: 'form__msg' })
     const form = h('form', { class: 'form', novalidate: true, id: 'enroll-edit-form' },
       h('p', { class: 'muted' }, `Code ••••${e.code_hint || ''} keeps working; only what it creates changes.`), msg, f.name.el, f.group_id.el, f.expected_os.el)

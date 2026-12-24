@@ -15,7 +15,7 @@ import { api } from '../lib/api.js'
 import { can } from '../lib/session.js'
 import { columnHelp } from '../lib/help.js'
 import { page, button, badge, relTime, skeleton, errorState, toast, toastError, infoTip, kv, banner, drawer, confirmDialog, toggle, linkButton, copyButton } from '../lib/ui.js'
-import { durationMs } from '../lib/format.js'
+import { durationMs, timeOfDay } from '../lib/format.js'
 import { log } from '../lib/log.js'
 
 const STATUS = {
@@ -117,7 +117,7 @@ export default function render(ctx) {
     if (c && control.reachable && c.actions.includes('logs')) {
       append(actions, focusKey(button({ label: 'View logs', icon: 'domain.nav.logs', size: 'sm', variant: 'ghost', onClick: () => openLogs(s) }), `${s.id}:logs`))
     } else if (s.id === 'remotehound' && can('logs.read')) {
-      append(actions, focusKey(linkButton({ href: '/logs', label: 'Open logs', icon: 'domain.nav.logs', size: 'sm', variant: 'ghost' }), `${s.id}:logs`))
+      append(actions, focusKey(linkButton({ href: '/logs', label: 'View logs', icon: 'domain.nav.logs', size: 'sm', variant: 'ghost' }), `${s.id}:logs`))
     }
     const problems = s.problems || []
     return h('li', { class: `check-card check-card--${st.tone} svc-card`, 'aria-labelledby': `svc-${s.id}` },
@@ -248,7 +248,7 @@ export default function render(ctx) {
     const show = () => {
       const shown = problemsOnly ? lines.filter(l => l.severity) : lines
       replace(pre, shown.length ? shown.map(l => h('div', { class: ['svc-logs__line', l.severity && `svc-logs__line--${l.severity}`] },
-        h('span', { class: 'svc-logs__time' }, l.time ? new Date(l.time).toLocaleTimeString() : ''),
+        h('span', { class: 'svc-logs__time' }, l.time ? timeOfDay(l.time) : ''),
         h('span', { class: 'svc-logs__text' }, l.text))) : h('p', { class: 'muted' }, problemsOnly ? 'No warnings or errors in these lines.' : 'No output.'))
       status.textContent = `${shown.length} of ${lines.length} lines · newest at the bottom`
       pre.scrollTop = pre.scrollHeight

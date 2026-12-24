@@ -7,7 +7,7 @@
 import { h } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { absoluteTime, relativeTime } from '../lib/format.js'
-import { banner, button, confirmDialog, describeError, kv, toast, toastError } from '../lib/ui.js'
+import { banner, button, confirmDialog, formError, kv, toast, toastError } from '../lib/ui.js'
 import { enrolledNote, enrolledTwice, loginText, moveOffers, movedSummary } from '../lib/login-move-data.js'
 
 /** The older entries with logins to move. Asks the server only where a machine looks enrolled twice. */
@@ -29,9 +29,9 @@ export async function loadLoginMoves(device, signal) {
  */
 export function loginMoveBanners(device, moves, onMoved) {
   if (moves.error) {
-    const e = describeError(moves.error)
-    return [banner('warning', 'Could not check the older entry for saved logins', `${e.detail || e.title}${e.requestId ? ` (request ${e.requestId})` : ''}`,
-      button({ label: 'Try again', icon: 'action.refresh', variant: 'secondary', size: 'sm', onClick: onMoved }))]
+    const el = formError(moves.error)
+    el.append(button({ label: 'Try again', icon: 'action.refresh', variant: 'secondary', size: 'sm', onClick: onMoved }))
+    return [el]
   }
   return moves.offers.map(src => {
     if (src.blocked) return banner('info', `Logins are saved on ${src.device_name}`, src.blocked)

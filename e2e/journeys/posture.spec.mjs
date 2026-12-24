@@ -86,7 +86,7 @@ test('@feature:posture @feature:devices admin marks a device at risk: banner, ba
   const c = page.getByRole('dialog', { name: `Clear ${NAME}` })
   await c.getByRole('button', { name: 'Clear (passkey)' }).click()
   await expect(c).toContainText('Say why this is safe to clear.') // the note is checked first
-  await c.getByLabel('Note (required)').fill('e2e: checked')
+  await c.getByLabel('Note', { exact: true }).fill('e2e: checked')
   page.allowedErrors = [/403/] // STEPUP_NO_PASSKEY, expected
   await c.getByRole('button', { name: 'Clear (passkey)' }).click()
   await expect(c.getByRole('alert')).toContainText(/passkey/i)

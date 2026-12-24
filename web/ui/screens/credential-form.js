@@ -69,7 +69,7 @@ export function openCredentialForm(o = {}) {
   const save = button({ label: 'Save login', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'cred-form')
   const remove = o.existing ? button({ label: 'Delete', icon: 'action.delete', variant: 'ghost', onClick: async () => {
-    if (!(await confirmDialog({ title: 'Delete this saved login?', body: 'You will be asked for a password when you connect, or a shared device login is used if one exists.', confirmLabel: 'Delete', tone: 'danger' }))) return
+    if (!(await confirmDialog({ title: 'Delete this saved login?', body: 'You will be asked for a password when you connect, or a shared device login is used if one exists.', confirmLabel: 'Delete login', tone: 'danger' }))) return
     try { await api.del(credPath(o.existing.device_id, o.existing.service)); toast('Saved login deleted', { tone: 'success' }); d.close(); o.onSaved?.() } catch (err) { toastError(err) }
   } }) : null
   const d = drawer({

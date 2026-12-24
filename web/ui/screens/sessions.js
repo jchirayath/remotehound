@@ -61,7 +61,7 @@ export default function render(ctx) {
       s.can_join ? button({ label: 'Join', icon: 'domain.action.join', variant: 'primary', size: 'sm',
         onClick: (ev) => openSession(() => api.post(`/api/v1/sessions/${encodeURIComponent(s.id)}/join`),
           { what: `${s.user_email ? `${s.user_email}’s` : 'the'} session on ${s.device_name || 'the device'}`, button: ev.currentTarget }) }) : null,
-      s.can_share ? button({ label: 'Share', icon: 'action.share', variant: 'secondary', size: 'sm', onClick: () => shareDrawer(s, refresh) }) : null,
+      s.can_share ? button({ label: 'Share…', icon: 'action.share', variant: 'secondary', size: 'sm', onClick: () => shareDrawer(s, refresh) }) : null,
       s.can_terminate ? button({ label: 'End', icon: 'domain.action.disable', variant: 'danger', size: 'sm', onClick: () => endSession(s, refresh) }) : null)
   }
 

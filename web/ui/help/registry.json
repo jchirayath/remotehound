@@ -1104,6 +1104,10 @@
     "settings.posture_ignore": "One exact threat name per line, as the device reports it (for example PUA:Win32/Presenoker). These never put a device at risk; they show as information on the device's Health tab. At most 50."
   },
   "empty": {
+    "options.unavailable": {
+      "title": "{label} could not be loaded",
+      "body": "Reload the page to try again."
+    },
     "filtered": {
       "title": "No matches",
       "body": "Nothing matches these filters. Clear them or try a broader search.",
@@ -1216,11 +1220,6 @@
       "title": "No users yet",
       "body": "Add the people who should sign in. They sign in with your identity provider.",
       "icon": "object.users"
-    },
-    "sessions.active": {
-      "title": "Nobody is connected",
-      "body": "Live sessions appear here within a few seconds of someone selecting Connect.",
-      "icon": "domain.object.radio"
     },
     "sessions.history": {
       "title": "No past sessions",

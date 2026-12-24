@@ -16,7 +16,7 @@ import { passkeyFailure, passkeyKind } from '../lib/stepup-data.js'
 import { session, can } from '../lib/session.js'
 import { fieldHelp } from '../lib/help.js'
 import { setTheme, currentTheme, MODES } from '../lib/theme.js'
-import { page, segmented, grid, button, iconButton, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle, field, drawer, formError } from '../lib/ui.js'
+import { page, segmented, grid, button, iconButton, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle, field, drawer, formError, kv, applyFieldErrors } from '../lib/ui.js'
 import { serviceLabel, deviceLabels } from '../lib/format.js'
 import { openCredentialForm } from './credential-form.js'
 import { providerMark } from './login.js'
@@ -38,9 +38,10 @@ export default function render(ctx) {
         try { await setTheme(m); toast('Theme saved', { tone: 'success', timeout: 2000 }) } catch (err) { toastError(err, 'Theme saved on this device only') }
       },
     }),
-    h('dl', { class: 'kv' },
-      h('div', { class: 'kv__row' }, h('dt', null, 'Role'), h('dd', null, badge(me.role, me.role === 'admin' ? 'brand' : me.role === 'operator' ? 'info' : 'neutral'))),
-      h('div', { class: 'kv__row' }, h('dt', null, 'Signed in with'), h('dd', null, me.auth_mode === 'proxy' ? 'Your organization’s sign-in proxy' : me.auth_mode === 'dev' ? 'Development sign-in' : 'Your identity provider'))))
+    kv([
+      ['Role', badge(me.role, me.role === 'admin' ? 'brand' : me.role === 'operator' ? 'info' : 'neutral')],
+      ['Signed in with', me.auth_mode === 'proxy' ? 'Your organization’s sign-in proxy' : me.auth_mode === 'dev' ? 'Development sign-in' : 'Your identity provider'],
+    ]))
 
   /* sign-in methods */
   const methodsBody = h('div', { class: 'methods' })
@@ -131,8 +132,7 @@ export default function render(ctx) {
         toast('Passkey renamed', { tone: 'success', timeout: 2000 })
         loadPasskeys()
       } catch (err) {
-        if (err.fieldErrors?.name) f.setError(err.fieldErrors.name)
-        else replace(msg, formError(err))
+        if (!applyFieldErrors({ name: f }, err)) replace(msg, formError(err))
       } finally { save.disabled = false }
     })
   }
