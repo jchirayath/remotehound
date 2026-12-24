@@ -112,7 +112,9 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 	if id == services.IDRemoteHound {
 		// Restarting ourselves: answer first, then ask the helper, which
 		// finishes the restart even though this process is the one going away.
-		// The outcome is audited once the helper answers.
+		// Audited as requested now: a successful restart ends this process
+		// inside Act, so nothing after it would land. A failure is added.
+		s.Audit.Record(r.Context(), "service.action", audit.Success, resource, map[string]any{"action": action, "container": list[idx].Name, "requested": true})
 		writeJSON(w, http.StatusAccepted, map[string]any{"service": id, "action": action, "state": "restarting",
 			"detail": "RemoteHound is restarting. The page reconnects by itself in about 10 seconds."}, nil)
 		ctx, name := context.WithoutCancel(r.Context()), list[idx].Name
@@ -123,9 +125,7 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 			if _, err := s.Control.Act(actx, id, action); err != nil {
 				logx.L().ErrorContext(ctx, "Self-restart through rh-control failed", logx.Event("service.action"), logx.Err(err))
 				s.Audit.Record(ctx, "service.action", audit.Failure, resource, map[string]any{"action": action, "container": name, "error": err.Error()})
-				return
 			}
-			s.Audit.Record(ctx, "service.action", audit.Success, resource, map[string]any{"action": action, "container": name})
 		}()
 		return
 	}
