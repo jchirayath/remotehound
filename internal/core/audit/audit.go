@@ -26,6 +26,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 )
 
 // Outcomes (app.outcome).
@@ -175,6 +176,7 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 		_, err = l.f.Write(append(line, '\n'))
 	}
 	if err != nil {
+		metrics.Default.Inc("remotehound_audit_write_failures_total", "Audit records that could not be written to audit.jsonl (LOG-9).")
 		logx.L().ErrorContext(ctx, "Audit write failed", logx.Event("audit.write_failed"), logx.Err(err))
 		return
 	}

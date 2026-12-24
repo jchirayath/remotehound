@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -224,6 +225,15 @@ func (fs *FileStore) Update(fn func(s *model.State) error) error {
 	return nil
 }
 
+// persistFailed reports a state write that did not land: the change is
+// refused and the in-memory state kept as it was, so without this a full or
+// read-only disk shows only as API errors. The error names the file, never
+// the state's contents.
+func persistFailed(err error) {
+	metrics.Default.Inc("remotehound_store_persist_failures_total", "State writes (state.json) that failed; the change was refused.")
+	logx.L().Error("Could not write the state file", logx.Event("store.persist_failed"), logx.Err(err))
+}
+
 func clone(s *model.State) (*model.State, error) {
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -237,8 +247,14 @@ func clone(s *model.State) (*model.State, error) {
 	return cp, nil
 }
 
-// persist writes atomically and rotates the previous file to .bak.
-func (fs *FileStore) persist(s *model.State) error {
+// persist writes atomically and rotates the previous file to .bak. Every
+// failure is reported (persistFailed) whichever caller asked for the write.
+func (fs *FileStore) persist(s *model.State) (err error) {
+	defer func() {
+		if err != nil {
+			persistFailed(err)
+		}
+	}()
 	b, err := json.MarshalIndent(s, "", " ")
 	if err != nil {
 		return err

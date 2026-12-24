@@ -263,6 +263,8 @@ type Server struct {
 	jumpMu   sync.Mutex                        //
 	jumps    map[string]map[*jumpConn]struct{} // user ID -> open jump logins
 	jumpTick time.Duration                     // how often an open jump login is checked again (tests shorten it)
+
+	refusedLog refusedLog // rate limit for tunnel.refused lines (detection only)
 }
 
 type enrollerBox struct{ e Enroller }
@@ -1794,10 +1796,12 @@ func (dc *deviceConn) answerGlobal(ctx context.Context, req *ssh.Request) {
 	case "tcpip-forward":
 		var m tcpipForwardMsg
 		if err := ssh.Unmarshal(req.Payload, &m); err != nil {
+			dc.refused(ctx, refusedForward, req.Type)
 			_ = req.Reply(false, nil)
 			return
 		}
 		if err := dc.bind(ctx, m); err != nil {
+			countRefused(refusedForward) // tunnel.forward below is its log line
 			dc.log().WarnContext(ctx, "Forward refused", logx.Event("tunnel.forward"), slog.String("app.outcome", "denied"),
 				slog.Int("app.remote_port", int(m.Port)), slog.String("app.reason", err.Error()))
 			_ = req.Reply(false, nil)
@@ -1817,6 +1821,7 @@ func (dc *deviceConn) answerGlobal(ctx context.Context, req *ssh.Request) {
 	case "keepalive@openssh.com":
 		_ = req.Reply(true, nil)
 	default:
+		dc.refused(ctx, refusedGlobal, req.Type)
 		if req.WantReply {
 			_ = req.Reply(false, nil)
 		}
@@ -2170,6 +2175,7 @@ func (dc *deviceConn) info() Info {
 
 func (dc *deviceConn) handleChannel(ctx context.Context, nc ssh.NewChannel) {
 	if nc.ChannelType() != "session" {
+		dc.refused(ctx, refusedChannel, nc.ChannelType())
 		_ = nc.Reject(ssh.Prohibited, "only remote forwards are allowed")
 		return
 	}
@@ -2201,6 +2207,7 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 		case req.Type == "exec":
 			var m struct{ Command string }
 			if ssh.Unmarshal(req.Payload, &m) != nil {
+				dc.refused(ctx, refusedRequest, req.Type)
 				_ = req.Reply(false, nil)
 				continue
 			}
@@ -2209,6 +2216,7 @@ func (dc *deviceConn) sessionRequests(ctx context.Context, ch ssh.Channel, reqs 
 			cmd = "hello v1" // ssh with no command: answered as hello; no shell exists
 		default:
 			// shell (script devices), pty-req, x11-req, env, subsystem, auth-agent-req@openssh.com …
+			dc.refused(ctx, refusedRequest, req.Type)
 			_ = req.Reply(false, nil)
 			continue
 		}
@@ -2405,6 +2413,101 @@ func (dc *deviceConn) readClientLog(ch ssh.Channel) {
 	if len(lines) > 0 {
 		dc.srv.cfg.Hooks.ClientLog(dc.id, lines)
 	}
+}
+
+// ---- refusal detection (logs and counts only; never changes an answer) -------
+
+// Kinds of refusal: the only values of the kind label, so a client's type
+// names never reach a metric label.
+const (
+	refusedChannel = "channel"        // a channel type other than session (direct-tcpip, x11, …)
+	refusedRequest = "request"        // a session request: shell, subsystem, x11-req, a malformed exec, …
+	refusedGlobal  = "global_request" // a global request other than the forwards and keepalive
+	refusedForward = "forward"        // a tcpip-forward that was malformed or not allowed
+	refusedRoutine = "routine"        // what a person's ssh sends on every login (pty-req, env): counted apart
+)
+
+const (
+	refusedLogEvery = 10 * time.Minute // one tunnel.refused line per device and kind
+	refusedLogMax   = 4096             // devices (and kinds) remembered for that
+	refusedTypeMax  = 64               // bytes of a type name kept in the log line
+)
+
+// routineRefusal: requests OpenSSH clients send unasked on an interactive
+// login (a typed tunnel's `ssh` with no command), refused as always but not
+// probes.
+func routineRefusal(kind, typ string) bool {
+	return kind == refusedRequest && (typ == "pty-req" || typ == "env") ||
+		kind == refusedGlobal && typ == "no-more-sessions@openssh.com"
+}
+
+type refusedHit struct {
+	logged time.Time
+	held   int64 // refusals not logged since the last line
+}
+
+// refusedLog bounds tunnel.refused lines: a client repeating a refused
+// request costs a counter increment, not a log line each time.
+type refusedLog struct {
+	mu sync.Mutex
+	m  map[string]*refusedHit
+}
+
+// allow reports whether key may log now, and how many were held back since
+// its last line.
+func (r *refusedLog) allow(key string, now time.Time) (bool, int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string]*refusedHit{}
+	}
+	h, ok := r.m[key]
+	if !ok {
+		if len(r.m) >= refusedLogMax { // full: forget one entry (map order is random), O(1)
+			for k := range r.m {
+				delete(r.m, k)
+				break
+			}
+		}
+		h = &refusedHit{}
+		r.m[key] = h
+	}
+	if !h.logged.IsZero() && now.Sub(h.logged) < refusedLogEvery {
+		h.held++
+		return false, 0
+	}
+	held := h.held
+	h.logged, h.held = now, 0
+	return true, held
+}
+
+func countRefused(kind string) {
+	metrics.Default.Inc("remotehound_tunnel_refused_total", "Channels and requests a device login asked for and the tunnel refused, by kind.", "kind", kind)
+}
+
+// refused records a refusal the caller is about to answer: one counter
+// increment, and a WARN tunnel.refused line at most once per device and kind
+// every refusedLogEvery (DEBUG for routine ones). typ is client-supplied: it
+// is cut and cleaned for the log line and never used as a label.
+func (dc *deviceConn) refused(ctx context.Context, kind, typ string) {
+	lvl := slog.LevelWarn
+	if routineRefusal(kind, typ) {
+		kind, lvl = refusedRoutine, slog.LevelDebug
+	}
+	countRefused(kind)
+	who := dc.devID()
+	if who == "" {
+		who = "addr:" + dc.remoteIP // a code login before hello
+	}
+	ok, held := dc.srv.refusedLog.allow(who+"\x00"+kind, time.Now())
+	if !ok {
+		return
+	}
+	if len(typ) > refusedTypeMax {
+		typ = typ[:refusedTypeMax]
+	}
+	dc.log().Log(ctx, lvl, "Tunnel refused a request", logx.Event("tunnel.refused"), slog.String("app.kind", kind),
+		slog.String("app.type", cleanLogLine(typ)), slog.Int64("app.held_back", held))
 }
 
 // cleanLogLine makes a device-supplied log line safe to show: valid UTF-8,
