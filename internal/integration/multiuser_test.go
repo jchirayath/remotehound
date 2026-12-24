@@ -637,6 +637,90 @@ func TestEnrollmentCodesEditAndCleanup(t *testing.T) {
 	h.do("DELETE", "/api/v1/enrollments/"+open.Data.ID, nil, 204, nil)
 }
 
+// Another group's codes: PATCH and DELETE are 404, cleanup leaves them;
+// moving your own code into a group outside yours is 403, into one that does
+// not exist 400; refused requests change nothing.
+func TestEnrollmentCodesDeniedPaths(t *testing.T) {
+	h := start(t)
+	lab, other := newGroup(t, h, "Lab"), newGroup(t, h, "Other")
+	type codeView struct {
+		Data struct {
+			ID      string `json:"id"`
+			Code    string `json:"code"`
+			Name    string `json:"name"`
+			GroupID string `json:"group_id"`
+			State   string `json:"state"`
+		}
+	}
+	mk := func(name, grp string) codeView {
+		var c codeView
+		h.do("POST", "/api/v1/enrollments", map[string]any{"name": name, "group_id": grp}, 201, &c)
+		return c
+	}
+	redeem := func(c codeView) {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		sp, _ := ssh.NewPublicKey(pub)
+		h.do("POST", "/api/v1/enroll", map[string]any{"code": c.Data.Code, "public_key": string(ssh.MarshalAuthorizedKey(sp)), "hostname": c.Data.Name, "os": "linux"}, 201, nil)
+	}
+	otherOpen, otherUsed := mk("other-open", other), mk("other-used", other)
+	labOpen, labUsed := mk("lab-open", lab), mk("lab-used", lab)
+	redeem(otherUsed)
+	redeem(labUsed)
+	get := func(id string) codeView {
+		var c codeView
+		h.do("GET", "/api/v1/enrollments/"+id, nil, 200, &c)
+		return c
+	}
+
+	op := person(h, "op@example.com", "operator", lab)
+	for _, id := range []string{otherOpen.Data.ID, otherUsed.Data.ID} {
+		if st, b := op.call("PATCH", "/api/v1/enrollments/"+id, map[string]any{"name": "mine-now"}); st != 404 {
+			t.Errorf("PATCH another group's code: %d %v", st, b)
+		}
+		if st, b := op.call("DELETE", "/api/v1/enrollments/"+id, nil); st != 404 {
+			t.Errorf("DELETE another group's code: %d %v", st, b)
+		}
+	}
+	var cleaned struct {
+		Data struct {
+			Removed int `json:"removed"`
+		}
+	}
+	op.do("POST", "/api/v1/enrollments/cleanup", nil, 200, &cleaned)
+	if cleaned.Data.Removed != 1 {
+		t.Fatalf("cleanup removed %d, want 1 (the operator's group's used code)", cleaned.Data.Removed)
+	}
+	h.do("GET", "/api/v1/enrollments/"+labUsed.Data.ID, nil, 404, nil)
+	if c := get(otherUsed.Data.ID); c.Data.State != "used" {
+		t.Fatalf("another group's used code after cleanup: %+v", c.Data)
+	}
+	if c := get(otherOpen.Data.ID); c.Data.Name != "other-open" || c.Data.GroupID != other {
+		t.Fatalf("another group's open code changed: %+v", c.Data)
+	}
+
+	path := "/api/v1/enrollments/" + labOpen.Data.ID
+	if st, b := op.call("PATCH", path, map[string]any{"group_id": other}); st != 403 {
+		t.Errorf("move into another group: %d %v", st, b)
+	}
+	if st, b := op.call("PATCH", path, map[string]any{"group_id": "grp_doesnotexist00"}); st != 400 || code(b) != "GROUP_NOT_FOUND" {
+		t.Errorf("move into an unknown group: %d %v", st, b)
+	}
+	if st, b := h.call("PATCH", path, map[string]any{"group_id": "grp_doesnotexist00"}); st != 400 || code(b) != "GROUP_NOT_FOUND" {
+		t.Errorf("admin, move into an unknown group: %d %v", st, b)
+	}
+	if c := get(labOpen.Data.ID); c.Data.GroupID != lab || c.Data.Name != "lab-open" {
+		t.Fatalf("a refused move changed the code: %+v", c.Data)
+	}
+	// A viewer in the group may not change or delete it either.
+	viewer := person(h, "view@example.com", "viewer", lab)
+	viewer.do("PATCH", path, map[string]any{"name": "x"}, 403, nil)
+	viewer.do("DELETE", path, nil, 403, nil)
+	viewer.do("POST", "/api/v1/enrollments/cleanup", nil, 403, nil)
+	get(labOpen.Data.ID)
+	wantAudit(t, h, "enrollment.update", "enrollment:"+labOpen.Data.ID, 0)
+	wantAudit(t, h, "enrollment.revoke", "enrollment:"+otherOpen.Data.ID, 0)
+}
+
 // created_by_name follows the directory's rules: a viewer (no directory
 // access) must not learn who made a code; an operator in the group may.
 func TestEnrollmentCreatorNameIsNotLeaked(t *testing.T) {
