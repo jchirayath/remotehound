@@ -18,7 +18,7 @@
 import { h, append, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can } from '../lib/session.js'
-import { page, tabs, grid, button, iconButton, badge, relTime, load, filterSelect, confirmDialog, toast, toastError, drawer, skeleton, formError, deviceLink, banner } from '../lib/ui.js'
+import { page, tabs, grid, button, iconButton, badge, relTime, load, filterSelect, filterUnavailable, confirmDialog, toast, toastError, drawer, skeleton, formError, deviceLink, banner } from '../lib/ui.js'
 import { durationMs, osLabel } from '../lib/format.js'
 import { loadCatalog, openRunDialog, openScriptForm, openRunOutput, runActions } from './task-run.js'
 import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery, taskLevel } from '../lib/tasks-data.js'
@@ -40,7 +40,7 @@ export default function render(ctx) {
     title: 'Tasks',
     subtitle: 'Maintenance and one-off changes on devices that allow them: software, OS patches, restarts, users, power settings.',
     helpKey: 'tasks',
-    actions: [button({ label: 'Run a task', icon: 'domain.action.run', variant: 'primary', permission: 'tasks.run', onClick: () => run() })],
+    actions: [button({ label: 'Run a task…', icon: 'domain.action.run', variant: 'primary', permission: 'tasks.run', onClick: () => run() })],
   })
 
   let t = null
@@ -159,7 +159,7 @@ export default function render(ctx) {
       const sel = devFilter.querySelector('select')
       for (const dv of r.data || []) sel.append(h('option', { value: dv.id }, dv.name))
       sel.value = history.device_id
-    }).catch(() => devFilter.classList.add('is-unavailable'))
+    }).catch((err) => filterUnavailable(devFilter, 'Devices', err))
     const apply = () => { ctx.setQuery({ tab: 'history', ...Object.fromEntries(Object.entries(history).filter(([, v]) => v)) }); hg.reload(history) }
     const hg = grid({
       label: 'Task runs',
@@ -240,7 +240,7 @@ function showScript(s, onChanged) {
 }
 
 async function deleteScript(s, done) {
-  const ok = await confirmDialog({ title: `Delete ${s.name}?`, body: 'Every version is removed. A script that an active schedule uses cannot be deleted; stop the schedule first.', confirmLabel: 'Delete', tone: 'danger' })
+  const ok = await confirmDialog({ title: `Delete ${s.name}?`, body: 'Every version is removed. A script that an active schedule uses cannot be deleted; stop the schedule first.', confirmLabel: 'Delete script', tone: 'danger' })
   if (!ok) return
   try { await api.del(`/api/v1/tasks/scripts/${encodeURIComponent(s.id)}`); toast('Script deleted', { tone: 'success' }); done() } catch (err) { toastError(err) }
 }

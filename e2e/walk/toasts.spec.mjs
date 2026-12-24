@@ -24,7 +24,7 @@ test('@feature:help toasts raised as a drawer closes outlive the drawer', async 
   await row.getByRole('button', { name: 'Edit' }).click()
   const edit = page.getByRole('dialog', { name: new RegExp(`Edit my login · ${name}`) })
   await edit.getByRole('button', { name: 'Delete' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete login' }).click()
   await expect(edit).toBeHidden()
   await expect(page.getByText('Saved login deleted')).toBeVisible()
 })

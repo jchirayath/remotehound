@@ -11,7 +11,7 @@ import { api } from '../lib/api.js'
 import { ownedSummary, sharedEmailNote } from '../lib/users-data.js'
 import { log } from '../lib/log.js'
 import { session, can, groups, groupMap } from '../lib/session.js'
-import { page, grid, button, iconButton, field, checkList, drawer, confirmDialog, toast, toastError, applyFieldErrors, formError, badge, groupPill, relTime, banner } from '../lib/ui.js'
+import { page, grid, button, iconButton, field, checkList, drawer, confirmDialog, toast, toastError, applyFieldErrors, formError, badge, groupPill, relTime, banner, optionsUnavailable } from '../lib/ui.js'
 
 const ROLES = [
   { value: 'admin', label: 'Admin' },
@@ -40,7 +40,7 @@ export default function render(ctx) {
       group_ids: checkList({ id: 'users.group_ids', label: 'Groups', value: user?.group_ids || [], emptyText: 'No groups yet. Create groups to limit which devices this user sees.' }),
       disabled: field({ id: 'users.disabled', label: 'Block sign-in', type: 'checkbox', value: !!user?.disabled, disabled: self }),
     }
-    groups().then(list => f.group_ids.setOptions(list.map(g => ({ value: g.id, label: groupPill(g) })))).catch(() => f.group_ids.setError('Groups could not be loaded.'))
+    groups().then(list => f.group_ids.setOptions(list.map(g => ({ value: g.id, label: groupPill(g) })))).catch((err) => f.group_ids.setError(optionsUnavailable('Groups', err)))
     const roleNote = h('p', { class: 'field__help' })
     const syncRole = () => { roleNote.textContent = f.role.get() === 'admin' ? 'Admins see every group; the group list is ignored.' : '' }
     f.role.input.addEventListener('change', syncRole)

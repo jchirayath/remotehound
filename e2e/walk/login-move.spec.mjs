@@ -65,8 +65,8 @@ test('@feature:devices Move saved logins: a failed check shows the request ID an
   page.allowedErrors = [/status of 500/]
   await force(page, id, json(500, { title: 'Internal error', status: 500, code: 'INTERNAL', detail: 'Something broke.', request_id: 'req_e2emove001' }))
   await open(page, `/devices/${id}`)
-  const warn = page.getByRole('status').filter({ hasText: 'Could not check the older entry' })
-  await expect(warn).toContainText('req_e2emove001')
+  const warn = page.getByRole('alert').filter({ hasText: 'req_e2emove001' })
+  await expect(warn).toBeVisible()
   await expect(warn.getByRole('button', { name: 'Try again' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible()
   await a11y(page)

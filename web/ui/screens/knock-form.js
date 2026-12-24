@@ -66,7 +66,7 @@ export function openKnockForm(o) {
 /** Confirm and delete a credential (its open addresses close too). */
 export async function deleteKnock(kc, onDone) {
   const ok = await confirmDialog({ title: `Delete the knock credential ${kc.label}?`,
-    body: knockDeleteBody(kc), confirmLabel: 'Delete', tone: 'danger' })
+    body: knockDeleteBody(kc), confirmLabel: 'Delete credential', tone: 'danger' })
   if (!ok) return
   try { await api.del(`/api/v1/firewall/knocks/${encodeURIComponent(kc.id)}`); toast(`${kc.label} deleted`, { tone: 'success' }); onDone?.() } catch (err) { toastError(err) }
 }

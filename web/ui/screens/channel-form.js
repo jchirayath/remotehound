@@ -46,7 +46,7 @@ export function channelsCard({ writable, signal }) {
   }
 
   async function remove(c) {
-    if (!await confirmDialog({ title: `Remove ${c.label}?`, body: 'It stops receiving notifications at once. Its URL is deleted from the server.', confirmLabel: 'Remove', tone: 'danger' })) return
+    if (!await confirmDialog({ title: `Remove ${c.label}?`, body: 'It stops receiving notifications at once. Its URL is deleted from the server.', confirmLabel: 'Remove channel', tone: 'danger' })) return
     try { await api.del(`/api/v1/notifications/channels/${encodeURIComponent(c.id)}`); toast(`${c.label} removed`, { tone: 'success' }); load() } catch (err) { toastError(err) }
   }
 

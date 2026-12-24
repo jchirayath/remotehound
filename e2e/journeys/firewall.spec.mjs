@@ -41,7 +41,7 @@ test('@feature:firewall allow an address, see it applied, edit and remove it', a
 
   // Remove.
   await page.getByRole('row', { name: /e2e office 2/ }).getByRole('button', { name: 'Remove e2e office 2' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove entry' }).click()
   await expect(page.getByRole('row', { name: /e2e office 2/ })).toHaveCount(0)
   expect((await auditFor(request, 'firewall.entry_delete', `firewall_entry:${id}`)).length).toBe(1)
 })
@@ -87,7 +87,7 @@ test('@feature:firewall create a knock command for a device, see it once, then d
   await open(page, '/firewall')
   await expect(page.getByText(/Knocks arrive on udp\/40000-40063/)).toBeVisible()
   await page.getByRole('button', { name: 'Delete e2e knock' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete credential' }).click()
   await expect(page.getByRole('button', { name: 'Delete e2e knock' })).toHaveCount(0)
   expect((await auditFor(request, 'firewall.knock_delete', `knock:${kc.id}`)).length).toBe(1)
 })

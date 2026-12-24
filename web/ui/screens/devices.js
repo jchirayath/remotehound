@@ -11,7 +11,7 @@ import { h, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { api } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
-import { page, grid, filterSelect, linkButton, button, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
+import { page, grid, filterSelect, filterUnavailable, linkButton, button, presence, groupPill, serviceChip, osIcon, relTime, badge, installScope } from '../lib/ui.js'
 import { osLabel, osSupport, toDate } from '../lib/format.js'
 import { healthLevel, healthCellText, healthSortValue, HEALTH_FILTER } from '../lib/health-data.js'
 import { alertsSummary } from '../lib/alerts-data.js'
@@ -94,7 +94,7 @@ export default function render(ctx) {
     const sel = groupFilter.querySelector('select')
     for (const gr of list) sel.append(h('option', { value: gr.id }, gr.name))
     sel.value = query.group_id
-  }).catch(() => groupFilter.classList.add('is-unavailable'))
+  }).catch((err) => filterUnavailable(groupFilter, 'Groups', err))
 
   const g = grid({
     label: 'Devices',

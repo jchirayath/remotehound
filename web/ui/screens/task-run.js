@@ -13,7 +13,7 @@
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can, groups } from '../lib/session.js'
-import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, relTime, deviceLink, confirmDialog } from '../lib/ui.js'
+import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, relTime, deviceLink, confirmDialog, optionsUnavailable } from '../lib/ui.js'
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
 import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
@@ -50,14 +50,24 @@ export function openRunDialog(o = {}) {
   const d = drawer({ title: 'Run a task', size: 'lg', content: form,
     footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), submit) })
 
+  // A picker list that fails leaves the dialog usable (empty list) but says so, with the request ID.
+  const failed = []
+  const orEmpty = (label) => (err) => { failed.push([label, err]); return [] }
   Promise.all([
     loadCatalog(),
-    loadDevices().catch(() => []),
-    api.get('/api/v1/tasks/sets').then(r => r.data || []).catch(() => []),
-    groups().catch(() => []),
-    can('tasks.manage_scripts') ? api.get('/api/v1/tasks/scripts').then(r => r.data || []).catch(() => []) : Promise.resolve([]),
+    loadDevices().catch(orEmpty('Devices')),
+    api.get('/api/v1/tasks/sets').then(r => r.data || []).catch(orEmpty('Saved sets')),
+    groups().catch(orEmpty('Groups')),
+    can('tasks.manage_scripts') ? api.get('/api/v1/tasks/scripts').then(r => r.data || []).catch(orEmpty('Scripts')) : Promise.resolve([]),
   ]).then(([catalog, devices, sets, grps, scripts]) => build(catalog, devices, sets, grps, scripts))
     .catch(err => { replace(form, formError(err)); submit.disabled = true })
+
+  function loadWarning() {
+    if (!failed.length) return null
+    const el = banner('warning', 'Some lists could not be loaded', null)
+    el.querySelector('.banner__text').append(h('ul', null, failed.map(([label, err]) => h('li', null, optionsUnavailable(label, err)))))
+    return el
+  }
 
   function build(catalog, devices, sets, grps, scripts) {
     const choices = catalog.filter(t => t.name !== 'script' || can('tasks.manage_scripts'))
@@ -226,7 +236,7 @@ export function openRunDialog(o = {}) {
       schedulePreview()
     }
 
-    replace(form, msg,
+    replace(form, loadWarning(), msg,
       f.task.el, taskAbout,
       h('fieldset', { class: 'task-fieldset' }, h('legend', { class: 'field__label' }, 'Settings'), paramsBox),
       h('fieldset', { class: 'task-fieldset' }, h('legend', { class: 'field__label' }, 'Target'), targetSwitch, targetBox, preview),

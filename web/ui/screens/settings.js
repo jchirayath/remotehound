@@ -22,8 +22,8 @@ import { api } from '../lib/api.js'
 import { can, groups, session } from '../lib/session.js'
 import { POLICIES } from '../lib/stepup-data.js'
 import { fieldHelp } from '../lib/help.js'
-import { page, field, button, linkButton, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog } from '../lib/ui.js'
-import { relativeTime } from '../lib/format.js'
+import { page, field, button, linkButton, iconButton, skeleton, errorState, toast, toastError, applyFieldErrors, formError, banner, confirmDialog, kv, relTime, optionsUnavailable } from '../lib/ui.js'
+import { absoluteTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
@@ -227,7 +227,7 @@ export default function render(ctx) {
         })
         if (s.type === 'group') {
           groups().then(list => { for (const g of list) f.input.append(h('option', { value: g.id }, g.name)); f.set(current[s.k] || '') })
-            .catch(() => f.setError('Groups could not be loaded.'))
+            .catch((err) => f.setError(optionsUnavailable('Groups', err)))
         }
         // Adapters so changes() compares like with like: an int select, and a list typed one per line.
         if (s.int) { const raw = f.get; f.get = () => Number(raw()) }
@@ -274,7 +274,7 @@ export default function render(ctx) {
 
     replace(body,
       !writable ? banner('info', 'Read only', 'Your role can view settings but not change them.') : null,
-      current.updated_at ? h('p', { class: 'muted settings__updated' }, `Last changed ${relativeTime(current.updated_at)}`) : null,
+      current.updated_at ? h('p', { class: 'muted settings__updated' }, 'Last changed ', relTime(current.updated_at)) : null,
       msg, sections, bar)
   }
 
@@ -298,7 +298,7 @@ export default function render(ctx) {
       const missing = su.admins_without_passkey || []
       const mine = (session.me?.stepup?.passkeys || 0) > 0
       replace(warn,
-        su.recovery_until ? banner('warning', 'Step-up is switched off by RH_STEPUP_RECOVERY', `Until ${new Date(su.recovery_until).toLocaleString()}. Remove the variable from the server's environment once you are back in.`) : null,
+        su.recovery_until ? banner('warning', 'Step-up is switched off by RH_STEPUP_RECOVERY', `Until ${absoluteTime(su.recovery_until)}. Remove the variable from the server's environment once you are back in.`) : null,
         get() === 'required' && !mine ? banner('warning', 'Add your own passkey first', fieldHelp('settings.step_up_need_own')) : null,
         get() === 'required' && missing.length ? h('div', { class: 'banner banner--warning', role: 'status' }, icon('status.warning'),
           h('div', { class: 'banner__text' }, h('strong', null, `${missing.length} admin${missing.length === 1 ? ' has' : 's have'} no passkey`),
@@ -329,11 +329,12 @@ export default function render(ctx) {
       box)
     const paintN = (st) => replace(box,
       st.configured
-        ? h('dl', { class: 'kv' },
-          h('div', { class: 'kv__row' }, h('dt', null, 'Recipients'), h('dd', null, `${st.recipients} admin${st.recipients === 1 ? '' : 's'} with an e-mail address`)),
-          h('div', { class: 'kv__row' }, h('dt', null, 'Sent / failed'), h('dd', null, `${st.sent} / ${st.failed}`)),
-          h('div', { class: 'kv__row' }, h('dt', null, 'Last sent'), h('dd', null, st.last_sent_at && !st.last_sent_at.startsWith('0001') ? relativeTime(st.last_sent_at) : 'Never')),
-          st.last_error ? h('div', { class: 'kv__row' }, h('dt', null, 'Last error'), h('dd', { class: 'mono' }, st.last_error)) : null)
+        ? kv([
+          ['Recipients', `${st.recipients} admin${st.recipients === 1 ? '' : 's'} with an e-mail address`],
+          ['Sent / failed', `${st.sent} / ${st.failed}`],
+          ['Last sent', relTime(st.last_sent_at && !st.last_sent_at.startsWith('0001') ? st.last_sent_at : '')],
+          st.last_error ? ['Last error', h('span', { class: 'mono' }, st.last_error)] : null,
+        ])
         : banner('info', 'E-mail is not set up', 'Set RH_SMTP_HOST, RH_SMTP_FROM and the SMTP login on the server, then restart RemoteHound. See the help.'),
       st.configured && writable ? h('div', { class: 'btn-row' }, button({ label: 'Send me a test e-mail', icon: 'status.success', busyLabel: 'Sending…', onClick: async () => {
         try { const r = await api.post('/api/v1/notifications/test', {}); toast(`Test e-mail sent to ${r.data.sent_to}`, { tone: 'success' }) } catch (err) { toastError(err) }

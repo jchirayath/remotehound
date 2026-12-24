@@ -8,7 +8,7 @@ import { h, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { api } from '../lib/api.js'
 import { can, groups } from '../lib/session.js'
-import { page, grid, filterSelect, presence, segmented } from '../lib/ui.js'
+import { page, grid, filterSelect, filterUnavailable, presence, segmented } from '../lib/ui.js'
 import { duration } from '../lib/format.js'
 import { RANGES, rangeLabel, rangeOf, uptimeText } from '../lib/connections-data.js'
 import { timeline, timelineLegend, timelineReadout } from '../lib/timeline.js'
@@ -34,7 +34,7 @@ export default function render(ctx) {
     const sel = groupFilter.querySelector('select')
     for (const gr of list) sel.append(h('option', { value: gr.id }, gr.name))
     sel.value = query.group_id
-  }).catch(() => groupFilter.classList.add('is-unavailable'))
+  }).catch((err) => filterUnavailable(groupFilter, 'Groups', err))
 
   const g = grid({
     label: 'Connection timelines',
