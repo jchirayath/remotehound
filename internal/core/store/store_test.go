@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,6 +33,34 @@ func TestUpdateIsTransactional(t *testing.T) {
 		}
 		if _, ok := st.Groups["grp_b"]; ok {
 			t.Error("rolled-back insert applied")
+		}
+	})
+}
+
+// ErrNoChange: nothing is written or applied, and Update returns nil.
+func TestUpdateNoChangeDoesNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "state.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	err = s.Update(func(st *model.State) error {
+		st.Groups["grp_a"] = &model.Group{Name: "A"}
+		return fmt.Errorf("wrapped: %w", ErrNoChange)
+	})
+	if err != nil {
+		t.Fatalf("ErrNoChange returned: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("state written: %v", err)
+	}
+	s.View(func(st *model.State) {
+		if _, ok := st.Groups["grp_a"]; ok {
+			t.Error("a no-change update was applied")
 		}
 	})
 }

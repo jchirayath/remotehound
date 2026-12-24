@@ -206,6 +206,10 @@ func (fs *FileStore) View(fn func(s *model.State)) {
 	fn(fs.state)
 }
 
+// ErrNoChange, returned by an Update fn, means nothing changed: the state is
+// not written and Update returns nil.
+var ErrNoChange = errors.New("no change")
+
 // Update runs fn transactionally on a copy and persists on success.
 func (fs *FileStore) Update(fn func(s *model.State) error) error {
 	fs.mu.Lock()
@@ -215,6 +219,9 @@ func (fs *FileStore) Update(fn func(s *model.State) error) error {
 		return err
 	}
 	if err := fn(cp); err != nil {
+		if errors.Is(err, ErrNoChange) {
+			return nil
+		}
 		return err
 	}
 	if err := fs.persist(cp); err != nil {
