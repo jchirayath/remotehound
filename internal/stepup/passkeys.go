@@ -132,6 +132,9 @@ type AssertionInput struct {
 	UserHandle        []byte // optional; must be this user's handle when present
 }
 
+// errPasskeyGone: the passkey was deleted between the check and the update.
+var errPasskeyGone = errors.New("passkey deleted during the confirmation")
+
 // FinishAssertion verifies a step-up and returns a grant token (for the
 // cookie) and its expiry.
 func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in AssertionInput) (string, time.Time, error) {
@@ -188,7 +191,7 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 	if err := s.Store.Update(func(st *model.State) error {
 		p, ok := st.Passkeys[pk.ID]
 		if !ok {
-			return errors.New("gone")
+			return errPasskeyGone
 		}
 		if res.SignCount > p.SignCount {
 			p.SignCount = res.SignCount
@@ -196,7 +199,10 @@ func (s *Service) FinishAssertion(ctx context.Context, userID, sid string, in As
 		p.BackedUp = res.BackedUp
 		p.LastUsedAt = &now
 		return nil
-	}); err != nil { // best effort: the assertion already verified
+	}); errors.Is(err, errPasskeyGone) {
+		// Deleted while this confirmation was in flight: like an unknown one.
+		return "", time.Time{}, failed(webauthn.ReasonCredential, pk.ID)
+	} else if err != nil { // best effort: the assertion already verified
 		// A sign count not saved weakens clone detection next time.
 		logx.L().WarnContext(ctx, "Passkey sign count not saved", logx.Event("stepup.sign_count"), logx.Err(err))
 	}
