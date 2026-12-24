@@ -123,10 +123,14 @@ func (s *Service) DisableLogin(deviceID string) error {
 		}
 		return nil
 	})
-	if err != nil || account == "" {
+	if account == "" {
 		return err
 	}
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	if err != nil { // the device's login stays recorded as on
+		s.Audit.Record(ctx, "device.login_disable", audit.Failure, "device:"+deviceID, map[string]any{"account": account, "reason": "store_write_failed", "error": err.Error()})
+		return err
+	}
 	s.Audit.Record(ctx, "device.login_disable", audit.Success, "device:"+deviceID, map[string]any{"account": account})
 	return nil
 }

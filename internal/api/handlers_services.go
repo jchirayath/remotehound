@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -113,16 +112,19 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 	if id == services.IDRemoteHound {
 		// Restarting ourselves: answer first, then ask the helper, which
 		// finishes the restart even though this process is the one going away.
-		s.Audit.Record(r.Context(), "service.action", audit.Success, resource, map[string]any{"action": action, "container": list[idx].Name})
+		// Audited as requested now: a successful restart ends this process
+		// inside Act, so nothing after it would land. A failure is added.
+		s.Audit.Record(r.Context(), "service.action", audit.Success, resource, map[string]any{"action": action, "container": list[idx].Name, "requested": true})
 		writeJSON(w, http.StatusAccepted, map[string]any{"service": id, "action": action, "state": "restarting",
 			"detail": "RemoteHound is restarting. The page reconnects by itself in about 10 seconds."}, nil)
-		ctx := context.WithoutCancel(r.Context())
+		ctx, name := context.WithoutCancel(r.Context()), list[idx].Name
 		go func() {
 			time.Sleep(300 * time.Millisecond) // let the response reach the browser
 			actx, done := context.WithTimeout(ctx, 60*time.Second)
 			defer done()
 			if _, err := s.Control.Act(actx, id, action); err != nil {
 				logx.L().ErrorContext(ctx, "Self-restart through rh-control failed", logx.Event("service.action"), logx.Err(err))
+				s.Audit.Record(ctx, "service.action", audit.Failure, resource, map[string]any{"action": action, "container": name, "error": err.Error()})
 			}
 		}()
 		return
@@ -141,9 +143,9 @@ func (s *Server) serviceAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, controlErr(err))
 		return
 	}
-	logx.L().InfoContext(actx, "Service action done", logx.Event("service.action"), slog.String("app.service", id),
-		slog.String("app.action", action), slog.Int64("app.duration_ms", time.Since(start).Milliseconds()))
-	s.Audit.Record(actx, "service.action", audit.Success, resource, map[string]any{"action": action, "container": c.Name, "state": c.State})
+	// The audit record is also the log line (one event, not two).
+	s.Audit.Record(actx, "service.action", audit.Success, resource, map[string]any{"action": action, "container": c.Name, "state": c.State,
+		"duration_ms": time.Since(start).Milliseconds()})
 	writeJSON(w, http.StatusOK, map[string]any{"service": id, "action": action, "state": c.State, "container": c}, nil)
 }
 

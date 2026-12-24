@@ -288,23 +288,29 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
 // closeTerminal: DELETE /api/v1/me/terminal. Ends open jump logins at once.
 func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 	a := authz.ActorFrom(r.Context())
-	ended := s.closeTerminalFor(a.UserID, "closed")
+	ended, err := s.closeTerminalFor(a.UserID, "closed")
+	if err != nil {
+		s.Audit.Record(r.Context(), "user.terminal_close", audit.Failure, "user:"+a.UserID, map[string]any{"reason": "closed", "logins_ended": ended, "error": err.Error()})
+		s.fail(w, r, err)
+		return
+	}
 	s.Audit.Record(r.Context(), "user.terminal_close", audit.Success, "user:"+a.UserID, map[string]any{"reason": "closed", "logins_ended": ended})
 	writeJSON(w, http.StatusOK, s.terminalViewFor(a.UserID, a), nil)
 }
 
 // closeTerminalFor closes userID's terminal window, revokes their jump
 // certificates (ADR-0021 5c) and ends their jump logins (Close, sign out,
-// access changes). It returns how many logins ended.
-func (s *Server) closeTerminalFor(userID, reason string) int {
-	_ = s.Store.Update(func(st *model.State) error {
+// access changes). It returns how many logins ended (they end even when the
+// store write failed, which it returns).
+func (s *Server) closeTerminalFor(userID, reason string) (int, error) {
+	err := s.Store.Update(func(st *model.State) error {
 		if u, ok := st.Users[userID]; ok && (!u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0) {
 			u.TerminalUntil, u.SSHCerts = time.Time{}, nil
 			u.Touch(time.Now().UTC())
 		}
 		return nil
 	})
-	return s.endJump(userID, reason)
+	return s.endJump(userID, reason), err
 }
 
 func (s *Server) endJump(userID, reason string) int {

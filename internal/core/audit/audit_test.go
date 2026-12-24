@@ -63,8 +63,39 @@ func TestPruneKeepsChainVerifiable(t *testing.T) {
 		t.Fatalf("prune: %d %v", dropped, err)
 	}
 	l.Record(context.Background(), "y.event", Success, "", nil)
-	if _, err := l.Verify(); err != nil {
-		t.Fatalf("chain broken after prune: %v", err)
+	if n, err := l.Verify(); err != nil || n != 1 {
+		t.Fatalf("chain broken after prune: n=%d err=%v", n, err)
+	}
+	// The record landed in the file at the log's path (not an unlinked one).
+	b, err := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	if err != nil || strings.Count(string(b), "\n") != 1 || !strings.Contains(string(b), "y.event") {
+		t.Fatalf("file after prune: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.jsonl.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("temp file left behind: %v", err)
+	}
+}
+
+// A prune whose rename fails leaves the live file and handle as they were:
+// later records still land and the chain still verifies.
+func TestPruneRenameFailureKeepsRecording(t *testing.T) {
+	dir := t.TempDir()
+	l, _ := Open(dir)
+	defer l.Close()
+	for i := 0; i < 3; i++ {
+		l.Record(context.Background(), "x.event", Success, "", nil)
+	}
+	rename = func(string, string) error { return os.ErrPermission }
+	defer func() { rename = os.Rename }()
+	if _, err := l.Prune(time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("prune reported success with a failed rename")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.jsonl.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("temp file left behind: %v", err)
+	}
+	l.Record(context.Background(), "y.event", Success, "", nil)
+	if n, err := l.Verify(); err != nil || n != 4 {
+		t.Fatalf("after failed prune: n=%d err=%v", n, err)
 	}
 }
 

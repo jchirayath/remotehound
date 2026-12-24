@@ -146,7 +146,7 @@ func TestStepUpGatesChannelsEnrollmentAndServices(t *testing.T) {
 	for _, x := range meStepUp(t, h)["actions"].([]any) {
 		labels[x.(map[string]any)["id"].(string)] = true
 	}
-	for _, want := range []string{"task.run", "task.script", "notify.channel_create", "enrollment.create", "device.service", "device.rdp_certificate"} {
+	for _, want := range []string{"task.run", "task.script", "notify.channel_create", "enrollment.create", "device.service", "device.rdp_certificate", "device.service_certificate"} {
 		if !labels[want] {
 			t.Errorf("/me stepup.actions lacks %s", want)
 		}

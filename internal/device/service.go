@@ -292,7 +292,7 @@ func (s *Service) Connected(deviceID, remoteIP string, f tunnel.Facts) {
 	}
 	if err == nil && len(extraChanges) > 0 {
 		s.auditExtraChanges(ctx, deviceID, extraChanges)
-		s.auditPublicEnds(ctx, publicEnded)
+		s.auditPublicEnds(ctx, publicEnded, nil)
 		if s.Tunnel != nil {
 			s.Tunnel.SyncExtra(ctx, deviceID) // a changed or removed service loses its listener
 		}

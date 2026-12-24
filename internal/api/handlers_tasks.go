@@ -607,11 +607,13 @@ func (s *Server) createTaskSet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, setView{ID: set.ID, Name: set.Name, DeviceIDs: slices.Clone(set.DeviceIDs), CreatedAt: set.CreatedAt}, nil)
 }
 
+// deleteTaskSet: another group's set is 404 (the service checks tasks.run
+// once the set is visible), so the gate here is only tasks.read.
 func (s *Server) deleteTaskSet(w http.ResponseWriter, r *http.Request) {
-	if !s.can(w, r, authz.TasksRun) || s.tasksOff(w, r) {
+	if !s.can(w, r, authz.TasksRead) || s.tasksOff(w, r) {
 		return
 	}
-	if err := s.Tasks.DeleteSet(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.Tasks.DeleteSet(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id")); err != nil {
 		s.fail(w, r, err)
 		return
 	}

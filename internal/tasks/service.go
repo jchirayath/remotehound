@@ -1858,10 +1858,29 @@ func (s *Service) CreateSet(ctx context.Context, a *authz.Actor, name string, de
 }
 
 // DeleteSet removes a saved set (schedules naming it then resolve to nothing).
-func (s *Service) DeleteSet(ctx context.Context, id string) error {
+// Like the list, a set exists for a only when a is an admin or can see one of
+// its devices (404 otherwise); deleting it takes tasks.run on one of them.
+func (s *Service) DeleteSet(ctx context.Context, a *authz.Actor, id string) error {
 	err := s.Store.Update(func(st *model.State) error {
-		if _, ok := st.TaskSets[id]; !ok {
+		set, ok := st.TaskSets[id]
+		if !ok {
 			return apierr.NotFound(apierr.CodeTaskNotFound, "No saved set with that ID.")
+		}
+		if !a.IsAdmin() {
+			seen, run := false, false
+			for _, did := range set.DeviceIDs {
+				if d, ok := st.Devices[did]; ok {
+					r := authz.Resource{GroupID: d.GroupID}
+					seen = seen || authz.Can(a, authz.TasksRead, r)
+					run = run || authz.Can(a, authz.TasksRun, r)
+				}
+			}
+			if !seen {
+				return apierr.NotFound(apierr.CodeTaskNotFound, "No saved set with that ID.")
+			}
+			if !run {
+				return apierr.Forbidden("Your role cannot change this set. Ask an admin.")
+			}
 		}
 		delete(st.TaskSets, id)
 		return nil

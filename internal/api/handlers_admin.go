@@ -1374,10 +1374,11 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		attrs["public_links_ended"] = len(s.Devices.EndAllPublicLinks(r.Context(), "public_links_off"))
 		s.endAllPublic("public_links_off")
 	}
+	outcome := audit.Success
 	if p.TerminalAccess != nil && !out.TerminalAccess {
 		// Off closes every window and ends every open jump login now, so
 		// turning it on again opens nothing until people open it themselves.
-		_ = s.Store.Update(func(st *model.State) error {
+		err := s.Store.Update(func(st *model.State) error {
 			for _, u := range st.Users {
 				if !u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0 {
 					u.TerminalUntil, u.SSHCerts = time.Time{}, nil // and every jump certificate (ADR-0021 5c)
@@ -1387,8 +1388,14 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 		attrs["terminal_logins_ended"] = s.endJump("", "terminal_off")
+		if err != nil {
+			// The setting is saved; the open windows and certificates
+			// were not cleared.
+			logx.L().ErrorContext(r.Context(), "Terminal windows not closed", logx.Event("settings.update"), logx.Err(err))
+			outcome, attrs["reason"], attrs["error"] = audit.Failure, "terminal_windows_not_closed", err.Error()
+		}
 	}
-	s.Audit.Record(r.Context(), "settings.update", audit.Success, "settings", attrs)
+	s.Audit.Record(r.Context(), "settings.update", outcome, "settings", attrs)
 	if postureRule(&out) != postureWas && s.Posture != nil {
 		// Device posture checks (ADR-0015): create, retime or stop the
 		// schedule now (audited as task.create / task.delete).

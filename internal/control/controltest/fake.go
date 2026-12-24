@@ -37,7 +37,11 @@ type Engine struct {
 	containers map[string]*Container
 	Calls      []string     // "start c1", "restart c2", …
 	slow       atomic.Int64 // nanoseconds each start/stop/restart takes (SlowActions)
+	fail       atomic.Bool  // start/stop/restart answer an engine error (FailActions)
 }
+
+// FailActions makes every start/stop/restart fail with an engine error.
+func (e *Engine) FailActions(on bool) { e.fail.Store(on) }
 
 // SlowActions makes every start/stop/restart take d, like a real container
 // that needs time to stop — long enough for a caller to give up mid-action.
@@ -126,6 +130,10 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			e.Calls = append(e.Calls, parts[1]+" "+c.ID)
+			if e.fail.Load() {
+				http.Error(w, `{"message":"engine refused"}`, http.StatusInternalServerError)
+				return
+			}
 			if parts[1] == "stop" {
 				c.State = "exited"
 			} else {

@@ -335,6 +335,9 @@ func (l *Log) Verify() (records int, err error) {
 	return records, sc.Err()
 }
 
+// rename is os.Rename (a seam for tests).
+var rename = os.Rename
+
 // Prune drops records older than cutoff by rewriting the file with the kept
 // lines byte-for-byte unchanged, so their hashes still verify. The chain then
 // starts at the first kept record (Verify accepts any prev_hash on record 1);
@@ -362,7 +365,8 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		return 0, err
 	}
 	tmp := l.path + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- fixed path
+	// O_APPEND: after the rename this handle becomes the live log.
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- fixed path
 	if err != nil {
 		return 0, err
 	}
@@ -378,14 +382,16 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 		out.Close()
 		return 0, err
 	}
-	out.Close()
-	l.f.Close()
-	if err := os.Rename(tmp, l.path); err != nil {
+	// Rename over the live file, then keep writing through the temp file's
+	// own handle (now the file at l.path): nothing can fail after the rename.
+	// If the rename fails the old handle and file are untouched.
+	if err := rename(tmp, l.path); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
 		return 0, err
 	}
-	if l.f, err = os.OpenFile(l.path, os.O_APPEND|os.O_WRONLY, 0o600); err != nil { // #nosec G304 -- fixed path
-		return dropped, err
-	}
+	l.f.Close()
+	l.f = out
 	l.recent = nil
 	return dropped, l.load()
 }

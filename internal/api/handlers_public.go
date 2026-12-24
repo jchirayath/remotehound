@@ -259,7 +259,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 // cookie stops working immediately rather than at its idle timeout.
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	a := authz.ActorFrom(r.Context())
-	_ = s.Store.Update(func(st *model.State) error {
+	bumpErr := s.Store.Update(func(st *model.State) error {
 		if u, ok := st.Users[a.UserID]; ok {
 			u.SessionGen++
 			u.Touch(time.Now().UTC())
@@ -273,8 +273,17 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		revoked = s.GuacSessions.Revoke(r.Context(), a.UserID)
 	}
 	web := s.revokeWeb(a.UserID, "signed_out")
-	jump := s.closeTerminalFor(a.UserID, "signed_out")
-	s.Audit.Record(r.Context(), "auth.logout", audit.Success, "", map[string]any{"guacamole_sessions": revoked, "web_sign_ins": web, "terminal_logins": jump})
+	jump, termErr := s.closeTerminalFor(a.UserID, "signed_out")
+	attrs := map[string]any{"guacamole_sessions": revoked, "web_sign_ins": web, "terminal_logins": jump}
+	if err := errors.Join(bumpErr, termErr); err != nil {
+		// The cookie is still cleared below, but other sessions (or the
+		// terminal window) may live on: say so rather than claim success.
+		logx.L().WarnContext(r.Context(), "Sign-out not saved", logx.Event("auth.logout"), logx.Err(err))
+		attrs["reason"], attrs["error"] = "store_write_failed", err.Error()
+		s.Audit.Record(r.Context(), "auth.logout", audit.Failure, "", attrs)
+	} else {
+		s.Audit.Record(r.Context(), "auth.logout", audit.Success, "", attrs)
+	}
 	if sess := sessionFrom(r.Context()); sess != nil {
 		s.StepUp.RevokeSession(sess.SID)
 	}

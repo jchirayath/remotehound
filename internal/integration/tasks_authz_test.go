@@ -232,3 +232,58 @@ func TestTaskFetchedRunWithoutResultEndsInterrupted(t *testing.T) {
 		t.Fatalf("late result %q %v", out, err)
 	}
 }
+
+// Saved sets are group-scoped like everything else in tasks: another group's
+// set is 404 (and stays), a viewer cannot create or delete one, and an
+// operator cannot save or delete one at all (tasks.run is admin-only).
+func TestTaskSetsAreGroupScoped(t *testing.T) {
+	h := start(t)
+	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "")
+	box := enrollTaskDevice(t, h, lab, "lab-box", "")
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &u)
+	op := h.as(u.Data.ID)
+	h.do("POST", "/api/v1/users", map[string]any{"email": "view@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &u)
+	viewer := h.as(u.Data.ID)
+	setOperatorsRun(t, h, true)
+
+	type setRec struct{ Data struct{ ID string } }
+	var labSet, opsSet, other setRec
+	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "lab", "device_ids": []string{box.id}}, 201, &labSet)
+	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "ops", "device_ids": []string{ada.id}}, 201, &opsSet)
+	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "other", "device_ids": []string{ada.id}}, 201, &other)
+	ids := func(c *harness) []string {
+		var l struct{ Data []struct{ ID string } }
+		c.do("GET", "/api/v1/tasks/sets", nil, 200, &l)
+		out := []string{}
+		for _, s := range l.Data {
+			out = append(out, s.ID)
+		}
+		return out
+	}
+
+	if got := ids(op); strings.Contains(strings.Join(got, ","), labSet.Data.ID) || len(got) != 2 {
+		t.Fatalf("operator lists %v", got)
+	}
+	op.do("DELETE", "/api/v1/tasks/sets/"+labSet.Data.ID, nil, 404, nil)
+	op.do("DELETE", "/api/v1/tasks/sets/set_missing", nil, 404, nil)
+	if got := ids(h); !strings.Contains(strings.Join(got, ","), labSet.Data.ID) {
+		t.Fatalf("other group's set deleted: %v", got)
+	}
+	// Saving sets takes tasks.run (admins): refused, whichever devices it names.
+	op.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "x", "device_ids": []string{box.id}}, 403, nil)
+	op.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "x", "device_ids": []string{ada.id, box.id}}, 403, nil)
+	// Their own group's set is visible but still not theirs to delete.
+	op.do("DELETE", "/api/v1/tasks/sets/"+opsSet.Data.ID, nil, 403, nil)
+
+	viewer.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "x", "device_ids": []string{ada.id}}, 403, nil)
+	viewer.do("DELETE", "/api/v1/tasks/sets/"+opsSet.Data.ID, nil, 403, nil)
+
+	h.do("DELETE", "/api/v1/tasks/sets/"+opsSet.Data.ID, nil, 204, nil)
+	h.do("DELETE", "/api/v1/tasks/sets/"+labSet.Data.ID, nil, 204, nil)
+	h.do("DELETE", "/api/v1/tasks/sets/"+other.Data.ID, nil, 204, nil)
+	if got := ids(h); len(got) != 0 {
+		t.Fatalf("sets left: %v", got)
+	}
+}

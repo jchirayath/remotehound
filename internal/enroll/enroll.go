@@ -13,7 +13,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -239,7 +241,7 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 		return nil
 	})
 	if err != nil {
-		s.Audit.Record(ctx, "enrollment.create", audit.Denied, "", nil)
+		s.Audit.Record(ctx, "enrollment.create", refusal(err), "", map[string]any{"reason": errCode(err)})
 		return Created{}, err
 	}
 	view := toView(out, now, a.UserID, nil)
@@ -1029,4 +1031,23 @@ func osLabel(os string) string {
 		return "Windows"
 	}
 	return "an unknown OS"
+}
+
+// refusal is the audit outcome of err: denied for 403/404, else failure (a
+// store write that did not land is not a refusal).
+func refusal(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) && (e.Status == http.StatusForbidden || e.Status == http.StatusNotFound) {
+		return audit.Denied
+	}
+	return audit.Failure
+}
+
+// errCode is err's stable code, or store_write_failed when untyped.
+func errCode(err error) string {
+	var e *apierr.Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return "store_write_failed"
 }
