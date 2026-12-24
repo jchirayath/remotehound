@@ -74,7 +74,7 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 		if !ok || u.Disabled || u.SessionGen != sess.Gen {
 			return
 		}
-		actor = actorOf(u)
+		actor = authz.ActorOf(u)
 	})
 	if forged {
 		a.signalForged(r.Context(), sess, claimed)
@@ -84,10 +84,6 @@ func (a *Authenticator) Authenticate(w http.ResponseWriter, r *http.Request) (*a
 		return nil, nil
 	}
 	return actor, sess
-}
-
-func actorOf(u *model.User) *authz.Actor {
-	return &authz.Actor{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Role: u.Role, GroupIDs: append([]string{}, u.GroupIDs...)}
 }
 
 // TrustedPeer reports whether the direct peer is a configured proxy.
@@ -158,7 +154,7 @@ func (a *Authenticator) fromProxy(r *http.Request) (*authz.Actor, *Session) {
 		return nil, nil
 	}
 	sid := "proxy:" + u.ID + ":" + strconv.Itoa(u.SessionGen)
-	return actorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
+	return authz.ActorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
 }
 
 // ProxySubjectProvider is the identity namespace for proxy users keyed on

@@ -96,3 +96,20 @@ func TestSessionRules(t *testing.T) {
 		t.Fatal("ended session joinable/shareable")
 	}
 }
+
+// ActorOf copies the user's fields and its group list (a later change to
+// the user does not reach the actor).
+func TestActorOf(t *testing.T) {
+	u := &model.User{Meta: model.Meta{ID: "usr_a"}, Email: "a@example.com", DisplayName: "Ada", Role: model.RoleOperator, GroupIDs: []string{"grp_a"}}
+	a := ActorOf(u)
+	if a.UserID != "usr_a" || a.Email != "a@example.com" || a.Name != "Ada" || a.Role != model.RoleOperator || len(a.GroupIDs) != 1 || a.GroupIDs[0] != "grp_a" {
+		t.Fatalf("actor: %+v", a)
+	}
+	u.GroupIDs[0] = "grp_b"
+	if a.GroupIDs[0] != "grp_a" {
+		t.Fatal("actor shares the user's group list")
+	}
+	if g := ActorOf(&model.User{}).GroupIDs; g == nil || len(g) != 0 {
+		t.Fatalf("no groups: %#v", g)
+	}
+}
