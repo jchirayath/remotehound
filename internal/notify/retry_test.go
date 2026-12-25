@@ -71,3 +71,32 @@ func TestQueuedMailRetriesOnlyWhoMissedIt(t *testing.T) {
 		t.Fatalf("ada got the second e-mail %d times, want once", m.got["ada@example.com"]-1)
 	}
 }
+
+// Retried mails that overflow the queue go into the digest, except mails
+// about a user's own account, which are never dropped.
+func TestRequeueOverflowKeepsAccountMails(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	m := &flakyMailer{fails: map[string]int{"ada@example.com": 1 << 30, "owner@example.com": 1 << 30}, got: map[string]int{}}
+	n := &Notifier{Mailer: m, Recipients: func(string) []string { return []string{"ada@example.com"} },
+		PublicURL: func() string { return "https://rh.example.com" }, Now: func() time.Time { return now }}
+	n.mu.Lock()
+	n.initLocked()
+	for i := 0; i < maxQueue; i++ {
+		n.queue = append(n.queue, instant{resource: "device:dev_x", category: CatDeviceStatus, msg: message{kind: kindNotice, title: "n"}})
+	}
+	n.queue = append(n.queue, instant{resource: "user:usr_o", category: CatDeviceStatus, msg: message{kind: kindNotice, title: "yours", owner: "owner@example.com"}})
+	n.mu.Unlock()
+
+	_ = n.SendQueued(context.Background()) // every send fails: all maxQueue+1 come back
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.queue) != maxQueue {
+		t.Fatalf("queue %d, want %d", len(n.queue), maxQueue)
+	}
+	if n.queue[len(n.queue)-1].msg.owner != "owner@example.com" {
+		t.Fatal("the account mail was dropped from a full queue")
+	}
+	if n.stats.Folded != 1 {
+		t.Fatalf("folded %d, want 1 (the one over the cap is counted in the digest)", n.stats.Folded)
+	}
+}

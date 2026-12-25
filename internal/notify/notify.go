@@ -814,7 +814,28 @@ func (n *Notifier) SendQueued(ctx context.Context) error {
 		n.mu.Lock()
 		n.queue = append(again, n.queue...) // oldest first
 		if len(n.queue) > maxQueue {
-			n.queue = n.queue[:maxQueue]
+			// Over the cap: mails about a user's own account (they cannot be
+			// turned off) always stay; others beyond the cap go into the digest.
+			n.initLocked()
+			room := maxQueue
+			for _, it := range n.queue {
+				if it.msg.owner != "" {
+					room--
+				}
+			}
+			kept := make([]instant, 0, maxQueue)
+			for _, it := range n.queue {
+				switch {
+				case it.msg.owner != "":
+					kept = append(kept, it)
+				case room > 0:
+					kept = append(kept, it)
+					room--
+				default:
+					n.foldLocked(it.category)
+				}
+			}
+			n.queue = kept
 		}
 		n.mu.Unlock()
 	}
