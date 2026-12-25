@@ -243,6 +243,7 @@ type Server struct {
 	codeLogins map[string]int // enrollment ID -> code logins waiting for hello
 	codeTotal  int
 	codeChecks map[string]int       // remote addr -> code lookups during its handshake
+	keyFails   map[string]int       // remote addr -> keys refused during its handshake
 	denied     map[string]*refusals // remote addr -> credentials refused during its handshake
 
 	installTimeout time.Duration   // an install login's budget (tests shorten it)
@@ -309,7 +310,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, hostKey: signer, rsaKey: legacy, conns: map[string]*deviceConn{}, gone: map[string]time.Time{},
 		pending: newPending(maxHandshakesPerClient, maxHandshakesPerIPv6Net, maxHandshakesTotal), preauthTimeout: preauthTimeout,
-		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, denied: map[string]*refusals{},
+		helloTimeout: helloTimeout, codeLogins: map[string]int{}, codeChecks: map[string]int{}, keyFails: map[string]int{}, denied: map[string]*refusals{},
 		installTimeout: installTimeout, rekeyGrace: rekeyGrace, installing: map[string]bool{},
 		taskTimeout: taskTimeout, taskLogins: map[string]bool{}, taskStarts: map[string][]time.Time{},
 		loginTimeout: loginTimeout, loginLogins: map[string]bool{}, loginStarts: map[string][]time.Time{},
@@ -334,7 +335,7 @@ func New(cfg Config) (*Server, error) {
 		PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
 		ServerVersion:           "SSH-2.0-RemoteHound",
 		MaxAuthTries:            2,
-		PublicKeyCallback:       s.authenticate,
+		PublicKeyCallback:       s.checkKey,
 		// "none" only for attended enrollment codes (authNone refuses the rest).
 		// No password or keyboard-interactive: unset callbacks are refused.
 		NoClientAuth:         true,
@@ -576,6 +577,29 @@ func (s *Server) authCodeKey(meta ssh.ConnMetadata, code string, key ssh.PublicK
 	metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "enrol_key")
 	return &ssh.Permissions{Extensions: map[string]string{"enrollment_id": ci.EnrollmentID,
 		"public_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))}}, nil
+}
+
+// errTooManyKeys refuses a key once its connection used up maxKeyFailsPerConn.
+var errTooManyKeys = errors.New("too many keys refused on this connection")
+
+// checkKey is the PublicKeyCallback: authenticate, at most maxKeyFailsPerConn
+// refused keys per connection (the key is not even looked up past that).
+func (s *Server) checkKey(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	k := meta.RemoteAddr().String()
+	s.codeMu.Lock()
+	over := s.keyFails[k] >= maxKeyFailsPerConn
+	s.codeMu.Unlock()
+	if over {
+		metrics.Default.Inc("remotehound_tunnel_auth_total", "Tunnel authentication attempts.", "outcome", "too_many_keys")
+		return nil, errTooManyKeys
+	}
+	perms, err := s.authenticate(meta, key)
+	if err != nil {
+		s.codeMu.Lock()
+		s.keyFails[k]++
+		s.codeMu.Unlock()
+	}
+	return perms, err
 }
 
 func (s *Server) authenticate(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -1179,6 +1203,10 @@ const (
 	maxCodeLoginsPerCode = 2
 	maxCodeLoginsTotal   = 64
 	maxCodeChecksPerConn = 3
+	// maxKeyFailsPerConn keys may be refused on one TCP connection; later keys are
+	// refused without being looked up. x/crypto 0.60+ does not count the first
+	// MaxAuthTries refused key queries, so MaxAuthTries alone allows twice as many.
+	maxKeyFailsPerConn = 2
 )
 
 func (s *Server) acquireCodeLogin(enrollmentID string) bool {
@@ -1214,6 +1242,7 @@ func (s *Server) allowCodeCheck(meta ssh.ConnMetadata) bool {
 func (s *Server) forgetCodeChecks(remoteAddr string) {
 	s.codeMu.Lock()
 	delete(s.codeChecks, remoteAddr)
+	delete(s.keyFails, remoteAddr)
 	s.codeMu.Unlock()
 }
 

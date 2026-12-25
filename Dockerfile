@@ -4,7 +4,7 @@
 
 # The build stage runs on the builder's own platform and cross-compiles, so a multi-arch release
 # (linux/amd64 + linux/arm64) needs no emulation: the final stage only copies files.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 
 # rh-firewall (ADR-0006): the same binary plus the nft tool. Built only with
 # `--target firewall`; the default image (last stage) stays distroless.
-FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS firewall
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS firewall
 RUN apk add --no-cache nftables
 COPY --from=build /out/remotehound /usr/local/bin/remotehound
 ENV RH_FIREWALL_NFT=/usr/sbin/nft

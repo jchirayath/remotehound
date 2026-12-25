@@ -394,7 +394,9 @@ func jumpCert(t *testing.T, ca ssh.Signer, signer ssh.Signer, mod func(*ssh.Cert
 	if mod != nil {
 		mod(cert)
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if len(cert.ValidPrincipals) == 0 {
+		signRaw(t, cert, ca)
+	} else if err := cert.SignCert(rand.Reader, ca); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := ssh.NewCertSigner(cert, signer)
@@ -402,6 +404,25 @@ func jumpCert(t *testing.T, ca ssh.Signer, signer ssh.Signer, mod func(*ssh.Cert
 		t.Fatal(err)
 	}
 	return cs, cert.Serial
+}
+
+// signRaw signs cert the way x/crypto's SignCert does, without its refusal of
+// an empty principal list (x/crypto 0.60+): other CAs, ssh-keygen among them,
+// still mint such certificates, so the server must keep refusing them itself.
+func signRaw(t *testing.T, cert *ssh.Certificate, ca ssh.Signer) {
+	t.Helper()
+	cert.Nonce = make([]byte, 32)
+	if _, err := rand.Read(cert.Nonce); err != nil {
+		t.Fatal(err)
+	}
+	cert.SignatureKey = ca.PublicKey()
+	cert.Signature = nil
+	out := cert.Marshal()
+	sig, err := ca.Sign(rand.Reader, out[:len(out)-4]) // drop the empty signature's length
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert.Signature = sig
 }
 
 // ADR-0021 5c: a jump certificate signs in like a listed key; every other
