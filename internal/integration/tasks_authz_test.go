@@ -103,7 +103,8 @@ func TestTaskOperatorScheduleStopsWhenTheirAccessChanges(t *testing.T) {
 				}
 				var aud struct {
 					Data []struct {
-						Event, Resource, UserID string `json:"user_id"`
+						Resource string
+						UserID   string `json:"user_id"`
 					}
 				}
 				h.do("GET", "/api/v1/audit?page_size=500&event=task.schedule_paused", nil, 200, &aud)
