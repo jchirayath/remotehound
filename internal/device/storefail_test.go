@@ -48,6 +48,56 @@ func TestStoreWriteFailureIsAuditedAsFailure(t *testing.T) {
 	}
 }
 
+// The sweep retries every tick while the store cannot be written: each
+// expired link is audited as a failure once, still handed back so its live
+// connections close, and audited as a success when the end finally lands.
+func TestExpiredLinkFailureAuditedOnce(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := store.Open(dir, func(s *model.State) { s.Settings = model.DefaultSettings("https://rh", "rh", 2222) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := fs.Update(func(st *model.State) error {
+		st.Devices["dev_1"] = &model.Device{Meta: model.Meta{ID: "dev_1"}, Name: "home", GroupID: "grp_a", Status: model.DeviceActive}
+		st.PublicLinks["pub_a"] = &model.PublicLink{ID: "pub_a", DeviceID: "dev_1", ServiceID: "svc_1", CreatedAt: now.Add(-2 * time.Hour), ExpiresAt: now.Add(-time.Hour)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failing := &Service{Store: computeThenFail{fs}, Audit: log}
+	for tick := 0; tick < 3; tick++ {
+		if ended := failing.ExpirePublicLinks(context.Background(), now); len(ended) != 1 {
+			t.Fatalf("tick %d: %d links handed back, want 1", tick, len(ended))
+		}
+	}
+	evs, _ := log.List(audit.Query{Event: "service.public_end"})
+	if len(evs) != 1 || evs[0].Outcome != audit.Failure {
+		t.Fatalf("after failing ticks: %+v", evs)
+	}
+	failing.Store = fs // the disk has room again
+	if ended := failing.ExpirePublicLinks(context.Background(), now); len(ended) != 1 {
+		t.Fatalf("recovered: %d links ended", len(ended))
+	}
+	evs, _ = log.List(audit.Query{Event: "service.public_end"})
+	if len(evs) != 2 {
+		t.Fatalf("after recovery: %+v", evs)
+	}
+	succ := 0
+	for _, e := range evs {
+		if e.Outcome == audit.Success {
+			succ++
+		}
+	}
+	if succ != 1 {
+		t.Fatalf("want one success after recovery: %+v", evs)
+	}
+}
+
 // computeThenFail runs fn on a throwaway copy (so callers see what it would
 // have changed), then reports the write failed, like a full disk.
 type computeThenFail struct{ store.Store }

@@ -41,10 +41,13 @@ import (
 type Service struct {
 	// ADR-0021 5b: when each service's certificate change was last recorded
 	// and last mailed (in memory: a restart only allows one more of each).
-	certMu            sync.Mutex
-	certRecorded      map[string]time.Time
-	certBack          map[string]time.Time // the remembered certificate seen again
-	certMailed        map[string]time.Time
+	certMu       sync.Mutex
+	certRecorded map[string]time.Time
+	certBack     map[string]time.Time // the remembered certificate seen again
+	certMailed   map[string]time.Time
+	// endFailed: links whose end was already audited as a failure (the store
+	// write did not land), so a sweep that keeps failing records each once.
+	endFailed         sync.Map
 	Store             store.Store
 	Audit             *audit.Log
 	Secrets           *secrets.Set

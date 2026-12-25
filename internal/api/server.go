@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/control"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/jobs"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/enroll"
@@ -67,6 +69,11 @@ type Server struct {
 	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
 	GeoGate           *geoblock.Gate         // country rules (ADR-0014); nil: none
 	limits            atomic.Pointer[[2]int] // per-address public / sign-in limits per minute (refreshLimits)
+	// webDenied bounds session.web_denied records per client address (refused
+	// web-page links come from anyone who knows a host name); see WebHooks.Denied.
+	webDeniedOnce sync.Once
+	webDeniedLim  *limiter
+	webDeniedLog  logx.Throttle
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string

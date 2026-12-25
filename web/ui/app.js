@@ -270,6 +270,7 @@ async function show({ route, params, query }) {
     main.scrollTop = 0
     globalThis.scrollTo?.(0, 0)
   } catch (err) {
+    if (ctrl.signal.aborted) return // the user already moved on: do not paint over the newer screen
     log.error('screen.load_failed', { screen, message: String(err?.message || err) })
     replace(main, errorState({ code: 'INTERNAL', title: 'This screen failed to load', detail: 'Reload the page; if it keeps happening, check the browser console and the server logs.' }, () => router.resolve()))
   }

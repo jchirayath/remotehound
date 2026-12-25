@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jchirayath/remotehound/internal/core/httpx"
 	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 )
 
 // OIDC is a strict OpenID Connect relying party and a Provider. It serves
@@ -51,8 +53,12 @@ type OIDC struct {
 	mu     sync.Mutex
 	meta   *discovery
 	metaAt time.Time
-	keys   map[string]crypto.PublicKey
-	keysAt time.Time
+	// metaFailAt: when a refetch last failed (retried once a minute meanwhile).
+	metaFailAt time.Time
+	metaErr    error      // that failure, answered again until the retry
+	fetchMu    sync.Mutex // one discovery fetch at a time
+	keys       map[string]crypto.PublicKey
+	keysAt     time.Time
 }
 
 type discovery struct {
@@ -98,12 +104,68 @@ func getJSON(ctx context.Context, c *httpx.Client, u string, v any, hdr map[stri
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v)
 }
 
+// Discovery is refetched hourly. When a refetch fails, the last good copy
+// keeps serving for up to discoveryStale (an IdP outage or a slow network
+// does not stop every sign-in at once), retried at most once a minute.
+const (
+	discoveryFresh = time.Hour
+	discoveryStale = 24 * time.Hour
+	discoveryRetry = time.Minute
+	// discoveryTimeout bounds one shared discovery fetch.
+	discoveryTimeout = 15 * time.Second
+)
+
+// discover returns the IdP's metadata. The fetch runs outside o.mu, so a slow
+// IdP holds up only the sign-ins that need a fresh copy, never key lookups.
 func (o *OIDC) discover(ctx context.Context) (*discovery, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.meta != nil && o.now().Sub(o.metaAt) < time.Hour {
-		return o.meta, nil
+	snap := func() (*discovery, time.Time, time.Time, error) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return o.meta, o.metaAt, o.metaFailAt, o.metaErr
 	}
+	now := o.now()
+	if meta, at, _, _ := snap(); meta != nil && now.Sub(at) < discoveryFresh {
+		return meta, nil
+	}
+	// One fetch at a time (sign-ins arriving together wait for it and reuse
+	// its result); key lookups take only o.mu and never wait on the IdP.
+	o.fetchMu.Lock()
+	defer o.fetchMu.Unlock()
+	now = o.now()
+	meta, at, failed, lastErr := snap()
+	if meta != nil && now.Sub(at) < discoveryFresh {
+		return meta, nil // fetched while this one waited
+	}
+	usable := meta != nil && now.Sub(at) < discoveryStale
+	if !failed.IsZero() && now.Sub(failed) < discoveryRetry {
+		if usable {
+			return meta, nil
+		}
+		return nil, lastErr
+	}
+	// The fetch is shared by everyone waiting: run it on its own deadline, not
+	// the caller's request (a client that hangs up must not fail it for all).
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+	d, err := o.fetchDiscovery(fctx)
+	cancel()
+	if err != nil {
+		o.mu.Lock()
+		o.metaFailAt, o.metaErr = now, err
+		o.mu.Unlock()
+		if usable {
+			logx.L().WarnContext(ctx, "Identity provider discovery failed; using the last good copy", logx.Event("auth.oidc_discovery"),
+				slog.String("app.provider", o.ProviderID), slog.Duration("app.age", now.Sub(at)), logx.Err(err))
+			return meta, nil
+		}
+		return nil, err
+	}
+	o.mu.Lock()
+	o.meta, o.metaAt, o.metaFailAt, o.metaErr = d, now, time.Time{}, nil
+	o.mu.Unlock()
+	return d, nil
+}
+
+func (o *OIDC) fetchDiscovery(ctx context.Context) (*discovery, error) {
 	var d discovery
 	if err := getJSON(ctx, o.HTTP, o.Issuer+"/.well-known/openid-configuration", &d, nil); err != nil {
 		return nil, err
@@ -114,8 +176,7 @@ func (o *OIDC) discover(ctx context.Context) (*discovery, error) {
 	if !strings.HasPrefix(d.AuthorizationEndpoint, "https://") || !strings.HasPrefix(d.TokenEndpoint, "https://") || !strings.HasPrefix(d.JWKSURI, "https://") {
 		return nil, errors.New("IdP endpoints must be https")
 	}
-	o.meta, o.metaAt = &d, o.now()
-	return o.meta, nil
+	return &d, nil
 }
 
 // Start implements Provider.

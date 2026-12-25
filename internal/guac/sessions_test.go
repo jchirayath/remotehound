@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,13 @@ func (r *revokeRecorder) has(tok string) bool {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return false
+}
+
+// hasNow: whether tok was revoked already (has waits up to 3 s for one).
+func (r *revokeRecorder) hasNow(tok string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.toks, tok)
 }
 
 func newRegistry(t *testing.T) (*Sessions, *revokeRecorder, []byte) {
@@ -302,6 +310,24 @@ func TestEvictionSparesOpenTunnelsAndFailsClosed(t *testing.T) {
 	}
 	if !rec.has("IDLE") {
 		t.Fatal("evicted token was not ended in Guacamole")
+	}
+}
+
+// At the cap, re-binding a tracked token (a re-authentication) makes no room:
+// the oldest token, which may be that very one, is not revoked.
+func TestRebindAtCapRevokesNothing(t *testing.T) {
+	s, rec, _ := newRegistry(t)
+	defer func(n int) { maxTrackedTokens = n }(maxTrackedTokens)
+	maxTrackedTokens = 2
+	now := time.Now()
+	s.Bind(context.Background(), "OLD", Owner{UserID: "usr_a", SID: "s1"}, s.Gen("usr_a"), nil, now.Add(-time.Hour))
+	s.Bind(context.Background(), "NEWER", Owner{UserID: "usr_b", SID: "s2"}, s.Gen("usr_b"), nil, now.Add(-time.Minute))
+	s.Bind(context.Background(), "OLD", Owner{UserID: "usr_a", SID: "s1"}, s.Gen("usr_a"), nil, now)
+	if rec.hasNow("OLD") || rec.hasNow("NEWER") { // revokes are asynchronous: the Stale check below is the guard
+		t.Fatal("re-binding a tracked token at the cap revoked a token")
+	}
+	if st := s.Stale([]string{"OLD", "NEWER"}); st["OLD"] || st["NEWER"] {
+		t.Fatalf("a token was forgotten: stale %v", st)
 	}
 }
 
