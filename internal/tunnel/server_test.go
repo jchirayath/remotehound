@@ -172,6 +172,48 @@ func TestUnknownDeviceAndWrongKeyAreRefused(t *testing.T) {
 	}
 }
 
+// At most maxKeyFailsPerConn keys are refused on one connection; a key after
+// that is refused without a lookup, even the right one (x/crypto 0.60 alone
+// would check four).
+func TestRefusedKeysPerConnectionAreCapped(t *testing.T) {
+	srv, signer, _ := setup(t)
+	wrong := func() ssh.Signer {
+		_, k, _ := ed25519.GenerateKey(rand.Reader)
+		s, _ := ssh.NewSignerFromKey(k)
+		return s
+	}
+	dialKeys := func(keys ...ssh.Signer) error {
+		c, err := ssh.Dial("tcp", srv.Addr().String(), &ssh.ClientConfig{User: "dev_test01", Auth: []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+			HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: ssh.FixedHostKey(srv.HostKey()), Timeout: 3 * time.Second})
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	if err := dialKeys(wrong(), signer); err != nil {
+		t.Fatalf("one wrong key before the right one must still sign in: %v", err)
+	}
+	before := metrics.Default.Value("remotehound_tunnel_auth_total", "outcome", "too_many_keys")
+	if err := dialKeys(wrong(), wrong(), signer); err == nil {
+		t.Fatal("the right key was checked after two refused keys on the same connection")
+	}
+	if got := metrics.Default.Value("remotehound_tunnel_auth_total", "outcome", "too_many_keys") - before; got < 1 {
+		t.Fatalf("too_many_keys counted %v times, want at least 1", got)
+	}
+	left := -1
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		srv.codeMu.Lock() // the server drops the count just after the handshake ends
+		left = len(srv.keyFails)
+		srv.codeMu.Unlock()
+		if left == 0 {
+			break
+		}
+	}
+	if left != 0 {
+		t.Fatalf("%d refused-key counts kept after their handshakes ended", left)
+	}
+}
+
 func TestDisabledDeviceIsRefused(t *testing.T) {
 	srv, signer, h := setup(t)
 	h.dev.Status = model.DeviceDisabled
