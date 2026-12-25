@@ -111,6 +111,8 @@ const (
 	discoveryFresh = time.Hour
 	discoveryStale = 24 * time.Hour
 	discoveryRetry = time.Minute
+	// discoveryTimeout bounds one shared discovery fetch.
+	discoveryTimeout = 15 * time.Second
 )
 
 // discover returns the IdP's metadata. The fetch runs outside o.mu, so a slow
@@ -141,7 +143,11 @@ func (o *OIDC) discover(ctx context.Context) (*discovery, error) {
 		}
 		return nil, lastErr
 	}
-	d, err := o.fetchDiscovery(ctx)
+	// The fetch is shared by everyone waiting: run it on its own deadline, not
+	// the caller's request (a client that hangs up must not fail it for all).
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+	d, err := o.fetchDiscovery(fctx)
+	cancel()
 	if err != nil {
 		o.mu.Lock()
 		o.metaFailAt, o.metaErr = now, err

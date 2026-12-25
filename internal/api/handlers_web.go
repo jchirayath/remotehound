@@ -218,13 +218,14 @@ func (h WebHooks) PublicEnded(id, reason string, in, out int64) {
 func (h WebHooks) ClientIP(r *http.Request) string { return clientIP(r, h.S.TrustedProxies) }
 
 // Web-page denials anyone can cause without a secret (a made-up or spent
-// link, a wrong host, a non-navigation request) are audited per client (IPv4
+// link, a non-navigation request) are audited per client (IPv4
 // address / IPv6 /64, as every other limit) at most a burst of 10, then 30 a
 // minute. The rest are counted (remotehound_web_denied_total) and summed in
 // one WARN line per client and reason a minute, so a loop of refused links
 // from anyone who knows a host name cannot fill the audit log. Every other
-// reason needs a real link a signed-in person minted (wrong_browser: a leaked
-// link; signed_in_as_other; access lost) and is always audited, so a flood of
+// reason needs a real link a signed-in person minted, spent on that use
+// (link_expired, wrong_host, wrong_browser: a leaked link; signed_in_as_other;
+// access lost), and is always audited, so a flood of
 // cheap refusals first cannot hide it.
 const (
 	webDeniedPerMinute = 30
@@ -234,7 +235,7 @@ const (
 )
 
 // webDeniedCheap: the reasons subject to the per-client bound.
-var webDeniedCheap = map[string]bool{"bad_link": true, "not_navigation": true, "link_expired": true, "wrong_host": true}
+var webDeniedCheap = map[string]bool{"bad_link": true, "not_navigation": true}
 
 func (h WebHooks) Denied(r *http.Request, reason string, attrs map[string]any) {
 	metrics.Default.Inc("remotehound_web_denied_total", "Web-page and public-link requests refused, by reason (all of them, audited or not).", "reason", reason)

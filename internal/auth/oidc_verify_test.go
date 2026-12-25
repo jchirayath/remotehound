@@ -222,3 +222,18 @@ func TestOIDCDiscoveryServesLastGoodCopyOnFailure(t *testing.T) {
 		t.Fatal("a 25 h old copy was still served")
 	}
 }
+
+// The discovery fetch is shared: a sign-in whose browser hung up (its request
+// context cancelled) neither fails it nor leaves a failure for everyone else.
+func TestOIDCDiscoveryIgnoresCallerCancel(t *testing.T) {
+	f := newVerifyIdP(t)
+	o := f.provider()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := o.discover(ctx); err != nil {
+		t.Fatalf("a cancelled caller failed the shared fetch: %v", err)
+	}
+	if _, err := o.discover(context.Background()); err != nil {
+		t.Fatalf("the next sign-in: %v", err)
+	}
+}
