@@ -16,6 +16,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/stepup"
@@ -304,10 +305,12 @@ func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 // store write failed, which it returns).
 func (s *Server) closeTerminalFor(userID, reason string) (int, error) {
 	err := s.Store.Update(func(st *model.State) error {
-		if u, ok := st.Users[userID]; ok && (!u.TerminalUntil.IsZero() || len(u.SSHCerts) > 0) {
-			u.TerminalUntil, u.SSHCerts = time.Time{}, nil
-			u.Touch(time.Now().UTC())
+		u, ok := st.Users[userID]
+		if !ok || (u.TerminalUntil.IsZero() && len(u.SSHCerts) == 0) {
+			return store.ErrNoChange // nothing open: no rewrite of the state file
 		}
+		u.TerminalUntil, u.SSHCerts = time.Time{}, nil
+		u.Touch(time.Now().UTC())
 		return nil
 	})
 	return s.endJump(userID, reason), err

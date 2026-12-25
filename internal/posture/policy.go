@@ -72,7 +72,9 @@ func Record(p *model.DevicePosture, rep model.PostureReport, set model.Settings,
 			continue
 		}
 		k := Key(t)
-		if slices.Contains(p.Acked, k) || slices.ContainsFunc(p.Findings, func(f model.PostureFinding) bool { return f.Key == k }) {
+		same := func(f model.PostureFinding) bool { return f.Key == k }
+		// (added too: one report may list the same detection twice, e.g. two clamd log lines)
+		if slices.Contains(p.Acked, k) || slices.ContainsFunc(p.Findings, same) || slices.ContainsFunc(added, same) {
 			continue
 		}
 		t := t

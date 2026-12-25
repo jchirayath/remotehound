@@ -172,6 +172,8 @@ func TestNonInteractive(t *testing.T) {
 		"missing secret":  {Domain: a.Domain, Admin: a.Admin, Provider: "github", ClientID: "id"},
 		"bad domain":      {Domain: "rh.example.org:8443", Admin: a.Admin, Provider: "github", ClientID: "id", ClientSecret: "s"},
 		"entra no tenant": {Domain: a.Domain, Admin: a.Admin, Provider: "entra", ClientID: "id", ClientSecret: "s"},
+		// the env file would read RH_BOOTSTRAP_ADMIN='o'brien@...' back as "o": no first admin could sign in
+		"quote in admin": {Domain: a.Domain, Admin: "o'brien@example.org", Provider: "github", ClientID: "id", ClientSecret: "s"},
 	} {
 		dir := t.TempDir()
 		if _, err := runWith(t, dir, "", Options{NonInteractive: true, Answers: b}); err == nil {

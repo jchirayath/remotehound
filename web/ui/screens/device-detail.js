@@ -914,10 +914,13 @@ export default function render(ctx) {
     const out = h('div', { class: 'logview' })
     let timer = null
     let lines = []
+    let seq = 0
     const load = async (quiet) => {
+      const n = ++seq // a manual Refresh and an auto-refresh tick can overlap: only the newest paints
       if (!quiet) replace(out, skeleton('text', 6))
       try {
         const r = await api.get(`${path}/logs`)
+        if (n !== seq) return
         lines = r.data || []
         replace(out, lines.length
           ? h('pre', { class: 'logview__pre', tabindex: '0', 'aria-label': 'Client log lines' }, lines.map(l => h('span', { class: 'logline' },
@@ -926,7 +929,7 @@ export default function render(ctx) {
         const pre = out.querySelector('pre')
         if (pre) pre.scrollTop = pre.scrollHeight
       } catch (err) {
-        if (!quiet) replace(out, errorState(err, () => load(false)))
+        if (!quiet && n === seq) replace(out, errorState(err, () => load(false)))
       }
     }
     const auto = toggle({ label: 'Auto-refresh every 5 s', onChange: (on) => { clearInterval(timer); if (on) timer = setInterval(() => load(true), 5000) } })

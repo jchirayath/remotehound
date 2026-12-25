@@ -261,7 +261,9 @@ func (s *Sessions) bindLocked(token string, o Owner, now time.Time) {
 	} else {
 		s.owners[o.SID] = &ownerState{Owner: o, lastSeen: now}
 	}
-	if len(s.tokens) >= maxTrackedTokens {
+	if _, known := s.tokens[token]; !known && len(s.tokens) >= maxTrackedTokens {
+		// Only a new token makes room: re-binding a tracked one (it may be the oldest) must not
+		// revoke the very token being refreshed.
 		s.pruneLocked(now)
 		var oldest string
 		for k, t := range s.tokens {

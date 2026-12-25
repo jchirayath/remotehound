@@ -199,3 +199,26 @@ func TestJWKPublicRefusals(t *testing.T) {
 		}
 	}
 }
+
+// An IdP outage after a good discovery keeps sign-ins starting from the last
+// good copy for a day, then fails: never a stale copy for ever.
+func TestOIDCDiscoveryServesLastGoodCopyOnFailure(t *testing.T) {
+	f := newVerifyIdP(t)
+	o := f.provider()
+	clock := time.Now()
+	o.Now = func() time.Time { return clock }
+	first, err := o.discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Close() // the IdP goes away
+	clock = clock.Add(2 * time.Hour)
+	d, err := o.discover(context.Background())
+	if err != nil || d != first {
+		t.Fatalf("after 2 h with the IdP down: %v %v, want the last good copy", d, err)
+	}
+	clock = clock.Add(23 * time.Hour)
+	if _, err := o.discover(context.Background()); err == nil {
+		t.Fatal("a 25 h old copy was still served")
+	}
+}

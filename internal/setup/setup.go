@@ -238,6 +238,9 @@ func (r *run) ask(ctx context.Context) (map[string]string, error) {
 		if !emailRE.MatchString(v) {
 			return "", errors.New("must be an e-mail address the sign-in provider confirms for you.")
 		}
+		if strings.Contains(v, "'") { // the env file single-quotes such a value; a quote inside would end it early
+			return "", errors.New("cannot contain a single quote (') here — set RH_BOOTSTRAP_ADMIN yourself after setup (docs/CONFIG.md).")
+		}
 		return strings.ToLower(v), nil
 	}); err != nil {
 		return nil, err

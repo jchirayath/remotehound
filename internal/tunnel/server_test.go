@@ -1086,8 +1086,8 @@ func TestRefusedLogIsRateLimitedPerKey(t *testing.T) {
 	for i := 0; i < refusedLogMax+10; i++ {
 		r.allow(strconv.Itoa(i), now)
 	}
-	if len(r.m) > refusedLogMax {
-		t.Fatalf("refused log holds %d keys, cap %d", len(r.m), refusedLogMax)
+	if r.Len() > refusedLogMax {
+		t.Fatalf("refused log holds %d keys, cap %d", r.Len(), refusedLogMax)
 	}
 }
 

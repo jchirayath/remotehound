@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -13,6 +14,9 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/core/validate"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -212,7 +216,40 @@ func (h WebHooks) PublicEnded(id, reason string, in, out int64) {
 	h.S.Devices.PublicEnded(id, reason, in, out)
 }
 func (h WebHooks) ClientIP(r *http.Request) string { return clientIP(r, h.S.TrustedProxies) }
+
+// Web-page denials anyone can cause without a secret (a made-up or spent
+// link, a wrong host, a non-navigation request) are audited per client (IPv4
+// address / IPv6 /64, as every other limit) at most a burst of 10, then 30 a
+// minute. The rest are counted (remotehound_web_denied_total) and summed in
+// one WARN line per client and reason a minute, so a loop of refused links
+// from anyone who knows a host name cannot fill the audit log. Every other
+// reason needs a real link a signed-in person minted (wrong_browser: a leaked
+// link; signed_in_as_other; access lost) and is always audited, so a flood of
+// cheap refusals first cannot hide it.
+const (
+	webDeniedPerMinute = 30
+	webDeniedBurst     = 10
+	webDeniedLogEvery  = time.Minute
+	webDeniedLogMax    = 4096
+)
+
+// webDeniedCheap: the reasons subject to the per-client bound.
+var webDeniedCheap = map[string]bool{"bad_link": true, "not_navigation": true, "link_expired": true, "wrong_host": true}
+
 func (h WebHooks) Denied(r *http.Request, reason string, attrs map[string]any) {
+	metrics.Default.Inc("remotehound_web_denied_total", "Web-page and public-link requests refused, by reason (all of them, audited or not).", "reason", reason)
+	if webDeniedCheap[reason] {
+		h.S.webDeniedOnce.Do(func() { h.S.webDeniedLim = newLimiter(webDeniedPerMinute, webDeniedBurst) })
+		ip := h.ClientIP(r)
+		client := ids.ClientKey(ip)
+		if !h.S.webDeniedLim.allow(client) {
+			if ok, held := h.S.webDeniedLog.Allow(client+"\x00"+reason, time.Now(), webDeniedLogEvery, webDeniedLogMax); ok {
+				logx.L().WarnContext(r.Context(), "Refused web-page requests not audited (over the per-client limit)",
+					logx.Event("session.web_denied"), slog.String("client.address", ip), slog.String("app.reason", reason), slog.Int64("app.held_back", held+1))
+			}
+			return
+		}
+	}
 	m := map[string]any{"reason": reason, "web": true}
 	for k, v := range attrs {
 		m[k] = v

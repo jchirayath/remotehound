@@ -2441,44 +2441,14 @@ func routineRefusal(kind, typ string) bool {
 		kind == refusedGlobal && typ == "no-more-sessions@openssh.com"
 }
 
-type refusedHit struct {
-	logged time.Time
-	held   int64 // refusals not logged since the last line
-}
-
 // refusedLog bounds tunnel.refused lines: a client repeating a refused
 // request costs a counter increment, not a log line each time.
-type refusedLog struct {
-	mu sync.Mutex
-	m  map[string]*refusedHit
-}
+type refusedLog struct{ logx.Throttle }
 
 // allow reports whether key may log now, and how many were held back since
 // its last line.
 func (r *refusedLog) allow(key string, now time.Time) (bool, int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.m == nil {
-		r.m = map[string]*refusedHit{}
-	}
-	h, ok := r.m[key]
-	if !ok {
-		if len(r.m) >= refusedLogMax { // full: forget one entry (map order is random), O(1)
-			for k := range r.m {
-				delete(r.m, k)
-				break
-			}
-		}
-		h = &refusedHit{}
-		r.m[key] = h
-	}
-	if !h.logged.IsZero() && now.Sub(h.logged) < refusedLogEvery {
-		h.held++
-		return false, 0
-	}
-	held := h.held
-	h.logged, h.held = now, 0
-	return true, held
+	return r.Allow(key, now, refusedLogEvery, refusedLogMax)
 }
 
 func countRefused(kind string) {

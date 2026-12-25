@@ -7,6 +7,7 @@
  */
 import { h, uid } from './dom.js'
 import { icon } from './icons.js'
+import { focusSpot, returnFocus } from './focus.js'
 
 /**
  * Open a drawer (side panel; bottom sheet on phones).
@@ -16,6 +17,7 @@ import { icon } from './icons.js'
 export function drawer(opts) {
   const titleId = uid('drawer-title')
   const opener = document.activeElement
+  const openerSpot = focusSpot(opener)
   const title = h('h2', { id: titleId, class: 'drawer__title' }, opts.title)
   const body = h('div', { class: 'drawer__body' }, opts.content)
   const closeBtn = h('button', { type: 'button', class: 'btn btn--ghost btn--icon', 'aria-label': 'Close', onClick: () => close() }, icon('action.close'))
@@ -30,7 +32,7 @@ export function drawer(opts) {
     closed = true
     el.classList.add('is-closing')
     rehomeToasts(el) // a toast raised just before closing ("Saved login deleted") must outlive the drawer
-    const done = () => { rehomeToasts(el); el.close(); el.remove(); opts.onClose?.(); if (opener?.focus) opener.focus() }
+    const done = () => { rehomeToasts(el); el.close(); el.remove(); opts.onClose?.(); returnFocus(opener, openerSpot) }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) done()
     else setTimeout(done, 180)
   }
@@ -52,6 +54,7 @@ export function confirmDialog(opts) {
     const titleId = uid('confirm-title')
     const descId = uid('confirm-desc')
     const opener = document.activeElement
+    const openerSpot = focusSpot(opener)
     const okBtn = h('button', { type: 'submit', class: ['btn', opts.tone === 'danger' ? 'btn--danger' : 'btn--primary'], value: 'ok' }, opts.confirmLabel || 'Confirm')
     let typedInput = null
     let typedField = null
@@ -77,7 +80,7 @@ export function confirmDialog(opts) {
       const ok = el.returnValue === 'ok'
       rehomeToasts(el)
       el.remove()
-      if (opener?.focus) opener.focus()
+      returnFocus(opener, openerSpot)
       resolve(ok)
     })
     document.body.append(el)

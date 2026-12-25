@@ -411,15 +411,21 @@ func endPublicLocked(st *model.State, match func(*model.PublicLink) bool, reason
 }
 
 // auditPublicEnds records each end; with err (the store write failed) each
-// is a failure: the link was not ended in the store.
+// is a failure: the link was not ended in the store. A link already audited
+// as a failure is not audited again until its end lands (the sweep retries
+// every tick while the store cannot be written).
 func (s *Service) auditPublicEnds(ctx context.Context, ended []PublicEnd, err error) {
 	for _, e := range ended {
 		attrs := map[string]any{"link": e.LinkID, "service": e.ServiceID, "reason": e.Reason}
 		if err != nil {
+			if _, seen := s.endFailed.LoadOrStore(e.LinkID, struct{}{}); seen {
+				continue
+			}
 			attrs["error"] = err.Error()
 			s.Audit.Record(ctx, "service.public_end", audit.Failure, "device:"+e.DeviceID, attrs)
 			continue
 		}
+		s.endFailed.Delete(e.LinkID)
 		s.Audit.Record(ctx, "service.public_end", audit.Success, "device:"+e.DeviceID, attrs)
 	}
 }

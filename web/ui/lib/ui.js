@@ -21,6 +21,7 @@ import { icon } from './icons.js'
 import { fieldHelp, columnHelp, emptyHelp, errorHelp, openHelp, openDoc } from './help.js'
 import { relativeTime, dateTimeTitle, osLabel, serviceLabel, csvCell } from './format.js'
 import { drawer, confirmDialog, toast } from './overlay.js'
+import { focusSpot, refocus } from './focus.js'
 import { optionsUnavailable } from './options-data.js'
 import { can } from './session.js'
 import { log } from './log.js'
@@ -617,7 +618,8 @@ export function grid(o) {
     h('div', { class: 'grid__meta' }, count, exportBtns))
   const region = h('div', { class: 'grid__region' })
   const more = h('div', { class: 'grid__more' })
-  const el = h('div', { class: 'grid' }, toolbar, region, more)
+  const el = h('div', { class: 'grid', 'data-grid': uid('grid') }, toolbar, region, more)
+  let moreInFlight = false
 
   function visible() {
     let out = rows
@@ -655,7 +657,7 @@ export function grid(o) {
 
   function bodyRow(r) {
     const href = o.rowHref?.(r) || null
-    const tr = h('tr', { class: ['grid__row', (href || o.onRowClick) && 'is-clickable', o.expand && expanded.has(key(r)) && 'is-expanded'] })
+    const tr = h('tr', { class: ['grid__row', (href || o.onRowClick) && 'is-clickable', o.expand && expanded.has(key(r)) && 'is-expanded'], 'data-key': String(key(r)) })
     o.columns.forEach((c, i) => {
       let content = c.render ? c.render(r) : val(c, r)
       if (content === undefined || content === null || content === '') content = h('span', { class: 'muted' }, '—')
@@ -697,6 +699,12 @@ export function grid(o) {
       return
     }
     const vis = visible()
+    // A repaint rebuilds the rows: keep the user's place (focused control, sideways scroll).
+    const active = document.activeElement
+    const oldScroll = region.querySelector('.grid__scroll')
+    const spot = region.contains(active) ? focusSpot(active) : null
+    const onScroller = active && active === oldScroll
+    const scrollLeft = oldScroll?.scrollLeft || 0
     count.textContent = filterText ? `${vis.length} of ${rows.length} shown` : `${rows.length}${nextToken ? '+' : ''} ${rows.length === 1 ? 'row' : 'rows'}`
     const table = h('table', { class: 'grid__table' },
       h('caption', { class: 'sr-only' }, o.label),
@@ -704,6 +712,12 @@ export function grid(o) {
       h('tbody', null, vis.map(bodyRow)))
     replace(region, vis.length ? h('div', { class: 'grid__scroll', tabindex: '0', role: 'region', 'aria-label': o.label }, table)
       : h('p', { class: 'grid__nomatch' }, 'No loaded rows match that filter.'))
+    const newScroll = region.querySelector('.grid__scroll')
+    if (newScroll) {
+      newScroll.scrollLeft = scrollLeft
+      if (onScroller) newScroll.focus({ preventScroll: true })
+    }
+    if (spot && !refocus(spot, region)) newScroll?.focus({ preventScroll: true })
     replace(more, nextToken ? button({ label: 'Load more', icon: 'state.expand', variant: 'secondary', onClick: () => fetchPage(true) }) : null)
   }
 
@@ -711,8 +725,10 @@ export function grid(o) {
     if (o.rows) { rows = o.rows; state = 'data'; paint(); return }
     ctrl?.abort()
     ctrl = new AbortController()
+    const mine = ctrl
+    moreInFlight = append // a first-page load (reload) cancels any "Load more" in flight
     try {
-      const r = await o.load({ pageToken: append ? nextToken : '', query, signal: ctrl.signal })
+      const r = await o.load({ pageToken: append ? nextToken : '', query, signal: mine.signal })
       rows = append ? rows.concat(r.data || []) : (r.data || [])
       pages = append ? pages + 1 : 1
       nextToken = r.meta?.next_page_token || ''
@@ -722,6 +738,8 @@ export function grid(o) {
       if (append) { toastError(err, 'Could not load more rows'); return }
       lastError = err
       state = 'error'
+    } finally {
+      if (ctrl === mine) moreInFlight = false
     }
     paint()
   }
@@ -736,8 +754,9 @@ export function grid(o) {
   }
 
   /** Silent refresh: keeps rows on screen until new data arrives (live views). Skipped once the
-   *  user has paged with "Load more", so their extra rows are not thrown away. */
-  function refresh() { return pages > 1 ? Promise.resolve() : fetchPage(false) }
+   *  user has paged with "Load more" (or while that load is under way, which a refresh would
+   *  cancel), so their extra rows are not thrown away. */
+  function refresh() { return pages > 1 || moreInFlight ? Promise.resolve() : fetchPage(false) }
 
   /** Replace the rows directly (streams, client-side sources). */
   function setRows(next) {

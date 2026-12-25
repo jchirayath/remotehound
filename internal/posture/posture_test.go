@@ -311,3 +311,14 @@ func TestMarkAndInherit(t *testing.T) {
 		t.Fatal("a cleared device inherited again")
 	}
 }
+
+// One report listing the same detection twice (two log lines for one
+// clamd hit) makes one finding, not two.
+func TestRecordDedupesWithinOneReport(t *testing.T) {
+	p := &model.DevicePosture{DeviceID: "d"}
+	bad := model.PostureThreat{Source: "defender", Name: "Trojan:Win32/X", State: "active", LastAt: ago(time.Hour)}
+	rep := model.PostureReport{CollectedAt: now, RunID: "r1", Threats: []model.PostureThreat{bad, bad}}
+	if added, _ := Record(p, rep, model.Settings{}, now); len(added) != 1 || len(p.Findings) != 1 {
+		t.Fatalf("added %d, findings %d, want 1 and 1", len(added), len(p.Findings))
+	}
+}
