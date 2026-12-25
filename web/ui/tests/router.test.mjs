@@ -1,7 +1,7 @@
 // Unit tests for route matching (lib/router.js) and the route table (lib/routes.js).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { match, compile, isAppPath, safeReturnPath, isSessionUrl } from '../lib/router.js'
+import { match, compile, isAppPath, safeReturnPath, isSessionUrl, linkTarget } from '../lib/router.js'
 import { ROUTES } from '../lib/routes.js'
 
 const m = (p) => match(ROUTES, p)
@@ -70,4 +70,15 @@ test('@feature:sessions @feature:devices session URLs from connect/join must be 
   assert.equal(isSessionUrl('https://guac.example/x'), false)
   assert.equal(isSessionUrl('//guac.example/x'), false)
   assert.equal(isSessionUrl(undefined), false)
+})
+
+test('@feature:help links keep their #anchor; an anchor on the page shown is left to the browser', () => {
+  const loc = { origin: 'https://rh.test', pathname: '/devices', search: '?q=a' }
+  const t = (href) => linkTarget(new URL(href, 'https://rh.test/devices?q=a'), loc)
+  assert.equal(t('/profile#passkeys'), '/profile#passkeys')
+  assert.equal(t('/devices?q=b'), '/devices?q=b')
+  assert.equal(t('#top'), null, 'same page and query: the browser scrolls, no re-render')
+  assert.equal(t('/devices#top'), '/devices#top', 'another query string is another page')
+  assert.equal(t('https://elsewhere.test/profile'), null)
+  assert.equal(t('/api/v1/health'), null, 'server paths are never handled by the SPA')
 })

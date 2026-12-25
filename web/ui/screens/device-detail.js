@@ -86,6 +86,7 @@ export default function render(ctx) {
   }
 
   async function loadDevice() {
+    unmount(root) // the open tab's timers (client-logs auto-refresh) stop before its DOM goes
     replace(root, skeleton('detail', 3))
     try {
       const [r, gm] = await Promise.all([api.get(path, null, { signal: ctx.signal }), groupMap(), loadMyCreds(), loadMyTerminal()])
@@ -379,7 +380,7 @@ export default function render(ctx) {
     const t = tabs({
       label: 'Device sections',
       active: activeTab,
-      onChange: (tid) => { activeTab = tid; ctx.setQuery(tid === 'overview' ? {} : { tab: tid }) },
+      onChange: (tid) => { activeTab = tid; ctx.setQuery(tid === 'overview' ? {} : tid === 'connections' && range ? { tab: tid, range } : { tab: tid }) },
       tabs: [
         { id: 'overview', label: 'Overview', icon: 'status.info', render: overviewTab },
         { id: 'health', label: 'Health', icon: 'status.success', render: healthTab },

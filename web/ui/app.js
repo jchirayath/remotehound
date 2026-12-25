@@ -73,8 +73,16 @@ async function boot() {
 }
 
 async function renderStandalone(screen, query) {
-  const mod = await import(`./screens/${screen}.js`)
-  replace(root, h('main', { id: 'main', class: 'standalone' }, mod.default({ params: {}, query, navigate: (p) => location.assign(p), setQuery() {}, onCleanup() {}, signal: new AbortController().signal, setTitle: setDocTitle })))
+  try {
+    const mod = await import(`./screens/${screen}.js`)
+    replace(root, h('main', { id: 'main', class: 'standalone' }, mod.default({ params: {}, query, navigate: (p) => location.assign(p), setQuery() {}, onCleanup() {}, signal: new AbortController().signal, setTitle: setDocTitle })))
+  } catch (err) {
+    // A failed load (network drop, bad deploy) shows an error with a retry, never the boot skeleton for good.
+    root.removeAttribute('aria-busy')
+    root.classList.remove('boot')
+    log.error('boot.standalone_failed', { screen, code: err?.code, status: err?.status })
+    replace(root, h('main', { id: 'main', class: 'standalone' }, errorState(err, () => location.reload())))
+  }
 }
 
 /* ───────────────────────── shell ───────────────────────── */

@@ -104,6 +104,7 @@ export default function render(ctx) {
       submit.disabled = true
       try {
         const r = await api.post('/api/v1/enrollments', body)
+        if (ctx.signal.aborted) return // left the screen: its cleanup already ran, so start no poll
         stepWaiting(r.data)
         listGrid?.refresh()
       } catch (err) {

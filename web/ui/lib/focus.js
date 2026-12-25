@@ -30,6 +30,30 @@ export function refocus(spot, root = globalThis.document) {
   return true
 }
 
+/** Where el sits among root's controls, for a repaint of a whole panel (no keyed rows):
+ *  its kind, link and label, and its position as a fallback. Null when focus is elsewhere. */
+export function placeIn(root, el) {
+  if (!root || !el || !root.contains?.(el)) return null
+  const items = [...root.querySelectorAll(FOCUSABLE)]
+  const idx = items.indexOf(el)
+  return idx < 0 ? null : { idx, sig: signature(el) }
+}
+
+/** Focuses the control at place in root's new content: the same kind, link and label first, else
+ *  the one at the same position. False when root has no control left there. */
+export function restoreIn(root, place) {
+  if (!place || !root) return false
+  const items = [...root.querySelectorAll(FOCUSABLE)]
+  const target = items.find(e => signature(e) === place.sig) || items[place.idx]
+  if (!target) return false
+  target.focus({ preventScroll: true })
+  return true
+}
+
+function signature(el) {
+  return `${el.tagName || ''}|${el.getAttribute?.('href') || ''}|${(el.textContent || '').trim()}`
+}
+
 /** Returns focus to the element a dialog was opened from; when a repaint replaced it, to the same
  *  control in its new row, else to the page title (never left on <body>). */
 export function returnFocus(opener, spot) {

@@ -15,6 +15,7 @@ import { page, statCard, button, linkButton, badge, relTime, skeleton, errorStat
 import { number, plural, eventLabel as humanEvent } from '../lib/format.js'
 import { healthLevel, ruleLabel, summaryCounts } from '../lib/health-data.js'
 import { checklistDone, checklistSteps, showChecklist } from '../lib/overview-data.js'
+import { placeIn, restoreIn } from '../lib/focus.js'
 
 const HIDE_KEY = 'rh.checklist.hidden'
 function checklistHidden() {
@@ -85,7 +86,9 @@ export default function render(ctx) {
     if (!quiet) replace(healthBox, head, skeleton('rows', 3))
     try {
       const { data } = await api.get('/api/v1/health/summary', null, { signal: ctx.signal })
+      const place = placeIn(healthBox, document.activeElement)
       replace(healthBox, head, healthView(data))
+      restoreIn(healthBox, place)
     } catch (err) {
       if (err?.name === 'AbortError') return
       if (!quiet) replace(healthBox, head, errorState(err, () => refreshHealth(false)))
@@ -117,7 +120,9 @@ export default function render(ctx) {
     if (first) replace(body, skeleton('cards', 6))
     try {
       const { data } = await api.get('/api/v1/overview', null, { signal: ctx.signal })
+      const place = placeIn(body, document.activeElement) // the 30 s repaint keeps a keyboard user's place
       replace(body, view(data))
+      restoreIn(body, place)
       refreshHealth(!first)
       first = false
     } catch (err) {

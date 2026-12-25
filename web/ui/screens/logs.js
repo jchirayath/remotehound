@@ -87,7 +87,7 @@ export default function render(ctx) {
   const apply = () => {
     ctx.setQuery(filters)
     g.reload(filters)
-    if (closeStream) startStream()
+    if (closeStream) { pending.length = 0; startStream() } // records buffered under the old filters are dropped
   }
 
   let timer = null

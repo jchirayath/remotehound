@@ -647,7 +647,7 @@ export function grid(o) {
     const sortable = c.sortable !== false
     const ariaSort = sort?.id === c.id ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
     const label = sortable
-      ? h('button', { type: 'button', class: 'grid__sort', onClick: () => {
+      ? h('button', { type: 'button', class: 'grid__sort', 'data-sort': c.id, onClick: () => {
         sort = sort?.id === c.id ? { id: c.id, dir: sort.dir === 'asc' ? 'desc' : 'asc' } : { id: c.id, dir: 'asc' }
         paint()
       } }, c.label, icon(sort?.id === c.id ? (sort.dir === 'asc' ? 'state.collapse' : 'state.expand') : 'action.sort', { size: 'sm', className: 'grid__sorticon' }))
@@ -661,7 +661,13 @@ export function grid(o) {
     o.columns.forEach((c, i) => {
       let content = c.render ? c.render(r) : val(c, r)
       if (content === undefined || content === null || content === '') content = h('span', { class: 'muted' }, '—')
-      if (href && (c.primary || (i === 0 && !o.columns.some(x => x.primary)))) content = h('a', { href, class: 'grid__link' }, content)
+      const isPrimary = c.primary || (i === 0 && !o.columns.some(x => x.primary))
+      if (href && isPrimary) content = h('a', { href, class: 'grid__link' }, content)
+      // A row that opens on click also opens from the keyboard: its primary cell is a button
+      // (unless the cell already holds a control, which must not be nested in one).
+      else if (o.onRowClick && isPrimary && !(content?.matches?.('a,button') || content?.querySelector?.('a,button'))) {
+        content = h('button', { type: 'button', class: 'grid__link grid__link--button', onClick: () => o.onRowClick(r) }, content)
+      }
       tr.append(h('td', { class: [c.className, c.primary && 'is-primary', c.align === 'end' && 'is-end'], 'data-label': c.label }, content))
     })
     if (o.expand) {
@@ -703,6 +709,8 @@ export function grid(o) {
     const active = document.activeElement
     const oldScroll = region.querySelector('.grid__scroll')
     const spot = region.contains(active) ? focusSpot(active) : null
+    const sortId = region.contains(active) ? active.closest?.('[data-sort]')?.dataset.sort : undefined
+    const onMore = more.contains(active)
     const onScroller = active && active === oldScroll
     const scrollLeft = oldScroll?.scrollLeft || 0
     count.textContent = filterText ? `${vis.length} of ${rows.length} shown` : `${rows.length}${nextToken ? '+' : ''} ${rows.length === 1 ? 'row' : 'rows'}`
@@ -717,11 +725,14 @@ export function grid(o) {
       newScroll.scrollLeft = scrollLeft
       if (onScroller) newScroll.focus({ preventScroll: true })
     }
-    if (spot && !refocus(spot, region)) newScroll?.focus({ preventScroll: true })
+    const sortBtn = sortId === undefined ? null : [...region.querySelectorAll('[data-sort]')].find(b => b.dataset.sort === sortId)
+    if (sortBtn) sortBtn.focus({ preventScroll: true }) // a header sort keeps focus on its button
+    else if (spot && !refocus(spot, region)) newScroll?.focus({ preventScroll: true })
     replace(more, nextToken ? button({ label: 'Load more', icon: 'state.expand', variant: 'secondary', onClick: () => fetchPage(true) }) : null)
+    if (onMore) (more.querySelector('button') || newScroll)?.focus({ preventScroll: true }) // after "Load more": the next one, or the table
   }
 
-  async function fetchPage(append = false) {
+  async function fetchPage(append = false, silent = false) {
     if (o.rows) { rows = o.rows; state = 'data'; paint(); return }
     ctrl?.abort()
     ctrl = new AbortController()
@@ -736,6 +747,7 @@ export function grid(o) {
     } catch (err) {
       if (err?.name === 'AbortError') return
       if (append) { toastError(err, 'Could not load more rows'); return }
+      if (silent && state === 'data' && rows.length) return // a failed background poll keeps the rows shown; the next one retries
       lastError = err
       state = 'error'
     } finally {
@@ -756,7 +768,7 @@ export function grid(o) {
   /** Silent refresh: keeps rows on screen until new data arrives (live views). Skipped once the
    *  user has paged with "Load more" (or while that load is under way, which a refresh would
    *  cancel), so their extra rows are not thrown away. */
-  function refresh() { return pages > 1 || moreInFlight ? Promise.resolve() : fetchPage(false) }
+  function refresh() { return pages > 1 || moreInFlight ? Promise.resolve() : fetchPage(false, true) }
 
   /** Replace the rows directly (streams, client-side sources). */
   function setRows(next) {
