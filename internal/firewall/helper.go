@@ -764,9 +764,10 @@ func (h *Helper) auth(next http.Handler) http.Handler {
 // answer is cached for 5 s so a request flood cannot fork nft endlessly.
 func (h *Helper) healthz(w http.ResponseWriter, r *http.Request) {
 	h.healthMu.Lock()
-	if time.Since(h.healthAt) > 5*time.Second {
+	// While an apply holds h.mu (a country-set push can take up to a minute)
+	// the last answer stands: the probe must not wait out its own timeout.
+	if time.Since(h.healthAt) > 5*time.Second && h.mu.TryLock() {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		h.mu.Lock()
 		spec := h.spec()
 		h.mu.Unlock()
 		present, live, err := h.readChains(ctx, spec)
