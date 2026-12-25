@@ -156,6 +156,7 @@ export function publicLinksController(ctx = {}) {
     const cancel = button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() })
     const footer = h('div', { class: 'btn-row' }, cancel, make)
     const d = drawer({ title: `Share ${ex.name}`, content: form, footer })
+    const closed = () => !d.el.isConnected || d.el.classList.contains('is-closing') // closing starts before onClose runs
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -169,7 +170,11 @@ export function publicLinksController(ctx = {}) {
         links = sortLinks([{ ...r.data, url: undefined }, ...links.filter(x => x.id !== r.data.id)])
         status = 'ready'
         rerender()
-        showUrl(d, footer, r.data, v.hours)
+        if (!closed()) showUrl(d, footer, r.data, v.hours)
+        else { // closed while the request (and its passkey prompt) ran: the one-time URL must still be shown
+          const again = h('div', { class: 'btn-row' })
+          showUrl(drawer({ title: `Link to ${ex.name}`, content: h('div'), footer: again }), again, r.data, v.hours)
+        }
       } catch (err) {
         if (err?.code === 'PUBLIC_LINKS_OFF') { linksOn = false; rerender() }
         if (err?.fieldErrors?.hours) hours.setError(err.fieldErrors.hours)

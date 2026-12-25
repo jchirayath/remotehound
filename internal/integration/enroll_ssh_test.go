@@ -418,6 +418,40 @@ func TestSSHEnrollWrongOSDoesNotConsumeTheCode(t *testing.T) {
 	}
 }
 
+// A code whose group was deleted after it was made is refused, by ssh and by
+// script, and not consumed: no device lands in a group that no longer exists.
+func TestCodeForDeletedGroupIsRefused(t *testing.T) {
+	h := start(t)
+	sshReady(t, h)
+	g := newGroup(t, h, "Gone")
+	enr := createCode(t, h, map[string]any{"mode": "attended", "group_id": g})
+	script := createCode(t, h, map[string]any{"group_id": g})
+	h.do("DELETE", "/api/v1/groups/"+g, nil, 204, nil)
+
+	c, err := sshDial(h, enr.Code, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := sayHello(t, c, "hello v1 os=Linux host=box")
+	c.Close()
+	if !strings.Contains(text, "group no longer exists") {
+		t.Fatalf("reason not shown: %q", text)
+	}
+	if got := getCode(t, h, enr.ID); got.Device != "" {
+		t.Fatalf("an ssh redeem made a device in a deleted group: %+v", got)
+	}
+
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sp, _ := ssh.NewPublicKey(pub)
+	h.do("POST", "/api/v1/enroll", map[string]any{"code": script.Code, "public_key": string(ssh.MarshalAuthorizedKey(sp)), "hostname": "box", "os": "linux"}, 410, nil)
+	if got := getCode(t, h, script.ID); got.State != "open" || got.Device != "" {
+		t.Fatalf("a script redeem consumed the code or made a device: %+v", got)
+	}
+	if !auditHas(t, h, "enrollment.redeem", "failure") {
+		t.Fatal("refusal not audited")
+	}
+}
+
 // Two logins with one code saying hello at once: exactly one device.
 func TestConcurrentHelloWithOneCodeMakesOneDevice(t *testing.T) {
 	h := start(t)

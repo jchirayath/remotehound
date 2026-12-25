@@ -231,11 +231,24 @@ func (s *Sessions) flowSameSite(provider string) http.SameSite {
 	return http.SameSiteLaxMode
 }
 
-const flowCookie = "rh_oidc"
+// The sign-in flow cookie. On https it is __Host- (Secure, Path=/, no Domain),
+// so a sibling host under the same parent domain cannot plant a flow of its
+// own (login CSRF); dev on plain http cannot use the prefix.
+const (
+	flowCookie    = "__Host-rh_oidc"
+	devFlowCookie = "rh_oidc_dev"
+)
+
+func (s *Sessions) flowName() string {
+	if s.Secure {
+		return flowCookie
+	}
+	return devFlowCookie
+}
 
 func (s *Sessions) setFlow(w http.ResponseWriter, f flowState) {
 	b, _ := json.Marshal(f)
-	http.SetCookie(w, &http.Cookie{Name: flowCookie, Value: s.sign(append([]byte("flow:"), b...)), Path: "/auth/", HttpOnly: true, Secure: s.Secure, SameSite: s.flowSameSite(f.Provider), MaxAge: 600})
+	http.SetCookie(w, &http.Cookie{Name: s.flowName(), Value: s.sign(append([]byte("flow:"), b...)), Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: s.flowSameSite(f.Provider), MaxAge: 600})
 }
 
 // NewFlow prepares a flow for Provider.Start.
@@ -255,11 +268,11 @@ func (s *Sessions) TakeFlow(w http.ResponseWriter, r *http.Request) (flowState, 
 
 func (s *Sessions) takeFlow(w http.ResponseWriter, r *http.Request) (flowState, error) {
 	var f flowState
-	ck, err := r.Cookie(flowCookie)
+	ck, err := r.Cookie(s.flowName())
 	if err != nil {
 		return f, errors.New("login flow expired; start again")
 	}
-	http.SetCookie(w, &http.Cookie{Name: flowCookie, Value: "", Path: "/auth/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: s.flowName(), Value: "", Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	payload, err := s.verify(ck.Value)
 	if err != nil {
 		return f, errors.New("login flow tampered")

@@ -314,14 +314,26 @@ func (s *Server) geoGate(next http.Handler) http.Handler {
 
 // limiter is a per-key token bucket.
 type limiter struct {
-	mu      sync.Mutex
-	rate    float64 // tokens per second
-	burst   float64
-	buckets map[string]*bucket
+	mu               sync.Mutex
+	rate             float64 // tokens per second
+	burst            float64
+	buckets          map[string]*bucket
+	nets             map[string]*bucket // anonymous IPv6 /48s together (netShare times one client's allowance)
+	swept, sweptNets time.Time          // last idle sweep of each table when full
 	// perMinute, when set, is read on every request (Settings-tunable limits);
 	// the burst follows it (see burstFor).
 	perMinute func() int
 }
+
+const (
+	// limiterMax bounds each bucket table. A full table drops idle buckets (at
+	// most one sweep a second) and then the least recently used of a few
+	// sampled ones: a new client is never refused because others filled it.
+	limiterMax = 50000
+	// netShare: one IPv6 /48 (65,536 /64s) gets this many clients' allowance in
+	// all, so one site cannot fill the table or spend the allowance of many.
+	netShare = 8
+)
 
 type bucket struct {
 	tokens float64
@@ -329,7 +341,7 @@ type bucket struct {
 }
 
 func newLimiter(perMinute, burst int) *limiter {
-	return &limiter{rate: float64(perMinute) / 60, burst: float64(burst), buckets: map[string]*bucket{}}
+	return &limiter{rate: float64(perMinute) / 60, burst: float64(burst), buckets: map[string]*bucket{}, nets: map[string]*bucket{}}
 }
 
 // newTunableLimiter is a limiter whose rate Settings can change at runtime.
@@ -345,7 +357,14 @@ func burstFor(perMinute int) int {
 	return max(min(perMinute, 10), perMinute/3)
 }
 
-func (l *limiter) allow(key string) bool {
+func (l *limiter) allow(key string) bool { return l.allowIn(key, "") }
+
+// allowIn admits a request for key and, when net is set (an anonymous IPv6
+// client's /48), only if that network's shared bucket has room too. A token is
+// spent from both or from neither, so a client already refused never drains
+// its neighbors' shared allowance, and a client entry is only added when the
+// network still has room (rotating /64s cannot fill the client table).
+func (l *limiter) allowIn(key, net string) bool {
 	var pm int
 	if l.perMinute != nil {
 		pm = max(1, l.perMinute())
@@ -356,37 +375,90 @@ func (l *limiter) allow(key string) bool {
 		l.rate, l.burst = float64(pm)/60, float64(burstFor(pm))
 	}
 	now := time.Now()
-	b, ok := l.buckets[key]
-	if !ok {
-		if len(l.buckets) > 50000 { // bound memory under a flood: evict idle (full) buckets, never reset active ones
-			for k, ob := range l.buckets {
-				if now.Sub(ob.last).Seconds()*l.rate >= l.burst {
-					delete(l.buckets, k)
-				}
-			}
-			if len(l.buckets) > 50000 {
-				return false // still saturated: fail closed for new keys
+	cb := l.buckets[key]
+	if cb != nil {
+		l.refill(cb, 1, now)
+		if cb.tokens < 1 {
+			return false
+		}
+	}
+	var nb *bucket
+	if net != "" {
+		nb = l.bucketLocked(l.nets, &l.sweptNets, net, netShare, now)
+		if nb.tokens < 1 {
+			return false
+		}
+	}
+	if cb == nil {
+		cb = l.bucketLocked(l.buckets, &l.swept, key, 1, now)
+	}
+	cb.tokens--
+	if nb != nil {
+		nb.tokens--
+	}
+	return true
+}
+
+// refill adds the tokens earned since b was last used (rate and burst times scale).
+func (l *limiter) refill(b *bucket, scale float64, now time.Time) {
+	b.tokens = min(l.burst*scale, b.tokens+now.Sub(b.last).Seconds()*l.rate*scale)
+	b.last = now
+}
+
+// bucketLocked returns key's refilled bucket in m, adding a full one (and
+// making room for it in a full table) when it is new.
+func (l *limiter) bucketLocked(m map[string]*bucket, swept *time.Time, key string, scale float64, now time.Time) *bucket {
+	if b, ok := m[key]; ok {
+		l.refill(b, scale, now)
+		return b
+	}
+	if len(m) >= limiterMax {
+		l.makeRoomLocked(m, swept, l.rate*scale, l.burst*scale, now)
+	}
+	b := &bucket{tokens: l.burst * scale, last: now}
+	m[key] = b
+	return b
+}
+
+// makeRoomLocked frees a slot in a full table with bounded work. Idle (full)
+// buckets are dropped first, in a sweep that runs at most once a second per
+// table; otherwise the least recently used of up to 64 sampled buckets is
+// dropped (map order is random). Dropping an active bucket gives its client a
+// fresh burst, never a refusal.
+func (l *limiter) makeRoomLocked(m map[string]*bucket, swept *time.Time, rate, burst float64, now time.Time) {
+	if now.Sub(*swept) >= time.Second {
+		*swept = now
+		for k, b := range m {
+			if now.Sub(b.last).Seconds()*rate >= burst {
+				delete(m, k)
 			}
 		}
-		b = &bucket{tokens: l.burst, last: now}
-		l.buckets[key] = b
+		if len(m) < limiterMax {
+			return
+		}
 	}
-	b.tokens = min(l.burst, b.tokens+now.Sub(b.last).Seconds()*l.rate)
-	b.last = now
-	if b.tokens < 1 {
-		return false
+	var oldest string
+	var at time.Time
+	n := 0
+	for k, b := range m {
+		if oldest == "" || b.last.Before(at) {
+			oldest, at = k, b.last
+		}
+		if n++; n >= 64 {
+			break
+		}
 	}
-	b.tokens--
-	return true
+	delete(m, oldest)
 }
 
 func (s *Server) limit(l *limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := ids.ClientKey(clientIP(r, s.TrustedProxies))
+		ip := clientIP(r, s.TrustedProxies)
+		key, net := ids.ClientKey(ip), ids.ClientNetKey(ip)
 		if a := authz.ActorFrom(r.Context()); !a.Anonymous() {
-			key = a.UserID
+			key, net = a.UserID, "" // a signed-in user is limited as one, wherever they are
 		}
-		if !l.allow(key) {
+		if !l.allowIn(key, net) {
 			w.Header().Set("Retry-After", "30")
 			s.fail(w, r, apierr.New(http.StatusTooManyRequests, apierr.CodeRateLimited, "Too many requests. Wait a moment and try again."))
 			return

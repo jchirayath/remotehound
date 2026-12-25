@@ -39,7 +39,7 @@ export default function render(ctx) {
   }
 
   async function sync() {
-    try { const r = await api.post('/api/v1/firewall/sync', {}); paintStatus(r.data); toast('Allowlist applied', { tone: 'success' }) } catch (err) { toastError(err) }
+    try { const r = await api.post('/api/v1/firewall/sync', {}); paintStatus(r.data); layout(r.data); toast('Allowlist applied', { tone: 'success' }) } catch (err) { toastError(err) }
   }
 
   function paintStatus(st) {
@@ -79,7 +79,8 @@ export default function render(ctx) {
       return r.data
     } catch (err) {
       if (err?.name === 'AbortError') return null
-      replace(statusBox, errorState(err, loadStatus))
+      // Retry also builds the sections below when the first load failed (they need the status).
+      replace(statusBox, errorState(err, () => (laidOut ? loadStatus() : start())))
       return null
     }
   }
@@ -167,14 +168,19 @@ export default function render(ctx) {
     try { await api.del(`/api/v1/firewall/bans/${encodeURIComponent(b.id)}`); toast(`${b.addr} unbanned`, { tone: 'success' }); refresh() } catch (err) { toastError(err) }
   }
 
-  function refresh() { loadStatus(); g.reload(); kg.reload(); og.reload(); bg?.reload() }
+  function refresh() { loadStatus().then(layout); g.reload(); kg.reload(); og.reload(); bg?.reload() }
 
   const listBox = h('section', { 'aria-label': 'Allowlist' })
   const knockBox = h('section', { class: 'card', 'aria-labelledby': 'fw-knock-h' })
   const banBox = h('section', { class: 'card', 'aria-labelledby': 'fw-ban-h', hidden: !writable })
   append(p.body, statusBox, listBox, knockBox, banBox)
-  loadStatus().then(st => {
-    if (st && !st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; banBox.hidden = true; return }
+  let laidOut = false
+  // The sections below depend on the status (knocking, bans, configured): built once it loaded,
+  // never from a failed load (which would claim knocking and bans are off).
+  const layout = (st) => {
+    if (!st || laidOut) return
+    laidOut = true
+    if (!st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; banBox.hidden = true; return }
     if (bg) {
       replace(banBox,
         h('div', { class: 'card__head' },
@@ -194,6 +200,8 @@ export default function render(ctx) {
         ? h('p', { class: 'muted' }, `A device whose address changes runs its knock command to open its new address for a while. Knocks arrive on ${st.knock_ports}.`)
         : banner('info', 'Knocking is off', 'An admin enables it on the firewall helper (RH_FIREWALL_KNOCK_PORTS). See the help.'),
       kg.el, h('h3', { class: 'card__title' }, 'Open by knock now'), og.el)
-  })
+  }
+  const start = () => loadStatus().then(layout)
+  start()
   return p.el
 }

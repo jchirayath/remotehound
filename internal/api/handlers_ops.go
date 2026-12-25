@@ -226,13 +226,24 @@ type recordingView struct {
 	ModifiedAt time.Time `json:"modified_at"`
 }
 
+// maxRecordingsListed bounds GET /recordings (newest first).
+const maxRecordingsListed = 1000
+
 func (s *Server) listRecordings(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.RecordingRead) {
 		return
 	}
+	// The newest maxRecordingsListed of every file, not the first ones the walk
+	// meets: memory stays bounded by pruning to the newest whenever it doubles.
 	var out []recordingView
+	newestFirst := func() {
+		sort.Slice(out, func(i, j int) bool { return out[i].ModifiedAt.After(out[j].ModifiedAt) })
+		if len(out) > maxRecordingsListed {
+			out = out[:maxRecordingsListed]
+		}
+	}
 	_ = filepath.WalkDir(s.RecordingsDir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || len(out) >= 1000 {
+		if err != nil || d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
@@ -241,9 +252,12 @@ func (s *Server) listRecordings(w http.ResponseWriter, r *http.Request) {
 		}
 		rel, _ := filepath.Rel(s.RecordingsDir, p)
 		out = append(out, recordingView{Name: filepath.ToSlash(rel), SizeBytes: info.Size(), ModifiedAt: info.ModTime().UTC()})
+		if len(out) >= 2*maxRecordingsListed {
+			newestFirst()
+		}
 		return nil
 	})
-	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedAt.After(out[j].ModifiedAt) })
+	newestFirst()
 	writeJSON(w, http.StatusOK, nonNil(out), nil)
 }
 

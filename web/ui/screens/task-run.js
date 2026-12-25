@@ -133,8 +133,8 @@ export function openRunDialog(o = {}) {
     }
     async function runPreview() {
       const target = currentTarget()
+      const seq = ++pvSeq // before the empty-target return, so an older preview in flight is dropped
       if (!hasTarget(target)) { replace(preview, h('p', { class: 'muted' }, 'Choose a target to see which devices would get this task.')); return }
-      const seq = ++pvSeq
       replace(preview, skeleton('rows', 2))
       const body = { task: f.task.get(), target }
       if (body.task === 'script' && f.script_id.get()) body.script_id = f.script_id.get()

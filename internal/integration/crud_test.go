@@ -8,12 +8,14 @@
 package integration
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -142,6 +144,23 @@ func TestUserCRUDAuditsEachChangeOnce(t *testing.T) {
 	wantAudit(t, h, "user.delete", res, 1)
 }
 
+// Only enabled admins count toward the last admin: a disabled admin can be
+// demoted and deleted while one enabled admin remains, and that one cannot.
+func TestDisabledAdminIsNotTheLastAdmin(t *testing.T) {
+	h := start(t)
+	var b etagged
+	h.do("POST", "/api/v1/users", map[string]any{"email": "bea@example.com", "role": "admin"}, 201, &b)
+	h.do("PATCH", "/api/v1/users/"+b.Data.ID, map[string]any{"disabled": true}, 200, &b, "If-Match", b.Data.ETag)
+	h.do("PATCH", "/api/v1/users/"+b.Data.ID, map[string]any{"role": "viewer"}, 200, &b, "If-Match", b.Data.ETag)
+	h.do("PATCH", "/api/v1/users/"+b.Data.ID, map[string]any{"role": "admin"}, 200, &b, "If-Match", b.Data.ETag)
+	h.do("DELETE", "/api/v1/users/"+b.Data.ID, nil, 204, nil)
+
+	var me etagged
+	h.do("GET", "/api/v1/users/"+meID(h), nil, 200, &me)
+	h.do("PATCH", "/api/v1/users/"+meID(h), map[string]any{"role": "viewer"}, 409, nil, "If-Match", me.Data.ETag) // the one enabled admin
+	wantAudit(t, h, "user.delete", "user:"+b.Data.ID, 1)
+}
+
 func TestThemePreferencePersists(t *testing.T) {
 	h := start(t)
 	var me struct{ Data struct{ Theme string } }
@@ -200,6 +219,34 @@ func TestJobRunAndLogLevelAreAdminOnlyAndAudited(t *testing.T) {
 
 	wantAudit(t, h, "job.run", "job:audit-verify", 1)
 	wantAudit(t, h, "debug.log_level", "settings", 2) // DEBUG, then WARN; the refused ones add nothing
+}
+
+// Past 1000 recordings the list is the newest 1000, wherever the walk meets
+// them (a file walked last can be the newest).
+func TestRecordingsListIsTheNewest(t *testing.T) {
+	h := start(t)
+	rec := filepath.Join(h.app.API.RecordingsDir, "dev_a")
+	if err := os.MkdirAll(rec, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	for i := 0; i < 2100; i++ {
+		p := filepath.Join(rec, fmt.Sprintf("s%04d.guac", i))
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(rec, "zz-newest.guac"), nil, 0o600); err != nil { // walked last, written now
+		t.Fatal(err)
+	}
+	var list struct{ Data []struct{ Name string } }
+	h.do("GET", "/api/v1/recordings", nil, 200, &list)
+	if len(list.Data) != 1000 || list.Data[0].Name != "dev_a/zz-newest.guac" || list.Data[999].Name != "dev_a/s1101.guac" {
+		t.Fatalf("got %d, first %v, last %v; want the 1000 newest, newest first", len(list.Data), list.Data[0], list.Data[len(list.Data)-1])
+	}
 }
 
 func TestRecordingsListDownloadAndConfinement(t *testing.T) {

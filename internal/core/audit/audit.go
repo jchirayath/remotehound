@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -352,10 +353,22 @@ func (l *Log) List(q Query) ([]Event, string) {
 }
 
 // Verify recomputes the chain over the whole file and returns the first problem.
+// The file is opened and its size taken under the lock (both at a record
+// boundary), then read without it, so Record is not held up by a long scan;
+// records appended meanwhile are left for the next run.
 func (l *Log) Verify() (records int, err error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	f, err := os.Open(l.path) // #nosec G304 -- fixed path
+	var size int64
+	if err == nil {
+		var fi os.FileInfo
+		if fi, err = f.Stat(); err == nil {
+			size = fi.Size()
+		} else {
+			f.Close()
+		}
+	}
+	l.mu.Unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -363,7 +376,7 @@ func (l *Log) Verify() (records int, err error) {
 		return 0, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.LimitReader(f, size))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	prev := ""
 	for sc.Scan() {

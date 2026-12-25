@@ -876,6 +876,9 @@ func (s *Service) Redeem(ctx context.Context, ip string, req RedeemRequest) (Red
 				return apierr.BadRequest(apierr.CodeEnrollWrongOS, "This code is for a "+osLabel(e.ExpectedOS)+" machine, but this one reports "+
 					osLabel(req.OS)+" (hostname "+req.Hostname+"). Run the command on the machine it was made for, or create a code for "+osLabel(req.OS)+".")
 			}
+			if err := groupGone(x, e.GroupID); err != nil {
+				return err // not consumed
+			}
 			name, groupID, enrID = e.Name, e.GroupID, e.ID
 			if name == "" {
 				name = req.Hostname
@@ -1050,4 +1053,17 @@ func errCode(err error) string {
 		return e.Code
 	}
 	return "store_write_failed"
+}
+
+// groupGone refuses a code whose group was deleted after it was made (as
+// provisioning codes are): its device would land in no group, visible to
+// admins only.
+func groupGone(x *model.State, groupID string) error {
+	if groupID == "" {
+		return nil
+	}
+	if _, ok := x.Groups[groupID]; !ok {
+		return apierr.New(410, apierr.CodeEnrollExpired, "This code's group no longer exists. Ask for a new one.")
+	}
+	return nil
 }

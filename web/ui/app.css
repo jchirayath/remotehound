@@ -318,6 +318,7 @@ th[aria-sort="ascending"] .grid__sorticon, th[aria-sort="descending"] .grid__sor
 .grid__row.is-expanded td { background: var(--tint-brand); border-bottom-color: transparent; }
 .grid__link { color: inherit; text-decoration: none; font-weight: var(--font-weight-semibold); display: inline-block; padding-block: var(--hit-pad); margin-block: calc(-1 * var(--hit-pad)); }
 .grid__link:hover { color: var(--color-text-link); }
+.grid__link--button { background: none; border: 0; padding-inline: 0; font: inherit; font-weight: var(--font-weight-semibold); text-align: start; cursor: pointer; }
 .grid__expandcell { width: var(--touch); text-align: right; }
 .grid__detail td { background: var(--color-surface-raised); padding: var(--space-md) var(--space-lg) var(--space-lg); }
 .grid__more { display: flex; justify-content: center; }

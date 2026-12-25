@@ -54,9 +54,23 @@ export function isAppPath(path) {
 }
 
 /**
+ * Where a same-origin link click goes inside the app, or null to leave it to the browser:
+ * another origin, a server path, or an anchor on the page already shown (the browser scrolls).
+ * The hash is kept, so a link such as /profile#passkeys lands on its card.
+ * @param {URL} url @param {{origin:string, pathname:string, search:string}} loc
+ * @returns {string|null}
+ */
+export function linkTarget(url, loc) {
+  if (url.origin !== loc.origin || !isAppPath(url.pathname)) return null
+  if (url.hash && url.pathname === loc.pathname && url.search === loc.search) return null
+  return url.pathname + url.search + url.hash
+}
+
+/**
  * @param {{routes: Array<{path:string}>, notFound: object, onRoute: Function}} opts
  */
 export function createRouter({ routes, notFound, onRoute }) {
+  let shown = null // the path + query last rendered
   const resolve = () => {
     const { pathname, search } = globalThis.location
     const m = match(routes, pathname)
@@ -66,6 +80,7 @@ export function createRouter({ routes, notFound, onRoute }) {
       query: Object.fromEntries(new URLSearchParams(search)),
       path: pathname + search,
     })
+    shown = pathname + search
   }
 
   const navigate = (to, { replace = false } = {}) => {
@@ -81,17 +96,22 @@ export function createRouter({ routes, notFound, onRoute }) {
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
     const s = qs.toString()
     globalThis.history.replaceState({}, '', globalThis.location.pathname + (s ? `?${s}` : ''))
+    shown = globalThis.location.pathname + globalThis.location.search // still the page shown: an #anchor jump must not re-render it
   }
 
-  globalThis.addEventListener('popstate', resolve)
+  // A fragment jump on the page shown (#anchor) also fires popstate: only a real page change re-renders.
+  globalThis.addEventListener('popstate', () => {
+    const now = globalThis.location.pathname + globalThis.location.search
+    if (now !== shown) resolve()
+  })
   globalThis.document.addEventListener('click', (ev) => {
     if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return
     const a = ev.target.closest?.('a[href]')
     if (!a || a.target === '_blank' || a.hasAttribute('download')) return
-    const url = new URL(a.href, globalThis.location.href)
-    if (url.origin !== globalThis.location.origin || !isAppPath(url.pathname)) return
+    const to = linkTarget(new URL(a.href, globalThis.location.href), globalThis.location)
+    if (to === null) return
     ev.preventDefault()
-    navigate(url.pathname + url.search)
+    navigate(to)
   })
 
   return { navigate, resolve, setQuery }

@@ -30,23 +30,14 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, token := pageParams(r)
-	status := q.Get("status")
+	status, pending := q.Get("status"), false
 	if status == "pending" {
-		status = "" // pending = never seen; filtered below
+		status, pending = "", true // pending = never seen, whatever the stored status
 	}
 	items, next, total := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
 		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"), Health: q.Get("health"), Posture: q.Get("posture"),
-		Online: boolParam(r, "online"), PageSize: size, PageToken: token,
+		Online: boolParam(r, "online"), Pending: pending, PageSize: size, PageToken: token,
 	})
-	if q.Get("status") == "pending" {
-		kept := items[:0]
-		for _, d := range items {
-			if d.LastSeenAt == nil {
-				kept = append(kept, d)
-			}
-		}
-		items = kept
-	}
 	if items == nil {
 		items = []device.View{}
 	}

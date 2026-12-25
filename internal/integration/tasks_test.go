@@ -384,6 +384,49 @@ func TestTaskAuthzOperatorsAndGroups(t *testing.T) {
 	}
 }
 
+// A one-time user.add whose whole window passed while the server was down
+// never runs, and drops its sealed password then, not 90 days later.
+func TestMissedOneTimeTaskDropsItsPassword(t *testing.T) {
+	h := start(t)
+	grp := newGroup(t, h, "Ops")
+	ada := enrollTaskDevice(t, h, grp, "ada-laptop", "agent v2 os=linux tasks=catalog")
+	body := map[string]any{"task": "user.add", "params": map[string]string{"username": "ada"}, "secret": "Ada-Lovelace-1815!",
+		"target": map[string]any{"device_ids": []string{ada.id}}, "when": map[string]any{"kind": "once", "at": time.Now().Add(time.Hour)}}
+	var sch schedRec
+	h.do("POST", "/api/v1/tasks/schedules", body, 201, &sch)
+	if err := h.app.Store.Update(func(st *model.State) error {
+		past := time.Now().Add(-48 * time.Hour) // as if the server was down through the window
+		st.TaskSchedules[sch.Data.ID].NextRunAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.Tasks.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var left string
+	h.app.Store.View(func(st *model.State) { left = st.TaskSchedules[sch.Data.ID].SealedSecret })
+	if left != "" {
+		t.Fatal("a one-time task that can no longer run kept its sealed password")
+	}
+}
+
+// Retention also removes run output left behind by an earlier purge that
+// failed half-way (no run of that ID exists), and says so in its audit record.
+func TestTaskRetentionSweepsOrphanOutput(t *testing.T) {
+	h := start(t)
+	if err := h.app.Tasks.Blobs.Put("task-output", "run_orphan00001", []byte("left behind")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.Tasks.Purge(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := h.app.Tasks.Blobs.List("task-output"); len(left) != 0 {
+		t.Fatalf("orphan output kept: %v", left)
+	}
+	wantAudit(t, h, "task.retention", "tasks", 1)
+}
+
 func TestTaskUserAddPasswordIsDeliveredOnce(t *testing.T) {
 	h := start(t)
 	grp := newGroup(t, h, "Ops")

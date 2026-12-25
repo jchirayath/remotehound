@@ -243,7 +243,7 @@ func (h WebHooks) Denied(r *http.Request, reason string, attrs map[string]any) {
 		h.S.webDeniedOnce.Do(func() { h.S.webDeniedLim = newLimiter(webDeniedPerMinute, webDeniedBurst) })
 		ip := h.ClientIP(r)
 		client := ids.ClientKey(ip)
-		if !h.S.webDeniedLim.allow(client) {
+		if !h.S.webDeniedLim.allowIn(client, ids.ClientNetKey(ip)) { // a /48 shares a bound too: new /64s cannot each get a fresh burst
 			if ok, held := h.S.webDeniedLog.Allow(client+"\x00"+reason, time.Now(), webDeniedLogEvery, webDeniedLogMax); ok {
 				logx.L().WarnContext(r.Context(), "Refused web-page requests not audited (over the per-client limit)",
 					logx.Event("session.web_denied"), slog.String("client.address", ip), slog.String("app.reason", reason), slog.Int64("app.held_back", held+1))

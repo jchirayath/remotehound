@@ -1,7 +1,7 @@
 // @feature:sessions Focus kept across a live grid's repaint (lib/focus.js), on a minimal fake DOM.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { focusSpot, refocus } from '../lib/focus.js'
+import { focusSpot, refocus, placeIn, restoreIn } from '../lib/focus.js'
 
 class El {
   constructor (tag, attrs = {}, ...kids) {
@@ -79,4 +79,26 @@ test('focus outside any keyed row has no spot', () => {
   assert.equal(focusSpot(new El('div', {}, btn('x')).children[0]), null)
   assert.equal(focusSpot(null), null)
   assert.equal(refocus(null), false)
+})
+
+test('a whole-panel repaint gives focus back to the same control, else the same position', () => {
+  const panel = (...labels) => {
+    const root = new El('div', {}, ...labels.map(l => new El('a', { focusable: true, textContent: l })))
+    root.contains = (e) => [...root.walk()].includes(e)
+    return root
+  }
+  const before = panel('Devices', 'Sessions', 'Hide checklist')
+  const place = placeIn(before, before.children[2])
+  assert.equal(place.idx, 2)
+
+  const after = panel('Sessions', 'Hide checklist', 'Devices') // reordered
+  assert.equal(restoreIn(after, place), true)
+  assert.equal(after.children[1].focused, 1, 'matched by label, not position')
+
+  const changed = panel('Devices', 'Sessions', 'Show checklist')
+  assert.equal(restoreIn(changed, place), true)
+  assert.equal(changed.children[2].focused, 1, 'label gone: same position')
+
+  assert.equal(placeIn(before, new El('a')), null, 'focus outside the panel is left alone')
+  assert.equal(restoreIn(panel(), place), false)
 })

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -82,7 +83,9 @@ func TestTaskOperatorScheduleStopsWhenTheirAccessChanges(t *testing.T) {
 			ada.connect(t, h, "agent v2 os=linux tasks=catalog")
 			h.app.Tasks.Now = func() time.Time { return time.Now().Add(61 * time.Minute) }
 			defer func() { h.app.Tasks.Now = nil }()
-			if err := h.app.Tasks.Tick(context.Background()); err != nil {
+			// Run the tick as if from someone's request: the automatic events stay the system's.
+			asAdmin := authz.WithActor(context.Background(), &authz.Actor{UserID: meID(h), Role: model.RoleAdmin})
+			if err := h.app.Tasks.Tick(asAdmin); err != nil {
 				t.Fatal(err)
 			}
 			ada.noTask(t)
@@ -97,6 +100,18 @@ func TestTaskOperatorScheduleStopsWhenTheirAccessChanges(t *testing.T) {
 				}
 				if auditCount(h, "task.schedule_paused", "task:"+id) != 1 {
 					t.Fatal("automatic pause not audited")
+				}
+				var aud struct {
+					Data []struct {
+						Resource string
+						UserID   string `json:"user_id"`
+					}
+				}
+				h.do("GET", "/api/v1/audit?page_size=500&event=task.schedule_paused", nil, 200, &aud)
+				for _, e := range aud.Data {
+					if e.Resource == "task:"+id && e.UserID != "" {
+						t.Fatalf("automatic pause attributed to %s", e.UserID)
+					}
 				}
 			}
 			// The waiting run can no longer be fetched.

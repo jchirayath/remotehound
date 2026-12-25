@@ -30,7 +30,7 @@ export default function render(ctx) {
       label: 'Server log level', value: (rt.log_level || 'INFO').toUpperCase(), disabled: !can('debug.write'),
       options: ['DEBUG', 'INFO', 'WARN', 'ERROR'].map(l => ({ value: l, label: l })),
       onChange: async (lvl) => {
-        try { await api.put('/api/v1/debug/log-level', { level: lvl }); toast(`Log level set to ${lvl}`, { tone: 'success', detail: lvl === 'DEBUG' ? 'DEBUG is verbose; set it back to INFO when you are done.' : '' }) } catch (err) { toastError(err) }
+        try { await api.put('/api/v1/debug/log-level', { level: lvl }); rt.log_level = lvl; toast(`Log level set to ${lvl}`, { tone: 'success', detail: lvl === 'DEBUG' ? 'DEBUG is verbose; set it back to INFO when you are done.' : '' }) } catch (err) { toastError(err); runtime(rt) } // refused: show the level still in force
       },
     })
     replace(levelBox, h('h2', { class: 'card__title' }, 'Log level'), h('p', { class: 'muted' }, fieldHelp('debug.log_level')), levelCtl,

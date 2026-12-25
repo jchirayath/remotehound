@@ -284,6 +284,9 @@ func (s *Service) RedeemSSH(enrollmentID string, r tunnel.SSHEnrollment) (tunnel
 			return apierr.BadRequest(apierr.CodeEnrollWrongOS, "This code is for a "+osLabel(e.ExpectedOS)+" machine, but this one reports "+
 				osLabel(osName)+". Run the command on the machine it was made for.")
 		}
+		if err := groupGone(x, e.GroupID); err != nil {
+			return err // not consumed
+		}
 		name := e.Name
 		if name == "" {
 			name = hostname

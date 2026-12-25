@@ -90,7 +90,14 @@ func TestRealNFT(t *testing.T) {
 	}
 	srvIP := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", srv)
 	cliIP := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cli)
-	if !canConnect(t, cli, srvIP) {
+	// nft appears when apk finishes; the listener loop starts just after it.
+	reached := false
+	for i := 0; i < 20 && !reached; i++ {
+		if reached = canConnect(t, cli, srvIP); !reached {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	if !reached {
 		t.Fatal("baseline: client cannot reach the listener before any table exists")
 	}
 

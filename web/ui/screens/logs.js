@@ -87,7 +87,11 @@ export default function render(ctx) {
   const apply = () => {
     ctx.setQuery(filters)
     g.reload(filters)
-    if (closeStream) startStream()
+    if (closeStream) { // records buffered under the old filters are dropped
+      pending.length = 0
+      if (paused) pauseBtn.querySelector('.btn__label').textContent = 'Resume'
+      startStream()
+    }
   }
 
   let timer = null

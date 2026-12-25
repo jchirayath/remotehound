@@ -69,3 +69,21 @@ func TestWebDeniedAuditIsBoundedPerIPv6Prefix(t *testing.T) {
 		t.Fatalf("one /64: %d audit records for 100 refusals from distinct addresses", len(evs))
 	}
 }
+
+// Spreading the refusals over the /64s of one /48 does not reset the bound:
+// the site shares netShare clients' allowance.
+func TestWebDeniedAuditIsBoundedPerIPv6Site(t *testing.T) {
+	log, err := audit.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := WebHooks{S: &Server{Audit: log}}
+	for i := 0; i < 1000; i++ {
+		r := httptest.NewRequest("GET", "/__remotehound/open?token=x", nil)
+		r.RemoteAddr = fmt.Sprintf("[2001:db8:1:%x::1]:4000", i) // a new /64 each time
+		h.Denied(r, "bad_link", nil)
+	}
+	if evs, _ := log.List(audit.Query{Event: "session.web_denied"}); len(evs) > webDeniedBurst*netShare+2 {
+		t.Fatalf("one /48: %d audit records for 1000 refusals from distinct /64s", len(evs))
+	}
+}

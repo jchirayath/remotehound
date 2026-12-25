@@ -26,6 +26,7 @@ type KnockLog struct {
 	ring    []Datagram
 	next    int64
 	perSrc  map[netip.Addr]*srcRate
+	swept   time.Time // last sweep of a full perSrc (at most one a second)
 	dropped int64
 }
 
@@ -70,9 +71,14 @@ func (k *KnockLog) Record(src netip.Addr, port int, payload []byte, at time.Time
 	r := k.perSrc[src]
 	if r == nil || at.Sub(r.since) >= srcWindow {
 		if r == nil && len(k.perSrc) >= maxRateSources {
-			for a, x := range k.perSrc {
-				if at.Sub(x.since) >= srcWindow {
-					delete(k.perSrc, a)
+			// A full table is swept at most once a second: a spoofed-source flood
+			// must not cost a scan of every entry per datagram.
+			if at.Sub(k.swept) >= time.Second || at.Before(k.swept) {
+				k.swept = at
+				for a, x := range k.perSrc {
+					if at.Sub(x.since) >= srcWindow {
+						delete(k.perSrc, a)
+					}
 				}
 			}
 			if len(k.perSrc) >= maxRateSources {

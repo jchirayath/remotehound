@@ -919,8 +919,10 @@ func (s *Service) Tick(ctx context.Context) error {
 	now := s.now()
 	var created []string
 	var sealErr error
+	var evs []auditLater // recorded only once the change is stored (a failed write would repeat them every tick)
 	err := s.Store.Update(func(st *model.State) error {
-		changed := s.revalidateLocked(st, now)
+		evs = nil
+		changed := s.revalidateLocked(st, now, &evs)
 		for _, sch := range st.TaskSchedules {
 			if sch.Finished || sch.Paused || sch.NextRunAt == nil || sch.NextRunAt.After(now) {
 				continue
@@ -938,6 +940,9 @@ func (s *Service) Tick(ctx context.Context) error {
 			sch.LastRunAt = &t
 			sch.Touch(now)
 			if deadline.Before(now) {
+				if sch.Finished {
+					sch.SealedSecret = "" // a one-time task that will never run keeps no password
+				}
 				continue // the whole window passed (server down, or paused): nothing to run
 			}
 			def := Lookup(sch.Task)
@@ -997,7 +1002,7 @@ func (s *Service) Tick(ctx context.Context) error {
 				changed = true
 			}
 		}
-		if s.stopOnFailureLocked(st, now) {
+		if s.stopOnFailureLocked(st, now, &evs) {
 			changed = true
 		}
 		if !changed {
@@ -1007,6 +1012,9 @@ func (s *Service) Tick(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	for _, e := range evs { // the system's doing, not whoever's request ran this tick
+		s.Audit.Record(context.Background(), e.event, audit.Success, e.resource, e.attrs)
 	}
 	if sealErr != nil {
 		logx.L().ErrorContext(ctx, "Task password could not be unsealed or sealed", logx.Event("task.secret"), logx.Err(sealErr))
@@ -1018,9 +1026,16 @@ func (s *Service) Tick(ctx context.Context) error {
 	return nil
 }
 
+// auditLater is a success audit event decided inside a store transaction and
+// recorded after it was stored.
+type auditLater struct {
+	event, resource string
+	attrs           map[string]any
+}
+
 // stopOnFailureLocked pauses a schedule whose latest occurrence fails more
 // than its threshold, judged once two runs finished (or the only one did).
-func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) (changed bool) {
+func (s *Service) stopOnFailureLocked(st *model.State, now time.Time, evs *[]auditLater) (changed bool) {
 	type agg struct{ total, finished, failed int }
 	latest := map[string]time.Time{}
 	for _, r := range st.TaskRuns {
@@ -1060,7 +1075,7 @@ func (s *Service) stopOnFailureLocked(st *model.State, now time.Time) (changed b
 			sch.Paused = true
 			sch.PausedReason = fmt.Sprintf("stopped automatically: %d of %d finished runs failed (over %d%%)", a.failed, a.finished, sch.StopFailurePct)
 			sch.Touch(now)
-			s.Audit.Record(context.Background(), "task.pause", audit.Success, "task:"+id, map[string]any{"reason": "failure_rate", "failed": a.failed, "finished": a.finished})
+			*evs = append(*evs, auditLater{"task.pause", "task:" + id, map[string]any{"reason": "failure_rate", "failed": a.failed, "finished": a.finished}})
 			changed = true
 		}
 	}
@@ -1166,8 +1181,7 @@ func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
 // revalidateLocked pauses schedules whose creator may no longer run them,
 // ends waiting runs whose device left the creator's groups or was deleted,
 // and gives up on fetched runs that never reported. Audited.
-func (s *Service) revalidateLocked(st *model.State, now time.Time) (changed bool) {
-	ctx := context.Background()
+func (s *Service) revalidateLocked(st *model.State, now time.Time, evs *[]auditLater) (changed bool) {
 	for _, sch := range st.TaskSchedules {
 		if sch.Paused || Done(st, sch) {
 			continue
@@ -1175,7 +1189,7 @@ func (s *Service) revalidateLocked(st *model.State, now time.Time) (changed bool
 		if _, ok, why := creatorScope(st, sch); !ok {
 			sch.Paused, sch.PausedReason = true, "paused automatically: "+why
 			sch.Touch(now)
-			s.Audit.Record(ctx, "task.schedule_paused", audit.Success, "task:"+sch.ID, map[string]any{"reason": why})
+			*evs = append(*evs, auditLater{"task.schedule_paused", "task:" + sch.ID, map[string]any{"reason": why}})
 			changed = true
 		}
 	}
@@ -1183,7 +1197,7 @@ func (s *Service) revalidateLocked(st *model.State, now time.Time) (changed bool
 		end := func(status, why string) {
 			r.Status, r.Reason, r.FinishedAt, r.SealedSecret = status, why, &now, ""
 			r.Touch(now)
-			s.Audit.Record(ctx, "task.run_ended", audit.Success, "task_run:"+r.ID, map[string]any{"device_id": r.DeviceID, "status": status, "reason": why})
+			*evs = append(*evs, auditLater{"task.run_ended", "task_run:" + r.ID, map[string]any{"device_id": r.DeviceID, "status": status, "reason": why}})
 			changed = true
 		}
 		switch r.Status {
@@ -1289,7 +1303,9 @@ func (s *Service) dispatch(ctx context.Context, now time.Time) {
 func (s *Service) Purge(ctx context.Context) error {
 	now := s.now()
 	var gone []string
+	schedules := 0
 	err := s.Store.Update(func(st *model.State) error {
+		gone, schedules = nil, 0
 		days := st.Settings.TaskOutputRetentionDays
 		if days <= 0 {
 			days = 90
@@ -1307,6 +1323,7 @@ func (s *Service) Purge(ctx context.Context) error {
 		for id, sch := range st.TaskSchedules {
 			if sch.Finished && !used[id] && sch.UpdatedAt.Before(cut) {
 				delete(st.TaskSchedules, id)
+				schedules++
 			}
 		}
 		return nil
@@ -1314,17 +1331,44 @@ func (s *Service) Purge(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, id := range gone {
-		if s.Blobs != nil {
+	// Output files: those of the runs just deleted, and any left by an earlier
+	// purge that failed half-way (no run of that ID exists any more). One that
+	// cannot be deleted does not stop the rest; it is tried again next run.
+	var firstErr error
+	failed, orphans := 0, 0
+	if s.Blobs != nil {
+		del := map[string]bool{}
+		for _, id := range gone {
+			del[id] = true
+		}
+		if names, err := s.Blobs.List(blobNS); err == nil {
+			s.Store.View(func(st *model.State) {
+				for _, id := range names {
+					if _, ok := st.TaskRuns[id]; !ok && !del[id] {
+						del[id] = true
+						orphans++
+					}
+				}
+			})
+		}
+		for id := range del {
 			if err := s.Blobs.Delete(blobNS, id); err != nil {
-				return err
+				failed++
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
-	if len(gone) > 0 {
-		s.Audit.Record(ctx, "task.retention", audit.Success, "tasks", map[string]any{"runs_deleted": len(gone)})
+	if len(gone) > 0 || schedules > 0 || orphans > 0 || failed > 0 {
+		outcome := audit.Success
+		if failed > 0 {
+			outcome = audit.Failure
+		}
+		s.Audit.Record(ctx, "task.retention", outcome, "tasks", map[string]any{"runs_deleted": len(gone), "schedules_deleted": schedules,
+			"orphan_outputs_deleted": orphans, "outputs_failed": failed})
 	}
-	return nil
+	return firstErr
 }
 
 // ---- the broker (tunnel.Tasks) ------------------------------------------------------------

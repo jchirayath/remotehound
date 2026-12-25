@@ -566,6 +566,23 @@ func TestUnauthenticatedAPIIsRefused(t *testing.T) {
 	}
 }
 
+// An anonymous visit to a Guacamole page bounces to sign-in with the path
+// only: a sealed connect blob in ?data= never reaches the access log inside
+// rd= (THREAT_MODEL I5).
+func TestGuacamoleLoginBounceDropsTheBlob(t *testing.T) {
+	h := start(t)
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(h.srv.URL + "/guacamole/?data=SEALEDBLOB&x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound || loc != "/auth/login?rd="+url.QueryEscape("/guacamole/") {
+		t.Fatalf("bounce %d to %q, want 302 to sign-in with rd=/guacamole/ only", resp.StatusCode, loc)
+	}
+}
+
 func TestOpenRedirectIsBlocked(t *testing.T) {
 	h := start(t)
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
