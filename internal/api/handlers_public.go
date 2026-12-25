@@ -307,7 +307,10 @@ func (s *Server) requireGuacSession(next http.Handler) http.Handler {
 		a := authz.ActorFrom(r.Context())
 		if a.Anonymous() {
 			if r.Method == http.MethodGet && !strings.Contains(r.URL.Path, "/api/") && !strings.Contains(r.URL.Path, "tunnel") {
-				http.Redirect(w, r, "/auth/login?rd="+urlEscape(r.URL.RequestURI()), http.StatusFound)
+				// Back to the path only: the query can hold a sealed connect blob (?data=),
+				// which must not reach access logs inside rd= (URL-encoded, so the log
+				// mask for data= does not see it). A fresh Connect mints a new one.
+				http.Redirect(w, r, "/auth/login?rd="+urlEscape(r.URL.EscapedPath()), http.StatusFound)
 				return
 			}
 			s.fail(w, r, apierr.Unauthenticated())

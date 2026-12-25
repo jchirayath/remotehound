@@ -366,6 +366,30 @@ func TestSafeReturnRejectsWhitespaceTricks(t *testing.T) {
 	}
 }
 
+// The flow cookie is __Host- on https (a sibling host cannot plant one: login
+// CSRF), host-only on Path=/.
+func TestFlowCookieIsHostOnly(t *testing.T) {
+	s := &Sessions{Key: []byte(strings.Repeat("k", 32)), Secure: true}
+	w := httptest.NewRecorder()
+	f := NewFlow("/", "", "")
+	f.Exp = time.Now().Add(time.Minute).Unix()
+	s.setFlow(w, f)
+	cs := w.Result().Cookies()
+	if len(cs) != 1 || cs[0].Name != "__Host-rh_oidc" || cs[0].Path != "/" || cs[0].Domain != "" || !cs[0].Secure {
+		t.Fatalf("flow cookie %+v, want __Host-rh_oidc, Path=/, no Domain, Secure", cs)
+	}
+	r := httptest.NewRequest("GET", "/auth/callback/google", nil)
+	r.AddCookie(&http.Cookie{Name: "rh_oidc", Value: cs[0].Value}) // the old, plantable name
+	if _, err := s.TakeFlow(httptest.NewRecorder(), r); err == nil {
+		t.Fatal("a flow under the old cookie name was accepted")
+	}
+	r = httptest.NewRequest("GET", "/auth/callback/google", nil)
+	r.AddCookie(cs[0])
+	if _, err := s.TakeFlow(httptest.NewRecorder(), r); err != nil {
+		t.Fatalf("the flow cookie was refused: %v", err)
+	}
+}
+
 // Regression: a session cookie must not be accepted as a flow cookie and vice versa.
 func TestCookiePurposesAreSeparated(t *testing.T) {
 	s := &Sessions{Key: []byte(strings.Repeat("k", 32)), Secure: true}
@@ -374,7 +398,7 @@ func TestCookiePurposesAreSeparated(t *testing.T) {
 	r := httptest.NewRequest("GET", "/auth/callback/google", nil)
 	for _, c := range w.Result().Cookies() {
 		if c.Name == SessionCookie {
-			r.AddCookie(&http.Cookie{Name: "rh_oidc", Value: c.Value})
+			r.AddCookie(&http.Cookie{Name: s.flowName(), Value: c.Value})
 		}
 	}
 	if _, err := s.TakeFlow(httptest.NewRecorder(), r); err == nil {
