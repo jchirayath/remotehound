@@ -39,7 +39,7 @@ export default function render(ctx) {
   }
 
   async function sync() {
-    try { const r = await api.post('/api/v1/firewall/sync', {}); paintStatus(r.data); toast('Allowlist applied', { tone: 'success' }) } catch (err) { toastError(err) }
+    try { const r = await api.post('/api/v1/firewall/sync', {}); paintStatus(r.data); layout(r.data); toast('Allowlist applied', { tone: 'success' }) } catch (err) { toastError(err) }
   }
 
   function paintStatus(st) {
@@ -168,7 +168,7 @@ export default function render(ctx) {
     try { await api.del(`/api/v1/firewall/bans/${encodeURIComponent(b.id)}`); toast(`${b.addr} unbanned`, { tone: 'success' }); refresh() } catch (err) { toastError(err) }
   }
 
-  function refresh() { loadStatus(); g.reload(); kg.reload(); og.reload(); bg?.reload() }
+  function refresh() { loadStatus().then(layout); g.reload(); kg.reload(); og.reload(); bg?.reload() }
 
   const listBox = h('section', { 'aria-label': 'Allowlist' })
   const knockBox = h('section', { class: 'card', 'aria-labelledby': 'fw-knock-h' })

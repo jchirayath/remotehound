@@ -253,8 +253,8 @@ export default function render(ctx) {
         // Saves run one at a time, each with every switch as now set, so a quick second flip cannot
         // overwrite the first; a refused save puts its switch back.
         wantOff = toggledOff(wantOff, cat, on)
-        const body = { off: wantOff }
         saving = saving.then(async () => {
+          const body = { off: wantOff } // built when it runs: an earlier save put back after a failure is not sent again
           try {
             const r = await api.put('/api/v1/me/notifications', body)
             n.off = r.data.notifications.off

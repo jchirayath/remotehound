@@ -96,6 +96,7 @@ export function createRouter({ routes, notFound, onRoute }) {
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
     const s = qs.toString()
     globalThis.history.replaceState({}, '', globalThis.location.pathname + (s ? `?${s}` : ''))
+    shown = globalThis.location.pathname + globalThis.location.search // still the page shown: an #anchor jump must not re-render it
   }
 
   // A fragment jump on the page shown (#anchor) also fires popstate: only a real page change re-renders.
