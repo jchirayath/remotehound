@@ -239,6 +239,8 @@ export default function render(ctx) {
 
   /* notifications (ADR-0008): admins only receive them */
   const n = me.notifications || {}
+  let wantOff = [...(n.off || [])]
+  let saving = Promise.resolve()
   const notifyCard = n.receives ? h('section', { class: 'card', 'aria-labelledby': 'pf-notify' },
     h('h2', { id: 'pf-notify', class: 'card__title' }, 'E-mail notifications'),
     n.configured
@@ -247,12 +249,22 @@ export default function render(ctx) {
     h('div', { class: 'notify-list' }, (n.categories || []).map(cat => toggle({
       label: NOTIFY_LABELS[cat] || cat,
       checked: !(n.off || []).includes(cat),
-      onChange: async (on) => {
-        try {
-          const r = await api.put('/api/v1/me/notifications', { off: toggledOff(n.off, cat, on) })
-          n.off = r.data.notifications.off
-          toast(on ? `${NOTIFY_LABELS[cat]}: on` : `${NOTIFY_LABELS[cat]}: off`, { tone: 'success', timeout: 2000 })
-        } catch (err) { toastError(err) }
+      onChange: (on, input) => {
+        // Saves run one at a time, each with every switch as now set, so a quick second flip cannot
+        // overwrite the first; a refused save puts its switch back.
+        wantOff = toggledOff(wantOff, cat, on)
+        const body = { off: wantOff }
+        saving = saving.then(async () => {
+          try {
+            const r = await api.put('/api/v1/me/notifications', body)
+            n.off = r.data.notifications.off
+            toast(on ? `${NOTIFY_LABELS[cat]}: on` : `${NOTIFY_LABELS[cat]}: off`, { tone: 'success', timeout: 2000 })
+          } catch (err) {
+            toastError(err)
+            input.checked = !on
+            wantOff = toggledOff(wantOff, cat, !on)
+          }
+        })
       },
     }).el))) : null
 

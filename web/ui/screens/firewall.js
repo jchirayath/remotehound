@@ -79,7 +79,8 @@ export default function render(ctx) {
       return r.data
     } catch (err) {
       if (err?.name === 'AbortError') return null
-      replace(statusBox, errorState(err, loadStatus))
+      // Retry also builds the sections below when the first load failed (they need the status).
+      replace(statusBox, errorState(err, () => (laidOut ? loadStatus() : start())))
       return null
     }
   }
@@ -173,8 +174,13 @@ export default function render(ctx) {
   const knockBox = h('section', { class: 'card', 'aria-labelledby': 'fw-knock-h' })
   const banBox = h('section', { class: 'card', 'aria-labelledby': 'fw-ban-h', hidden: !writable })
   append(p.body, statusBox, listBox, knockBox, banBox)
-  loadStatus().then(st => {
-    if (st && !st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; banBox.hidden = true; return }
+  let laidOut = false
+  // The sections below depend on the status (knocking, bans, configured): built once it loaded,
+  // never from a failed load (which would claim knocking and bans are off).
+  const layout = (st) => {
+    if (!st || laidOut) return
+    laidOut = true
+    if (!st.configured) { replace(listBox, emptyState('firewall.off')); knockBox.hidden = true; banBox.hidden = true; return }
     if (bg) {
       replace(banBox,
         h('div', { class: 'card__head' },
@@ -194,6 +200,8 @@ export default function render(ctx) {
         ? h('p', { class: 'muted' }, `A device whose address changes runs its knock command to open its new address for a while. Knocks arrive on ${st.knock_ports}.`)
         : banner('info', 'Knocking is off', 'An admin enables it on the firewall helper (RH_FIREWALL_KNOCK_PORTS). See the help.'),
       kg.el, h('h3', { class: 'card__title' }, 'Open by knock now'), og.el)
-  })
+  }
+  const start = () => loadStatus().then(layout)
+  start()
   return p.el
 }

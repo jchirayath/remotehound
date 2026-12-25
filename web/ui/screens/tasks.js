@@ -158,6 +158,8 @@ export default function render(ctx) {
     api.get('/api/v1/devices', { page_size: 200 }).then(r => {
       const sel = devFilter.querySelector('select')
       for (const dv of r.data || []) sel.append(h('option', { value: dv.id }, dv.name))
+      // A device from ?device_id= beyond the first 200 still shows as the filter in force.
+      if (history.device_id && !(r.data || []).some(dv => dv.id === history.device_id)) sel.append(h('option', { value: history.device_id }, history.device_id))
       sel.value = history.device_id
     }).catch((err) => filterUnavailable(devFilter, 'Devices', err))
     const apply = () => { ctx.setQuery({ tab: 'history', ...Object.fromEntries(Object.entries(history).filter(([, v]) => v)) }); hg.reload(history) }

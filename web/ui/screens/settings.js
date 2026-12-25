@@ -226,8 +226,18 @@ export default function render(ctx) {
           options: s.type === 'select' ? s.options.map(o => typeof o === 'string' ? { value: o, label: o } : o) : s.type === 'group' ? [{ value: '', label: 'No default group' }] : undefined,
         })
         if (s.type === 'group') {
-          groups().then(list => { for (const g of list) f.input.append(h('option', { value: g.id }, g.name)); f.set(current[s.k] || '') })
-            .catch((err) => f.setError(optionsUnavailable('Groups', err)))
+          // Until the groups load (or if they fail to), the stored value counts as unchanged: a save of
+          // another field must not clear it. A group deleted since stays selected, marked, until changed.
+          let ready = false
+          const raw = f.get
+          f.get = () => (ready ? raw() : (current[s.k] ?? ''))
+          groups().then(list => {
+            for (const g of list) f.input.append(h('option', { value: g.id }, g.name))
+            const cur = current[s.k] || ''
+            if (cur && !list.some(g => g.id === cur)) f.input.append(h('option', { value: cur }, `Deleted group (${cur})`))
+            f.set(cur)
+            ready = true
+          }).catch((err) => f.setError(optionsUnavailable('Groups', err)))
         }
         // Adapters so changes() compares like with like: an int select, and a list typed one per line.
         if (s.int) { const raw = f.get; f.get = () => Number(raw()) }
