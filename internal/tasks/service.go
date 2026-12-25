@@ -1013,8 +1013,8 @@ func (s *Service) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, e := range evs {
-		s.Audit.Record(ctx, e.event, audit.Success, e.resource, e.attrs)
+	for _, e := range evs { // the system's doing, not whoever's request ran this tick
+		s.Audit.Record(context.Background(), e.event, audit.Success, e.resource, e.attrs)
 	}
 	if sealErr != nil {
 		logx.L().ErrorContext(ctx, "Task password could not be unsealed or sealed", logx.Event("task.secret"), logx.Err(sealErr))
