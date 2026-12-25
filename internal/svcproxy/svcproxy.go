@@ -132,9 +132,9 @@ type Hooks interface {
 
 // Proxy is the handler for every host under Domain.
 type Proxy struct {
-	Domain     string // lower case, e.g. rh-services.net
-	ConsoleURL string // where "open it again" sends people
-	Insecure   bool   // development over http: a cookie without __Host-/Secure
+	Domain     string        // lower case, e.g. rh-services.net
+	ConsoleURL func() string // where "open it again" sends people; read per request (Settings can change it)
+	Insecure   bool          // development over http: a cookie without __Host-/Secure
 	Hooks      Hooks
 	// StripHeaders are request headers never forwarded to a device: the
 	// sign-in proxy's identity headers and shared secret.
@@ -452,7 +452,7 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 	// console, top level, where its own session cookie shows whose it is;
 	// only the link's owner is sent back with a second code. A link sent to
 	// someone else (login CSRF) ends there.
-	if p.ConsoleURL == "" {
+	if p.console() == "" {
 		p.page(w, http.StatusServiceUnavailable, "Not set up", "This server has no public URL, so it cannot check who opens this page.")
 		return
 	}
@@ -467,7 +467,7 @@ func (p *Proxy) redeem(w http.ResponseWriter, r *http.Request, label string, t T
 		SameSite: http.SameSiteLaxMode, MaxAge: int(2 * BounceTTL / time.Second)})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, strings.TrimSuffix(p.ConsoleURL, "/")+ConfirmPath+"?"+url.Values{"c": {code}}.Encode(), http.StatusSeeOther)
+	http.Redirect(w, r, strings.TrimSuffix(p.console(), "/")+ConfirmPath+"?"+url.Values{"c": {code}}.Encode(), http.StatusSeeOther)
 }
 
 // stash keeps l under a new one-time code for BounceTTL and returns the code
@@ -525,7 +525,7 @@ func (p *Proxy) Confirm(w http.ResponseWriter, r *http.Request, o *Owner) {
 	case o == nil:
 		p.Hooks.Denied(r, "wrong_browser", map[string]any{"service": l.target.ServiceID, "owner": l.owner.UserID})
 		p.page(w, http.StatusForbidden, "Sign in to RemoteHound",
-			"This browser is not signed in to RemoteHound at "+p.ConsoleURL+". Sign in there, then open the page again from the device's page.")
+			"This browser is not signed in to RemoteHound at "+p.console()+". Sign in there, then open the page again from the device's page.")
 		return
 	case o.UserID != l.owner.UserID || o.SID != l.owner.SID || o.Gen != l.owner.Gen:
 		p.Hooks.Denied(r, "wrong_browser", map[string]any{"service": l.target.ServiceID, "owner": l.owner.UserID})
@@ -1013,8 +1013,8 @@ func (p *Proxy) pageWith(w http.ResponseWriter, status int, title, msg string, c
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(status)
 	link := ""
-	if consoleLink && p.ConsoleURL != "" {
-		link = `<p><a href="` + html.EscapeString(p.ConsoleURL) + `">Go to RemoteHound</a></p>`
+	if consoleLink && p.console() != "" {
+		link = `<p><a href="` + html.EscapeString(p.console()) + `">Go to RemoteHound</a></p>`
 	}
 	_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>" +
 		html.EscapeString(title) + "</title><h1>" + html.EscapeString(title) + "</h1><p>" + html.EscapeString(msg) + "</p>" + link + "</html>\n"))
@@ -1078,8 +1078,8 @@ func (p *Proxy) certChanged(w http.ResponseWriter, r *http.Request, g *grant, ce
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 	w.WriteHeader(http.StatusConflict) // not a server error: the page is up, its certificate is in question
 	console := ""
-	if p.ConsoleURL != "" {
-		console = `<p><a href="` + html.EscapeString(p.ConsoleURL) + `">Go back to RemoteHound</a></p>`
+	if p.console() != "" {
+		console = `<p><a href="` + html.EscapeString(p.console()) + `">Go back to RemoteHound</a></p>`
 	}
 	_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
 		"<title>The page's certificate changed</title><h1>The page's certificate changed</h1>" +
@@ -1122,4 +1122,12 @@ func (p *Proxy) certContinue(w http.ResponseWriter, r *http.Request, g *grant) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// console is the console's public URL now, or "" when none is set.
+func (p *Proxy) console() string {
+	if p.ConsoleURL == nil {
+		return ""
+	}
+	return p.ConsoleURL()
 }

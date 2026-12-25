@@ -737,6 +737,7 @@ type Filter struct {
 	// Posture: at_risk | weak (a posture weakness at warning or worse) | ok | unknown.
 	Posture   string
 	Online    *bool
+	Pending   bool // never seen (no last_seen_at): filtered before paging, so pages and total agree
 	PageSize  int
 	PageToken string
 }
@@ -761,6 +762,9 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 				continue
 			}
 			v := s.toView(d, byGroup[d.GroupID], st.Settings.RDPCerts())
+			if f.Pending && v.LastSeenAt != nil {
+				continue
+			}
 			hin := healthInput(st, d, &since)
 			hin.Online = v.Online
 			hrep := health.Evaluate(hin)
@@ -814,11 +818,22 @@ func sortViews(v []View, orderBy string) {
 			return strings.ToLower(v[i].Name) > strings.ToLower(v[j].Name)
 		}
 	}
+	// Ties (same name, never seen) break by ID: a total order, so page tokens
+	// (the last ID of a page) never repeat or skip a device between requests.
+	total := func(i, j int) bool {
+		if less(i, j) {
+			return true
+		}
+		if less(j, i) {
+			return false
+		}
+		return v[i].ID < v[j].ID
+	}
 	sort.SliceStable(v, func(i, j int) bool {
 		if desc {
-			return less(j, i)
+			return total(j, i)
 		}
-		return less(i, j)
+		return total(i, j)
 	})
 }
 

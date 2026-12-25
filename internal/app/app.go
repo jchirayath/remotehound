@@ -322,7 +322,7 @@ func New(cfg *config.Config) (*App, error) {
 		RecordingPath: cfg.GuacRecordingPath, Logs: logx.GetRing().Query, Control: ctl,
 	}
 	if cfg.ServiceDomain != "" {
-		srv.WebProxy = &svcproxy.Proxy{Domain: cfg.ServiceDomain, ConsoleURL: publicURL().(string), Insecure: cfg.Development() && cfg.PublicURL.Scheme == "http",
+		srv.WebProxy = &svcproxy.Proxy{Domain: cfg.ServiceDomain, ConsoleURL: func() string { return publicURL().(string) }, Insecure: cfg.Development() && cfg.PublicURL.Scheme == "http",
 			StripHeaders: webStripHeaders(cfg)}
 		srv.WebProxy.Hooks = api.WebHooks{S: srv}
 		devs.WebDomain = cfg.ServiceDomain
@@ -389,10 +389,17 @@ func (a *App) Run(ctx context.Context) error {
 	cancel()
 	shutCtx, done := context.WithTimeout(context.Background(), 20*time.Second)
 	defer done()
-	_ = httpSrv.Shutdown(shutCtx)
-	if a.API != nil && a.API.WebProxy != nil {
-		a.API.WebProxy.EndAll() // WebSockets are hijacked: Shutdown does not close them
+	endWeb := func() {
+		if a.API != nil && a.API.WebProxy != nil {
+			a.API.WebProxy.EndAll()
+		}
 	}
+	// Before Shutdown: a proxied stream (SSE, a long download) from a device page
+	// would hold Shutdown for its whole 20 s; WebSockets are hijacked and never
+	// closed by it. Again after, for anything opened in between (idempotent).
+	endWeb()
+	_ = httpSrv.Shutdown(shutCtx)
+	endWeb()
 	_ = metricsSrv.Shutdown(shutCtx)
 	select { // tunnels close (devices reconnect to the next instance on their own)
 	case <-tunnelDone:

@@ -82,7 +82,7 @@ func setup(t *testing.T, upstream http.Handler) (*Proxy, *fakeHooks, *httptest.S
 	t.Cleanup(up.Close)
 	h := &fakeHooks{target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "http", TargetHost: "localhost", TargetPort: 8123},
 		addr: up.Listener.Addr().String()}
-	p := &Proxy{Domain: "rh-services.net", ConsoleURL: "https://rh.example.com", Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"}}
+	p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"}}
 	t.Cleanup(p.EndAll)
 	return p, h, up
 }
@@ -121,7 +121,7 @@ func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string)
 	t.Helper()
 	w := do(p, "GET", link, hdr)
 	loc := w.Header().Get("Location")
-	if w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, p.ConsoleURL+ConfirmPath+"?c=") {
+	if w.Code != http.StatusSeeOther || !strings.HasPrefix(loc, p.ConsoleURL()+ConfirmPath+"?c=") {
 		t.Fatalf("redeem: %d %s", w.Code, w.Body)
 	}
 	open := cookiePrefixed(t, w, "__Host-rh_svc_open_")
@@ -418,7 +418,7 @@ func TestHTTPSPin(t *testing.T) {
 	}{{"", 200}, {right, 200}, {strings.Repeat("ab:", 31) + "ab", http.StatusBadGateway}} {
 		h := &fakeHooks{addr: up.Listener.Addr().String(),
 			target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "https", TargetHost: "192.168.1.1", TargetPort: 443, CertFingerprint: tc.pin}}
-		p := &Proxy{Domain: "rh-services.net", ConsoleURL: "https://rh.example.com", Hooks: h}
+		p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h}
 		ck := signIn(t, p, h)
 		w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck})
 		if w.Code != tc.want {

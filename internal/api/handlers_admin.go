@@ -669,7 +669,8 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		if u.ETag() != etag || (!gated && userChangeNeedsStepUp(u, in)) {
 			return apierr.Precondition()
 		}
-		losesAdmin := u.Role == model.RoleAdmin && ((in.Role != nil && *in.Role != model.RoleAdmin) || (in.Disabled != nil && *in.Disabled))
+		// Only an enabled admin counts toward the last one (adminCount): a disabled admin may be demoted or deleted.
+		losesAdmin := u.Role == model.RoleAdmin && !u.Disabled && ((in.Role != nil && *in.Role != model.RoleAdmin) || (in.Disabled != nil && *in.Disabled))
 		if losesAdmin && adminCount(st) <= 1 {
 			return apierr.Conflict(apierr.CodeLastAdmin, "This is the last admin. Make someone else admin first.")
 		}
@@ -777,7 +778,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		if id == me.UserID {
 			return apierr.Conflict(apierr.CodeLastAdmin, "You cannot delete yourself.")
 		}
-		if u.Role == model.RoleAdmin && adminCount(st) <= 1 {
+		if u.Role == model.RoleAdmin && !u.Disabled && adminCount(st) <= 1 {
 			return apierr.Conflict(apierr.CodeLastAdmin, "This is the last admin.")
 		}
 		delete(st.Users, id)

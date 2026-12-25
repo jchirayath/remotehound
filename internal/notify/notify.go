@@ -108,8 +108,19 @@ type Notifier struct {
 
 type instant struct {
 	resource, category string
-	msg                message // {{DEVICE}} and {{URL}} are filled at send time
+	msg                message  // {{DEVICE}} and {{URL}} are filled at send time
+	attempts           int      // sends tried so far
+	retry              *targets // after a partial failure: only the targets that failed
 }
+
+// targets names the channels (by ID) and addresses one delivery failed for.
+type targets struct{ channels, addrs []string }
+
+func (t *targets) empty() bool { return t == nil || len(t.channels)+len(t.addrs) == 0 }
+
+// maxSendAttempts bounds how often a queued e-mail is tried (job notify-send,
+// every 10 s): a short SMTP or channel outage delays it, a lasting one drops it.
+const maxSendAttempts = 3
 
 // urlRef is a console link resolved at send time (OnAudit may run under the
 // audit lock, possibly inside a store transaction: it must not read the store).
@@ -781,10 +792,31 @@ func (n *Notifier) SendQueued(ctx context.Context) error {
 	n.queue = nil
 	n.mu.Unlock()
 	var firstErr error
+	var again []instant
 	for _, it := range q {
-		if err := n.deliver(ctx, it.category, n.render(it)); err != nil && firstErr == nil {
+		if ctx.Err() != nil { // the job's time ran out: the rest waits for the next run, untried
+			again = append(again, it)
+			continue
+		}
+		failed, err := n.deliverTo(ctx, []string{it.category}, "", n.render(it), it.retry)
+		if err == nil {
+			continue
+		}
+		if firstErr == nil {
 			firstErr = err
 		}
+		if it.attempts++; it.attempts < maxSendAttempts && !failed.empty() {
+			it.retry = failed // only who missed it: no one gets it twice
+			again = append(again, it)
+		}
+	}
+	if len(again) > 0 {
+		n.mu.Lock()
+		n.queue = append(again, n.queue...) // oldest first
+		if len(n.queue) > maxQueue {
+			n.queue = n.queue[:maxQueue]
+		}
+		n.mu.Unlock()
 	}
 	return firstErr
 }
@@ -1005,7 +1037,15 @@ func (n *Notifier) deliverAny(ctx context.Context, categories []string, m messag
 // deliverExcept is deliverAny, leaving out every channel and recipient that
 // wants except (they got the fuller message already).
 func (n *Notifier) deliverExcept(ctx context.Context, categories []string, except string, m message) error {
+	_, err := n.deliverTo(ctx, categories, except, m, nil)
+	return err
+}
+
+// deliverTo is deliverExcept limited to only's targets when only is set, and
+// reports the targets that failed.
+func (n *Notifier) deliverTo(ctx context.Context, categories []string, except string, m message, only *targets) (*targets, error) {
 	category := categories[0]
+	failed := &targets{}
 	subject, body := m.subject(), m.text()
 	n.mu.Lock()
 	chs := append([]Channel(nil), n.channels...)
@@ -1015,8 +1055,14 @@ func (n *Notifier) deliverExcept(ctx context.Context, categories []string, excep
 		if !slices.ContainsFunc(categories, c.wants) || (except != "" && c.wants(except)) {
 			continue
 		}
-		if err := n.sendChannel(ctx, c, subject, body); err != nil && firstErr == nil {
-			firstErr = err
+		if only != nil && !slices.Contains(only.channels, c.ID) {
+			continue
+		}
+		if err := n.sendChannel(ctx, c, subject, body); err != nil {
+			failed.channels = append(failed.channels, c.ID)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	var to []string
@@ -1037,6 +1083,9 @@ func (n *Notifier) deliverExcept(ctx context.Context, categories []string, excep
 		to = append(slices.Clone(to), m.owner)
 	}
 	for _, addr := range to {
+		if only != nil && !slices.Contains(only.addrs, addr) {
+			continue
+		}
 		footer := "You get this because you are a RemoteHound admin. Choose which notifications you get on your Profile."
 		if addr == m.owner {
 			footer = "You get this because it is about your RemoteHound account. It cannot be turned off."
@@ -1046,6 +1095,7 @@ func (n *Notifier) deliverExcept(ctx context.Context, categories []string, excep
 		if err != nil {
 			n.stats.Failed++
 			n.stats.LastError = err.Error()
+			failed.addrs = append(failed.addrs, addr)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -1060,7 +1110,7 @@ func (n *Notifier) deliverExcept(ctx context.Context, categories []string, excep
 			logx.L().InfoContext(ctx, "Notification e-mail sent", logx.Event("notify.sent"), slog.String("app.category", category))
 		}
 	}
-	return firstErr
+	return failed, firstErr
 }
 
 // Test sends a test e-mail to one address (Settings → Send test e-mail).
