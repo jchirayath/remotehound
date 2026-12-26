@@ -24,6 +24,8 @@ In Chrome and Edge, the browser asks once to let RemoteHound see what you copied
 
 With the permission allowed, each time you press Cmd or Ctrl in a session's tab, the text on your clipboard is sent to that session if it changed, so it is ready to paste. In a desktop session it lands on the remote machine's clipboard, where its programs, and anyone else signed in to it or sharing your session, can read it. Copy a password just before pasting it, not before opening a session you would not trust with it.
 
+Files you upload to or download from a device in a session are recorded in the [audit log](/docs/audit) with their name, direction and, for a download, size. After 90 days the name is replaced by a hash. Clipboard text is not recorded.
+
 ## Shared with me
 
 Sessions other people invited you to, with a badge showing your access (*view only* or *control*). Select **Join** to open the session in a new tab (in the same tab on a phone).

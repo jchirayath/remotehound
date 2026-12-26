@@ -39,7 +39,26 @@ type Authenticator struct {
 	// OnAccessChange runs after Resolve changed a user's role (an IdP group
 	// mapping change), so live desktop sessions can be ended (api.endUserAccess).
 	OnAccessChange func(ctx context.Context, userID, reason string)
+
+	// proxyRefused bounds the auth.login denied records of proxy mode, where
+	// every request of someone without access is refused again.
+	proxyRefused logx.Throttle
 }
+
+// Proxy-mode refusals are audited at most once per address and reason an
+// hour (the next record carries held_back); every one is still a debug line.
+const (
+	proxyRefusedEvery = time.Hour
+	proxyRefusedMax   = 4096
+)
+
+// RefusedEmailFor is how long the email of a refused sign-in by someone who
+// is not a user stays readable in the audit log; after it, a keyed hash
+// (audit.RedactAfter) that still links the same address across records.
+const RefusedEmailFor = 30 * 24 * time.Hour
+
+// msgDisabled is the refusal of a disabled account (RefusalReason).
+const msgDisabled = "Your RemoteHound account is disabled."
 
 // timeouts reads the two session limits: only those fields, not a copy of
 // all of Settings (its slices and maps included). It runs for every request
@@ -151,10 +170,74 @@ func (a *Authenticator) fromProxy(r *http.Request) (*authz.Actor, *Session) {
 	}
 	u, err := a.Resolve(r.Context(), id, "", false)
 	if err != nil {
+		a.proxyDenied(r, id, err)
 		return nil, nil
 	}
 	sid := "proxy:" + u.ID + ":" + strconv.Itoa(u.SessionGen)
 	return authz.ActorOf(u), &Session{UserID: u.ID, Gen: u.SessionGen, SID: sid, CSRF: a.Sessions.CSRFToken(sid), LastSeen: a.Sessions.now()}
+}
+
+// proxyDenied audits a refused proxy sign-in (auth.login denied), at most
+// once per address and reason an hour.
+func (a *Authenticator) proxyDenied(r *http.Request, id Identity, err error) {
+	reason := RefusalReason(err)
+	logx.L().DebugContext(r.Context(), "Proxy sign-in refused", logx.Event("auth.proxy_rejected"), slog.String("app.reason", reason))
+	ok, held := a.proxyRefused.Allow(id.Email+"\x00"+reason, a.now(), proxyRefusedEvery, proxyRefusedMax)
+	if !ok {
+		return
+	}
+	attrs := map[string]any{"provider": id.Provider, "email": a.RefusedEmail(id.Email), "reason": reason}
+	if held > 0 {
+		attrs["held_back"] = held
+	}
+	a.Audit.Record(r.Context(), "auth.login", audit.Denied, "", attrs)
+}
+
+// RefusalReason names why Resolve refused a sign-in, for the audit record.
+func RefusalReason(err error) string {
+	e := apierr.As(err)
+	switch {
+	case e == nil:
+		return "error"
+	case e.Code == apierr.CodeEmailInUse:
+		return "email_in_use"
+	case e.Detail == msgDisabled:
+		return "disabled"
+	case e.Status == http.StatusNotFound:
+		return "user_not_found"
+	case e.Status == http.StatusConflict:
+		return "identity_in_use"
+	}
+	return "not_authorized"
+}
+
+// RefusedEmail is the email attr of a refused sign-in: a user's own address
+// as it is, anyone else's readable for RefusedEmailFor, then a keyed hash.
+func (a *Authenticator) RefusedEmail(email string) any {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return ""
+	}
+	known := false
+	a.Store.View(func(s *model.State) {
+		for _, u := range s.Users {
+			if strings.EqualFold(u.Email, email) {
+				known = true
+				return
+			}
+		}
+	})
+	if known {
+		return email
+	}
+	return audit.RedactAfter(email, RefusedEmailFor)
+}
+
+func (a *Authenticator) now() time.Time {
+	if a.Sessions != nil {
+		return a.Sessions.now()
+	}
+	return time.Now()
 }
 
 // ProxySubjectProvider is the identity namespace for proxy users keyed on
@@ -189,9 +272,10 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 		}
 	}
 	var out *model.User
-	roleChanged := false
+	roleChanged, created := false, false
+	roleFrom := ""
 	err := a.Store.Update(func(s *model.State) error {
-		roleChanged = false
+		roleChanged, created, roleFrom = false, false, ""
 		now := time.Now().UTC()
 		mapped := mappedRole(s.Settings.RolesMap, id.Groups)
 		var u *model.User
@@ -270,14 +354,16 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 				Email: id.Email, DisplayName: personName(id.Name), Role: role, GroupIDs: []string{}, Theme: "system"}
 			link(u)
 			s.Users[u.ID] = u
+			created = true
 		} else if remap(s, u, mapped) {
+			roleFrom = u.Role
 			u.Role = mapped
 			u.SessionGen++ // new rights apply now, as for an admin's edit
 			u.Touch(now)
 			roleChanged = true
 		}
 		if u.Disabled {
-			return apierr.Forbidden("Your RemoteHound account is disabled.")
+			return apierr.Forbidden(msgDisabled)
 		}
 		// Fill an empty name, and replace one an earlier sign-in stored from a
 		// proxy header that carried an ID instead of a name.
@@ -295,6 +381,17 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 		out = &cp
 		return nil
 	})
+	if err == nil && (created || roleChanged) {
+		// Each is a state change of its own; the sign-in itself is auth.login
+		// (recorded by the caller for an interactive one).
+		uctx := authz.WithActor(ctx, &authz.Actor{UserID: out.ID, Email: out.Email, Role: out.Role})
+		if created {
+			a.Audit.Record(uctx, "user.create", audit.Success, "user:"+out.ID, map[string]any{"role": out.Role, "provider": id.Provider, "by": "sign_in"})
+		}
+		if roleChanged {
+			a.Audit.Record(uctx, "user.role_mapped", audit.Success, "user:"+out.ID, map[string]any{"from": roleFrom, "to": out.Role, "provider": id.Provider})
+		}
+	}
 	if err == nil && roleChanged && a.OnAccessChange != nil {
 		a.OnAccessChange(ctx, out.ID, "role_mapping")
 	}
@@ -323,7 +420,7 @@ func (a *Authenticator) lookup(id Identity) (out *model.User, ok bool, err error
 			return
 		}
 		if u.Disabled {
-			err, ok = apierr.Forbidden("Your RemoteHound account is disabled."), true
+			err, ok = apierr.Forbidden(msgDisabled), true
 			return
 		}
 		if remap(s, u, mappedRole(s.Settings.RolesMap, id.Groups)) {

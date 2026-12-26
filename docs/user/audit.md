@@ -18,3 +18,16 @@ Expand a row to see its details. Select its request ID to open the matching [log
 Filter by **Event** name and **Outcome**. **Download CSV** gets the full filtered log from the server. The grid's **CSV** and **JSON** buttons export only the rows loaded on screen.
 
 Audit events are kept for the period set in [Settings](/docs/settings) (365 days by default). Only Admins can read the audit log.
+
+## Details that become a hash
+
+A few details are kept readable only for a while, then the retention job replaces them with a keyed hash that starts with `hmac:`:
+
+- the email address of a refused sign-in by someone who is not a RemoteHound user: after **30 days**;
+- the name of a file moved in a remote session (`session.file_transfer`): after **90 days**.
+
+The same address or name always gives the same hash, so you can still see that two records are about the same one, but not read it. A user's own address is never hashed. Replacing a detail does not break the hash chain: the chain covers the hash from the start, and `audit-verify` checks that a detail not yet replaced still matches it. The server's log lines show only the hash, from the start.
+
+## File transfers
+
+Every file uploaded to or downloaded from a device inside a remote session (drag and drop, the file browser of an RDP drive or SFTP) is recorded as `session.file_transfer`: the direction, the file name, the person, the device and the session. A download also records its size. An upload is recorded once when it starts, whatever its size; Guacamole sends it in pieces and never says how big it is, so uploads have no size.

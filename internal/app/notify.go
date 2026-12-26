@@ -83,6 +83,17 @@ func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec n
 			slices.Sort(out)
 			return out
 		},
+		// The address of the person an alert is about (a disabled account
+		// still gets it: they may need to know their link was misused).
+		UserEmail: func(id string) string {
+			var out string
+			st.View(func(s *model.State) {
+				if u, ok := s.Users[id]; ok {
+					out = u.Email
+				}
+			})
+			return out
+		},
 		PublicURL: func() string {
 			var u string
 			st.View(func(s *model.State) { u = s.Settings.PublicURL })

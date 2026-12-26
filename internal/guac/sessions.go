@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,9 +67,50 @@ type tokenInfo struct {
 	userID    string
 	sid       string
 	lastUsed  time.Time
-	open      int       // live WebSocket tunnels through the proxy
-	signIn    uint64    // order of the latest sign-in answered with this token; 0: none
-	keepUntil time.Time // until then KeepOlder may answer once for a token from an earlier sign-in
+	open      int                  // live WebSocket tunnels through the proxy
+	signIn    uint64               // order of the latest sign-in answered with this token; 0: none
+	keepUntil time.Time            // until then KeepOlder may answer once for a token from an earlier sign-in
+	conns     []string             // the connection IDs (or joined IDs) of the blob it was redeemed for
+	uploads   map[string]time.Time // upload stream (tunnel, index, name) -> its last chunk (FirstChunk)
+}
+
+// Upload chunks of one file arrive back to back; a stream idle this long is
+// a new upload when it is used again (Guacamole reuses stream indexes).
+const (
+	uploadIdle       = 2 * time.Minute
+	maxUploadStreams = 64 // per token
+)
+
+// FirstChunk reports whether an upload chunk through token starts a file
+// (nothing was sent to that stream for uploadIdle), so a file in many chunks
+// is audited once. Unknown token: true.
+func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ti, ok := s.tokens[token]
+	if !ok {
+		return true
+	}
+	key := t.Tunnel + "\x00" + strconv.Itoa(t.Index) + "\x00" + t.Name
+	last, seen := ti.uploads[key]
+	if ti.uploads == nil {
+		ti.uploads = map[string]time.Time{}
+	}
+	if !seen && len(ti.uploads) >= maxUploadStreams {
+		for k, at := range ti.uploads {
+			if now.Sub(at) >= uploadIdle {
+				delete(ti.uploads, k)
+			}
+		}
+		if len(ti.uploads) >= maxUploadStreams { // still full: forget one
+			for k := range ti.uploads {
+				delete(ti.uploads, k)
+				break
+			}
+		}
+	}
+	ti.uploads[key] = now
+	return !seen || now.Sub(last) >= uploadIdle
 }
 
 type blobInfo struct {
@@ -181,6 +223,7 @@ func (s *Sessions) Redeemed(ctx context.Context, o Owner, data, token string, bo
 	s.bindLocked(token, o, now)
 	if t, ok := s.tokens[token]; ok && t.userID == userID {
 		s.signedInLocked(t, now)
+		t.conns = blobConns(s.Key, data)
 	}
 	s.mu.Unlock()
 	return true
@@ -242,8 +285,44 @@ func (s *Sessions) Bind(ctx context.Context, token string, o Owner, gen uint64, 
 		return false
 	}
 	s.bindLocked(token, o, now)
+	if t, ok := s.tokens[token]; ok && len(t.conns) == 0 {
+		for _, p := range presented { // another token for the same session: same connections
+			if pt := s.tokens[p]; pt != nil && pt != t {
+				t.conns = append(t.conns, pt.conns...)
+			}
+		}
+	}
 	s.mu.Unlock()
 	return true
+}
+
+// Connections returns the connection IDs of the blob token was redeemed for
+// (a joined session's ID for a join), nil for a token it does not track.
+func (s *Sessions) Connections(token string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t, ok := s.tokens[token]; ok {
+		return slices.Clone(t.conns)
+	}
+	return nil
+}
+
+// blobConns lists a blob's connection IDs (ID, or Join for a join).
+func blobConns(key []byte, data string) []string {
+	d, err := Open(key, data)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, c := range d.Connections {
+		switch {
+		case c.ID != "":
+			out = append(out, c.ID)
+		case c.Join != "":
+			out = append(out, c.Join)
+		}
+	}
+	return out
 }
 
 func (s *Sessions) bindLocked(token string, o Owner, now time.Time) {

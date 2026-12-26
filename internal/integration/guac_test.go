@@ -72,6 +72,10 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 			b, _ := io.ReadAll(r.Body)
 			f.upload = "ct=" + r.Header.Get("Content-Type") + " token=" + r.URL.Query().Get("token") + " body=" + string(b)
 			w.WriteHeader(204)
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/streams/"):
+			// A download: the stream's bytes (Guacamole sends no length).
+			w.Header().Set("Content-Type", "application/octet-stream")
+			io.WriteString(w, "DOWNLOADED-BYTES")
 		default:
 			b, _ := io.ReadAll(r.Body)
 			form, _ := url.ParseQuery(string(b))

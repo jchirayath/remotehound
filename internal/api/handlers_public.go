@@ -236,10 +236,9 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.Auth.Resolve(r.Context(), id, linkTo, true)
 	if err != nil {
-		attrs := map[string]any{"provider": p.ID(), "email": id.Email}
-		if e := apierr.As(err); e != nil && e.Code == apierr.CodeEmailInUse {
-			attrs["reason"] = "email_in_use"
-		}
+		// Someone who is not a user: their email is readable for 30 days,
+		// then a keyed hash (auth.RefusedEmail).
+		attrs := map[string]any{"provider": p.ID(), "email": s.Auth.RefusedEmail(id.Email), "reason": auth.RefusalReason(err)}
 		s.Audit.Record(r.Context(), "auth.login", audit.Denied, "", attrs)
 		s.fail(w, r, err)
 		return

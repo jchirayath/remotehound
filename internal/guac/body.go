@@ -3,6 +3,7 @@ package guac
 import (
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -32,23 +33,62 @@ func AmbiguousTokensPath(r *http.Request) bool {
 // the token rides in ?token=. Neither Tomcat nor Jersey reads form fields from
 // an untyped body, so the chunk carries no token the gate could miss.
 func IsStreamUpload(r *http.Request, base string) bool {
-	if r.Method != http.MethodPost {
-		return false
+	t, ok := StreamTransfer(r, base)
+	return ok && t.Direction == Upload
+}
+
+// Transfer directions, as the audit records them.
+const (
+	Upload   = "upload"   // browser → remote machine
+	Download = "download" // remote machine → browser
+)
+
+// Transfer is one request of Guacamole's stream resource
+// (<base>/api/session/tunnels/<tunnel>/streams/<index>/<filename>): every file
+// the web app moves goes through it, whatever the protocol (RDP drive,
+// SFTP, a file the remote side offers). Uploads POST the file, in chunks;
+// a download is one GET of the whole stream.
+type Transfer struct {
+	Direction string
+	Tunnel    string
+	Index     int
+	Name      string // the file name the web app put in the path (decoded)
+}
+
+// StreamTransfer reports r as a Transfer when it is a stream request spelled
+// exactly (POST or GET, no path parameter anywhere).
+func StreamTransfer(r *http.Request, base string) (Transfer, bool) {
+	dir := ""
+	switch r.Method {
+	case http.MethodPost:
+		dir = Upload
+	case http.MethodGet:
+		dir = Download
+	default:
+		return Transfer{}, false
 	}
 	p := r.URL.EscapedPath()
 	if strings.Contains(p, ";") || strings.Contains(strings.ToLower(p), "%3b") {
-		return false
+		return Transfer{}, false
 	}
 	rest, ok := strings.CutPrefix(p, base+"/api/session/tunnels/")
 	if !ok {
-		return false
+		return Transfer{}, false
 	}
 	seg := strings.Split(rest, "/")
 	if len(seg) != 4 || seg[0] == "" || seg[1] != "streams" || seg[3] == "" {
-		return false
+		return Transfer{}, false
 	}
-	_, err := strconv.ParseUint(seg[2], 10, 31)
-	return err == nil
+	idx, err := strconv.ParseUint(seg[2], 10, 31)
+	if err != nil {
+		return Transfer{}, false
+	}
+	tunnel, err1 := url.PathUnescape(seg[0])
+	name, err2 := url.PathUnescape(seg[3])
+	if err1 != nil || err2 != nil {
+		return Transfer{}, false
+	}
+	return Transfer{Direction: dir, Tunnel: tunnel, Index: int(idx), Name: name}, true
 }
 
 // Body kinds of a request headed for Guacamole. The gate (which looks for

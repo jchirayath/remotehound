@@ -43,6 +43,9 @@ const (
 	kindPosture      = "posture"       // a device was quarantined (ADR-0015)
 	kindIntegrity    = "integrity"     // a sign that the server's secrets or files are misused (ADR-0018)
 	kindNotice       = "notice"        // tests and anything else
+	kindAccount      = "account"       // a role changed at sign-in; the daily sign-in digest
+	kindCloned       = "cloned"        // a passkey's signature counter went backwards
+	kindLinkMisuse   = "link_misuse"   // a web-page link used by a browser that is not its owner's
 )
 
 var (
@@ -72,6 +75,9 @@ var kinds = map[string]kind{
 	kindPosture:      withLabel(danger, "At risk", "⚠️"),
 	kindIntegrity:    withLabel(danger, "Integrity", "🛑"),
 	kindNotice:       withLabel(info, "Notice", "ℹ️"),
+	kindAccount:      withLabel(warning, "Account", "👤"),
+	kindCloned:       withLabel(danger, "Passkey warning", "🔑"),
+	kindLinkMisuse:   withLabel(danger, "Link misuse", "🔗"),
 }
 
 // Neutral tokens (light, dark): surface.raised, surface.base, text.primary,
@@ -103,7 +109,10 @@ type message struct {
 	url    string // button target (may start with {{URL}})
 	after  string // closing paragraph (digests)
 	owner  string // also sent to this address, whatever its owner opted out of
-	geo    bool   // a fact holds an IP location: credit DB-IP (its license asks for it)
+	// ownerID: like owner, a user ID whose address is looked up at send time
+	// (Notifier.UserEmail), for events whose actor is not the person affected.
+	ownerID string
+	geo     bool // a fact holds an IP location: credit DB-IP (its license asks for it)
 }
 
 func (m message) k() kind {
