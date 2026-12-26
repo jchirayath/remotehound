@@ -349,6 +349,9 @@ func TestTransferAfterTheSessionEndedKeepsItsDevice(t *testing.T) {
 	evs := waitTransfers(h, 1)
 	if len(evs) != 1 || evs[0].Resource != "device:dev_xfer" || evs[0].Attrs["session_id"] != "ses_xfer" {
 		t.Fatalf("transfer after the end: %d %+v", resp.StatusCode, evs)
+	}
+}
+
 // fullChunk: a chunk of the size Guacamole's web app sends for all but the
 // last part of a file.
 var fullChunk = strings.Repeat("x", guac.UploadChunkSize)

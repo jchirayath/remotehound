@@ -179,8 +179,8 @@ func TestAmbiguousStreamPath(t *testing.T) {
 		"/guacamole/API/session/tunnels/abc/streams/3/f.bin":   true,
 		"/guacamole/api/session/tunnels/abc;x/streams/3/f.bin": true,
 		"/guacamole/api%3bx/session/tunnels/abc/streams/3/f":   true,
-		b + "protocol":          false,
-		"/guacamole/api/tokens": false,
+		b + "protocol":                               false,
+		"/guacamole/api/tokens":                      false,
 		"/other/api/session/tunnels/abc/streams/x/f": false,
 	} {
 		r := httptest.NewRequest("GET", "http://h"+p, nil)
