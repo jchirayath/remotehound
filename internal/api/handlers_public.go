@@ -228,6 +228,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	if linkTo != "" {
 		// Linking requires the same signed-in user who started it.
 		if a := authz.ActorFrom(r.Context()); a.Anonymous() || a.UserID != linkTo {
+			// A planted or stolen link flow: worth a record like any refused sign-in.
+			s.Audit.Record(r.Context(), "auth.identity_link", audit.Denied, "user:"+linkTo, map[string]any{"provider": p.ID(), "reason": "not_link_owner"})
 			s.fail(w, r, apierr.Forbidden("Sign in first, then link another account from your profile."))
 			return
 		}
