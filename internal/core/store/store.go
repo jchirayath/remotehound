@@ -52,6 +52,9 @@ type FileStore struct {
 	// process knows (read at Open, or written by persist). DiskChanged
 	// compares the file with it (ADR-0018).
 	lastSum [32]byte
+	// writes counts changes of lastSum, so DiskChanged, which reads the file
+	// without the lock, can tell a write of ours landed meanwhile.
+	writes uint64
 	// mac: when set (SetMAC), each write also writes state.json.mac, a keyed
 	// checksum that VerifyMAC checks at the next start.
 	mac func([]byte) []byte
@@ -291,6 +294,7 @@ func (fs *FileStore) persist(s *model.State) (err error) {
 		return err
 	}
 	fs.lastSum = sha256.Sum256(b)
+	fs.writes++
 	if fs.mac != nil {
 		// After the rename: a crash in between leaves a checksum that does not
 		// match, which the next start reports (and says may be a crash). The
