@@ -204,7 +204,8 @@ const fileNameFor = 90 * 24 * time.Hour
 // The record is written in a defer, so a download the client abandons (the
 // reverse proxy then aborts the handler with a panic, which is passed on) is
 // still recorded: failure, aborted true, with the bytes sent so far. A
-// failed request is recorded at most once per token and stream a minute.
+// failed request that moved no data is recorded at most once per token and
+// stream a minute.
 func (s *Server) guacTransfer(w http.ResponseWriter, r *http.Request, next http.Handler, tr guac.Transfer, tok string) {
 	cw := &countingWriter{ResponseWriter: w}
 	defer func() {
@@ -231,7 +232,10 @@ func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, c
 		return
 	}
 	attrs := map[string]any{"direction": tr.Direction, "file_name": audit.RedactAfter(truncate(tr.Name, 255), fileNameFor), "stream": tr.Index}
-	if failed {
+	// Only failures that moved no file data are throttled: a download that
+	// sent bytes (aborted or not) is always recorded; an accepted upload
+	// chunk is not a failure.
+	if failed && !(tr.Direction == guac.Download && cw.n > 0) {
 		key := tok + "\x00" + tr.Direction + "\x00" + tr.Tunnel + "\x00" + strconv.Itoa(tr.Index) + "\x00" + tr.Name
 		ok, held := s.xferFailed.Allow(key, now, xferFailedEvery, 4096)
 		if !ok {

@@ -170,3 +170,59 @@ func TestProxyRequestsThatAreNotSignInsAreNotAudited(t *testing.T) {
 		t.Fatalf("recorded: %+v", evs)
 	}
 }
+
+// A pre-authorized user's first proxy sign-in binds the proxy identity to
+// them: one auth.identity_link (first_sign_in), and nothing on later requests.
+func TestProxyFirstSignInOfAPreAuthorizedUserIsAudited(t *testing.T) {
+	now := time.Now()
+	a, l := auditedAuth(t, &now)
+	_ = a.Store.Update(func(s *model.State) error {
+		s.Users["usr_pre"] = &model.User{Meta: model.Meta{ID: "usr_pre", Version: 1}, Email: "pre@example.com", Role: model.RoleOperator}
+		return nil
+	})
+	for range 3 {
+		proxyRequest(a, "pre@example.com", "")
+	}
+	evs := events(l, "auth.identity_link")
+	if len(evs) != 1 {
+		t.Fatalf("identity_link records: %d", len(evs))
+	}
+	e := evs[0]
+	if e.Outcome != audit.Success || e.Resource != "user:usr_pre" || e.Attrs["provider"] != "proxy" || e.Attrs["first_sign_in"] != true || e.UserEmail != "pre@example.com" {
+		t.Fatalf("record: %+v", e)
+	}
+	if n := len(events(l, "user.create")); n != 0 {
+		t.Fatalf("binding recorded as a creation: %d", n)
+	}
+}
+
+// Turning on RH_PROXY_SUBJECT_HEADER converts a user's email-keyed proxy
+// identity to the subject on their next sign-in: one auth.identity_link
+// (migrated_from proxy), and nothing after.
+func TestProxySubjectMigrationIsAudited(t *testing.T) {
+	now := time.Now()
+	a, l := auditedAuth(t, &now)
+	_ = a.Store.Update(func(s *model.State) error {
+		s.Users["usr_old"] = &model.User{Meta: model.Meta{ID: "usr_old", Version: 1}, Email: "old@example.com", Role: model.RoleOperator,
+			Identities: []model.UserIdentity{{Provider: "proxy", Subject: "old@example.com", Email: "old@example.com"}}}
+		return nil
+	})
+	a.ProxySubject = "X-Auth-Request-User"
+	for range 3 {
+		r := httptest.NewRequest("GET", "/api/v1/me", nil)
+		r.RemoteAddr = "10.1.2.3:5555"
+		r.Header.Set("X-RemoteHound-Proxy-Secret", "proxy-secret")
+		r.Header.Set("X-Forwarded-Email", "old@example.com")
+		r.Header.Set("X-Auth-Request-User", "subject-123")
+		if actor, _ := a.Authenticate(httptest.NewRecorder(), r); actor == nil || actor.UserID != "usr_old" {
+			t.Fatalf("not signed in as the migrated user: %+v", actor)
+		}
+	}
+	evs := events(l, "auth.identity_link")
+	if len(evs) != 1 {
+		t.Fatalf("identity_link records: %d", len(evs))
+	}
+	if e := evs[0]; e.Resource != "user:usr_old" || e.Attrs["provider"] != ProxySubjectProvider || e.Attrs["migrated_from"] != "proxy" || e.Attrs["first_sign_in"] != nil {
+		t.Fatalf("record: %+v", e)
+	}
+}

@@ -253,3 +253,31 @@ func TestGuacamoleNearMissStreamPathsAreRefused(t *testing.T) {
 		t.Fatalf("exact form: %d", c)
 	}
 }
+
+// Aborted downloads that moved data are never throttled away: each one on
+// the same stream is recorded.
+func TestGuacamoleRepeatedAbortedDownloadsAreAllAudited(t *testing.T) {
+	h, tok, _ := transferEnv(t)
+	for i := range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "GET", h.srv.URL+xferStream+"2/slow.bin?token="+tok, nil)
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 7)
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		resp.Body.Close()
+		if evs := waitTransfers(h, i+1); len(evs) != i+1 {
+			t.Fatalf("aborted download %d not recorded (%d records)", i+1, len(evs))
+		}
+	}
+	for _, e := range transfers(h) {
+		if e.Attrs["aborted"] != true || e.Attrs["bytes"] != int64(7) {
+			t.Fatalf("record: %+v", e.Attrs)
+		}
+	}
+}

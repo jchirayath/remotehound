@@ -272,10 +272,10 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 		}
 	}
 	var out *model.User
-	roleChanged, created := false, false
+	roleChanged, created, bound, migrated := false, false, false, false
 	roleFrom := ""
 	err := a.Store.Update(func(s *model.State) error {
-		roleChanged, created, roleFrom = false, false, ""
+		roleChanged, created, bound, migrated, roleFrom = false, false, false, false, ""
 		now := time.Now().UTC()
 		mapped := mappedRole(s.Settings.RolesMap, id.Groups)
 		var u *model.User
@@ -293,7 +293,7 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 					if c.Identities[i].Provider == "proxy" && c.Identities[i].Subject == id.MigrateFrom {
 						c.Identities[i].Provider, c.Identities[i].Subject = id.Provider, id.Subject // the email no longer identifies anyone
 						c.Touch(now)
-						u = c
+						u, migrated = c, true
 					}
 				}
 				if u != nil {
@@ -320,7 +320,7 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 		case u == nil && id.Email != "" && id.EmailVerified:
 			for _, c := range s.Users {
 				if len(c.Identities) == 0 && strings.EqualFold(c.Email, id.Email) {
-					u = c
+					u, bound = c, true
 					link(u)
 					break
 				}
@@ -381,12 +381,22 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 		out = &cp
 		return nil
 	})
-	if err == nil && (created || roleChanged) {
+	if err == nil && (created || roleChanged || bound || migrated) {
 		// Each is a state change of its own; the sign-in itself is auth.login
 		// (recorded by the caller for an interactive one).
 		uctx := authz.WithActor(ctx, &authz.Actor{UserID: out.ID, Email: out.Email, Role: out.Role})
 		if created {
 			a.Audit.Record(uctx, "user.create", audit.Success, "user:"+out.ID, map[string]any{"role": out.Role, "provider": id.Provider, "by": "sign_in"})
+		}
+		switch {
+		case bound:
+			// A pre-authorized user's first sign-in binds this identity to them
+			// (an explicit link from the Profile is audited by its callback).
+			a.Audit.Record(uctx, "auth.identity_link", audit.Success, "user:"+out.ID, map[string]any{"provider": id.Provider, "first_sign_in": true})
+		case migrated:
+			// RH_PROXY_SUBJECT_HEADER turned on: the email-keyed proxy identity
+			// is now keyed on the IdP's subject.
+			a.Audit.Record(uctx, "auth.identity_link", audit.Success, "user:"+out.ID, map[string]any{"provider": id.Provider, "migrated_from": "proxy"})
 		}
 		if roleChanged {
 			a.Audit.Record(uctx, "user.role_mapped", audit.Success, "user:"+out.ID, map[string]any{"from": roleFrom, "to": out.Role, "provider": id.Provider})
