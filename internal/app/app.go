@@ -323,7 +323,7 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	if cfg.ServiceDomain != "" {
 		srv.WebProxy = &svcproxy.Proxy{Domain: cfg.ServiceDomain, ConsoleURL: func() string { return publicURL().(string) }, Insecure: cfg.Development() && cfg.PublicURL.Scheme == "http",
-			StripHeaders: webStripHeaders(cfg)}
+			StripHeaders: webStripHeaders(cfg), MarkerMAC: func(b []byte) []byte { return sessions.MAC("svc-marker", b) }}
 		srv.WebProxy.Hooks = api.WebHooks{S: srv}
 		devs.WebDomain = cfg.ServiceDomain
 		devs.EndWeb = srv.WebProxy.EndSession

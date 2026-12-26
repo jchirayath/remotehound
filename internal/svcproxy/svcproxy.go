@@ -25,8 +25,10 @@
 // Service-Worker: script is refused): one would keep answering for the page
 // after access ended, where the proxy no longer sees the requests. When a
 // sign-in or public link has ended, the host's answers to a browser that
-// still presents its cookie carry Clear-Site-Data: "storage", which also
-// unregisters any service worker. Every proxied answer has Vary:
+// presents the host's marker cookie carry Clear-Site-Data: "storage", which
+// also unregisters any service worker. The marker is set with the access
+// cookie, outlives it (30 days), grants nothing and is a MAC of the host's
+// label, so a made-up one wipes nothing and tells nobody anything. Every proxied answer has Vary:
 // Service-Worker, so the HTTP cache cannot hand a plain fetch's copy of a
 // script to a service worker request.
 package svcproxy
@@ -75,6 +77,9 @@ const (
 	maxPerUser     = 16 // sign-ins per person; a 17th ends their oldest
 	headerTimeout  = 60 * time.Second
 	handshakeLimit = 10 * time.Second
+	// MarkerMaxAge: how long a host's marker cookie (no access, only "this
+	// browser opened this host") outlives any sign-in or link on it.
+	MarkerMaxAge = 30 * 24 * time.Hour
 )
 
 // Target is one web service as the console approved it.
@@ -151,7 +156,12 @@ type Proxy struct {
 	// StripHeaders are request headers never forwarded to a device: the
 	// sign-in proxy's identity headers and shared secret.
 	StripHeaders []string
-	Now          func() time.Time
+	// MarkerMAC is the server's keyed MAC (auth.Sessions.MAC under a purpose
+	// of its own) that binds a host's marker cookie to that host. Without it
+	// no marker is set, and only a sign-in the per-request check ends clears
+	// the host's storage.
+	MarkerMAC func([]byte) []byte
+	Now       func() time.Time
 
 	mu      sync.Mutex
 	bounces map[string]*link  // sha256(code) -> a link redeemed, on its way through the console (ADR-0021 5a)
@@ -340,20 +350,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g := p.grantOf(r, label)
 	if g == nil {
-		// A cookie the proxy no longer knows is a sign-in that ended (revoked,
-		// signed out, End). A request without one may only have had it held
-		// back (SameSite, from another site) while the browser is still signed
-		// in, so it never wipes anything.
-		if c, err := r.Cookie(p.cookieName()); err == nil && c.Value != "" {
-			clearSite(w)
-		}
+		// No live sign-in: the host's marker shows that this browser had one
+		// here (revoked, signed out, End, or expired and its access cookie
+		// dropped). Without it nothing is wiped: from another site SameSite
+		// holds both cookies back, even while the browser is signed in.
+		p.clearIfMarked(w, r, label, false)
 		p.signedOut(w, r, "no_sign_in")
 		return
 	}
 	now := p.now()
 	if reason := p.check(g, t, now); reason != "" {
 		p.end(g, reason)
-		clearSite(w)
+		p.wipe(w, false) // the request carried the sign-in's own cookie
 		p.signedOut(w, r, reason)
 		return
 	}
@@ -649,6 +657,7 @@ func (p *Proxy) finish(w http.ResponseWriter, r *http.Request, label string, t T
 	p.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: p.cookieName(), Value: cookie, Path: "/", HttpOnly: true, Secure: !p.Insecure,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(MaxSignIn / time.Second)})
+	p.setMarker(w, label, false)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -971,6 +980,55 @@ func (p *Proxy) refuseServiceWorker(w http.ResponseWriter, g *grant) {
 // scoped to the origin (this host), unlike "cookies", which would reach every
 // host under the service domain.
 func clearSite(w http.ResponseWriter) { w.Header().Set("Clear-Site-Data", `"storage"`) }
+
+// markerName is the host's marker cookie: it starts with the proxy's cookie
+// name, so the device never sees it nor can set it.
+func (p *Proxy) markerName(public bool) string {
+	if public {
+		return p.publicCookie() + "_m"
+	}
+	return p.cookieName() + "_m"
+}
+
+// markerValue binds a marker to the host's label ("" without MarkerMAC).
+func (p *Proxy) markerValue(label string) string {
+	if p.MarkerMAC == nil {
+		return ""
+	}
+	return hex.EncodeToString(p.MarkerMAC([]byte("svcproxy-marker-v1:" + label)))
+}
+
+func (p *Proxy) setMarker(w http.ResponseWriter, label string, public bool) {
+	v := p.markerValue(label)
+	if v == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: p.markerName(public), Value: v, Path: "/", HttpOnly: true, Secure: !p.Insecure,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(MarkerMaxAge / time.Second)})
+}
+
+// wipe clears the host's storage and expires its marker.
+func (p *Proxy) wipe(w http.ResponseWriter, public bool) {
+	clearSite(w)
+	if p.MarkerMAC != nil {
+		http.SetCookie(w, &http.Cookie{Name: p.markerName(public), Value: "", Path: "/", HttpOnly: true, Secure: !p.Insecure,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+}
+
+// clearIfMarked wipes the host when r carries its genuine marker; any other
+// value changes nothing in the answer.
+func (p *Proxy) clearIfMarked(w http.ResponseWriter, r *http.Request, label string, public bool) {
+	want := p.markerValue(label)
+	if want == "" {
+		return
+	}
+	c, err := r.Cookie(p.markerName(public))
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(want)) != 1 {
+		return
+	}
+	p.wipe(w, public)
+}
 
 // hasDomainAttr catches a Domain attribute the parser might not report
 // (an empty or odd value still scopes the cookie in some browsers).

@@ -4,6 +4,8 @@ package svcproxy
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"io"
 	"net"
@@ -82,7 +84,8 @@ func setup(t *testing.T, upstream http.Handler) (*Proxy, *fakeHooks, *httptest.S
 	t.Cleanup(up.Close)
 	h := &fakeHooks{target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "http", TargetHost: "localhost", TargetPort: 8123},
 		addr: up.Listener.Addr().String()}
-	p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"}}
+	p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"},
+		MarkerMAC: testMAC}
 	t.Cleanup(p.EndAll)
 	return p, h, up
 }
@@ -95,6 +98,13 @@ func do(p *Proxy, method, target string, hdr map[string]string) *httptest.Respon
 	w := httptest.NewRecorder()
 	p.ServeHTTP(w, r)
 	return w
+}
+
+// testMAC stands in for the server's keyed MAC (auth.Sessions.MAC).
+func testMAC(b []byte) []byte {
+	m := hmac.New(sha256.New, []byte("test key"))
+	m.Write(b)
+	return m.Sum(nil)
 }
 
 var owner = Owner{UserID: "usr_1", SID: "sid", Gen: 1, IssuedAt: time.Now()}
@@ -118,6 +128,23 @@ func signIn(t *testing.T, p *Proxy, h *fakeHooks) string {
 // check with the browser's console sign-in o, and back. It returns the
 // sign-in cookie to send.
 func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string) string {
+	t.Helper()
+	ck, _ := followBoth(t, p, link, o, hdr)
+	return ck
+}
+
+// signInBoth is signIn that also returns the host's marker cookie header.
+func signInBoth(t *testing.T, p *Proxy, h *fakeHooks) (string, string) {
+	t.Helper()
+	link, err := p.Mint(owner, h.target, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return followBoth(t, p, link, owner, nil)
+}
+
+// followBoth is follow that also returns the marker cookie header.
+func followBoth(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string) (string, string) {
 	t.Helper()
 	w := do(p, "GET", link, hdr)
 	loc := w.Header().Get("Location")
@@ -152,7 +179,11 @@ func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string)
 	if cookiePrefixed(t, w, "__Host-rh_svc_open_").MaxAge >= 0 {
 		t.Fatal("the open cookie was not cleared")
 	}
-	return c.Name + "=" + c.Value
+	m := cookieNamed(t, w, "__Host-rh_svc_m")
+	if !m.Secure || !m.HttpOnly || m.SameSite != http.SameSiteLaxMode || m.Domain != "" || m.Path != "/" || m.MaxAge != 30*24*3600 || m.Value == "" {
+		t.Fatalf("marker %+v", m)
+	}
+	return c.Name + "=" + c.Value, m.Name + "=" + m.Value
 }
 
 func cookiePrefixed(t *testing.T, w *httptest.ResponseRecorder, prefix string) *http.Cookie {
@@ -418,7 +449,7 @@ func TestHTTPSPin(t *testing.T) {
 	}{{"", 200}, {right, 200}, {strings.Repeat("ab:", 31) + "ab", http.StatusBadGateway}} {
 		h := &fakeHooks{addr: up.Listener.Addr().String(),
 			target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "https", TargetHost: "192.168.1.1", TargetPort: 443, CertFingerprint: tc.pin}}
-		p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h}
+		p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, MarkerMAC: testMAC}
 		ck := signIn(t, p, h)
 		w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck})
 		if w.Code != tc.want {
@@ -717,13 +748,13 @@ func TestServiceWorkerScriptsRefused(t *testing.T) {
 func TestClearSiteDataWhenAccessEnds(t *testing.T) {
 	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
 	page := "https://" + label + ".rh-services.net/"
-	ck := signIn(t, p, h)
-	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+	ck, mk := signInBoth(t, p, h)
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
 		t.Fatalf("live: %d %v", w.Code, w.Header())
 	}
 	// Revoked (sign out, access change): the grant is gone.
 	p.RevokeUser(owner.UserID, "signed_out")
-	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
 		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
 	}
 	// Ended by the per-request check.
@@ -839,7 +870,7 @@ func varies(h http.Header, name string) bool {
 func TestClearSiteDataOnlyWithAnEndedCookie(t *testing.T) {
 	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
 	page := "https://" + label + ".rh-services.net/"
-	ck := signIn(t, p, h)
+	ck, mk := signInBoth(t, p, h)
 	if w := do(p, "GET", page, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
 		t.Fatalf("no cookie, signed in elsewhere in this browser: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
 	}
@@ -847,7 +878,58 @@ func TestClearSiteDataOnlyWithAnEndedCookie(t *testing.T) {
 		t.Fatalf("still signed in: %d", w.Code)
 	}
 	p.RevokeUser(owner.UserID, "signed_out")
-	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+	// An ended access cookie alone proves nothing (anyone can send one).
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("ended cookie without the marker: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
 		t.Fatalf("ended cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}
+
+// The access cookie lives as long as the sign-in, so after a natural expiry
+// the browser has dropped it: the marker (30 days, no access) is what lets
+// the proxy clear the host's storage, once.
+func TestMarkerClearsOnceAfterSignInExpires(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Cookie"), "rh_svc") {
+			t.Error("the marker reached the device")
+		}
+		io.WriteString(w, "ok")
+	}))
+	page := "https://" + label + ".rh-services.net/"
+	ck, mk := signInBoth(t, p, h)
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// The marker alone grants nothing.
+	if w := do(p, "GET", page, map[string]string{"Cookie": mk}); w.Code != 403 || strings.Contains(w.Body.String(), "ok") {
+		t.Fatalf("marker as access: %d", w.Code)
+	}
+	ck, mk = signInBoth(t, p, h)
+	now := time.Now()
+	p.Now = func() time.Time { return now.Add(MaxSignIn + time.Minute) }
+	// The browser honored the access cookie's MaxAge (MaxSignIn) and kept the marker.
+	w := do(p, "GET", page, map[string]string{"Cookie": mk})
+	if w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after expiry: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if m := cookieNamed(t, w, "__Host-rh_svc_m"); m.MaxAge >= 0 {
+		t.Fatalf("marker not expired: %+v", m)
+	}
+	// The browser dropped the marker too: nothing more to clear.
+	if w := do(p, "GET", page, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("cleared twice: %q", w.Header().Get("Clear-Site-Data"))
+	}
+	// A made-up marker wipes nothing.
+	for _, v := range []string{"__Host-rh_svc_m=" + strings.Repeat("0", 64), "__Host-rh_svc_m=x"} {
+		if w := do(p, "GET", page, map[string]string{"Cookie": v}); w.Header().Get("Clear-Site-Data") != "" || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("bogus marker %q: %v", v, w.Header())
+		}
+	}
+	// A marker from another host does not verify here.
+	other := "__Host-rh_svc_m=" + p.markerValue("zzzzz23456")
+	if w := do(p, "GET", page, map[string]string{"Cookie": other}); w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatal("another host's marker cleared this one")
 	}
 }
