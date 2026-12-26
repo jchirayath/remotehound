@@ -364,7 +364,7 @@ Check 'lookups: tunnel.ps1 and remotehound-services.ps1 resolve A records with R
 
 # ---- the bootstrap: version, install, enrolment, uninstall ------------------------------------------
 $bsText = [IO.File]::ReadAllText($swBootstrap)
-Check "bootstrap: ClientVersion is 8" ($bsText -cmatch "\`$ClientVersion = '8'")
+Check "bootstrap: ClientVersion is 9" ($bsText -cmatch "\`$ClientVersion = '9'")
 $w = @($swAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-TextFile' -and $n.Extent.Text.Contains('$servicesPs1') }, $true))
 $inAdmin = $false
 if ($w.Count -eq 1) { $p = $w[0].Parent; while ($p) { if ($p -is [System.Management.Automation.Language.IfStatementAst] -and $p.Clauses[0].Item1.Extent.Text -ceq '$isAdmin') { $inAdmin = $true; break }; $p = $p.Parent } }
@@ -386,6 +386,69 @@ Check 'process: add without Administrator rights exits 1 and says why' ($pp.Exit
 $psi.Arguments = ('-NoProfile -NonInteractive -File "{0}" nonsense' -f $swScript)
 $pp = [System.Diagnostics.Process]::Start($psi); $null = $pp.StandardError.ReadToEnd(); $null = $pp.StandardOutput.ReadToEnd(); $pp.WaitForExit()
 Check 'process: an unknown command exits 2' ($pp.ExitCode -eq 2)
+
+# ---- uninstall.ps1 for real (client 9): says "removed" only when it was ---------------------------
+# Not on Windows, so the Scheduled Task cmdlets are not there; a folder that cannot be emptied
+# (a read-only subfolder, chmod) stands in for files Windows holds open.
+if ($IsLinux -or $IsMacOS) {
+    $unOut = @{}
+    foreach ($case in 'ok', 'stuck') {
+        $unDir = Join-Path $swWork "un $case/RemoteHound"
+        [void][IO.Directory]::CreateDirectory((Join-Path $unDir 'sub'))
+        [IO.File]::WriteAllText((Join-Path $unDir 'uninstall.ps1'), $un)
+        [IO.File]::WriteAllText((Join-Path $unDir 'sub/file'), 'x')
+        if ($case -eq 'stuck') { & chmod 555 (Join-Path $unDir 'sub') }
+        $psi.Arguments = ('-NoProfile -NonInteractive -File "{0}"' -f (Join-Path $unDir 'uninstall.ps1'))
+        $psi.Environment['TEMP'] = $swWork; $psi.Environment['ProgramData'] = (Join-Path $swWork 'programdata')
+        $pp = [System.Diagnostics.Process]::Start($psi); $o = $pp.StandardOutput.ReadToEnd(); $null = $pp.StandardError.ReadToEnd(); $pp.WaitForExit()
+        $unOut[$case] = @{ Rc = $pp.ExitCode; Out = $o; Left = (Test-Path -LiteralPath $unDir) }
+        if ($case -eq 'stuck') { & chmod 755 (Join-Path $unDir 'sub') }
+    }
+    Check 'uninstall.ps1: everything removed -> exit 0, says removed' ($unOut.ok.Rc -eq 0 -and $unOut.ok.Out.Contains('RemoteHound has been removed') -and -not $unOut.ok.Left) "rc=$($unOut.ok.Rc) $($unOut.ok.Out)"
+    Check 'uninstall.ps1: the folder cannot be emptied -> exit 1, never says removed, names what is left' ($unOut.stuck.Rc -eq 1 -and -not $unOut.stuck.Out.Contains('has been removed') -and $unOut.stuck.Out.Contains('could not be removed completely') -and $unOut.stuck.Out.Contains('un stuck') -and $unOut.stuck.Left) "rc=$($unOut.stuck.Rc) $($unOut.stuck.Out)"
+} else { [Console]::Out.WriteLine('SKIP uninstall.ps1 run (needs chmod)') }
+
+# ---- Install-RhKeyPair (client 9): a move that fails keeps the old pair in place, the new one whole ---
+$kp = @($swAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-RhKeyPair' }, $true))
+Check 'bootstrap: Install-RhKeyPair is defined once and used for the key' ($kp.Count -eq 1 -and $bsText.Contains('Install-RhKeyPair $boundKey $key') -and -not ($bsText -cmatch 'foreach \(\$old in @\(\$key'))
+if ($kp.Count -eq 1) {
+    $kpRes = & {
+        function Fail([string]$t) { throw ('RH:' + $t) }
+        function Clean([string]$t, [int]$m) { $t }
+        function Warn([string]$t) { $script:Warned += $t }
+        function Remove-Item([string]$LiteralPath, [switch]$Force, $ErrorAction) {   # keeps .old files when $KeepOld
+            if ($script:KeepOld -and $LiteralPath.EndsWith('.old')) { return }
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force -ErrorAction SilentlyContinue
+        }
+        function Move-Item([string]$LiteralPath, [string]$Destination, $ErrorAction) {   # fails once for $FailTo
+            try {
+                if ($script:FailTo -and $Destination -eq $script:FailTo) { $script:FailTo = ''; throw 'refused (test)' }
+                Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -ErrorAction Stop
+            } catch { if ("$ErrorAction" -ne 'SilentlyContinue') { throw } }
+        }
+        . ([scriptblock]::Create($kp[0].Extent.Text))
+        $r = @{}
+        foreach ($case in 'ok', 'pub', 'key', 'oldstuck') {
+            $d = Join-Path $swWork "keys $case"; [void][IO.Directory]::CreateDirectory($d)
+            $k = Join-Path $d 'id_ed25519'; $n = Join-Path $d 'id_ed25519.new'
+            [IO.File]::WriteAllText($k, 'old key'); [IO.File]::WriteAllText("$k.pub", 'old pub')
+            [IO.File]::WriteAllText($n, 'new key'); [IO.File]::WriteAllText("$n.pub", 'new pub')
+            $script:FailTo = switch ($case) { 'pub' { "$k.pub" } 'key' { $k } default { '' } }
+            $err = ''; $script:Warned = @(); $script:KeepOld = ($case -eq 'oldstuck')
+            try { Install-RhKeyPair $n $k } catch { $err = $_.Exception.Message }
+            $script:KeepOld = $false
+            $read = { param($p) if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllText($p) } else { '-' } }
+            $r[$case] = @{ Err = $err; Warned = ($script:Warned -join ' '); State = ((& $read $k), (& $read "$k.pub"), (& $read $n), (& $read "$n.pub"), (& $read "$k.old"), (& $read "$k.pub.old")) -join '|' }
+        }
+        $script:FailTo = ''
+        $r
+    }
+    Check 'Install-RhKeyPair: the new pair in place, nothing left aside' ($kpRes.ok.Err -eq '' -and $kpRes.ok.State -eq 'new key|new pub|-|-|-|-') $kpRes.ok.State
+    Check 'Install-RhKeyPair: an old key file that cannot be deleted is named in a warning' ($kpRes.oldstuck.Err -eq '' -and $kpRes.oldstuck.State -eq 'new key|new pub|-|-|old key|old pub' -and $kpRes.oldstuck.Warned.Contains('id_ed25519.old')) ("{0} / {1}" -f $kpRes.oldstuck.State, $kpRes.oldstuck.Warned)
+    foreach ($case in 'pub', 'key') {
+        Check "Install-RhKeyPair: moving the $case fails -> stops, the old pair in place, the new pair whole" ($kpRes[$case].Err.StartsWith('RH:') -and $kpRes[$case].Err.Contains('could not be put in place') -and $kpRes[$case].State -eq 'old key|old pub|new key|new pub|-|-') ("{0} {1}" -f $kpRes[$case].State, $kpRes[$case].Err)
+    }
+}
 
 if ($script:swFails -gt 0) { exit 1 }
 exit 0

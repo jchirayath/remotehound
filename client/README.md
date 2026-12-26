@@ -209,7 +209,9 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\RemoteHound\uninstal
 
 The uninstaller stops the tunnel, removes the service entry and deletes the folder. It leaves sshd,
 Remote Login, Screen Sharing, GNOME Remote Desktop, RDP and OpenSSH Server as they are, and says so.
-Turn those off yourself if you don't need them. Deleting the device in the RemoteHound UI also stops
+Turn those off yourself if you don't need them. If a step does not work it still tries the others, then says
+*RemoteHound could not be removed completely* and what is left, and exits 1 (client version 16, Windows 9;
+older ones said "removed" anyway). Deleting the device in the RemoteHound UI also stops
 the tunnel (it is revoked), but the files stay until you run the uninstaller.
 
 ## Troubleshooting
