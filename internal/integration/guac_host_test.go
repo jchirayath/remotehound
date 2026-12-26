@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -784,5 +785,53 @@ func TestGuacamoleHostLimitsOutliveTheCookie(t *testing.T) {
 	tok = guacLogin(t, h, b)
 	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
 		t.Fatalf("handoff after the limit ran out: %d", st)
+	}
+}
+
+// With RH_GUAC_HOST, files moved in a remote session go through the
+// Guacamole host's own route, which wraps the same gate: each upload and
+// download is audited as session.file_transfer for the signed-in person, a
+// stream path in any other spelling is refused before Guacamole, and a
+// browser without the sign-in moves nothing.
+func TestGuacamoleHostFileTransfersAreAudited(t *testing.T) {
+	h, _ := startGuacHost(t)
+	admin := myID(h)
+	b := newGuacBrowser(t, h)
+	guacHandoff(t, h, b, "/guacamole/")
+	tok := guacLogin(t, h, b)
+	origin := []string{"Origin", "http://" + guacHostName}
+	stream := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/"
+	for _, chunk := range []string{"first-chunk", "second"} {
+		if st, _, body := b.do("POST", stream+"streams/3/plan%20B.docx?token="+tok, strings.NewReader(chunk), origin...); st != 204 {
+			t.Fatalf("upload chunk on the Guacamole host: %d %s", st, body)
+		}
+	}
+	if st, _, _ := b.get(stream+"streams/4/report.pdf?token="+tok, origin...); st != 200 {
+		t.Fatalf("download on the Guacamole host: %d", st)
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("transfer records: %d %+v", len(evs), evs)
+	}
+	down, up := evs[0], evs[1]
+	if up.Attrs["direction"] != "upload" || up.Attrs["file_name"] != "plan B.docx" || up.UserID != admin || up.Outcome != audit.Success {
+		t.Fatalf("upload record: %+v", up)
+	}
+	if down.Attrs["direction"] != "download" || down.Attrs["file_name"] != "report.pdf" || down.UserID != admin {
+		t.Fatalf("download record: %+v", down)
+	}
+	// Near-miss spellings are refused on this host too.
+	for _, p := range []string{stream + "streams/%33/f.bin", stream + "%73treams/3/f.bin", stream + "STREAMS/3/f.bin", stream + "streams/3/f.bin;x=1"} {
+		if st, _, _ := b.do("POST", p+"?token="+tok, strings.NewReader("x"), origin...); st != 403 {
+			t.Errorf("near-miss %s: %d, want 403", p, st)
+		}
+	}
+	// No sign-in on the Guacamole host: nothing reaches Guacamole.
+	stranger := newGuacBrowser(t, h)
+	if st, _, _ := stranger.do("POST", stream+"streams/5/x.bin?token="+tok, strings.NewReader("x"), origin...); st != http.StatusUnauthorized {
+		t.Fatalf("stream without a sign-in: %d", st)
+	}
+	if n := len(waitTransfers(h, 3)); n != 2 {
+		t.Fatalf("refused transfers recorded: %d", n)
 	}
 }
