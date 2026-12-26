@@ -137,3 +137,27 @@ func TestWriteFailureIsCounted(t *testing.T) {
 		t.Fatalf("audit write failures counter = %v, want %v", got, before+1)
 	}
 }
+
+// Record stamps the time before it takes the lock, so neighbors can land
+// slightly out of order. A cutoff between them must not drop a record from
+// the middle of the file: that would break the chain and look like tampering.
+func TestPruneDropsOnlyTheLeadingRun(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stamps := []time.Duration{0, time.Second, 3 * time.Second, 2 * time.Second, 4 * time.Second}
+	i := 0
+	clock = func() time.Time { d := stamps[i]; i++; return base.Add(d) }
+	t.Cleanup(func() { clock = time.Now })
+	l, _ := Open(t.TempDir())
+	for range stamps {
+		l.Record(context.Background(), "x.event", Success, "", nil)
+	}
+	// Cutoff 2.5 s: records at 0 s and 1 s go; the 2 s record sits after the
+	// 3 s one, so it stays with everything after the first kept record.
+	dropped, err := l.Prune(base.Add(2500 * time.Millisecond))
+	if err != nil || dropped != 2 {
+		t.Fatalf("prune: dropped=%d err=%v, want 2", dropped, err)
+	}
+	if n, err := l.Verify(); err != nil || n != 3 {
+		t.Fatalf("chain after prune: n=%d err=%v, want 3 records and no error", n, err)
+	}
+}

@@ -136,6 +136,9 @@ func (l *Log) Close() error {
 	return l.f.Close()
 }
 
+// clock stamps records; tests replace it.
+var clock = time.Now
+
 // Record is THE audit call. resource is "kind:id" (e.g. "device:dev_x").
 func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs map[string]any) {
 	resource = safeResource(resource)
@@ -144,7 +147,7 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	sc := logx.ScopeFrom(ctx)
 	e := Event{
 		ID:            ids.New("aud"),
-		Timestamp:     time.Now().UTC(),
+		Timestamp:     clock().UTC(),
 		Event:         validText(event),
 		Outcome:       outcome,
 		ClientAddress: validText(o.ClientAddress),
@@ -450,13 +453,18 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 	droppedIDs := map[string]struct{}{}
 	sc := bufio.NewScanner(io.LimitReader(f, size))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	// Only the leading run of old records is dropped: Record stamps the time
+	// before it takes the lock, so neighbors can be slightly out of order, and
+	// dropping one from the middle would break the chain Verify checks.
+	keeping := false
 	for sc.Scan() {
 		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Timestamp.Before(cutoff) {
+		if !keeping && json.Unmarshal(sc.Bytes(), &e) == nil && e.Timestamp.Before(cutoff) {
 			dropped++
 			droppedIDs[e.ID] = struct{}{}
 			continue
 		}
+		keeping = true
 		_, _ = w.Write(sc.Bytes())
 		_ = w.WriteByte('\n')
 	}
