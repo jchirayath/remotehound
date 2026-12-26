@@ -88,6 +88,11 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/missing.bin"):
 			w.WriteHeader(404) // Guacamole's error page: a body, but no file
 			io.WriteString(w, "<html>stream not found</html>")
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/early.bin"):
+			w.Header().Set("Link", "</guacamole/app.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints) // informational, then the real answer
+			w.WriteHeader(500)
+			io.WriteString(w, "<html>internal error</html>")
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/broken.bin"):
 			w.WriteHeader(500)
 			io.WriteString(w, "<html>internal error</html>")

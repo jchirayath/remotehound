@@ -66,72 +66,121 @@ func TestTokenRemembersItsConnections(t *testing.T) {
 	}
 }
 
-// The chunks of one upload count once; the same stream index reused for
-// another file, or after a pause, is a new upload.
-func TestFirstChunk(t *testing.T) {
+func uploadRegistry(t *testing.T) (*Sessions, time.Time) {
+	t.Helper()
 	s, _, key := newRegistry(t)
 	now := time.Now()
 	blob, _ := Seal(key, AuthData{Username: "a@example.com", Expires: Expiry(now, time.Minute)})
 	_, _ = s.Redeem("usr_a", "a@example.com", blob, now)
 	s.Redeemed(context.Background(), Owner{UserID: "usr_a", SID: "s1"}, blob, "tok", nil, now)
+	return s, now
+}
+
+// The full chunks of one upload count once; a short chunk ends the file, so
+// the next POST on that index (Guacamole reuses stream indexes) is a new
+// upload, and the totals of each are reported.
+func TestUploadChunkEndsAtAShortChunk(t *testing.T) {
+	s, now := uploadRegistry(t)
 	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
-	if !s.FirstChunk("tok", f, now, true) || s.FirstChunk("tok", f, now.Add(time.Second), true) || s.FirstChunk("tok", f, now.Add(time.Minute), true) {
-		t.Fatal("one upload counted more than once")
+	if u := s.UploadChunk("tok", f, UploadChunkSize, now, true); !u.Start || u.End != nil || len(u.Closed) != 0 {
+		t.Fatalf("first chunk: %+v", u)
 	}
-	g := f
-	g.Name = "b.bin"
-	if !s.FirstChunk("tok", g, now.Add(time.Minute), true) {
-		t.Fatal("another file on the same index not counted")
+	if u := s.UploadChunk("tok", f, UploadChunkSize, now.Add(time.Second), true); u.Start || u.End != nil {
+		t.Fatalf("second full chunk: %+v", u)
 	}
-	if !s.FirstChunk("tok", f, now.Add(4*time.Minute), true) {
-		t.Fatal("an upload after a pause not counted")
+	u := s.UploadChunk("tok", f, 10, now.Add(2*time.Second), true)
+	if u.Start || u.End == nil || u.End.Chunks != 3 || u.End.Bytes != 2*UploadChunkSize+10 || !u.End.Complete || u.End.Reason != EndComplete {
+		t.Fatalf("short chunk: %+v %+v", u, u.End)
 	}
-	for i := range 200 { // bounded
-		s.FirstChunk("tok", Transfer{Tunnel: "t", Index: i, Name: "x"}, now, true)
+	// The same label right after: a new file, one record with its totals.
+	u = s.UploadChunk("tok", f, 5, now.Add(3*time.Second), true)
+	if !u.Start || u.End == nil || u.End.Chunks != 1 || u.End.Bytes != 5 {
+		t.Fatalf("next file on the index: %+v", u)
+	}
+	if u := s.UploadChunk("tok", f, 0, now.Add(4*time.Second), true); !u.Start || u.End == nil { // an empty file
+		t.Fatalf("empty file: %+v", u)
+	}
+}
+
+// One record covers at most uploadSpan from its FIRST chunk, however the
+// chunks keep coming; then it is closed with its totals and a new one opens.
+func TestUploadChunkWindowIsCappedFromTheFirstChunk(t *testing.T) {
+	s, now := uploadRegistry(t)
+	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
+	var closed []UploadTotals
+	starts := 0
+	for at := now; at.Sub(now) < uploadSpan+time.Minute; at = at.Add(30 * time.Second) { // never idle
+		u := s.UploadChunk("tok", f, UploadChunkSize, at, true)
+		if u.Start {
+			starts++
+		}
+		closed = append(closed, u.Closed...)
+	}
+	if starts != 2 || len(closed) != 1 || closed[0].Reason != EndWindow || closed[0].Complete || closed[0].Chunks != int(uploadSpan/(30*time.Second)) {
+		t.Fatalf("starts %d closed %+v", starts, closed)
+	}
+}
+
+// Failed chunks are reported (the caller throttles them), never renew the
+// window, and end the upload they belong to, with its totals.
+func TestUploadChunkFailures(t *testing.T) {
+	s, now := uploadRegistry(t)
+	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
+	if u := s.UploadChunk("tok", f, UploadChunkSize, now, false); !u.Start || u.End != nil {
+		t.Fatalf("failed first chunk: %+v", u)
+	}
+	if u := s.UploadChunk("tok", f, UploadChunkSize, now.Add(time.Second), true); !u.Start {
+		t.Fatal("the upload that worked after a failure was not reported")
+	}
+	u := s.UploadChunk("tok", f, UploadChunkSize, now.Add(2*time.Second), false)
+	if !u.Start || u.End == nil || u.End.Reason != EndFailed || u.End.Chunks != 1 || u.End.Complete {
+		t.Fatalf("failure during an upload: %+v %+v", u, u.End)
+	}
+	// Idle: a stream unused for uploadIdle is closed when the token is next used.
+	s.UploadChunk("tok", f, UploadChunkSize, now.Add(3*time.Second), true)
+	g := Transfer{Direction: Upload, Tunnel: "t", Index: 4, Name: "b.bin"}
+	u = s.UploadChunk("tok", g, UploadChunkSize, now.Add(3*time.Second+uploadIdle), true)
+	if !u.Start || len(u.Closed) != 1 || u.Closed[0].Reason != EndIdle || u.Closed[0].Name != "a.bin" {
+		t.Fatalf("idle stream: %+v", u)
+	}
+	evicted := 0
+	for i := range 200 { // bounded; the streams forgotten are reported closed
+		evicted += len(s.UploadChunk("tok", Transfer{Tunnel: "t", Index: 100 + i, Name: "x"}, UploadChunkSize, now.Add(4*time.Minute), true).Closed)
 	}
 	s.mu.Lock()
 	n := len(s.tokens["tok"].uploads)
 	s.mu.Unlock()
-	if n > maxUploadStreams {
-		t.Fatalf("%d upload streams remembered", n)
+	if n > maxUploadStreams || evicted == 0 {
+		t.Fatalf("%d upload streams remembered, %d reported closed", n, evicted)
 	}
-}
-
-// A failed chunk is audited but does not count as the upload: the next chunk
-// that works is audited too, and after it the rest are not.
-func TestFirstChunkAfterAFailure(t *testing.T) {
-	s, _, key := newRegistry(t)
-	now := time.Now()
-	blob, _ := Seal(key, AuthData{Username: "a@example.com", Expires: Expiry(now, time.Minute)})
-	_, _ = s.Redeem("usr_a", "a@example.com", blob, now)
-	s.Redeemed(context.Background(), Owner{UserID: "usr_a", SID: "s1"}, blob, "tok", nil, now)
-	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
-	if !s.FirstChunk("tok", f, now, false) || !s.FirstChunk("tok", f, now, false) {
-		t.Fatal("failed chunks not reported")
-	}
-	if !s.FirstChunk("tok", f, now.Add(time.Second), true) {
-		t.Fatal("the upload that worked after a failure was not reported")
-	}
-	if s.FirstChunk("tok", f, now.Add(2*time.Second), true) || s.FirstChunk("tok", f, now.Add(3*time.Second), false) {
-		t.Fatal("later chunks of a recorded upload reported")
+	if u := s.UploadChunk("tok_unknown", f, 1, now, true); !u.Start {
+		t.Fatal("unknown token not reported")
 	}
 }
 
 func TestAmbiguousStreamPath(t *testing.T) {
 	b := "/guacamole/api/session/tunnels/abc/"
 	for p, want := range map[string]bool{
-		b + "streams/3/f.bin":                        false,
-		b + "streams/%33/f.bin":                      true,
-		b + "streams/+3/f.bin":                       true,
-		b + "%73treams/3/f.bin":                      true,
-		b + "STREAMS/3/f.bin":                        true,
-		b + "streams//3/f.bin":                       true,
-		b + "/streams/3/f.bin":                       true,
-		b + "streams/3/f.bin/":                       true,
-		b + "streams/3/f;x/":                         true,
-		b + "streams;x/3/f.bin":                      true,
-		b + "protocol":                               false,
-		"/guacamole/api/tokens":                      false,
+		b + "streams/3/f.bin":   false,
+		b + "streams/%33/f.bin": true,
+		b + "streams/+3/f.bin":  true,
+		b + "%73treams/3/f.bin": true,
+		b + "STREAMS/3/f.bin":   true,
+		b + "streams//3/f.bin":  true,
+		b + "/streams/3/f.bin":  true,
+		b + "streams/3/f.bin/":  true,
+		b + "streams/3/f;x/":    true,
+		b + "streams;x/3/f.bin": true,
+		// A path parameter on any segment before the stream's, the base included.
+		"/guacamole/api;x/session/tunnels/abc/streams/3/f.bin": true,
+		"/guacamole/api/session;x/tunnels/abc/streams/3/f.bin": true,
+		"/guacamole/api/session/tunnels;x/abc/streams/3/f.bin": true,
+		"/guacamole;x/api/session/tunnels/abc/streams/3/f.bin": true,
+		"/guacamole/API/session/tunnels/abc/streams/3/f.bin":   true,
+		"/guacamole/api/session/tunnels/abc;x/streams/3/f.bin": true,
+		"/guacamole/api%3bx/session/tunnels/abc/streams/3/f":   true,
+		b + "protocol":          false,
+		"/guacamole/api/tokens": false,
 		"/other/api/session/tunnels/abc/streams/x/f": false,
 	} {
 		r := httptest.NewRequest("GET", "http://h"+p, nil)

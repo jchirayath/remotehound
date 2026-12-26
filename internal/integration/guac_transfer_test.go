@@ -70,11 +70,9 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 		return resp.StatusCode
 	}
 	stream := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/"
-	// Two chunks of one upload: one record.
-	for _, chunk := range []string{"first-chunk", "second"} {
-		if c := send(h, "POST", stream+"3/plan%20B.docx?token="+tok, chunk); c != 204 {
-			t.Fatalf("upload chunk: %d", c)
-		}
+	// A file that fits in one chunk: one record, with its size.
+	if c := send(h, "POST", stream+"3/plan%20B.docx?token="+tok, "first-chunk"); c != 204 {
+		t.Fatalf("upload chunk: %d", c)
 	}
 	if c := send(h, "GET", stream+"4/report.pdf?token="+tok, ""); c != 200 {
 		t.Fatalf("download: %d", c)
@@ -85,7 +83,7 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	}
 	down, up := evs[0], evs[1]
 	if up.Attrs["direction"] != "upload" || up.Attrs["file_name"] != "plan B.docx" || up.Resource != "device:dev_xfer" ||
-		up.Attrs["session_id"] != "ses_xfer" || up.UserID != admin || up.Outcome != audit.Success {
+		up.Attrs["session_id"] != "ses_xfer" || up.UserID != admin || up.Outcome != audit.Success || up.Attrs["bytes"] != int64(len("first-chunk")) {
 		t.Fatalf("upload record: %+v", up)
 	}
 	if down.Attrs["direction"] != "download" || down.Attrs["file_name"] != "report.pdf" || down.Attrs["bytes"] != int64(len("DOWNLOADED-BYTES")) || down.Resource != "device:dev_xfer" {
@@ -127,7 +125,7 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	if c := send(h, "POST", stream+"1/x.bin?token="+tok2, "x"); c != 204 {
 		t.Fatalf("upload: %d", c)
 	}
-	if e := transfers(h)[0]; e.Resource != "" || e.Attrs["file_name"] != "x.bin" {
+	if e := waitTransfers(h, 3)[0]; e.Resource != "" || e.Attrs["file_name"] != "x.bin" {
 		t.Fatalf("record without a device: %+v", e)
 	}
 }
@@ -196,13 +194,13 @@ func TestGuacamoleFailedChunkDoesNotHideTheUpload(t *testing.T) {
 	if c := send("POST", up, "FAIL"); c != 500 {
 		t.Fatalf("failing chunk: %d", c)
 	}
-	for _, b := range []string{"one", "two"} {
-		if c := send("POST", up, b); c != 204 {
+	for range 2 { // full chunks: the file goes on
+		if c := send("POST", up, fullChunk); c != 204 {
 			t.Fatalf("chunk: %d", c)
 		}
 	}
-	evs := transfers(h)
-	if len(evs) != 2 || evs[1].Outcome != audit.Failure || evs[0].Outcome != audit.Success {
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 || evs[1].Outcome != audit.Failure || evs[0].Outcome != audit.Success || evs[0].Attrs["part"] != "start" {
 		t.Fatalf("records: %+v", evs)
 	}
 	for range 10 {
@@ -235,6 +233,10 @@ func TestGuacamoleNearMissStreamPathsAreRefused(t *testing.T) {
 		base + "streams/3/f.bin;x=1",
 		base + "streams/3/f.bin/",
 		base + "STREAMS/3/f.bin",
+		// A path parameter on a segment before the tunnel's.
+		"/guacamole/api;x/session/tunnels/0f9c1d2e/streams/3/f.bin",
+		"/guacamole/api/session;x/tunnels/0f9c1d2e/streams/3/f.bin",
+		"/guacamole/api/session/tunnels;x/0f9c1d2e/streams/3/f.bin",
 	} {
 		for _, m := range []string{"GET", "POST"} {
 			c := send(m, p+"?token="+tok, "x")
@@ -341,5 +343,71 @@ func TestTransferAfterTheSessionEndedKeepsItsDevice(t *testing.T) {
 	evs := waitTransfers(h, 1)
 	if len(evs) != 1 || evs[0].Resource != "device:dev_xfer" || evs[0].Attrs["session_id"] != "ses_xfer" {
 		t.Fatalf("transfer after the end: %d %+v", resp.StatusCode, evs)
+// fullChunk: a chunk of the size Guacamole's web app sends for all but the
+// last part of a file.
+var fullChunk = strings.Repeat("x", guac.UploadChunkSize)
+
+// An upload is closed by its short last chunk with its totals; the next file
+// on the same stream index (Guacamole reuses them) is a new record, and the
+// file name is marked as the client's.
+func TestGuacamoleUploadTotalsAndReusedIndex(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	up := xferStream + "3/big.iso?token=" + tok
+	for _, b := range []string{fullChunk, fullChunk, "tail"} {
+		if c := send("POST", up, b); c != 204 {
+			t.Fatalf("chunk: %d", c)
+		}
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	end, start := evs[0], evs[1]
+	if start.Attrs["part"] != "start" || start.Attrs["file_name_source"] != "client" || start.Attrs["bytes"] != nil {
+		t.Fatalf("start: %+v", start.Attrs)
+	}
+	if end.Attrs["part"] != "end" || end.Attrs["chunks"] != int64(3) || end.Attrs["bytes"] != int64(2*guac.UploadChunkSize+4) ||
+		end.Attrs["complete"] != true || end.Attrs["reason"] != "complete" || end.Attrs["file_name"] != "big.iso" || end.Outcome != audit.Success {
+		t.Fatalf("end: %+v", end.Attrs)
+	}
+	// The same label again: another file, one record (it fits in one chunk).
+	if c := send("POST", up, "small"); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	evs = waitTransfers(h, 3)
+	if len(evs) != 3 || evs[0].Attrs["part"] != "whole" || evs[0].Attrs["bytes"] != int64(5) || evs[0].Attrs["chunks"] != int64(1) {
+		t.Fatalf("next file: %d %+v", len(evs), evs[0].Attrs)
+	}
+}
+
+// A failed chunk in the middle of an upload closes it with its totals, a
+// failure, and is not throttled away (the upload had moved data).
+func TestGuacamoleUploadFailingMidwayIsClosed(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	up := xferStream + "3/a.bin?token=" + tok
+	send("POST", up, fullChunk)
+	if c := send("POST", up, "FAIL"); c != 500 {
+		t.Fatalf("failing chunk: %d", c)
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	if e := evs[0]; e.Outcome != audit.Failure || e.Attrs["reason"] != "failed" || e.Attrs["chunks"] != int64(1) ||
+		e.Attrs["bytes"] != int64(guac.UploadChunkSize) || e.Attrs["status"] != 500 {
+		t.Fatalf("failure: %+v", e.Attrs)
+	}
+}
+
+// An informational answer (103 Early Hints) before the real one does not
+// make a failing download look like a success.
+func TestGuacamoleDownloadAfterAnInformationalAnswer(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("GET", xferStream+"7/early.bin?token="+tok, ""); c != 500 {
+		t.Fatalf("early: %d", c)
+	}
+	evs := waitTransfers(h, 1)
+	if len(evs) != 1 || evs[0].Outcome != audit.Failure || evs[0].Attrs["status"] != 500 {
+		t.Fatalf("records: %+v", evs)
 	}
 }

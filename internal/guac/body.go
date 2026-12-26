@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -65,23 +66,27 @@ var ErrStreamPath = errors.New("file stream path is not in its exact form")
 // to the stream resource (the decoded, cleaned path is under
 // <base>/api/session/tunnels/ and has a streams segment, in any case or with
 // a path parameter) although StreamTransfer does not read it as a transfer:
-// %33 for a digit, +3, %73treams, double slashes, a trailing slash, ";x".
+// %33 for a digit, +3, %73treams, double slashes, a trailing slash, ";x"
+// on any segment (/api;x/session/…).
 // The gate refuses those, so a file is never served without its audit record.
 func AmbiguousStreamPath(r *http.Request, base string) bool {
 	if _, ok := StreamTransfer(r, base); ok {
 		return false
 	}
-	clean := path.Clean("/" + strings.ToLower(r.URL.Path))
+	// Path parameters are dropped from EVERY segment (the base, api, session
+	// and tunnels ones too: the container ignores them when routing), then
+	// the path is cleaned and matched.
+	segs := strings.Split(strings.ToLower(r.URL.Path), "/")
+	for i, seg := range segs {
+		name, _, _ := strings.Cut(seg, ";")
+		segs[i] = strings.TrimSpace(name)
+	}
+	clean := path.Clean("/" + strings.Join(segs, "/"))
 	rest, ok := strings.CutPrefix(clean, strings.ToLower(base)+"/api/session/tunnels/")
 	if !ok {
 		return false
 	}
-	for _, seg := range strings.Split(rest, "/") {
-		if name, _, _ := strings.Cut(seg, ";"); strings.TrimSpace(name) == "streams" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(rest, "/"), "streams")
 }
 
 // StreamTransfer reports r as a Transfer when it is a stream request spelled
