@@ -546,9 +546,14 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   cat >"$UB/launchctl" <<'EOF'
 #!/bin/sh
 echo "launchctl $*" >>"$UN_CALLS"
-case $1 in print|list) exit 113 ;; esac   # nothing loaded
+case $1 in
+  print) if [ -n "${UN_SWVERS:-}" ]; then echo "Unrecognized subcommand: print" >&2; exit 1; fi; exit 113 ;;   # OS X 10.9 has no print
+  list) exit "${UN_LIST_RC:-113}" ;;   # 113: nothing loaded
+esac
 exit 0
 EOF
+  printf '#!/bin/sh\necho "$UN_SWVERS"\n' >"$UB/sw_vers"
+  printf '#!/bin/sh\nif [ "$*" = -s ] && [ -n "${UN_UNAME:-}" ]; then echo "$UN_UNAME"; exit 0; fi\nexec %s "$@"\n' "$(command -v uname)" >"$UB/uname"
   cat >"$UB/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >>"$UN_CALLS"
@@ -570,14 +575,19 @@ EOF
     UH="$UN/home"; UDIR="$UN/x/remotehound"; UO="$UN.out"
     /bin/rm -rf "$UH" "$UN/x" "$UN.calls"; mkdir -p "$UDIR" "$UH/.config/systemd/user" "$UH/Library/LaunchAgents"
     extract "$BS" RH_UNINSTALL_EOF >"$UDIR/uninstall.sh"; : >"$UDIR/device.conf"
-    case $(uname -s) in
+    case ${UN_UNAME:-$(uname -s)} in
       Darwin) USVC="$UH/Library/LaunchAgents/net.remotehound.tunnel.plist" ;;
       *)      USVC="$UH/.config/systemd/user/remotehound-tunnel.service" ;;
     esac
-    : >"$USVC"
+    : >"$USVC"; USURV=""
+    # UN_SURVIVOR=1: a process using the folder that ignores SIGTERM (an ssh -R left behind)
+    if [ "${UN_SURVIVOR:-}" = 1 ]; then sh -c 'trap "" TERM; while :; do sleep 1; done' "$UDIR/ssh" & USURV=$!; fi
     env HOME="$UH" PATH="$UB:$PATH" UN_CALLS="$UN.calls" UN_FAIL1="$1" UN_FAIL2="$2" \
+      UN_UNAME="${UN_UNAME:-}" UN_SWVERS="${UN_SWVERS:-}" UN_LIST_RC="${UN_LIST_RC:-}" \
       $(shcmd "$s") "$UDIR/uninstall.sh" >"$UO" 2>&1; RC=$?
+    if [ -n "$USURV" ]; then kill -9 "$USURV" 2>/dev/null; wait "$USURV" 2>/dev/null; fi
   }
+  UN_UNAME=""; UN_SWVERS=""; UN_LIST_RC=""; UN_SURVIVOR=""
   unreal "" ""
   check "[$s] uninstall (real, stubs): everything removed -> exit 0, says removed" sh -c "
     test $RC = 0 && grep -q '^RemoteHound has been removed from this computer.\$' '$UO' &&
@@ -590,6 +600,16 @@ EOF
   check "[$s] uninstall (real, stubs): the service entry cannot be deleted -> exit 1, the folder is still deleted" sh -c "
     test $RC = 1 && ! grep -q 'has been removed' '$UO' && grep -q 'could not be removed completely' '$UO' &&
     grep -qF '$USVC' '$UO' && test -e '$USVC' && test ! -e '$UDIR' && grep -qxF 'rm $UDIR' '$UN.calls'"
+  # OS X 10.9 has no launchctl print: launchctl list says whether the job is still loaded.
+  UN_UNAME=Darwin; UN_SWVERS=10.9.5; UN_LIST_RC=0; unreal "" ""; UN_UNAME=""; UN_SWVERS=""; UN_LIST_RC=""
+  check "[$s] uninstall (real, stubs): OS X 10.9 with the job still loaded (launchctl list) -> exit 1, says so" sh -c "
+    test $RC = 1 && ! grep -q 'has been removed' '$UO' && grep -q 'net.remotehound.tunnel is still loaded' '$UO'"
+  UN_UNAME=Darwin; UN_SWVERS=10.9.5; unreal "" ""; UN_UNAME=""; UN_SWVERS=""
+  check "[$s] uninstall (real, stubs): OS X 10.9 with the job unloaded -> exit 0" sh -c "test $RC = 0 && grep -q 'has been removed' '$UO'"
+  # A process still using the folder (an ssh -R that outlived the watchdog) and ignores SIGTERM.
+  UN_SURVIVOR=1; unreal "" ""; UN_SURVIVOR=""
+  check "[$s] uninstall (real, stubs): a process still using the folder -> exit 1, names it" sh -c "
+    test $RC = 1 && ! grep -q 'has been removed' '$UO' && grep -q 'still using $UDIR' '$UO'"
 
   # ---------------------------------------------------------------------------
   # (d) watchdog
@@ -855,6 +875,21 @@ EOF
       b=\$(ssh-keygen -y -f '$AMD/id_ed25519.new' 2>/dev/null | awk '{ print \$2 }') && test -n \"\$b\" &&
       grep -qxF \"\$b\" '$AM.stub/args' && test \"\$(awk '{ print \$2 }' '$AMD/id_ed25519.new.pub')\" = \"\$b\""
   done
+  # A swap that works also clears another type's leftovers (one key per install), .new included.
+  AM="$WORK/$s adoptmv-ok"; AMD="$AM/remotehound"; rm -rf "$AM" "$AM.stub"; mkdir -p "$AMD"
+  for f in id_rsa id_rsa.pub id_rsa.new id_rsa.new.pub; do : >"$AMD/$f"; done
+  runadopt "$WORK/adopt-$s.sh" "$AM" "$AO.mvok" rekey
+  check "[$s] adopt: after the swap no other key is left, not even a .new" sh -c "
+    test $RC = 0 && test -s '$AMD/id_ed25519' && test -s '$AMD/id_ed25519.pub' && ! ls '$AMD' | grep -Eq '^id_rsa|\\.new|\\.old|\\.tmp'"
+  # First enrollment: a swap that fails stops before the running tunnel (or an update) is stopped.
+  FE="$WORK/$s firstmv"; FED="$FE/remotehound"; rm -rf "$FE"; mkdir -p "$FED"
+  ssh-keygen -q -t ed25519 -N '' -C old -f "$FED/id_ed25519" </dev/null >/dev/null 2>&1
+  cp "$FED/id_ed25519" "$FE.old.key"
+  printf 'echo "$*" >"%s"\n' "$FE.hold" >"$FED/remotehound-tasks"
+  ( MV_FAIL="$FED/id_ed25519"; PATH="$MVB:$PATH"; export MV_FAIL PATH; runbs "$s" k7q2mx "$FE" "$AO.fe"; echo "$RC" >"$FE.rc" )
+  check "[$s] enroll: moving the new key fails -> exit 1 before anything running is stopped; old key in place, new one kept" sh -c "
+    test \"\$(cat '$FE.rc')\" = 1 && grep -q 'new key could not be put in place' '$AO.fe' && test ! -e '$FE.hold' &&
+    cmp -s '$FE.old.key' '$FED/id_ed25519' && test -s '$FED/id_ed25519.new' && test -s '$FED/id_ed25519.new.pub'"
   # -- reinstall in place (section 10a): the device's own key stays, nothing is bound
   RI="$WORK/$s reinst"; RD="$RI/remotehound"; mkdir -p "$RD"
   ssh-keygen -q -t ed25519 -N '' -C remotehound -f "$RD/id_ed25519" </dev/null >/dev/null 2>&1
@@ -974,6 +1009,12 @@ EOF
     [ "$(cat "$LKD"/probe[1-6] | grep -cx HOLD)" = 6 ] || { echo "  $lkt lock probes answered:"; cat "$LKD"/probe[1-6] | sed 's/^/    /'; }
     check "[$s] $lkt lock: six at once on a stale lock -> never two holders, each gets it in turn, nothing left behind" sh -c "
       test \$(cat '$LKD'/probe[1-6] | grep -cx HOLD) = 6 && test ! -e '$LKF' && ! ls -A '$LKD' | grep -q 'lock\\.'"
+    # Claims 4 deep whose makers are all gone, the newest minutes old: cleared, the lock taken at once.
+    printf '%s\n' "$lkdead" >"$LKF"; lkc="$LKF.claim.$lkdead"
+    for i in 1 2 3 4; do printf '%s\n' "$lkdead" >"$lkc"; touch -t 202001010000 "$lkc"; lkc="$lkc.$lkdead"; done
+    env RH_TEST_MODE=1 RH_DIR="$LKD" $(shcmd "$s") "$LKD/remotehound-$lkt" _lock-probe >"$LKD/probe1" 2>&1
+    check "[$s] $lkt lock: a 4-deep chain of claims whose makers are gone no longer jams it" sh -c "
+      test \"\$(cat '$LKD/probe1')\" = HOLD && test ! -e '$LKF' && ! ls -A '$LKD' | grep -q 'lock\\.'"
   done
 
   # ---------------------------------------------------------------------------

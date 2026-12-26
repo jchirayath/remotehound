@@ -321,9 +321,10 @@ delete by hand. It does not disable sshd/RDP (the person may rely
 on them) but says so. Changes a task made (updates, a user, power settings) stay.
 
 Every step is tried even when one fails. From client v16 (Windows 9) each is then checked: the service stopped
-(`systemctl is-active`; `launchctl print`, which OS X 10.9 does not have, so there only the plist is checked; on
-Windows the Scheduled Task gone), the unit or plist file gone, the watchdog process gone, the passkey line removed,
-the directory gone. If anything is still there, the last lines say `RemoteHound could not be removed completely.
+(`systemctl is-active`; `launchctl print`, or `launchctl list net.remotehound.tunnel` on OS X 10.9, which has no
+`print`; on Windows the Scheduled Task gone), the unit or plist file gone, the watchdog process gone, no process
+left whose command line names the directory (an `ssh -R` that outlived its watchdog: sent SIGTERM first; on
+Windows the same ssh/PowerShell query as before), the passkey line removed, the directory gone. If anything is still there, the last lines say `RemoteHound could not be removed completely.
 Still there: <what>.` and how to fix it, and the exit status is 1; only a complete removal prints
 `RemoteHound has been removed from this computer.` and exits 0. (Earlier clients said "removed" in every case.)
 `RH_TEST_MODE=1` still only prints what it would run, and checks nothing.
@@ -456,7 +457,9 @@ anything but `ok` stops the install with nothing installed — then moves the ne
 (from v16 without ever deleting it or the earlier pair first: the new `.pub` is copied beside its place and
 renamed over it, the old one kept aside, and the private key is renamed over the old one as the last step; if any
 step fails, the old `.pub` goes back, the new pair stays whole as `id_*.new` — the server knows only it now —
-and the install stops with exit 1; first-time enrollment's stage 5 does the same)
+and the install stops with exit 1; first-time enrollment's stage 5 does the same, before it stops a running
+tunnel or update, so a failed swap leaves the old install running; after a swap no other key type is left,
+`.new` files included)
 and from then on ignores a hang-up (a session through the typed tunnel may drop), then writes the files
 (`device.conf` gains `RH_KEYFILE`) and starts the service; 6 waits
 up to 60 s for `server: ok <device_id>` in the lines `tunnel.log` gained since stage 5, instead of polling
@@ -645,10 +648,13 @@ other command is refused (the session ends). The connection is closed after 60 s
   the same way (`none` for a pid file still empty after a minute) and then still finds that PID in the lock,
   which it replaces by rename, so the pid file is never missing. A claim whose maker is gone is claimed in
   turn (`pid.claim.<dead PID>.<maker>`, at most 3 deep), and claims are deleted only once the lock no longer
-  names the dead PID, so no claim can be made twice while it does. (Before v16 the marker was
+  names the dead PID, so no claim can be made twice while it does. A chain 4 deep whose makers are all gone and
+  whose newest claim is 5 minutes old (empty claims a full disk left) is deleted and the takeover tried again,
+  so it cannot jam the lock for good; whoever holds the lock deletes every `pid.claim.*` left over. (Before v16 the marker was
   `tasks/lock.takeover`, deleted once older than a minute; two runners that both found it old could each
   delete it, the second deleting a new one, and both take the lock. A v16 runner deletes an old one and
-  otherwise ignores it.) A v4 runner that takes the lock at the very moment `client.update` starts the
+  otherwise ignores it. A v15 runner and a v16 one taking the same stale lock at the very moment `client.update`
+  starts the first v16 one can both hold it, once, since neither sees the other's marker.) A v4 runner that takes the lock at the very moment `client.update` starts the
   first v5 one can still overlap it, once. A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
   processed afterwards.
 - **Per run** `tasks/runs/<run-id>/`: `payload.json` (with `secret_b64` and `script_b64` blanked:

@@ -824,6 +824,18 @@ EOF
   lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
   tcheck "[$s] runner lock: a claim left by a runner that died is claimed in turn; nothing is left behind" sh -c "
     test '$lk1' = HOLD && test ! -e '$R/tasks/lock'"
+  # A full disk leaves empty claims, one deeper each run: 4 deep, all old -> cleared, taken over at once.
+  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"
+  lkc="$R/tasks/lock/pid.claim.$dead6"
+  for i in 1 2 3 4; do : >"$lkc"; touch -t 202001010000 "$lkc"; lkc="$lkc.none"; done
+  lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  tcheck "[$s] runner lock: a 4-deep chain of old empty claims (full disk) no longer jams it" sh -c "
+    test '$lk1' = HOLD && test ! -e '$R/tasks/lock'"
+  # Claims of an earlier stale lock go once the lock is held.
+  mkdir -p "$R/tasks/lock"; : >"$R/tasks/lock/pid.claim.999999"
+  lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  tcheck "[$s] runner lock: leftover claims are deleted once the lock is held" sh -c "
+    test '$lk1' = HOLD && test ! -e '$R/tasks/lock'"
 
   # -- run folders a hostile server could pile up are pruned --------------------------------
   mkdir -p "$R/tasks/runs/run_olddrop1"; printf 'dropped\n' >"$R/tasks/runs/run_olddrop1/state"; touch -t 202001010000 "$R/tasks/runs/run_olddrop1"

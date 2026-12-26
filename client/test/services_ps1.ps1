@@ -415,6 +415,11 @@ if ($kp.Count -eq 1) {
     $kpRes = & {
         function Fail([string]$t) { throw ('RH:' + $t) }
         function Clean([string]$t, [int]$m) { $t }
+        function Warn([string]$t) { $script:Warned += $t }
+        function Remove-Item([string]$LiteralPath, [switch]$Force, $ErrorAction) {   # keeps .old files when $KeepOld
+            if ($script:KeepOld -and $LiteralPath.EndsWith('.old')) { return }
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force -ErrorAction SilentlyContinue
+        }
         function Move-Item([string]$LiteralPath, [string]$Destination, $ErrorAction) {   # fails once for $FailTo
             try {
                 if ($script:FailTo -and $Destination -eq $script:FailTo) { $script:FailTo = ''; throw 'refused (test)' }
@@ -423,21 +428,23 @@ if ($kp.Count -eq 1) {
         }
         . ([scriptblock]::Create($kp[0].Extent.Text))
         $r = @{}
-        foreach ($case in 'ok', 'pub', 'key') {
+        foreach ($case in 'ok', 'pub', 'key', 'oldstuck') {
             $d = Join-Path $swWork "keys $case"; [void][IO.Directory]::CreateDirectory($d)
             $k = Join-Path $d 'id_ed25519'; $n = Join-Path $d 'id_ed25519.new'
             [IO.File]::WriteAllText($k, 'old key'); [IO.File]::WriteAllText("$k.pub", 'old pub')
             [IO.File]::WriteAllText($n, 'new key'); [IO.File]::WriteAllText("$n.pub", 'new pub')
             $script:FailTo = switch ($case) { 'pub' { "$k.pub" } 'key' { $k } default { '' } }
-            $err = ''
+            $err = ''; $script:Warned = @(); $script:KeepOld = ($case -eq 'oldstuck')
             try { Install-RhKeyPair $n $k } catch { $err = $_.Exception.Message }
+            $script:KeepOld = $false
             $read = { param($p) if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllText($p) } else { '-' } }
-            $r[$case] = @{ Err = $err; State = ((& $read $k), (& $read "$k.pub"), (& $read $n), (& $read "$n.pub"), (& $read "$k.old"), (& $read "$k.pub.old")) -join '|' }
+            $r[$case] = @{ Err = $err; Warned = ($script:Warned -join ' '); State = ((& $read $k), (& $read "$k.pub"), (& $read $n), (& $read "$n.pub"), (& $read "$k.old"), (& $read "$k.pub.old")) -join '|' }
         }
         $script:FailTo = ''
         $r
     }
     Check 'Install-RhKeyPair: the new pair in place, nothing left aside' ($kpRes.ok.Err -eq '' -and $kpRes.ok.State -eq 'new key|new pub|-|-|-|-') $kpRes.ok.State
+    Check 'Install-RhKeyPair: an old key file that cannot be deleted is named in a warning' ($kpRes.oldstuck.Err -eq '' -and $kpRes.oldstuck.State -eq 'new key|new pub|-|-|old key|old pub' -and $kpRes.oldstuck.Warned.Contains('id_ed25519.old')) ("{0} / {1}" -f $kpRes.oldstuck.State, $kpRes.oldstuck.Warned)
     foreach ($case in 'pub', 'key') {
         Check "Install-RhKeyPair: moving the $case fails -> stops, the old pair in place, the new pair whole" ($kpRes[$case].Err.StartsWith('RH:') -and $kpRes[$case].Err.Contains('could not be put in place') -and $kpRes[$case].State -eq 'old key|old pub|new key|new pub|-|-') ("{0} {1}" -f $kpRes[$case].State, $kpRes[$case].Err)
     }

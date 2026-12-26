@@ -164,7 +164,7 @@ RH_CLIENT_VERSION=16                     # 2: the watchdog knocks by itself (sec
                                          # 13: more services, remotehound-services (section 14)
                                          # 14: added services of kind http and https (web pages, section 14)
                                          # 15: root may allow public links for a web page (--public, svc= :public, section 14)
-                                         # 16: uninstall.sh failures, stale locks, the key swap (sections 8, 10, 12.5)
+                                         # 16: uninstall failures, stale locks, key swap
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -775,9 +775,7 @@ stage3_adopt() {
   rh_knock_note
 }
 
-# rh_key_swap (v16): the new pair in place. The server knows it, so nothing
-# deletes it; the old pair stays until the private key's rename, the last step.
-# On a failure the old .pub goes back, the new pair stays whole, and we stop.
+# rh_key_swap (v16): the new pair in place, neither pair lost on a failure (section 10).
 rh_key_swap() {
   rh_n=$RH_NEWKEY; RH_NEWKEY=""; rh_k="$RH_DIR/$RH_KEYFILE"
   rm -f "$rh_k.pub.old" "$rh_k.pub.tmp"
@@ -785,14 +783,14 @@ rh_key_swap() {
      && mv -f "$rh_k.pub.tmp" "$rh_k.pub" && mv -f "$rh_n" "$rh_k"; then
     rm -f "$rh_n.pub" "$rh_k.pub.old"
     for rh_f in id_ed25519 id_rsa; do   # one key per install
-      [ "$rh_f" = "$RH_KEYFILE" ] || rm -f "$RH_DIR/$rh_f" "$RH_DIR/$rh_f.pub"
+      [ "$rh_f" = "$RH_KEYFILE" ] || rm -f "$RH_DIR/$rh_f" "$RH_DIR/$rh_f.pub" "$RH_DIR/$rh_f.new" "$RH_DIR/$rh_f.new.pub"
     done
     return 0
   fi
   if [ -f "$rh_k.pub.old" ]; then mv -f "$rh_k.pub.old" "$rh_k.pub" 2>/dev/null || :
   elif cmp -s "$rh_n.pub" "$rh_k.pub"; then rm -f "$rh_k.pub"; fi
   rm -f "$rh_k.pub.tmp"
-  die "This device's new key could not be put in place in $RH_DIR (is the disk full?). It is kept, whole, as $rh_n (the server knows it); the earlier key is untouched. Fix: free some disk space, then tell the person helping you."
+  die "This device's new key could not be put in place (disk full?); it is kept as $rh_n. Fix: free some disk space, then tell the person helping you."
 }
 
 # Adopt mode: bind the new key, logged in once more with the typed key
@@ -811,10 +809,10 @@ rh_adopt_rekey() {
     rh_e=$(head -n 1 "$RH_TMP/rekey.err" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-300)
     die "The server did not take this device's new key${rh_e:+: $rh_e}. Nothing was installed. Fix: run the install command again; if it fails again, tell the person helping you."
   fi
-  rh_key_swap
   # A session that came in through the typed tunnel may drop now: finish anyway,
   # writing nowhere (with set -e a write to the dead terminal would stop us).
   trap 'exec >/dev/null 2>&1' HUP
+  rh_key_swap
   ok "The server now knows only this new key (the typed command's key no longer works)"
 }
 
@@ -872,14 +870,14 @@ stage5() {
     # A session that came in through this device's tunnel drops when it stops: finish anyway.
     trap 'exec >/dev/null 2>&1' HUP
     cat "$RH_TMP/key.pub" >"$RH_DIR/$RH_KEYFILE.pub"
-  elif [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey; fi   # moves the key into place itself
+  elif [ "$RH_ADOPT" = 1 ]; then rh_adopt_rekey      # moves the key into place itself
+  elif [ -n "$RH_NEWKEY" ]; then rh_key_swap; fi       # before anything is stopped
   # A signed update would put its files over the new ones: none runs until .installing is deleted below.
   # Not before the step above, which can fail: the update's runner may be what brings this computer back.
   if [ -f "$RH_DIR/remotehound-tasks" ]; then /bin/sh "$RH_DIR/remotehound-tasks" _stop-update </dev/null >/dev/null 2>&1 || :; fi
   rh_stop_existing
   rh_login_reset
   [ "$RH_ADOPT_REINSTALL" = 1 ] || rh_retire_user_install
-  if [ -n "$RH_NEWKEY" ]; then rh_key_swap; fi
   chmod 600 "$RH_DIR/$RH_KEYFILE"; chmod 644 "$RH_DIR/$RH_KEYFILE.pub"
   # Never half written: a reinstall reads its server key from this file.
   printf '%s\n' "$RH_KNOWN_HOSTS" >"$RH_DIR/known_hosts.tmp"; mv -f "$RH_DIR/known_hosts.tmp" "$RH_DIR/known_hosts"
@@ -1641,14 +1639,21 @@ proc_is() {   # PID NAME: is PID a process with NAME in its command line? (not e
   if [ -r "/proc/$1/cmdline" ]; then tr '\000' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$2"
   else ps -p "$1" -o args= 2>/dev/null | grep -q "$2"; fi
 }
-# Every step is tried, then checked (stopping a stopped service fails, and is no
-# failure); what is left is named and the exit is 1 (client v16).
+# Every step is tried, then checked (v16): what is left is named, exit 1.
 FAILED=""
 failed() { FAILED="${FAILED:+$FAILED; }$1"; }
 gone() {      # PATH must be gone now
   if [ "${RH_TEST_MODE:-0}" != 1 ] && [ -e "$1" ]; then failed "$1"; fi
 }
-still() {     # COMMAND...: still true after 5 s? (a service takes a moment to stop)
+loaded() {    # DOMAIN: job loaded? (10.9: no print)
+  case $(sw_vers -productVersion 2>/dev/null) in 10.[0-9]|10.[0-9].*) launchctl list "$LABEL" ;; *) launchctl print "$1/$LABEL" ;; esac
+}
+users() {     # PIDs using $DIR (a stray ssh -R)
+  { ps ax -o pid= -o args= 2>/dev/null || ps -o pid= -o args=; } | D="$DIR/" awk -v me=$$ \
+    'index($0, ENVIRON["D"]) && !index($0, ENVIRON["D"] "uninstall.sh") && $1 != me { printf "%s%s", s, $1; s = " " }'
+}
+some() { [ -n "$("$@")" ]; }
+still() {     # COMMAND...: still true after 5 s?
   [ "${RH_TEST_MODE:-0}" != 1 ] || return 1
   s_i=0
   while "$@" >/dev/null 2>&1; do
@@ -1675,17 +1680,16 @@ main() {
         run systemctl --user daemon-reload
       fi ;;
     Darwin)
-      # launchctl print exists from OS X 10.10; on 10.9 only the plist is checked.
       if [ "$DIR" = "/Library/Application Support/RemoteHound" ]; then
         need_root; sudo="sudo "
         run launchctl bootout "system/$LABEL" \
           || run launchctl unload "/Library/LaunchDaemons/$LABEL.plist"   # OS X < 10.10
-        if still launchctl print "system/$LABEL"; then failed "the service $LABEL is still loaded"; fi
+        if still loaded system; then failed "the service $LABEL is still loaded"; fi
         run rm -f "/Library/LaunchDaemons/$LABEL.plist"; gone "/Library/LaunchDaemons/$LABEL.plist"
       else
         run launchctl bootout "gui/$(id -u)/$LABEL" \
           || run launchctl unload "$HOME/Library/LaunchAgents/$LABEL.plist"
-        if still launchctl print "gui/$(id -u)/$LABEL"; then failed "the service $LABEL is still loaded"; fi
+        if still loaded "gui/$(id -u)"; then failed "the service $LABEL is still loaded"; fi
         run rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"; gone "$HOME/Library/LaunchAgents/$LABEL.plist"
       fi ;;
   esac
@@ -1695,6 +1699,10 @@ main() {
     run pkill -P "$pid"     # its ssh, knock and sleep children first: they write in $DIR
     run kill "$pid"
     if still proc_is "$pid" 'tunnel\.sh'; then failed "the tunnel (process $pid) is still running"; fi
+  fi
+  if [ "${RH_TEST_MODE:-0}" != 1 ]; then
+    for p in $(users); do run kill "$p"; done
+    if still some users; then failed "processes still using $DIR ($(users))"; fi
   fi
   # The passkey sign-in line, while what removes it is still here.
   if [ -f "$DIR/login.conf" ]; then
@@ -1714,8 +1722,7 @@ main() {
   gone "$DIR"
   if [ -n "$FAILED" ]; then
     echo "RemoteHound could not be removed completely. Still there: $FAILED."
-    if [ -f "$DIR/uninstall.sh" ]; then echo "Fix: run this again: ${sudo}sh '$DIR/uninstall.sh'; if it fails again, remove those by hand."
-    else echo "Fix: remove those by hand (${sudo}rm -rf for files and folders)."; fi
+    echo "Fix: run this again (${sudo}sh '$DIR/uninstall.sh'), or remove those by hand."
     exit 1
   fi
   echo "RemoteHound has been removed from this computer."
@@ -1984,7 +1991,7 @@ lock_get() {
   lt=0
   while :; do
     mkdir -p "$LOCK" 2>/dev/null
-    if lock_make "$LOCK/pid"; then HAVE_LOCK=1; return 0; fi
+    if lock_make "$LOCK/pid"; then HAVE_LOCK=1; rm -f "$LOCK"/pid.claim.*; return 0; fi
     if lp=$(cat "$LOCK/pid" 2>/dev/null); then break; fi
     # No pid file after all: its holder has just let go. Try again.
     lt=$((lt + 1)); [ "$lt" -lt 5 ] || return 1
@@ -1995,21 +2002,19 @@ lock_get() {
     if [ -z "$lp" ] && ! lock_old "$LOCK/pid"; then return 1; fi
   fi
   if lock_alive "$lp"; then return 1; fi
-  # Stale: taken over by one runner only (lock_steal). The takeover marker of
-  # clients before v16 (lock.takeover) decides nothing now; an old one is cleared.
+  # Stale: one taker (lock_steal); the marker before v16 (lock.takeover) is ignored.
   if lock_old "$LOCK.takeover"; then rm -rf "$LOCK.takeover"; fi
   if lock_steal "$LOCK/pid" "$lp"; then
-    HAVE_LOCK=1
+    HAVE_LOCK=1; rm -f "$LOCK"/pid.claim.*
     log WARN "took over a stale lock (pid ${lp:-none} is gone)"
     rm -f "$LOCK/run"
   fi
   [ "$HAVE_LOCK" = 1 ]
 }
-# lock_steal FILE SEEN: FILE held SEEN (a gone runner, or "" a minute old); one
-# taker of several (v16, protocol section 12.5): the maker of FILE.claim.<SEEN>.
+# lock_steal FILE SEEN: one taker of a stale lock (v16, protocol section 12.5).
 lock_gone() { if [ -n "$1" ]; then ! lock_alive "$1"; else lock_old "$2"; fi; }
 lock_steal() {
-  ls_c="$1.claim.${2:-none}"; ls_d=0
+  ls_c="$1.claim.${2:-none}"; ls_d=0; ls_h=
   while :; do
     if lock_make "$ls_c"; then
       ls_r=1
@@ -2025,7 +2030,10 @@ lock_steal() {
     ls_o=$(cat "$ls_c" 2>/dev/null) || return 1
     case $ls_o in *[!0-9]*) return 1 ;; esac
     lock_gone "$ls_o" "$ls_c" || return 1
-    ls_d=$((ls_d + 1)); [ "$ls_d" -le 3 ] || return 1
+    ls_d=$((ls_d + 1))
+    if [ "$ls_d" -gt 3 ]; then   # all gone, 5 min old (full disk): again, once
+      [ -z "$ls_h" ] && [ -n "$(find "$ls_c" -prune -mmin +5 2>/dev/null)" ] || return 1; rm -f "$1".claim.*; ls_h=1; ls_c="$1.claim.${2:-none}"; ls_d=0; continue
+    fi
     ls_c="$ls_c.${ls_o:-none}"
   done
 }
@@ -4260,7 +4268,7 @@ need_root() {
 # lock_steal FILE SEEN: one taker for a stale lock (v16), as remotehound-tasks'.
 lock_gone() { case $1 in ''|*[!0-9]*) return 1 ;; esac; ! kill -0 "$1" 2>/dev/null; }
 lock_steal() {
-  ls_c="$1.claim.$2"; ls_d=0
+  ls_c="$1.claim.$2"; ls_d=0; ls_h=
   while :; do
     if ( set -C; echo "$$" >"$ls_c" ) 2>/dev/null; then
       ls_r=1
@@ -4276,7 +4284,8 @@ lock_steal() {
     ls_o=$(cat "$ls_c" 2>/dev/null) || return 1
     if [ -z "$ls_o" ] && [ -n "$(find "$ls_c" -prune -mmin +1 2>/dev/null)" ]; then ls_o=none
     elif ! lock_gone "$ls_o"; then return 1; fi
-    ls_d=$((ls_d + 1)); [ "$ls_d" -le 3 ] || return 1
+    ls_d=$((ls_d + 1))
+    if [ "$ls_d" -gt 3 ]; then [ -z "$ls_h" ] && [ -n "$(find "$ls_c" -prune -mmin +5 2>/dev/null)" ] || return 1; rm -f "$1".claim.*; ls_h=1; ls_c="$1.claim.$2"; ls_d=0; continue; fi
     ls_c="$ls_c.$ls_o"
   done
 }
@@ -4297,6 +4306,7 @@ lock() {
     fi
     sleep 1
   done
+  [ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK".claim.*
   trap '[ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"' EXIT
   trap 'exit 143' INT TERM HUP
 }
@@ -4756,7 +4766,7 @@ need_root() {
 # lock_steal FILE SEEN: one taker for a stale lock (v16), as remotehound-tasks'.
 lock_gone() { case $1 in ''|*[!0-9]*) return 1 ;; esac; ! kill -0 "$1" 2>/dev/null; }
 lock_steal() {
-  ls_c="$1.claim.$2"; ls_d=0
+  ls_c="$1.claim.$2"; ls_d=0; ls_h=
   while :; do
     if ( set -C; echo "$$" >"$ls_c" ) 2>/dev/null; then
       ls_r=1
@@ -4772,7 +4782,8 @@ lock_steal() {
     ls_o=$(cat "$ls_c" 2>/dev/null) || return 1
     if [ -z "$ls_o" ] && [ -n "$(find "$ls_c" -prune -mmin +1 2>/dev/null)" ]; then ls_o=none
     elif ! lock_gone "$ls_o"; then return 1; fi
-    ls_d=$((ls_d + 1)); [ "$ls_d" -le 3 ] || return 1
+    ls_d=$((ls_d + 1))
+    if [ "$ls_d" -gt 3 ]; then [ -z "$ls_h" ] && [ -n "$(find "$ls_c" -prune -mmin +5 2>/dev/null)" ] || return 1; rm -f "$1".claim.*; ls_h=1; ls_c="$1.claim.$2"; ls_d=0; continue; fi
     ls_c="$ls_c.$ls_o"
   done
 }
@@ -4789,6 +4800,7 @@ lock() {
     [ "$n" -lt 15 ] || die "another remotehound-services is still running (if not, delete $LOCK)"
     sleep 1
   done
+  [ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK".claim.*
   trap '[ "$(cat "$LOCK" 2>/dev/null)" != "$$" ] || rm -f "$LOCK"' EXIT
   trap 'exit 143' INT TERM HUP
 }
