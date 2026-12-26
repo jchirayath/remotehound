@@ -9,7 +9,7 @@ The Users screen controls who can sign in, what they can do and which devices th
 3. Choose a **Role**:
    - **Admin**: full control, including users, settings, logs and debugging.
    - **Operator**: connect to and manage devices, and enroll new ones, in their groups.
-   - **Viewer**: read-only access to devices and sessions in their groups.
+   - **Viewer**: read-only access to devices and sessions in their groups. A change they try on something they can see is refused with *Your role does not allow this*; things in other groups are simply *not found*.
 4. Tick the **Groups** whose devices they can see. Admins see all groups, so the list is ignored for them.
 5. Select **Add user**.
 

@@ -8,7 +8,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `VALIDATION_FAILED` | One or more fields are invalid. | Each field shows what is wrong; correct it and save again. |
 | `REQUEST_MALFORMED` | The request body was not valid JSON. | A client bug — reload the page. |
 | `AUTH_REQUIRED` | You are not signed in, or your session expired. | Sign in again. Sessions end after the idle and absolute limits in Settings. |
-| `AUTH_FORBIDDEN` | Your role cannot do this. | Ask an admin to change your role or add you to the device's group. |
+| `AUTH_FORBIDDEN` | Your role cannot do this. You get it also for something you can see but may not change, such as a device in your group when you are a viewer; something in a group you are not in answers *not found* instead. | Ask an admin to make the change, change your role, or add you to the device's group. |
 | `AUTH_CSRF_FAILED` | The page's security token is stale. | Reload the page and try again. |
 | `NOT_FOUND` | The item does not exist (or you cannot see it). | Check the link; it may have been deleted. |
 | `PRECONDITION_FAILED` | Someone changed this item after you opened it. | Reload to see their change, then make yours again. |
@@ -43,6 +43,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `GROUP_NOT_FOUND` | The group does not exist. | Pick an existing group. |
 | `USER_NOT_FOUND` / `USER_EXISTS` | No such user / the email is already a user. | Check the Users list. |
 | `LAST_ADMIN` | The change would leave no admin, or targets yourself. | Make someone else admin first. |
+| `LAST_IDENTITY` | You tried to unlink your only sign-in method; you could not sign in again. A passkey confirms actions but does not sign you in, so it does not count. | Link another sign-in provider on your [Profile](/docs/profile) first, then unlink this one. |
 | `SESSION_NOT_FOUND` | The session already ended. | Refresh the Sessions list. |
 | `JOB_NOT_FOUND` | No such background job. | Refresh the Debug screen. |
 | `RECORDING_NOT_FOUND` | The recording is gone (retention) or storage is not mounted. | See Integration → *Session recording storage*. |
@@ -60,6 +61,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `PASSKEY_TOO_NEW` | You asked to sign in to a machine with your passkey, open terminal access, clear or connect to a device at risk, or approve a service on a device's network, but the passkey was added less than 24 hours ago. The wait gives everyone time to notice a passkey that somebody else added. | Use a passkey you added earlier, or wait a day. To sign in to a machine meanwhile, connect with a password. |
 | `PASSKEY_EXISTS` | This authenticator already holds a passkey registered here. | Use it, or add a different authenticator. |
 | `FIREWALL_ENTRY_NOT_FOUND` | No allowlist entry with that ID — it was removed, or it belongs to a device or group you cannot see. | Reload the Firewall screen or the device's Firewall tab. |
+| `BAD_PAGE_TOKEN` | A list's next page was asked for after the list changed: the row it continues from was removed, or the filters now leave it out. | Load the list again from the first page. Lists on screen do this on their own and say so. |
 | `TASK_NOT_FOUND` | No such task schedule, run, script or saved set — it was removed, or it belongs to devices you cannot see. | Reload the Tasks screen. |
 | `TASK_RUN_STATE` | Not possible in this state: a run can be canceled only before the device fetched it, and retried only after it finished without success; a script an active schedule uses cannot be deleted. | Reload to see the current state; stop the schedule first to delete its script. See [Tasks](tasks.md). |
 | `CLIENT_UPDATE_STATE` | The keys or signed client versions do not allow this change now. | The message says what to do first, for example add a public key, or raise the version number and sign again. |

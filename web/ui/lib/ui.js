@@ -5,7 +5,7 @@
  *  Page chrome     page({title, subtitle, helpKey, actions, back, eyebrow}) → {el, body}
  *  States (UX-1)   skeleton(kind), emptyState(key, overrides), errorState(err, onRetry), load(container, opts)
  *  Brand           mascot(state) — the hound artwork (decorative, CSS background from /ui/brand/)
- *  Data grid       grid(opts) → {el, reload(query), refresh(), rows()}  — filter, sort, cursor paging,
+ *  Data grid       grid(opts) → {el, reload(query), refresh(), rows()}  — filter, sort, cursor paging (BAD_PAGE_TOKEN → page 1),
  *                  column ⓘ help, CSV/JSON export, drill-down, stacked cards on compact widths
  *  Controls        button, iconButton, linkButton, copyButton, tabs, segmented, toggle
  *  Forms           field(spec) → {el, input, get, set, setError}, applyFieldErrors(fields, err), formError(err),
@@ -22,6 +22,7 @@ import { fieldHelp, columnHelp, emptyHelp, errorHelp, openHelp, openDoc } from '
 import { relativeTime, dateTimeTitle, osLabel, serviceLabel, csvCell } from './format.js'
 import { drawer, confirmDialog, toast } from './overlay.js'
 import { focusSpot, refocus } from './focus.js'
+import { loadPage, BAD_PAGE_TOKEN } from './paging.js'
 import { optionsUnavailable } from './options-data.js'
 import { can } from './session.js'
 import { log } from './log.js'
@@ -739,11 +740,17 @@ export function grid(o) {
     const mine = ctrl
     moreInFlight = append // a first-page load (reload) cancels any "Load more" in flight
     try {
-      const r = await o.load({ pageToken: append ? nextToken : '', query, signal: mine.signal })
-      rows = append ? rows.concat(r.data || []) : (r.data || [])
-      pages = append ? pages + 1 : 1
-      nextToken = r.meta?.next_page_token || ''
+      // A "Load more" whose token the server no longer knows (BAD_PAGE_TOKEN) gets page 1 again.
+      const r = await loadPage(o.load, { pageToken: append ? nextToken : '', query, signal: mine.signal })
+      const fresh = !append || r.restarted
+      rows = fresh ? r.data : rows.concat(r.data)
+      pages = fresh ? 1 : pages + 1
+      nextToken = r.next
       state = 'data'
+      if (r.restarted) {
+        expanded.clear()
+        toast(errorHelp(BAD_PAGE_TOKEN)?.title || 'The list changed', { tone: 'info', detail: fieldHelp('grid.restarted') })
+      }
     } catch (err) {
       if (err?.name === 'AbortError') return
       if (append) { toastError(err, 'Could not load more rows'); return }

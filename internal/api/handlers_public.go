@@ -455,7 +455,9 @@ func (s *Server) unlinkIdentity(w http.ResponseWriter, r *http.Request) {
 			return apierr.NotFound(apierr.CodeNotFound, "That sign-in method is not linked.")
 		}
 		if len(kept) == 0 {
-			return apierr.Conflict(apierr.CodeLastAdmin, "Keep at least one sign-in method, or you could not sign in again.")
+			// Passkeys confirm actions (ADR-0009) but do not sign in to the
+			// console, so only another linked provider can take its place.
+			return apierr.Conflict(apierr.CodeLastIdentity, "This is your only way to sign in. Link another sign-in provider first.")
 		}
 		u.Identities = kept
 		u.Touch(time.Now().UTC())

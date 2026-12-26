@@ -580,8 +580,8 @@
       ],
       "troubleshooting": [
         {
-          "problem": "Unlink says it cannot be removed",
-          "fix": "It is your last sign-in method. Link another provider first, then unlink this one."
+          "problem": "Unlink says this is your only way to sign in",
+          "fix": "It is your only sign-in method. Link another provider first, then unlink this one. A passkey does not count: it confirms actions, it does not sign you in."
         },
         {
           "problem": "My saved login stopped working",
@@ -862,7 +862,7 @@
     "device.product": "The machine's product name (for example Mac Studio (2025), or the maker and model of a Linux PC), as the device reported it at its last connect. Needs client version 9; it is not proven.",
     "device.serial": "The machine's serial number, as the device reported it at its last connect (needs client version 9). Only admins see it. It is not proven; a device reporting the same serial as another raises an \"enrolled twice\" warning.",
     "device.console_user": "The macOS account that was signed in at the screen when the Mac last connected (root means the login window). The Mac reports it; it is not proven, and it can be out of date if the Mac has been connected a long time.",
-    "device.enable": "Lets the device reconnect its tunnel and accept sessions again.",
+    "device.enable": "Lets the device reconnect its tunnel and accept sessions again. Like disabling, it may ask you to confirm with your passkey.",
     "device.disable": "Closes the tunnel now and refuses new logins until you enable it again. Nothing on the device is removed.",
     "device.delete": "Revokes the device's key and closes its tunnel. The device stops and removes its service entry the next time it connects.",
     "device.service_kind": "The remote-access protocol. Each device can have one of each.",
@@ -930,7 +930,8 @@
     "profile.theme": "Applies everywhere you sign in. System follows your device's light or dark setting.",
     "profile.identities": "Accounts you can sign in with. Link another provider so you are not locked out if one is unavailable.",
     "profile.identities_managed": "Your organization's sign-in proxy handles sign-in, so there is nothing to link here.",
-    "profile.last_method": "You must keep at least one sign-in method. Link another before removing this one.",
+    "profile.last_method": "This is your only way to sign in. Link another sign-in provider first, then remove this one. (A passkey confirms actions; it does not sign you in.)",
+    "grid.restarted": "Rows were added, removed or changed since this list was loaded, so it was loaded again from the first page.",
     "profile.credentials": "Your own usernames and passwords for devices. Connect uses your own login, so you get your own session; nobody — admins included — can read it.",
     "profile.credential_device": "Devices you can connect to that have at least one service.",
     "profile.credential_service": "Only the services this device offers are listed.",
@@ -1532,7 +1533,7 @@
     },
     "AUTH_FORBIDDEN": {
       "title": "Your role does not allow this",
-      "fix": "Ask an admin to change your role or add you to the device's group.",
+      "fix": "Ask an admin to make the change, or to change your role.",
       "doc": "/docs/users"
     },
     "VALIDATION_FAILED": {
@@ -1569,6 +1570,16 @@
       "title": "The group still has devices",
       "fix": "Move its devices to another group first; deleting a group never deletes devices.",
       "doc": "/docs/groups"
+    },
+    "LAST_IDENTITY": {
+      "title": "This is your only way to sign in",
+      "fix": "Link another sign-in provider on your Profile first, then remove this one.",
+      "doc": "/docs/profile"
+    },
+    "BAD_PAGE_TOKEN": {
+      "title": "The list changed",
+      "fix": "Rows were added or removed since the list was loaded. Load it again from the first page; lists on screen do this on their own.",
+      "doc": "/docs/errors"
     },
     "LAST_ADMIN": {
       "title": "This is the last admin",

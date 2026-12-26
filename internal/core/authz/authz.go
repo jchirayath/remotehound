@@ -13,6 +13,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -201,6 +202,21 @@ func Can(a *Actor, action string, r Resource) bool {
 		return true
 	}
 	return r.GroupID != "" && slices.Contains(a.GroupIDs, r.GroupID)
+}
+
+// Check is THE 403-vs-404 decision for a group-scoped resource. A resource
+// the actor cannot see (no read on r: another group's) is notFound, so its
+// existence is never revealed; one they can see but may not do action on is
+// a 403 AUTH_FORBIDDEN; nil when allowed. Handlers and services use it instead
+// of answering 404 for both.
+func Check(a *Actor, read, action string, r Resource, notFound error) error {
+	if !Can(a, read, r) {
+		return notFound
+	}
+	if !Can(a, action, r) {
+		return apierr.Forbidden(apierr.ForbiddenDetail)
+	}
+	return nil
 }
 
 // SeesGroup reports whether a list should include items of groupID.

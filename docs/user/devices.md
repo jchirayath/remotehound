@@ -336,7 +336,7 @@ To run a task on several devices, tick them on **Devices** and select **Run task
 
 ## Danger zone
 
-- **Disable** closes the tunnel immediately and refuses new logins until you **Enable** it again.
+- **Disable** closes the tunnel immediately and refuses new logins until you **Enable** it again. Both are dangerous actions: depending on the step-up policy, you confirm them with your [passkey](/docs/passkeys).
 - **Delete** revokes the device's key and deletes every login saved for it. You must type the device name to confirm. To bring the machine back, enroll it again.
 
 ## Troubleshooting

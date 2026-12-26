@@ -28,7 +28,7 @@ func TestSortViewsPagesTiesOnce(t *testing.T) {
 			cp := append([]View(nil), all...)
 			rand.Shuffle(len(cp), func(i, j int) { cp[i], cp[j] = cp[j], cp[i] }) // a new map order each request
 			sortViews(cp, order)
-			got, next := store.PageOf(cp, func(v View) string { return v.ID }, 7, token)
+			got, next, _ := store.PageOf(cp, func(v View) string { return v.ID }, 7, token)
 			for _, v := range got {
 				seen[v.ID]++
 			}
@@ -70,11 +70,11 @@ func TestListPendingFiltersBeforePaging(t *testing.T) {
 	}
 	s := &Service{Store: fs}
 	admin := &authz.Actor{UserID: "usr_admin", Role: model.RoleAdmin}
-	page, next, total := s.List(admin, Filter{Pending: true, OrderBy: "name", PageSize: 2})
+	page, next, total, _ := s.List(admin, Filter{Pending: true, OrderBy: "name", PageSize: 2})
 	if len(page) != 2 || total != 3 || next == "" {
 		t.Fatalf("first page: %d devices, total %d, next %q; want 2, 3, a token", len(page), total, next)
 	}
-	rest, next, _ := s.List(admin, Filter{Pending: true, OrderBy: "name", PageSize: 2, PageToken: next})
+	rest, next, _, _ := s.List(admin, Filter{Pending: true, OrderBy: "name", PageSize: 2, PageToken: next})
 	if len(rest) != 1 || next != "" || rest[0].LastSeenAt != nil {
 		t.Fatalf("second page: %+v, next %q", rest, next)
 	}

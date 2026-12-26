@@ -12,6 +12,10 @@ info:
       * Success bodies are `{ "data": ..., "meta": {...} }`; errors are RFC 9457 problem+json with
         `code` and `request_id` extension members (API-5).
       * Lists are cursor paginated: `page_size` (max 200) + `page_token` in, `meta.next_page_token` out (API-7).
+        A `page_token` that names no item of the list any more (removed, filtered out, aged out) is
+        400 `BAD_PAGE_TOKEN`: load the list again from the first page.
+      * Group-scoped resources: one you cannot see (another group's) is 404, never 403; one you can see
+        but your role may not change (e.g. a viewer and a device in their group) is 403 `AUTH_FORBIDDEN`.
       * Filtering: `q` (free text over name/hostname), plus per-field filters listed per endpoint;
         sorting: `order_by=<field> [asc|desc]` against an allow-list (API-8).
       * Updates are JSON Merge Patch with `If-Match: <etag>`; 412 on conflict (API-9).
@@ -150,7 +154,7 @@ paths:
       responses: { "200": { description: me, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Me" } } } } } } }
 
   /api/v1/me/identities/{provider}:
-    delete: { tags: [auth], summary: Unlink a sign-in method (409 LAST_ADMIN if it is the last one), parameters: [ { name: provider, in: path, required: true, schema: { type: string } } ], responses: { "200": { description: me, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Me" } } } } } } } }
+    delete: { tags: [auth], summary: "Unlink a sign-in method (409 LAST_IDENTITY if it is your only one; link another provider first)", parameters: [ { name: provider, in: path, required: true, schema: { type: string } } ], responses: { "200": { description: me, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/Me" } } } } } }, "404": { description: "NOT_FOUND (that provider is not linked)" }, "409": { description: "LAST_IDENTITY (the only sign-in method you have)" } } }
   /api/v1/me/credentials:
     get: { tags: [auth], summary: My saved device logins (never returns secrets), responses: { "200": { description: list, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/CredentialView" } } } } } } } } }
   /api/v1/me/credentials/{device_id}/{service}:
@@ -231,12 +235,16 @@ paths:
       requestBody: { required: true, content: { application/merge-patch+json: { schema: { $ref: "#/components/schemas/DevicePatch" } } } }
       responses:
         "200": { description: updated, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }
+        "403": { description: "AUTH_FORBIDDEN (you can see the device but your role cannot edit it, or a move into a group you are not in)" }
+        "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" }
         "412": { $ref: "#/components/responses/Problem" }
     delete:
       tags: [devices]
-      summary: Delete a device (revokes its key and closes its tunnel)
+      summary: "Delete a device (revokes its key and closes its tunnel). Admins only. Dangerous action (ADR-0009, action device.delete): after the authorization check, may answer 403 STEPUP_REQUIRED."
       responses:
         "204": { description: deleted }
+        "403": { description: "AUTH_FORBIDDEN (you can see the device but may not delete it), STEPUP_REQUIRED, STEPUP_NO_PASSKEY" }
+        "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" }
   /api/v1/devices/{id}/services/{kind}:
     parameters:
       - { $ref: "#/components/parameters/Id" }
@@ -252,7 +260,7 @@ paths:
         "404": { description: DEVICE_NOT_FOUND }
     delete:
       tags: [devices]
-      responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } } }
+      responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }, "403": { description: "AUTH_FORBIDDEN (you can see the device but your role cannot edit it, or an admin set certificate checking on the service)" }, "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" } }
   /api/v1/devices/{id}/extra-services/{svc}:
     parameters:
       - { $ref: "#/components/parameters/Id" }
@@ -554,10 +562,10 @@ paths:
     post: { tags: [devices], summary: Ask the device to drop and re-establish its tunnel, responses: { "202": { description: accepted } } }
   /api/v1/devices/{id}/disable:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
-    post: { tags: [devices], summary: Disable (closes tunnel, refuses logins), responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } } } }
+    post: { tags: [devices], summary: "Disable (closes tunnel, refuses logins). device.update. Dangerous action (ADR-0009, action device.disable): after the authorization check, may answer 403 STEPUP_REQUIRED.", responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }, "403": { description: "AUTH_FORBIDDEN (you can see the device but your role cannot edit it), STEPUP_REQUIRED, STEPUP_NO_PASSKEY" }, "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" } } }
   /api/v1/devices/{id}/enable:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
-    post: { tags: [devices], responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } } } }
+    post: { tags: [devices], summary: "Enable a disabled device again (its key may log in again). device.update. Dangerous action like disable (ADR-0009, action device.enable), under the same step-up policy: after the authorization check, may answer 403 STEPUP_REQUIRED.", responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }, "403": { description: "AUTH_FORBIDDEN (you can see the device but your role cannot edit it), STEPUP_REQUIRED, STEPUP_NO_PASSKEY" }, "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" } } }
   /api/v1/devices/{id}/probe:
     parameters: [ { $ref: "#/components/parameters/Id" } ]
     post:
@@ -753,7 +761,7 @@ paths:
     get: { tags: [tasks], summary: "Saved device sets (tasks.read; only devices you can see are listed)", responses: { "200": { description: sets } } }
     post: { tags: [tasks], summary: "Save a set of devices (tasks.run; audited task.set_create)", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, device_ids], properties: { name: { type: string, maxLength: 80 }, device_ids: { type: array, items: { type: string }, minItems: 1, maxItems: 500 } } } } } }, responses: { "201": { description: set }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN } } }
   /api/v1/tasks/sets/{id}:
-    delete: { tags: [tasks], summary: "Delete a saved set (audited task.set_delete)", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: deleted }, "403": { description: AUTH_FORBIDDEN }, "404": { description: TASK_NOT_FOUND } } }
+    delete: { tags: [tasks], summary: "Delete a saved set (audited task.set_delete). Takes tasks.run on every device in the set (admins).", parameters: [ { $ref: "#/components/parameters/Id" } ], responses: { "204": { description: deleted }, "403": { description: "AUTH_FORBIDDEN (you can see the set through one of its devices, but may not run tasks on all of them)" }, "404": { description: "TASK_NOT_FOUND (also a set none of whose devices you can see)" } } }
   # Device health (ADR-0010). device.read, group-scoped (another group's device is 404, never 403).
   # Collection is the Settings field health_collect (admins; audited settings.update + task.create/delete).
   /api/v1/devices/{id}/health:
@@ -855,7 +863,7 @@ paths:
       responses:
         "200": { description: summary, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/HealthSummary" } } } } } }
   /api/v1/devices/{id}/alerts:
-    patch: { tags: [devices], summary: "Turn the device's online/offline alerts on or off (device.update: operators on their groups' devices, admins on any; audited device.update with fields notify_online / notify_offline, only when something changed). No If-Match: each switch is an idempotent set, so the device list applies one choice to a selection. Notices go to the device_status notification category (e-mail to admins who did not opt out, and channels that take it): 'came online' only after the device was offline at least alert_online_after_minutes; 'went offline' only after it stayed offline alert_offline_after_minutes; at most one per direction per device per 30 minutes, and at most 10 device_status e-mails an hour (its own budget, beyond it counted in the digest; never the shared 20).", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, properties: { notify_online: { type: boolean }, notify_offline: { type: boolean } } } } } }, responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }, "400": { description: VALIDATION_FAILED (neither field, or not a boolean) }, "403": { description: AUTH_FORBIDDEN (the role cannot edit devices) }, "404": { description: DEVICE_NOT_FOUND (also a device in a group you cannot edit) } } }
+    patch: { tags: [devices], summary: "Turn the device's online/offline alerts on or off (device.update: operators on their groups' devices, admins on any; audited device.update with fields notify_online / notify_offline, only when something changed). No If-Match: each switch is an idempotent set, so the device list applies one choice to a selection. Notices go to the device_status notification category (e-mail to admins who did not opt out, and channels that take it): 'came online' only after the device was offline at least alert_online_after_minutes; 'went offline' only after it stayed offline alert_offline_after_minutes; at most one per direction per device per 30 minutes, and at most 10 device_status e-mails an hour (its own budget, beyond it counted in the digest; never the shared 20).", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, minProperties: 1, properties: { notify_online: { type: boolean }, notify_offline: { type: boolean } } } } } }, responses: { "200": { description: device, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceEnvelope" } } } }, "400": { description: VALIDATION_FAILED (neither field, or not a boolean) }, "403": { description: "AUTH_FORBIDDEN (you can see the device but your role cannot edit it)" }, "404": { description: "DEVICE_NOT_FOUND (also a device in a group you cannot see)" } } }
   /api/v1/devices/{id}/tasks:
     put: { tags: [tasks, devices], summary: "Lower (or lift the console's own limit on) the device's task level (device.update; audited device.task_cap). cap '' = no console limit (the device's own level applies), 'catalog' = no custom scripts, 'off' = no tasks. It can never raise the device above the level it reported.", parameters: [ { $ref: "#/components/parameters/Id" } ], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [cap], properties: { cap: { type: string, enum: ["", catalog, "off"] } } } } } }, responses: { "200": { description: device }, "400": { description: VALIDATION_FAILED }, "403": { description: AUTH_FORBIDDEN }, "404": { description: DEVICE_NOT_FOUND } } }
 
@@ -899,7 +907,7 @@ components:
     Id: { name: id, in: path, required: true, schema: { type: string, maxLength: 64 } }
     Range: { name: range, in: query, schema: { type: string, enum: ["24h", "7d", "30d", "90d"], default: "24h" } }
     PageSize: { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-    PageToken: { name: page_token, in: query, schema: { type: string } }
+    PageToken: { name: page_token, in: query, description: "meta.next_page_token of the previous page. One that names no item of the list any more is 400 BAD_PAGE_TOKEN (reload from the first page).", schema: { type: string } }
     Q: { name: q, in: query, schema: { type: string, maxLength: 100 } }
     IfMatch: { name: If-Match, in: header, required: true, schema: { type: string } }
   responses:

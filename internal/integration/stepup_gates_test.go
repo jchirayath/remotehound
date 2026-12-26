@@ -211,3 +211,58 @@ func TestStepUpDeniedPathsComeBeforeThePrompt(t *testing.T) {
 	st, b = o.call("POST", "/api/v1/notifications/channels", map[string]any{"kind": "ntfy", "label": "x", "url": "https://ntfy.sh/x"})
 	wantCode(st, b, 403, "AUTH_FORBIDDEN")
 }
+
+// Re-enabling a disabled device is a dangerous action like disabling it
+// (step-up action device.enable): it lets the device's key back in. It follows
+// the step-up policy exactly as disable does, and every authorization refusal
+// (404 another group's, 403 a viewer who can see it) comes before any prompt.
+func TestStepUpGatesDeviceEnable(t *testing.T) {
+	h := start(t)
+	dev := newDevice(t, h, "ada-laptop")
+	grp := deviceGroup(t, h, dev)
+	path := "/api/v1/devices/" + dev
+	a := wt.New(wt.ES256)
+	registerPasskey(t, h, a, "Ada key")
+	id, ch, _ := askStepUp(t, h, "POST", path+"/disable")
+	confirm(t, h, a, id, ch)
+	h.do("POST", path+"/disable", nil, 200, nil)
+	h.app.API.StepUp.RevokeSession(sessionSID(t, h)) // the confirmation is used up
+
+	// Refusals first: nobody is asked for a passkey for an action that fails.
+	other := newGroup(t, h, "Other")
+	if st, b := person(h, "out@example.com", "operator", other).call("POST", path+"/enable", nil); st != 404 || code(b) != "DEVICE_NOT_FOUND" {
+		t.Fatalf("other group's operator: %d %v", st, b)
+	}
+	if st, b := person(h, "view@example.com", "viewer", grp).call("POST", path+"/enable", nil); st != 403 || code(b) != "AUTH_FORBIDDEN" {
+		t.Fatalf("viewer: %d %v", st, b)
+	}
+
+	// An admin with a passkey (policy "admins") confirms, and nothing changes before.
+	st, b := h.call("POST", path+"/enable", nil)
+	id, ch, action := stepUpChallenge(t, st, b)
+	if action != "device.enable" || deviceOf(t, h, dev).Status != model.DeviceDisabled {
+		t.Fatalf("action %q, status %s", action, deviceOf(t, h, dev).Status)
+	}
+	confirm(t, h, a, id, ch)
+	h.do("POST", path+"/enable", nil, 200, nil)
+	if deviceOf(t, h, dev).Status != model.DeviceActive {
+		t.Fatal("not enabled after the confirmation")
+	}
+
+	// It is listed with the other dangerous actions (/api/v1/me).
+	var me struct {
+		Data struct {
+			StepUp struct {
+				Actions []struct{ ID string } `json:"actions"`
+			} `json:"stepup"`
+		}
+	}
+	h.do("GET", "/api/v1/me", nil, 200, &me)
+	found := false
+	for _, x := range me.Data.StepUp.Actions {
+		found = found || x.ID == "device.enable"
+	}
+	if !found {
+		t.Fatalf("device.enable not among the step-up actions: %+v", me.Data.StepUp.Actions)
+	}
+}

@@ -346,6 +346,7 @@ func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 	size, token := pageParams(r)
 	var out []runView
 	var next string
+	var err error
 	total := 0
 	s.Store.View(func(st *model.State) {
 		// Sorted, paged and turned into views inside View: the runs are the
@@ -367,13 +368,19 @@ func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 			return all[i].ID < all[j].ID
 		})
 		var page []*model.TaskRun
-		page, next = store.PageOf(all, func(r *model.TaskRun) string { return r.ID }, size, token)
+		if page, next, err = store.PageOf(all, func(r *model.TaskRun) string { return r.ID }, size, token); err != nil {
+			return
+		}
 		out = make([]runView, 0, len(page))
 		for _, run := range page {
 			out = append(out, toRunView(st, run))
 		}
 		total = len(all)
 	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out, &meta{NextPageToken: next, Total: total})
 }
 

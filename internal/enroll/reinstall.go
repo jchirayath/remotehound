@@ -15,6 +15,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -82,9 +83,10 @@ func (s *Service) OpenReinstall(ctx context.Context, a *authz.Actor, id string) 
 	until := time.Now().UTC().Add(reinstallWindow)
 	err = s.Store.Update(func(x *model.State) error {
 		p := x.Devices[d.ID]
+		if err := device.Gate(a, authz.DeviceUpdate, p); err != nil {
+			return err
+		}
 		switch {
-		case p == nil || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: p.GroupID}):
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
 		case p.Status == model.DeviceDisabled:
 			return apierr.Conflict(apierr.CodeDeviceDisabled, "This device is disabled. Enable it first.")
 		case !reinstallable(p):

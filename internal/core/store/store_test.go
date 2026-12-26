@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -114,22 +115,21 @@ func TestRefusesToStartEmptyOverUnreadableData(t *testing.T) {
 
 func TestPage(t *testing.T) {
 	ids := []string{"a", "b", "c", "d", "e"}
-	p, next := Page(ids, 2, "")
-	if len(p) != 2 || next != "b" {
-		t.Fatalf("page1 %v %q", p, next)
+	p, next, err := Page(ids, 2, "")
+	if err != nil || len(p) != 2 || next != "b" {
+		t.Fatalf("page1 %v %q %v", p, next, err)
 	}
-	p, next = Page(ids, 2, next)
-	if p[0] != "c" || next != "d" {
-		t.Fatalf("page2 %v %q", p, next)
+	p, next, err = Page(ids, 2, next)
+	if err != nil || p[0] != "c" || next != "d" {
+		t.Fatalf("page2 %v %q %v", p, next, err)
 	}
-	p, next = Page(ids, 2, next)
-	if len(p) != 1 || next != "" {
-		t.Fatalf("page3 %v %q", p, next)
+	p, next, err = Page(ids, 2, next)
+	if err != nil || len(p) != 1 || next != "" {
+		t.Fatalf("page3 %v %q %v", p, next, err)
 	}
 }
 
-// PageOf pages items exactly as Page pages their IDs, including an unknown
-// token (back to the first page) and the size limits.
+// PageOf pages items exactly as Page pages their IDs, and the size limits.
 func TestPageOfMatchesPage(t *testing.T) {
 	type item struct{ id string }
 	var items []item
@@ -140,11 +140,11 @@ func TestPageOfMatchesPage(t *testing.T) {
 	}
 	idOf := func(it item) string { return it.id }
 	for _, size := range []int{-1, 0, 1, 2, 50, 200, 201, 500} {
-		for _, tok := range []string{"", "x000", "x001", "x228", "x229", "unknown"} {
-			want, wantNext := Page(ids, size, tok)
-			got, next := PageOf(items, idOf, size, tok)
-			if next != wantNext || len(got) != len(want) {
-				t.Fatalf("size %d tok %q: %d items next %q, want %d next %q", size, tok, len(got), next, len(want), wantNext)
+		for _, tok := range []string{"", "x000", "x001", "x228", "x229"} {
+			want, wantNext, werr := Page(ids, size, tok)
+			got, next, err := PageOf(items, idOf, size, tok)
+			if err != nil || werr != nil || next != wantNext || len(got) != len(want) {
+				t.Fatalf("size %d tok %q: %d items next %q %v, want %d next %q %v", size, tok, len(got), next, err, len(want), wantNext, werr)
 			}
 			for i := range got {
 				if got[i].id != want[i] {
@@ -153,20 +153,34 @@ func TestPageOfMatchesPage(t *testing.T) {
 			}
 		}
 	}
-	if p, next := PageOf(items[:3], idOf, 2, "unknown"); len(p) != 2 || p[0].id != "x000" || next != "x001" {
-		t.Fatalf("unknown cursor: %v %q", p, next)
-	}
-	if p, next := PageOf(items, idOf, 500, ""); len(p) != 200 || next != "x199" {
+	if p, next, _ := PageOf(items, idOf, 500, ""); len(p) != 200 || next != "x199" {
 		t.Fatalf("size capped at 200: %d %q", len(p), next)
 	}
-	if p, next := PageOf(items, idOf, 0, "x199"); len(p) != 30 || p[0].id != "x200" || next != "" {
+	if p, next, _ := PageOf(items, idOf, 0, "x199"); len(p) != 30 || p[0].id != "x200" || next != "" {
 		t.Fatalf("default size, last page: %d %q", len(p), next)
 	}
-	if p, next := PageOf(items, idOf, -1, ""); len(p) != 50 || next != "x049" {
+	if p, next, _ := PageOf(items, idOf, -1, ""); len(p) != 50 || next != "x049" {
 		t.Fatalf("default size 50: %d %q", len(p), next)
 	}
-	if p, next := PageOf([]item(nil), idOf, 2, ""); len(p) != 0 || next != "" {
-		t.Fatalf("empty: %v %q", p, next)
+	if p, next, err := PageOf([]item(nil), idOf, 2, ""); err != nil || len(p) != 0 || next != "" {
+		t.Fatalf("empty: %v %q %v", p, next, err)
+	}
+}
+
+// An unknown or expired token (its item was removed or filtered out) is a 400
+// BAD_PAGE_TOKEN, never a silent restart at the first page: the client would
+// show the first page's rows twice.
+func TestPageOfRefusesUnknownToken(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	for _, tok := range []string{"unknown", "z"} {
+		p, next, err := Page(ids, 2, tok)
+		e := apierr.As(err)
+		if err == nil || e.Status != 400 || e.Code != apierr.CodeBadPageToken || p != nil || next != "" {
+			t.Fatalf("token %q: %v %q %v", tok, p, next, err)
+		}
+	}
+	if _, _, err := Page(nil, 2, "a"); apierr.As(err).Code != apierr.CodeBadPageToken {
+		t.Fatalf("empty list with a token: %v", err)
 	}
 }
 

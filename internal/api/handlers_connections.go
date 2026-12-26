@@ -67,7 +67,11 @@ func (s *Server) deviceConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, token := pageParams(r)
-	items, next, total := s.History.Connections(d.ID, size, token)
+	items, next, total, err := s.History.Connections(d.ID, size, token)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, items, &meta{NextPageToken: next, Total: total})
 }
 
@@ -91,9 +95,13 @@ func (s *Server) fleetTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	size, token := pageParams(r)
 	q := r.URL.Query()
-	views, next, total := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
+	views, next, total, err := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
 		Q: q.Get("q"), GroupID: q.Get("group_id"), OrderBy: "name", PageSize: min(size, timelinePage), PageToken: token,
 	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	devs := make([]connections.Device, len(views))
 	for i, v := range views {
 		devs[i] = connections.Device{ID: v.ID, CreatedAt: v.CreatedAt}

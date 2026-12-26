@@ -103,11 +103,11 @@ func TestConnectDropAndReturn(t *testing.T) {
 		s.UptimePercent == nil || *s.UptimePercent != 66.66 { // rounded down
 		t.Fatalf("summary: %+v %v", s, s.UptimePercent)
 	}
-	conns, next, total := r.Connections(dev, 1, "")
+	conns, next, total, _ := r.Connections(dev, 1, "")
 	if total != 2 || len(conns) != 1 || conns[0].EndedAt != nil || conns[0].ClientAddress != "198.51.100.7" || next == "" {
 		t.Fatalf("page 1: %+v next %q total %d", conns, next, total)
 	}
-	conns, next, _ = r.Connections(dev, 1, next)
+	conns, next, _, _ = r.Connections(dev, 1, next)
 	if len(conns) != 1 || conns[0].Reason != ReasonKeepaliveLost || conns[0].EndedAt == nil || next != "" {
 		t.Fatalf("page 2: %+v next %q", conns, next)
 	}
@@ -126,7 +126,7 @@ func TestReplacedTunnelIsNoDrop(t *testing.T) {
 	if tl.Summary.Drops != 0 || *tl.Summary.UptimePercent != 100 {
 		t.Fatalf("summary: %+v", tl.Summary)
 	}
-	if conns, _, _ := r.Connections(dev, 10, ""); len(conns) != 2 || conns[1].Reason != ReasonReplaced || conns[0].EndedAt != nil {
+	if conns, _, _, _ := r.Connections(dev, 10, ""); len(conns) != 2 || conns[1].Reason != ReasonReplaced || conns[0].EndedAt != nil {
 		t.Fatalf("connections: %+v", conns)
 	}
 }
@@ -149,7 +149,7 @@ func TestRestartIsUnknownNotOffline(t *testing.T) {
 	if tl.Summary.Drops != 0 || *tl.Summary.UptimePercent != 100 {
 		t.Fatalf("a restart counted against the device: %+v", tl.Summary)
 	}
-	if conns, _, _ := r.Connections(dev, 10, ""); conns[1].Reason != ReasonServerStopped {
+	if conns, _, _, _ := r.Connections(dev, 10, ""); conns[1].Reason != ReasonServerStopped {
 		t.Fatalf("reason: %+v", conns[1])
 	}
 }
@@ -203,12 +203,12 @@ func TestBeatRepairsMissedEvents(t *testing.T) {
 	r.gone[dev] = t0.Add(10 * time.Minute)
 	r.at(10*time.Minute + 30*time.Second)
 	_ = r.Beat(context.Background())
-	if conns, _, _ := r.Connections(dev, 1, ""); conns[0].EndedAt != nil {
+	if conns, _, _, _ := r.Connections(dev, 1, ""); conns[0].EndedAt != nil {
 		t.Fatal("closed while the hook may still be on its way")
 	}
 	r.at(12 * time.Minute)
 	_ = r.Beat(context.Background())
-	if conns, _, _ := r.Connections(dev, 1, ""); conns[0].EndedAt == nil || !conns[0].EndedAt.Equal(t0.Add(10*time.Minute)) {
+	if conns, _, _, _ := r.Connections(dev, 1, ""); conns[0].EndedAt == nil || !conns[0].EndedAt.Equal(t0.Add(10*time.Minute)) {
 		t.Fatalf("not closed when the tunnel went: %+v", conns[0])
 	}
 	// A login that was not written (a full disk) is recorded by the next beat;
@@ -321,7 +321,7 @@ func TestReconnectLoopIsWrittenOncePerMinute(t *testing.T) {
 	if n := r.onDisk(); n != 1 {
 		t.Fatalf("%d records written during the loop, want only the first", n)
 	}
-	if _, _, total := r.Connections(dev, 1, ""); total != 10 {
+	if _, _, total, _ := r.Connections(dev, 1, ""); total != 10 {
 		t.Fatalf("readers see %d of 10", total)
 	}
 	r.at(30 * time.Second)
@@ -391,7 +391,7 @@ func TestReasonsAndReportedValuesAreBounded(t *testing.T) {
 	}
 	r := newRig(t)
 	r.Connected(dev, "192.0.2.1", strings.Repeat("9", 500))
-	if conns, _, _ := r.Connections(dev, 1, ""); len(conns[0].ClientVersion) != maxVersion {
+	if conns, _, _, _ := r.Connections(dev, 1, ""); len(conns[0].ClientVersion) != maxVersion {
 		t.Fatalf("client version kept at %d characters", len(conns[0].ClientVersion))
 	}
 	fi, err := os.Stat(filepath.Join(r.dir, "blobs", nsDevices, dev))

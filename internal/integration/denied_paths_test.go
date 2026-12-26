@@ -33,8 +33,8 @@ func deviceETag(h *harness, id string) string {
 }
 
 // Another group's operator gets 404 for every lifecycle action; a viewer in
-// the device's group is refused too (404 or 403, see below); the device is
-// unchanged afterwards.
+// the device's group, who can see it, gets 403; the device is unchanged
+// afterwards.
 func TestDeviceLifecycleDeniedPaths(t *testing.T) {
 	h := start(t)
 	lab, other := newGroup(t, h, "Lab"), newGroup(t, h, "Other")
@@ -61,21 +61,18 @@ func TestDeviceLifecycleDeniedPaths(t *testing.T) {
 			t.Errorf("other group's operator, %s: %d %v", name, st, b)
 		}
 	}
-	// A viewer may read the device but not change it. The status differs by
-	// action today: PATCH, DELETE, disable and enable answer 404 (the
-	// service's own 404 or deviceGate), probe and reconnect answer 403
-	// (Devices.Load: visible, but the role may not).
+	// A viewer may read the device but not change it: every action answers
+	// 403 AUTH_FORBIDDEN (they can see it; only other groups get 404).
 	viewer := person(h, "view@example.com", "viewer", lab)
 	viewer.do("GET", path, nil, 200, nil)
-	for name, want := range map[string]int{"patch": 404, "delete": 404, "disable": 404, "enable": 404, "probe": 403, "reconnect": 403} {
-		r := reqs[name]
-		if st, b := viewer.call(r.method, r.path, r.body, "If-Match", etag); st != want {
-			t.Errorf("viewer, %s: %d, want %d: %v", name, st, want, b)
+	for name, r := range reqs {
+		if st, b := viewer.call(r.method, r.path, r.body, "If-Match", etag); st != 403 || code(b) != "AUTH_FORBIDDEN" {
+			t.Errorf("viewer, %s: %d, want 403 AUTH_FORBIDDEN: %v", name, st, b)
 		}
 	}
-	// An operator in the group may not delete (admin-only): 404, like deviceGate.
+	// An operator in the group may see it but not delete it (admin-only): 403.
 	member := person(h, "op@example.com", "operator", lab)
-	if st, b := member.call("DELETE", path, nil); st != 404 {
+	if st, b := member.call("DELETE", path, nil); st != 403 || code(b) != "AUTH_FORBIDDEN" {
 		t.Errorf("operator in the group, delete: %d %v", st, b)
 	}
 	if after := snapshot(t, h, id); after != before {
@@ -179,8 +176,21 @@ func TestUnlinkIdentityRefusals(t *testing.T) {
 	if st, b := ada.call("DELETE", "/api/v1/me/identities/github", nil); st != 404 {
 		t.Errorf("unlinked provider: %d %v", st, b)
 	}
-	if st, b := ada.call("DELETE", "/api/v1/me/identities/google", nil); st != 409 {
+	// The only sign-in method: 409 LAST_IDENTITY (not LAST_ADMIN: ada is no
+	// admin, and the reason is her own sign-in, not the admin count).
+	if st, b := ada.call("DELETE", "/api/v1/me/identities/google", nil); st != 409 || code(b) != "LAST_IDENTITY" {
 		t.Errorf("last sign-in method: %d %v", st, b)
+	}
+	// An admin's last method is the same refusal, with the same code.
+	adminID := storeUser(t, h, "usr_linkedadmin1", "root@example.com", "admin")
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Users[adminID].Identities = []model.UserIdentity{{Provider: "google", Subject: "root-sub", Email: "root@example.com"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := h.as(adminID).call("DELETE", "/api/v1/me/identities/google", nil); st != 409 || code(b) != "LAST_IDENTITY" {
+		t.Errorf("admin's last sign-in method: %d %v", st, b)
 	}
 	if p := providers(); len(p) != 1 || p[0] != "google" {
 		t.Fatalf("identities after refusals: %v", p)
@@ -191,8 +201,8 @@ func TestUnlinkIdentityRefusals(t *testing.T) {
 	if p := providers(); len(p) != 1 || p[0] != "entra" {
 		t.Fatalf("identities after unlinking one: %v", p)
 	}
-	if st, _ := ada.call("DELETE", "/api/v1/me/identities/entra", nil); st != 409 {
-		t.Errorf("last sign-in method after an unlink: %d", st)
+	if st, b := ada.call("DELETE", "/api/v1/me/identities/entra", nil); st != 409 || code(b) != "LAST_IDENTITY" {
+		t.Errorf("last sign-in method after an unlink: %d %v", st, b)
 	}
 	wantAudit(t, h, "auth.identity_unlink", "user:"+uid, 1)
 }

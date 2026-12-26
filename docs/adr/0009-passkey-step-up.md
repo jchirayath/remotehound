@@ -75,7 +75,8 @@ The list is `stepup.Actions` (shown in Settings and returned by `/api/v1/me`):
 - firewall: adding an allowlist entry, changing an entry's address, ports or expiry, deleting one
   (also by deleting a group that owns entries); creating and deleting knock commands; closing a knock
   opening (switching the firewall to *enforce* is a helper environment change, so out of scope);
-- deleting a device; disabling a device;
+- deleting a device; disabling a device, and enabling a disabled one again (`device.enable`, added
+  2026-12: it lets the device's key back in, so it is as dangerous as disabling);
 - changing a user's role — **including creating a user with the admin role**, re-enabling a disabled
   admin, and changing the email of an admin nobody has signed in as yet (the next sign-in with that
   verified email becomes that admin) — all equivalent to granting admin; deleting a user; removing
