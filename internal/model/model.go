@@ -1051,9 +1051,12 @@ type DevicePosture struct {
 	Findings []PostureFinding `json:"findings,omitempty"`
 	// Acked: finding keys an admin's Clear acknowledged; the same detection in
 	// a later report does not quarantine again (at most 200, newest kept).
-	Acked     []string   `json:"acked,omitempty"`
-	ClearedAt *time.Time `json:"cleared_at,omitempty"`
-	ClearedBy string     `json:"cleared_by,omitempty"`
+	Acked []string `json:"acked,omitempty"`
+	// AckedAt: when each acknowledged detection that carries no time of its
+	// own was acknowledged; those acknowledgments expire (posture.AckUntimedFor).
+	AckedAt   map[string]time.Time `json:"acked_at,omitempty"`
+	ClearedAt *time.Time           `json:"cleared_at,omitempty"`
+	ClearedBy string               `json:"cleared_by,omitempty"`
 }
 
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).

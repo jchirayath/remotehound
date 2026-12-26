@@ -322,3 +322,49 @@ func TestRecordDedupesWithinOneReport(t *testing.T) {
 		t.Fatalf("added %d, findings %d, want 1 and 1", len(added), len(p.Findings))
 	}
 }
+
+// A detection that carries no time is the same key every report, so its
+// acknowledgment would last forever: it expires after AckUntimedFor, and
+// the finding (still reported) quarantines and alerts again. One with a
+// time stays acknowledged (a later detection is a new key anyway).
+func TestUntimedAcknowledgmentExpires(t *testing.T) {
+	set := model.Settings{}
+	p := &model.DevicePosture{DeviceID: "d"}
+	untimed := model.PostureThreat{Source: "clamav", Name: "Eicar-Test", State: "unknown"}
+	timed := model.PostureThreat{Source: "defender", Name: "Trojan:Win32/X", State: "active", LastAt: ago(time.Hour)}
+	rep := model.PostureReport{CollectedAt: now, Threats: []model.PostureThreat{untimed, timed}}
+	if _, entered := Record(p, rep, set, now); !entered {
+		t.Fatal("not quarantined")
+	}
+	Clear(p, "u1", now)
+	day := 24 * time.Hour
+	if _, entered := Record(p, rep, set, now.Add(29*day)); entered {
+		t.Fatal("acknowledgment expired before 30 days")
+	}
+	later := now.Add(31 * day)
+	added, entered := Record(p, rep, set, later)
+	if !entered || len(added) != 1 || added[0].Threat.Name != "Eicar-Test" {
+		t.Fatalf("untimed finding did not come back after 30 days: entered=%v added=%+v", entered, added)
+	}
+	if !strings.Contains(added[0].Note, "30 days") {
+		t.Errorf("finding does not say why it is back: %q", added[0].Note)
+	}
+	// Clearing again acknowledges it for another 30 days from then.
+	Clear(p, "u1", later)
+	if _, entered := Record(p, rep, set, later.Add(29*day)); entered {
+		t.Fatal("re-acknowledged finding came back early")
+	}
+	if len(p.AckedAt) > 1 {
+		t.Errorf("ack times kept for timed findings: %v", p.AckedAt)
+	}
+}
+
+// An acknowledgment stored before ack times were kept counts from the clear.
+func TestUntimedAcknowledgmentWithoutTimeUsesClear(t *testing.T) {
+	cleared := now.Add(-40 * 24 * time.Hour)
+	untimed := model.PostureThreat{Source: "clamav", Name: "Eicar-Test", State: "unknown"}
+	p := &model.DevicePosture{DeviceID: "d", Acked: []string{Key(untimed)}, ClearedAt: &cleared}
+	if _, entered := Record(p, model.PostureReport{CollectedAt: now, Threats: []model.PostureThreat{untimed}}, model.Settings{}, now); !entered {
+		t.Fatal("old untimed acknowledgment did not expire")
+	}
+}

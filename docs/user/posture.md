@@ -93,6 +93,13 @@ checked and removed) and confirms with their passkey; the passkey is asked every
 to the audit log. The findings are **acknowledged**: the same detection in a later report does not put
 the device at risk again, but a new one does.
 
+A detection that carries no time of its own (ClamAV log lines often do not) looks the same in every
+report, so its acknowledgment lasts **30 days**. If the machine still reports it after that, the finding
+shows again, the device is put at risk again and the admins get the *Device at risk* email, with the note
+"Acknowledged more than 30 days ago and still reported". Clear it again once you have checked; that
+acknowledges it for another 30 days. A detection with a time stays acknowledged: a later detection of the
+same threat has another time, so it is a new finding anyway.
+
 ## Limits
 
 - **macOS**: Apple does not let other programs read what XProtect found, so on a Mac RemoteHound reports

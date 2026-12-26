@@ -232,8 +232,14 @@ func (a *App) retention(ctx context.Context) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("audit prune: %w", err)
 	}
-	if dropped > 0 {
-		a.Audit.Record(ctx, "audit.retention", audit.Success, "audit", map[string]any{"dropped": dropped})
+	// Values kept readable for a while (a refused sign-in's email, a file
+	// transfer's name) become their keyed hash once due; no record's hash changes.
+	redacted, err := a.Audit.RedactDue(now)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("audit redaction: %w", err)
+	}
+	if dropped+redacted > 0 {
+		a.Audit.Record(ctx, "audit.retention", audit.Success, "audit", map[string]any{"dropped": dropped, "redacted": redacted})
 	}
 	if expired+sessions+conns+recs > 0 { // what else retention deleted, once per run
 		a.Audit.Record(ctx, "data.retention", audit.Success, "retention", map[string]any{"enrollments": expired, "sessions": sessions,

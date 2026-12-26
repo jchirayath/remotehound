@@ -74,6 +74,9 @@ type Server struct {
 	webDeniedOnce sync.Once
 	webDeniedLim  *limiter
 	webDeniedLog  logx.Throttle
+	// xferFailed bounds session.file_transfer failure records (one per
+	// token and stream a minute; the next carries held_back).
+	xferFailed logx.Throttle
 	// ProxyLogoutURL (proxy mode): where Sign out sends the browser so the
 	// proxy's own session ends too; IdPLogoutURL is offered on /signed-out.
 	ProxyLogoutURL string

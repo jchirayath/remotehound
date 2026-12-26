@@ -53,8 +53,12 @@ type Event struct {
 	Resource      string         `json:"resource,omitempty"`
 	Attrs         map[string]any `json:"attrs,omitempty"`
 	RequestID     string         `json:"request_id,omitempty"`
-	PrevHash      string         `json:"prev_hash"`
-	Hash          string         `json:"hash"`
+	// Redact: attrs that become their keyed hash once due (RedactAfter;
+	// redact.go). Absent on every record without one, so older records
+	// hash as they always did.
+	Redact   []Redaction `json:"redact,omitempty"`
+	PrevHash string      `json:"prev_hash"`
+	Hash     string      `json:"hash"`
 }
 
 // Origin carries request facts audit needs (set by the HTTP middleware).
@@ -81,12 +85,16 @@ type Log struct {
 	maxKeep int
 
 	subscriber func(Event)
+
+	mac   func([]byte) []byte // redaction key (SetRedactKey; random until then)
+	keyID string
 }
 
 // Open opens (or creates) the audit file and loads recent records.
 func Open(dataDir string) (*Log, error) {
 	p := filepath.Join(dataDir, "audit.jsonl")
-	l := &Log{path: p, maxKeep: 20000}
+	l := &Log{path: p, maxKeep: 20000, mac: randomKey()}
+	l.keyID = keyIDOf(l.mac)
 	if err := l.load(); err != nil {
 		return nil, err
 	}
@@ -146,16 +154,26 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	a := authz.ActorFrom(ctx)
 	o, _ := ctx.Value(originKey{}).(Origin)
 	sc := logx.ScopeFrom(ctx)
+	now := clock().UTC()
+	attrs = sanitize(attrs)
+	mac, keyID := fallbackMAC, fallbackKeyID // a nil Log (no file): the log line still never shows the value
+	if l != nil {
+		l.mu.Lock()
+		mac, keyID = l.mac, l.keyID
+		l.mu.Unlock()
+	}
+	redact := schedule(attrs, now, mac, keyID)
 	e := Event{
 		ID:            ids.New("aud"),
-		Timestamp:     clock().UTC(),
+		Timestamp:     now,
 		Event:         validText(event),
 		Outcome:       outcome,
 		ClientAddress: validText(o.ClientAddress),
 		UserAgent:     validText(o.UserAgent),
 		Resource:      resource,
-		Attrs:         sanitize(attrs),
+		Attrs:         attrs,
 		RequestID:     validText(sc.RequestID),
+		Redact:        redact,
 	}
 	if a != nil && !a.Anonymous() {
 		e.UserID, e.UserEmail, e.UserRoles = validText(a.UserID), validText(a.Email), []string{validText(a.Role)}
@@ -166,7 +184,9 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 		lvl = slog.LevelWarn
 	}
 	logArgs := []any{logx.Event(event), slog.String("app.outcome", outcome), slog.String("app.resource", resource), slog.Bool("app.audit", true)}
-	for k, v := range e.Attrs {
+	// Values waiting for redaction are logged as their keyed hash: container
+	// logs are shipped elsewhere and cannot be redacted later.
+	for k, v := range hashForm(e).Attrs {
 		logArgs = append(logArgs, slog.Any("app."+k, v))
 	}
 	logx.L().Log(ctx, lvl, "Audit: "+event+" "+outcome, logArgs...)
@@ -249,13 +269,22 @@ func sanitize(attrs map[string]any) map[string]any {
 	}
 	out := make(map[string]any, len(attrs))
 	for k, v := range attrs {
+		r, redactable := v.(Redactable)
+		if redactable {
+			v = r.Value
+		}
 		if s, ok := v.(string); ok {
 			v = logx.Redact(s)
 		}
 		if strings.Contains(strings.ToLower(k), "password") || strings.Contains(strings.ToLower(k), "secret") {
-			v = "[REDACTED]"
+			v, redactable = "[REDACTED]", false
 		}
-		out[validText(k)] = validValue(v)
+		v = validValue(v)
+		if redactable { // schedule (Record) turns it back into the plain value
+			r.Value = v.(string)
+			v = r
+		}
+		out[validText(k)] = v
 	}
 	return out
 }
@@ -308,6 +337,7 @@ func validValue(v any) any {
 }
 
 func chainHash(e Event) string {
+	e = hashForm(e) // scheduled attrs as redacted: the same hash before and after
 	e.Hash = ""
 	b, _ := json.Marshal(e) // struct of plain types: cannot fail
 	sum := sha256.Sum256(b)
@@ -374,6 +404,7 @@ func (l *Log) Page(q Query) ([]Event, string, error) {
 // records appended meanwhile are left for the next run.
 func (l *Log) Verify() (records int, err error) {
 	l.mu.Lock()
+	mac, keyID := l.mac, l.keyID
 	f, err := os.Open(l.path) // #nosec G304 -- fixed path
 	var size int64
 	if err == nil {
@@ -395,6 +426,13 @@ func (l *Log) Verify() (records int, err error) {
 	sc := bufio.NewScanner(io.LimitReader(f, size))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	prev := ""
+	unchecked := 0
+	defer func() {
+		if unchecked > 0 {
+			logx.L().Warn("Audit values waiting for redaction were hashed with another server key and could not be checked",
+				logx.Event("audit.verify_unchecked"), slog.Int("app.count", unchecked))
+		}
+	}()
 	for sc.Scan() {
 		records++
 		var e Event
@@ -407,6 +445,11 @@ func (l *Log) Verify() (records int, err error) {
 		if chainHash(e) != e.Hash {
 			return records, fmt.Errorf("record %d (%s): hash mismatch (edited)", records, e.ID)
 		}
+		ok, n := checkRedactable(e, mac, keyID)
+		if !ok {
+			return records, fmt.Errorf("record %d (%s): a value waiting for redaction does not match its hash (edited)", records, e.ID)
+		}
+		unchecked += n
 		prev = e.Hash
 	}
 	return records, sc.Err()
@@ -415,21 +458,57 @@ func (l *Log) Verify() (records int, err error) {
 // rename is os.Rename (a seam for tests).
 var rename = os.Rename
 
-// pruneHook runs while Prune rewrites the kept records (a seam for tests).
+// pruneHook runs while Prune or RedactDue rewrites the file (a seam for tests).
 var pruneHook = func() {}
 
 // Prune drops records older than cutoff by rewriting the file with the kept
 // lines byte-for-byte unchanged, so their hashes still verify. The chain then
 // starts at the first kept record (Verify accepts any prev_hash on record 1);
 // the caller records an "audit.retention" event noting what was dropped.
+func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
+	droppedIDs := map[string]struct{}{}
+	// Only the leading run of old records is dropped: Record stamps the time
+	// before it takes the lock, so neighbors can be slightly out of order, and
+	// dropping one from the middle would break the chain Verify checks.
+	keeping := false
+	err = l.rewrite(func(line []byte) ([]byte, bool) {
+		var e Event
+		if !keeping && json.Unmarshal(line, &e) == nil && e.Timestamp.Before(cutoff) {
+			dropped++
+			droppedIDs[e.ID] = struct{}{}
+			return nil, true
+		}
+		keeping = true
+		return line, false
+	}, func() {
+		kept := l.recent[:0]
+		for _, e := range l.recent {
+			if _, gone := droppedIDs[e.ID]; !gone {
+				kept = append(kept, e)
+			}
+		}
+		clear(l.recent[len(kept):])
+		l.recent = kept
+	})
+	if err != nil {
+		return 0, err
+	}
+	return dropped, nil
+}
+
+// rewrite replaces the file with each of its lines passed through fn (nil:
+// the line is dropped; changed: fn altered or dropped it). When nothing
+// changed the file is left alone. commit runs under the lock once the new
+// file is live, to bring l.recent in line.
 //
 // Like Verify, it opens the file and takes its size under the lock (a record
 // boundary), then filters that prefix into a temp file without the lock, so
 // Record is not held up for the rewrite. It then retakes the lock, appends
 // the bytes recorded meanwhile verbatim (the first of them chains onto the
-// last prefix record, which is kept unchanged, or becomes record 1 if that
-// was dropped), syncs and renames over the live file. Prunes run one at a time.
-func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
+// last prefix record, which fn keeps with the same hash, or becomes record 1
+// if that was dropped), syncs and renames over the live file. Rewrites run
+// one at a time.
+func (l *Log) rewrite(fn func(line []byte) (out []byte, changed bool), commit func()) error {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 
@@ -446,7 +525,7 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 	}
 	l.mu.Unlock()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer f.Close()
 
@@ -454,36 +533,30 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 	// O_APPEND: after the rename this handle becomes the live log.
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- fixed path
 	if err != nil {
-		return 0, err
+		return err
 	}
-	fail := func(err error) (int, error) {
+	fail := func(err error) error {
 		out.Close()
 		_ = os.Remove(tmp)
-		return 0, err
+		return err
 	}
 	w := bufio.NewWriter(out)
-	droppedIDs := map[string]struct{}{}
 	sc := bufio.NewScanner(io.LimitReader(f, size))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	// Only the leading run of old records is dropped: Record stamps the time
-	// before it takes the lock, so neighbors can be slightly out of order, and
-	// dropping one from the middle would break the chain Verify checks.
-	keeping := false
+	changed := false
 	for sc.Scan() {
-		var e Event
-		if !keeping && json.Unmarshal(sc.Bytes(), &e) == nil && e.Timestamp.Before(cutoff) {
-			dropped++
-			droppedIDs[e.ID] = struct{}{}
+		line, c := fn(sc.Bytes())
+		changed = changed || c
+		if line == nil {
 			continue
 		}
-		keeping = true
-		_, _ = w.Write(sc.Bytes())
+		_, _ = w.Write(line)
 		_ = w.WriteByte('\n')
 	}
 	if err := sc.Err(); err != nil {
 		return fail(err)
 	}
-	if dropped == 0 {
+	if !changed {
 		return fail(nil)
 	}
 	if err := w.Flush(); err != nil {
@@ -515,14 +588,8 @@ func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
 	}
 	l.f.Close()
 	l.f = out
-	// l.last is unchanged: the newest record is still the last line.
-	kept := l.recent[:0]
-	for _, e := range l.recent {
-		if _, gone := droppedIDs[e.ID]; !gone {
-			kept = append(kept, e)
-		}
-	}
-	clear(l.recent[len(kept):])
-	l.recent = kept
-	return dropped, nil
+	// l.last is unchanged: the newest record is still the last line, and a
+	// rewritten line keeps its hash.
+	commit()
+	return nil
 }

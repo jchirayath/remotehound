@@ -44,6 +44,24 @@ func Quarantines(t model.PostureThreat, set model.Settings, now time.Time) bool 
 	return false
 }
 
+// AckUntimedFor is how long Clear's acknowledgment of a detection with no
+// time of its own lasts (owner decision 2026-12-26). Such a detection has
+// the same Key in every report, so without a limit an acknowledged one that
+// is still there, or back, would never show again. After it, the finding
+// puts the device at risk again, with the usual alert.
+const AckUntimedFor = 30 * 24 * time.Hour
+
+// ackExpired reports whether p's acknowledgment of key k (a detection with
+// no time) is older than AckUntimedFor. One stored before ack times were
+// kept counts from the last Clear; with neither, it has expired.
+func ackExpired(p *model.DevicePosture, k string, now time.Time) bool {
+	at, ok := p.AckedAt[k]
+	if !ok && p.ClearedAt != nil {
+		at, ok = *p.ClearedAt, true
+	}
+	return !ok || now.Sub(at) >= AckUntimedFor
+}
+
 // Key identifies one detection for acknowledgment: the same threat in the
 // same state with the same last detection is the same finding; a later
 // detection of it is a new one.
@@ -73,12 +91,20 @@ func Record(p *model.DevicePosture, rep model.PostureReport, set model.Settings,
 		}
 		k := Key(t)
 		same := func(f model.PostureFinding) bool { return f.Key == k }
+		note := ""
+		if t.LastAt == nil && slices.Contains(p.Acked, k) && ackExpired(p, k, now) {
+			// No time of its own: every report gives the same key, so the
+			// acknowledgment would hide it forever. It lasts AckUntimedFor.
+			p.Acked = slices.DeleteFunc(p.Acked, func(a string) bool { return a == k })
+			delete(p.AckedAt, k)
+			note = "Acknowledged more than 30 days ago and still reported."
+		}
 		// (added too: one report may list the same detection twice, e.g. two clamd log lines)
 		if slices.Contains(p.Acked, k) || slices.ContainsFunc(p.Findings, same) || slices.ContainsFunc(added, same) {
 			continue
 		}
 		t := t
-		added = append(added, model.PostureFinding{Key: k, Reason: ReasonThreat, Threat: &t})
+		added = append(added, model.PostureFinding{Key: k, Reason: ReasonThreat, Threat: &t, Note: note})
 	}
 	if len(added) == 0 {
 		return nil, false
@@ -129,12 +155,26 @@ func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool
 func Clear(p *model.DevicePosture, by string, now time.Time) []model.PostureFinding {
 	acked := p.Findings
 	for _, f := range acked {
-		if f.Threat != nil && !slices.Contains(p.Acked, f.Key) {
+		if f.Threat == nil {
+			continue
+		}
+		if !slices.Contains(p.Acked, f.Key) {
 			p.Acked = append(p.Acked, f.Key)
+		}
+		if f.Threat.LastAt == nil { // expires: see AckUntimedFor
+			if p.AckedAt == nil {
+				p.AckedAt = map[string]time.Time{}
+			}
+			p.AckedAt[f.Key] = now.UTC()
 		}
 	}
 	if len(p.Acked) > maxAcked {
 		p.Acked = p.Acked[len(p.Acked)-maxAcked:]
+	}
+	for k := range p.AckedAt {
+		if !slices.Contains(p.Acked, k) {
+			delete(p.AckedAt, k)
+		}
 	}
 	p.State, p.Since, p.Findings = model.PostureClear, nil, nil
 	t := now.UTC()

@@ -132,6 +132,9 @@ func New(cfg *config.Config) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
+	// Audit values redacted after a while become a hash under the session
+	// key (purpose-bound), so the same value stays linkable across restarts.
+	aud.SetRedactKey(func(b []byte) []byte { return sessions.MAC("audit-redact", b) })
 
 	// The firewall service exists (unconfigured) before the tunnel, which
 	// reports refused logins to its automatic bans.

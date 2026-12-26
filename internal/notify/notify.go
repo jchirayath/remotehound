@@ -32,10 +32,14 @@ const (
 	// (ADR-0018). Not in Categories, so nobody can opt out of it on their
 	// Profile and a channel can only get it by taking every category.
 	CatIntegrity = "integrity"
+	// CatAccounts: a person's role changed by the identity provider at
+	// sign-in (one email each), and the daily digest of sign-ins refused
+	// behind a sign-in proxy.
+	CatAccounts = "accounts"
 )
 
 // Categories lists them in display order.
-var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatTasks, CatHealth, CatPosture}
+var Categories = []string{CatDevices, CatDeviceStatus, CatFirewall, CatSecurity, CatAccounts, CatTasks, CatHealth, CatPosture}
 
 // Job names.
 const (
@@ -80,7 +84,10 @@ type Notifier struct {
 	// Locate describes where an address is ("Berlin, Germany · AS3320
 	// Deutsche Telekom AG"), or "" (IP location off or unknown).
 	Locate func(addr string) string
-	Now    func() time.Time
+	// UserEmail is a user's address ("" when unknown), looked up at send
+	// time for mails to the person an event is about (message.ownerID).
+	UserEmail func(userID string) string
+	Now       func() time.Time
 	// HTTP posts to push/chat channels (NewChannelHTTP: SSRF guard on, URL
 	// never logged); Secrets opens their sealed credentials.
 	HTTP    Doer
@@ -104,7 +111,23 @@ type Notifier struct {
 	// health: newly critical device rules waiting for the next digest (ADR-0010).
 	health     []healthLine
 	healthMore int
+	// daily: what goes into the once-a-day accounts digest.
+	daily dailyDigest
 }
+
+// dailyDigest counts events mailed once a day (category accounts): sign-ins
+// refused behind a sign-in proxy, which every request of a person without
+// access repeats, so they are worth a daily look but never an instant mail.
+type dailyDigest struct {
+	since   time.Time
+	counts  map[string]int
+	sources map[string]map[string]int
+}
+
+// DailyInterval: how often the accounts digest goes out (from the Digest job).
+const DailyInterval = 24 * time.Hour
+
+const proxyRefusedKind = "Sign-ins refused behind the sign-in proxy"
 
 type instant struct {
 	resource, category string
@@ -132,7 +155,14 @@ func (n *Notifier) render(it instant) message {
 	if n.PublicURL != nil {
 		base = strings.TrimRight(n.PublicURL(), "/")
 	}
-	r := strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base)
+	if it.msg.ownerID != "" && it.msg.owner == "" && n.UserEmail != nil {
+		it.msg.owner = n.UserEmail(it.msg.ownerID)
+	}
+	owner := it.msg.owner
+	if owner == "" {
+		owner = "a user who no longer exists"
+	}
+	r := strings.NewReplacer("{{DEVICE}}", n.describe(it.resource), "{{URL}}", base, "{{OWNER}}", owner)
 	return it.msg.fill(func(s string) string {
 		return resRefRE.ReplaceAllStringFunc(r.Replace(s), func(m string) string {
 			res := resRefRE.FindStringSubmatch(m)[1]
@@ -277,6 +307,17 @@ func (n *Notifier) OnAudit(e audit.Event) {
 		n.integrityLocked(e)
 		return
 	}
+	if e.Event == "auth.login" && e.Outcome == audit.Denied && isProxyProvider(e.Attrs["provider"]) {
+		// Behind a sign-in proxy every request of someone without access is
+		// refused again (audited once per address an hour): a daily count.
+		src, _ := e.Attrs["email"].(string)
+		n.dailyCountLocked(proxyRefusedKind, src)
+		return
+	}
+	if e.Event == "session.web_denied" && e.Outcome == audit.Denied && e.Attrs["reason"] == "wrong_browser" {
+		n.wrongBrowserLocked(e)
+		return
+	}
 	if kind, ok := securityKinds[e.Event+"|"+e.Outcome]; ok {
 		src := e.ClientAddress
 		if ip, ok := e.Attrs["client_ip"].(string); ok && ip != "" {
@@ -369,6 +410,26 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts(factOf("Account", e.UserEmail), factOf("Passkey", e.Attrs["name"]), factOf("From", e.ClientAddress)),
 			note:   "If the account's owner did not add it, delete it on their Profile (or an admin removes it under Users), then select Sign out, which ends every session of the account.",
 			action: "Open your Profile", url: urlRef("/profile")})
+	case "stepup.ok":
+		// A passkey's signature counter at or below the stored one (counters
+		// that are always 0 never get here): possibly a copied authenticator.
+		if regressed, _ := e.Attrs["sign_count_regressed"].(bool); !regressed {
+			return
+		}
+		n.queueLocked(e.Resource, CatSecurity, message{kind: kindCloned, title: "Passkey may be copied: " + e.UserEmail, owner: e.UserEmail,
+			lead: "A passkey confirmed an action with a signature counter lower than, or equal to, the one it sent before. A real passkey only counts up, so this can mean the passkey was copied and another copy is in use.",
+			facts: facts(factOf("Account", e.UserEmail), factOf("Passkey", e.Attrs["passkey"]), factOf("Counter now", e.Attrs["sign_count"]),
+				factOf("Counter before", e.Attrs["stored_sign_count"]), factOf("Action", e.Attrs["action"]), factOf("From", e.ClientAddress)),
+			note:   "Some passkey managers reset their counter after a restore. If the account's owner cannot explain it, delete the passkey on their Profile (or an admin removes it under Users) and select Sign out, which ends every session of the account.",
+			action: "Open your Profile", url: urlRef("/profile")})
+	case "user.role_mapped":
+		// The identity provider's groups gave a person another role at sign-in
+		// (roles_map). One email each, under the shared budget.
+		n.queueLocked(e.Resource, CatAccounts, message{kind: kindAccount, title: fmt.Sprintf("Role changed at sign-in: %s is now %v", e.UserEmail, e.Attrs["to"]),
+			lead:   "A person's role changed when they signed in, because their groups at the identity provider map to another role (Settings → Sign-in roles).",
+			facts:  facts(factOf("Account", e.UserEmail), factOf("Was", e.Attrs["from"]), factOf("Now", e.Attrs["to"]), factOf("Signed in with", e.Attrs["provider"]), factOf("From", e.ClientAddress)),
+			note:   "Their open sessions were ended so the new role applies at once. If this is not expected, check the person's groups at the identity provider and the role mapping in Settings.",
+			action: "Open Users", url: urlRef("/users")})
 	case "user.ssh_cert_issue":
 		// ADR-0021 5c: to the owner too, like an added key: a certificate
 		// reaches every service the account may connect to until the window ends.
@@ -524,6 +585,60 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			note:   "If this address is not one you expect for this device or command, close the opening and delete the command on the Firewall screen.",
 			action: action, url: url, geo: loc != "" || prevLoc != ""})
 	}
+}
+
+// isProxyProvider: the identity namespaces of a sign-in proxy (internal/auth).
+func isProxyProvider(v any) bool { return v == "proxy" || v == "proxy-sub" }
+
+// wrongBrowserLocked: a web-page link, or the console's way back, was used by
+// a browser that is not its owner's console session (ADR-0021 5a): the link
+// leaked, or someone is replaying it. Mailed at once to admins and to the
+// link's owner, who knows whether it was them on another browser.
+func (n *Notifier) wrongBrowserLocked(e audit.Event) {
+	owner, _ := e.Attrs["owner"].(string)
+	n.queueLocked("", CatSecurity, message{kind: kindLinkMisuse, title: "Web-page link used from another browser", ownerID: owner,
+		lead: "A link to a device's web page that a RemoteHound user opened was used by a browser that is not signed in to that user's console session. The page was not opened.",
+		facts: facts(factOf("Link opened by", "{{OWNER}}"), factOf("Service", e.Attrs["service"]), factOf("Used from", withPlace(e.ClientAddress, n.where(e.ClientAddress))),
+			factOf("Browser", e.UserAgent), factOf("Signed in there as", e.UserEmail)),
+		note:   "If the link's owner did not open it from another browser, the link was copied from their browser or a message. Ask them to sign out, which ends every session of the account, and check where the link could have been seen.",
+		action: "Open the audit log", url: urlRef("/audit")})
+}
+
+// dailyCountLocked counts one event for the daily accounts digest.
+func (n *Notifier) dailyCountLocked(kind, src string) {
+	d := &n.daily
+	if d.since.IsZero() {
+		d.since = n.now()
+	}
+	if d.counts == nil {
+		d.counts, d.sources = map[string]int{}, map[string]map[string]int{}
+	}
+	d.counts[kind]++
+	if src == "" {
+		return
+	}
+	m := d.sources[kind]
+	if m == nil {
+		m = map[string]int{}
+		d.sources[kind] = m
+	}
+	if _, ok := m[src]; ok || len(m) < 1024 {
+		m[src]++
+	}
+}
+
+// takeDailyLocked returns the daily digest when a day has passed since it
+// began (and starts the next), or ok=false.
+func (n *Notifier) takeDailyLocked() (d dailyDigest, ok bool) {
+	now := n.now()
+	if n.daily.since.IsZero() {
+		n.daily.since = now
+	}
+	if now.Sub(n.daily.since) < DailyInterval {
+		return dailyDigest{}, false
+	}
+	d, n.daily = n.daily, dailyDigest{since: now}
+	return d, len(d.counts) > 0
 }
 
 // where is Locate for addr ("" without it, or when nothing is known).
@@ -701,11 +816,15 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 		budget, limit = &b, own
 		defer func() { n.catTimes[category] = b }()
 	}
-	if m.owner != "" {
+	if m.owner != "" || m.ownerID != "" {
+		key := m.owner
+		if key == "" {
+			key = "id:" + m.ownerID
+		}
 		// Each account has its own budget and the queue cap does not apply:
 		// neither other events nor someone busy with their own account can
 		// keep this from being sent.
-		if n.takeKeyLocked("owner:"+m.owner, instantPerHour, now) {
+		if n.takeKeyLocked("owner:"+key, instantPerHour, now) {
 			n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 		} else {
 			n.foldLocked(category)
@@ -819,14 +938,14 @@ func (n *Notifier) SendQueued(ctx context.Context) error {
 			n.initLocked()
 			room := maxQueue
 			for _, it := range n.queue {
-				if it.msg.owner != "" {
+				if it.msg.owner != "" || it.msg.ownerID != "" {
 					room--
 				}
 			}
 			kept := make([]instant, 0, maxQueue)
 			for _, it := range n.queue {
 				switch {
-				case it.msg.owner != "":
+				case it.msg.owner != "" || it.msg.ownerID != "":
 					kept = append(kept, it)
 				case room > 0:
 					kept = append(kept, it)
@@ -860,6 +979,7 @@ func (n *Notifier) Digest(ctx context.Context) error {
 	n.dg = digest{since: n.now(), counts: map[string]int{}, sources: map[string]map[string]int{}, foldedBy: map[string]int{}}
 	hl, more := n.health, n.healthMore
 	n.health, n.healthMore = nil, 0
+	daily, dailyDue := n.takeDailyLocked()
 	healthOK := len(hl) == 0 || n.takeKeyLocked("health_digest", healthDigestsPerHour, n.now())
 	if !healthOK { // over the hourly cap: kept for the next window
 		n.health, n.healthMore = hl, more
@@ -878,6 +998,11 @@ func (n *Notifier) Digest(ctx context.Context) error {
 		firstErr = n.deliver(ctx, CatHealth, message{kind: kindHealth, title: fmt.Sprintf("Device health: %d newly critical", len(hl)+more),
 			lead:  "These devices newly turned critical on a health rule (each device and rule is mailed at most once a day).",
 			items: items, action: "Open fleet health", url: n.link("/")})
+	}
+	if dailyDue {
+		if err := n.deliver(ctx, CatAccounts, renderDaily(daily, n.now(), n.link("/audit"))); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	msg, any := renderDigest(dg, prev, cur, n.now(), n.link("/audit"), n.link("/firewall"))
 	if !any {
@@ -1006,6 +1131,27 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 			"a jump in blocked packets is a scan or a flood. Neither gets in on its own — devices still need their keys — " +
 			"but check that the sources are not your own devices.",
 		action: "Open the audit log", url: auditURL, after: "Firewall: " + firewallURL}, true
+}
+
+// renderDaily is the accounts digest: one line per kind, with the top sources.
+func renderDaily(d dailyDigest, now time.Time, auditURL string) message {
+	kinds := make([]string, 0, len(d.counts))
+	total := 0
+	for k, c := range d.counts {
+		kinds = append(kinds, k)
+		total += c
+	}
+	sort.Strings(kinds)
+	items := make([]item, 0, len(kinds))
+	for _, k := range kinds {
+		items = append(items, item{text: fmt.Sprintf("%s: %d%s", k, d.counts[k], topSources(d.sources[k]))})
+	}
+	return message{kind: kindAccount, title: fmt.Sprintf("Daily sign-in digest: %d refused", total),
+		lead: fmt.Sprintf("Sign-ins refused between %s and %s (UTC). Each address is counted at most once an hour.",
+			d.since.UTC().Format("2006-01-02 15:04"), now.UTC().Format("2006-01-02 15:04")),
+		items:  items,
+		note:   "These people got past the sign-in proxy but have no RemoteHound account, or theirs is disabled. Add the ones who should have access under Users, or map their groups to a role in Settings.",
+		action: "Open the audit log", url: auditURL}
 }
 
 func topSources(m map[string]int) string {

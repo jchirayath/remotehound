@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,12 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 		owner := guac.Owner{UserID: a.UserID}
 		if sess := sessionFrom(r.Context()); sess != nil {
 			owner.SID, owner.Gen, owner.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
+		}
+		if guac.AmbiguousStreamPath(r, s.GuacPath) {
+			// Fail closed: a stream spelled any other way could be served
+			// by Guacamole without the transfer being audited.
+			s.guacDenied(w, r, guac.ErrStreamPath)
+			return
 		}
 		if r.Header.Get("Content-Type") == "" && guac.IsStreamUpload(r, s.GuacPath) {
 			// A file-upload chunk (an untyped Blob from Guacamole's app): its
@@ -174,8 +181,145 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 			closed := s.GuacSessions.TunnelOpened(toks)
 			defer closed()
 		}
+		if tr, ok := guac.StreamTransfer(r, s.GuacPath); ok && len(toks) > 0 {
+			s.guacTransfer(w, r, next, tr, toks[0])
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// fileNameFor: how long a transferred file's name stays readable in the
+// audit log, then a keyed hash that still links the same name.
+const fileNameFor = 90 * 24 * time.Hour
+
+// guacTransfer forwards a file moved inside a remote session (Guacamole's
+// stream resource, which every upload and download of its web app goes
+// through) and audits it as session.file_transfer: a download once it has
+// been served, with its size; an upload at its first chunk (Guacamole sends
+// a file in 4 MiB chunks and says nothing of its size). The token was
+// checked by Allow, so the person is the actor; the device is the one whose
+// session the token's connect link was for, when RemoteHound knows it.
+//
+// The record is written in a defer, so a download the client abandons (the
+// reverse proxy then aborts the handler with a panic, which is passed on) is
+// still recorded: failure, aborted true, with the bytes sent so far. A
+// failed request that moved no data is recorded at most once per token and
+// stream a minute.
+func (s *Server) guacTransfer(w http.ResponseWriter, r *http.Request, next http.Handler, tr guac.Transfer, tok string) {
+	cw := &countingWriter{ResponseWriter: w}
+	defer func() {
+		rec := recover()
+		s.recordTransfer(r, tr, tok, cw, rec != nil || r.Context().Err() != nil)
+		if rec != nil {
+			panic(rec)
+		}
+	}()
+	next.ServeHTTP(cw, r)
+}
+
+// xferFailedEvery: failure records per token and stream.
+const xferFailedEvery = time.Minute
+
+func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, cw *countingWriter, aborted bool) {
+	status := cw.status
+	if status == 0 && !aborted {
+		status = http.StatusOK
+	}
+	failed := aborted || status >= 300
+	now := time.Now()
+	if tr.Direction == guac.Upload && !s.GuacSessions.FirstChunk(tok, tr, now, !failed) {
+		return
+	}
+	attrs := map[string]any{"direction": tr.Direction, "file_name": audit.RedactAfter(truncate(tr.Name, 255), fileNameFor), "stream": tr.Index}
+	// Only failures that moved no file data are throttled: a download that
+	// was answered with the file (status < 300) and sent bytes, aborted or
+	// not, is always recorded; an error page's body is not file data; an
+	// accepted upload chunk is not a failure.
+	movedData := tr.Direction == guac.Download && status < 300 && cw.n > 0
+	if failed && !movedData {
+		key := tok + "\x00" + tr.Direction + "\x00" + tr.Tunnel + "\x00" + strconv.Itoa(tr.Index) + "\x00" + tr.Name
+		ok, held := s.xferFailed.Allow(key, now, xferFailedEvery, 4096)
+		if !ok {
+			return
+		}
+		if held > 0 {
+			attrs["held_back"] = held
+		}
+	}
+	if tr.Direction == guac.Download && (!failed || aborted) {
+		attrs["bytes"] = cw.n
+	}
+	if aborted {
+		attrs["aborted"] = true
+	}
+	resource := ""
+	if dev, sess := s.transferSession(s.GuacSessions.Connections(tok)); dev != "" {
+		resource, attrs["session_id"] = "device:"+dev, sess
+	}
+	outcome := audit.Success
+	switch {
+	case status >= 300:
+		outcome, attrs["status"] = audit.Failure, status
+	case aborted:
+		outcome = audit.Failure
+	}
+	s.Audit.Record(r.Context(), "session.file_transfer", outcome, resource, attrs)
+}
+
+// transferSession finds the device (and RemoteHound session) of a token's
+// connections: only when they name exactly one device.
+func (s *Server) transferSession(conns []string) (deviceID, sessionID string) {
+	if len(conns) == 0 {
+		return "", ""
+	}
+	s.Store.View(func(st *model.State) {
+		for _, ss := range st.Sessions {
+			if ss.GuacConnID == "" || !slices.Contains(conns, ss.GuacConnID) {
+				continue
+			}
+			if deviceID != "" && deviceID != ss.DeviceID {
+				deviceID, sessionID = "", ""
+				return
+			}
+			if deviceID == "" || ss.EndedAt.IsZero() { // the live one when a connection ID was reused
+				deviceID, sessionID = ss.DeviceID, ss.ID
+			}
+		}
+	})
+	return deviceID, sessionID
+}
+
+// countingWriter counts the bytes and keeps the status of a streamed answer;
+// Unwrap lets the reverse proxy flush through it.
+type countingWriter struct {
+	http.ResponseWriter
+	status int
+	n      int64
+}
+
+func (c *countingWriter) WriteHeader(code int) {
+	if c.status == 0 {
+		c.status = code
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *countingWriter) Write(b []byte) (int, error) {
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	n, err := c.ResponseWriter.Write(b)
+	c.n += int64(n)
+	return n, err
+}
+
+func (c *countingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+func (c *countingWriter) Flush() {
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // ExpireGuacSessions is the guacamole.session_expiry job: it ends the
