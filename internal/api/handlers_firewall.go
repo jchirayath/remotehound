@@ -118,6 +118,10 @@ type firewallStatusView struct {
 	Knocking     bool                  `json:"knocking"`              // the helper listens for knocks
 	KnockPorts   string                `json:"knock_ports,omitempty"` // e.g. "udp/40000-41023"
 	AutoBan      bool                  `json:"auto_ban"`              // Settings: automatic bans on
+	// Applying: the helper was applying a change when asked, so the sets and
+	// counters are its last read from before it (ReadAt).
+	Applying bool       `json:"applying,omitempty"`
+	ReadAt   *time.Time `json:"read_at,omitempty"`
 }
 
 func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +157,11 @@ func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
 		out.Reachable = true
 		out.Mode = snap.Status.Mode
 		out.TableCurrent = snap.Status.TableCurrent
+		out.Applying = snap.Status.Applying
+		if !snap.Status.ReadAt.IsZero() {
+			t := snap.Status.ReadAt
+			out.ReadAt = &t
+		}
 		if snap.Status.KnockRange > 0 {
 			out.Knocking = true
 			out.KnockPorts = "udp/" + strconv.Itoa(snap.Status.KnockBase) + "-" + strconv.Itoa(snap.Status.KnockBase+snap.Status.KnockRange-1)

@@ -17,7 +17,7 @@ import { page, grid, button, iconButton, badge, relTime, skeleton, errorState, e
 import { number } from '../lib/format.js'
 import { openEntryForm, deleteEntry } from './firewall-form.js'
 import { openKnockForm, deleteKnock, closeOpening } from './knock-form.js'
-import { ownerLabel, stateTone, sourceAddress, statusHeadline, openLabel, knockBadge, banReasonLabel, offenseLabel } from '../lib/firewall-data.js'
+import { ownerLabel, stateTone, sourceAddress, statusHeadline, countsNote, openLabel, knockBadge, banReasonLabel, offenseLabel } from '../lib/firewall-data.js'
 
 export default function render(ctx) {
   const writable = can('firewall.write')
@@ -49,6 +49,7 @@ export default function render(ctx) {
       ['Mode', badge(st.mode === 'enforce' ? 'Enforce' : 'Monitor', st.mode === 'enforce' ? 'success' : 'info')],
       st.address ? ['Helper', h('span', { class: 'mono' }, st.address)] : null,
       ['Last applied', st.last_push ? relTime(st.last_push.at) : 'Not yet'],
+      countsNote(st) ? ['Counts', countsNote(st)] : null,
       st.always_allow ? ['Always allowed', st.always_allow.length ? h('span', { class: 'mono' }, st.always_allow.join(', ')) : 'None'] : null,
     ] : []
     const profileCards = (st.profiles || []).map(pr => h('div', { class: 'fw-profile' },

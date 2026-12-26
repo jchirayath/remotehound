@@ -10,7 +10,7 @@ The firewall never replaces sign-in. An allowed address still needs the device's
 
 ## Monitoring first
 
-A new firewall starts in **Monitoring only** mode, where nothing is blocked. For each port profile, **Status** shows the addresses that *would* have been blocked in the last day.
+A new firewall starts in **Monitoring only** mode, where nothing is blocked. For each port profile, **Status** shows the addresses that *would* have been blocked in the last day. While the host is applying a change (loading the country lists can take up to a minute), **Status** says so and shows the counts from just before it.
 
 1. Leave it monitoring for a few days.
 2. For each address you expect (your devices, your own computers), select **Allow…** next to it.
