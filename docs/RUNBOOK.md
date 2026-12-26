@@ -52,9 +52,16 @@ REMOTEHOUND_VERSION=<previous> docker compose up -d   # roll back (state schema 
 Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now. To keep a copy longer than the 7 daily ones,
 name it `before-<version>.json`, not `state-….json`: releases up to 0.7.0 count that as one of the 7.
 
+**Session history (`history.jsonl`).** From this release ended sessions live in `history.jsonl`, not in
+`state.json`, which is written compact. The first start moves the ended sessions out of `state.json` once
+(log `store.sessions_moved`). Rolling back is safe: an older binary reads the compact `state.json` (same
+schema version, nothing it needs is gone) but not `history.jsonl`, so its Sessions screen shows only the
+sessions that end while it runs, which it keeps in `state.json` again. Nothing is lost: upgrading again
+moves those to the history too. The pre-upgrade snapshot still holds the ended sessions, if you restore it.
+
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
-Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enroll.
+Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `history.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). `history.jsonl` holds every ended session (the Sessions screen's history; `state.json` holds live ones only): without it the history is gone, nothing else. Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enroll.
 **The host key matters:** devices pin it; losing it means every device must re-enroll.
 ```bash
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .

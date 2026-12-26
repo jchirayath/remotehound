@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/integrity"
 	"github.com/jchirayath/remotehound/internal/model"
 )
@@ -45,19 +46,34 @@ func (s *Service) checkUnclaimed(sess *model.Session) {
 	if reason == "" {
 		recent := false
 		since := sess.StartedAt.Add(-UnclaimedWindow)
+		counts := func(o *model.Session) bool {
+			if o.ID == sess.ID || o.DeviceID != sess.DeviceID || o.Service != sess.Service || o.UserID == "" {
+				return false
+			}
+			// An open session counts only by its start: one a crash left open
+			// must not silence this for good.
+			return o.StartedAt.After(since) || (!o.EndedAt.IsZero() && o.EndedAt.After(since))
+		}
 		s.Store.View(func(st *model.State) {
 			for _, o := range st.Sessions {
-				if o.ID == sess.ID || o.DeviceID != sess.DeviceID || o.Service != sess.Service || o.UserID == "" {
-					continue
-				}
-				// An open session counts only by its start: one a crash left open
-				// must not silence this for good.
-				if o.StartedAt.After(since) || (!o.EndedAt.IsZero() && o.EndedAt.After(since)) {
+				if counts(o) {
 					recent = true
 					return
 				}
 			}
 		})
+		if h := s.Store.History(); !recent && h != nil {
+			// Ended sessions, newest end first; one that ended before since
+			// cannot count (its start is earlier still). The hour allows for
+			// records a little out of order.
+			_ = store.ScanSessions(h, true, func(r store.HistoryRecord, o *model.Session) bool {
+				if r.At.Before(since.Add(-time.Hour)) {
+					return false
+				}
+				recent = counts(o)
+				return !recent
+			})
+		}
 		if recent {
 			return // one of Guacamole's reconnects, most likely: the session is recorded without an owner, as before
 		}

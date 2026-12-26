@@ -233,7 +233,7 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | `enrollments` (`enr_…`) | `code_hash` (SHA-256), `code_hint` (last 2 chars), `name`, `group_id`, `expires_at`, `used_at`, `device_id`, `created_by` | The plain code is shown once at creation. |
 | `groups` (`grp_…`) | `name`, `description`, `color` (domain token name) | Device scoping for operators/viewers. |
 | `users` (`usr_…`) | `subject` (IdP `sub` or proxy identity), `email`, `display_name`, `role` (`admin`/`operator`/`viewer`), `group_ids[]`, `disabled`, `last_login_at` | Admin sees all groups. |
-| `sessions` (`ses_…`) | `device_id`, `service`, `user_id`, `started_at`, `ended_at`, `bytes_in`, `bytes_out`, `client_address`, `recording` | Derived from tunnel-listener connections — so it is true even if the browser lies. |
+| `sessions` (`ses_…`) | `device_id`, `service`, `user_id`, `started_at`, `ended_at`, `bytes_in`, `bytes_out`, `client_address`, `recording` | Derived from tunnel-listener connections — so it is true even if the browser lies. **Live sessions only:** a session that ends moves to the history file (below). |
 | `credentials` | per user, device and service: `credential_sealed` (AAD `cred/<user>/<device>/<kind>`) | Each person's own saved login; moved only on request (ADR-0017). |
 | `passkeys`, `step_up_recoveries` | WebAuthn credential ID, public key, sign count, owner | ADR-0009. Recovery values are stored hashed and work once. |
 | `firewall_entries`, `knock_credentials`, `knock_openings`, `firewall_bans` | allowlist entries; knock keys (sealed) with their last and recently known addresses; addresses a knock opened, until they expire; temporary bans | ADR-0006. |
@@ -247,6 +247,25 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | connection history (blob store `connections/`) | per device: connected, closed, why, address; the server's own running times | ADR-0016. Beside `state.json`, not in it; kept 90 days by default. |
 | IP location (blob store `geo/`) | DB-IP Lite country/ASN (and optional city) databases | ADR-0014. Downloaded monthly once turned on. |
 | audit (append-only file) | OTel-shaped record + `prev_hash`, `hash` | Hash chain verified by the `audit-verify` job. |
+| history (`history.jsonl`, append-only) | one JSON line per finished record: `k` (kind, `session`), `id`, `t` (end time, what retention counts from), `d` (the record as it was in the state), `c` (first 8 bytes of SHA-256 of `d`) | Ended sessions, kept `session_retention_days` (default 90) by the `retention` job. `internal/core/store` (history.go), own lock: appends, reads and pruning never take the state lock. See below. |
+
+**State file and history.** `state.json` holds live state only and is written compact (no indentation);
+it is rewritten on every change, so what only grows lives beside it. When an `Update` ends a session
+(sets `ended_at`), the store appends the session to `history.jsonl` and fsyncs it *before* writing the
+state without it, so a session is always in one of the two and a crash in between leaves it in both;
+the next start (and, after a failed state write, the next `Update`) drops it from the state without
+appending it again. The one-time upgrade is the same step at start: ended sessions in an older
+`state.json` are appended once (those already in the history are not), and the state is written by
+`SetMAC` at start. Readers stream the history with bounded memory: the sessions list reads it twice
+(count and page token, then only the page's sessions), the overview and the unclaimed-session check
+read it backward and stop at the first record older than they need. A torn last line is cut off at
+start; a line that does not parse or whose checksum does not match is skipped and reported
+(`store.history_corrupt`). The checksum catches damage, not edits: someone who can write the data
+directory can rewrite a line and its checksum (the audit log, which records every session open, is the
+tamper-evident record). Pruning works like the audit log's: it filters a snapshot of the file outside
+the lock, then copies what was appended meanwhile and renames under it. An older binary reads the new
+`state.json` (same schema, same `sessions` key) but does not read the history: after a rollback the
+sessions list shows only what ended under it; nothing is lost, and going forward again moves those.
 
 ## 6. Flows
 
@@ -338,8 +357,9 @@ providers by their user API over TLS. Users may link several identities; matchin
 | Port listener | port taken | Allocator skips busy ports and records the new one; the next connect uses it (connections are minted per click, so nothing stale exists in Guacamole). |
 | Guacamole / guacd down | crash, OOM | Compose `restart: unless-stopped` + healthchecks; `guac-health` job probes every 30 s behind a circuit breaker; UI shows "Guacamole degraded" instead of failing per click. |
 | RemoteHound crash | panic in a job or handler | Panics are recovered per request and per job run (logged as `ERROR`, job backs off); compose restarts the process; devices reconnect on their own. |
-| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy; boot falls back to the newest valid backup and raises a banner (and `integrity.state_changed`). A keyed checksum (`state.json.mac`) is checked at start, and the file on disk against the last write every minute (ADR-0018). Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
+| State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy (a hard link to the previous file, made before the rename, so it costs no second write; copied where links are not supported); boot falls back to the newest valid backup and raises a banner (and `integrity.state_changed`). A keyed checksum (`state.json.mac`) is checked at start, and the file on disk against the last write every minute (ADR-0018). Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
 | Audit chain | tampered / truncated | `audit-verify` job recomputes the chain and reports the first bad record. |
+| History file | torn last line / damaged line | A torn last line (a crash in a write, never acknowledged) is cut off at start (`store.history_torn`); damaged lines are skipped by readers, reported (`store.history_corrupt`) and dropped by the next retention run. |
 
 ## 8. Runtime settings (UI-managed)
 

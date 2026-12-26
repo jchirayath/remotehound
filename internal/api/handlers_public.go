@@ -12,6 +12,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
@@ -480,6 +481,8 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	total, online, pending, active, day, open, groups := 0, 0, 0, 0, 0, 0, 0
 	seesUsers := authz.Can(a, authz.UserRead, authz.Any)
 	users := 0
+	counted := map[string]bool{} // live sessions counted in day
+	var devices map[string]bool
 	s.Store.View(func(st *model.State) {
 		if seesUsers { // the getting-started checklist's "invite your team" step
 			users = len(st.Users)
@@ -506,8 +509,10 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 			if now.Sub(ss.StartedAt) < 24*time.Hour {
 				day++
+				counted[ss.ID] = true
 			}
 		}
+		devices = visible
 		for _, g := range st.Groups {
 			if authz.SeesGroup(a, g.ID) {
 				groups++
@@ -519,6 +524,20 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	// Ended sessions are in the history, newest end first: one that started
+	// in the last day ended in it too (an hour allows for records a little
+	// out of order). One that ended since the state was read is counted once.
+	if h := s.Store.History(); h != nil {
+		_ = store.ScanSessions(h, true, func(r store.HistoryRecord, ss *model.Session) bool {
+			if now.Sub(r.At) > 25*time.Hour {
+				return false
+			}
+			if devices[ss.DeviceID] && !counted[ss.ID] && now.Sub(ss.StartedAt) < 24*time.Hour {
+				day++
+			}
+			return true
+		})
+	}
 	out["devices_total"], out["devices_online"], out["devices_pending"] = total, online, pending
 	out["sessions_active"], out["sessions_24h"], out["enrollments_open"] = active, day, open
 	out["groups_total"] = groups

@@ -164,12 +164,9 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 	if s.Devices != nil {
 		links = s.Devices.ForgetLinks(deviceID, lost)
 	}
-	ended := []string{}
-	for _, id := range live {
-		if s.Tunnel.TerminateSession(id) {
-			ended = append(ended, id)
-		}
-	}
+	// Shares first: a session terminated below moves to the history as it
+	// ends (its record is not changed after that), so it goes with the shares
+	// that are left.
 	unshared := []string{}
 	if len(drop) > 0 {
 		gone := map[grant]bool{}
@@ -203,6 +200,12 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 			unshared = unshared[:0]
 		}
 		sort.Strings(unshared)
+	}
+	ended := []string{}
+	for _, id := range live {
+		if s.Tunnel.TerminateSession(id) {
+			ended = append(ended, id)
+		}
 	}
 	revoked := 0
 	if s.GuacSessions != nil {
