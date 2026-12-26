@@ -72,34 +72,58 @@ func (fs *FileStore) SetMAC(mac func([]byte) []byte) error {
 		return err
 	}
 	fs.lastSum = sha256.Sum256(b)
+	fs.writes++
 	return writeFileAtomic(fs.path+".mac", []byte(hex.EncodeToString(mac(b))+"\n"))
 }
+
+// diskRead reads state.json for DiskChanged (a test seam).
+var diskRead = os.ReadFile
 
 // DiskChanged reports whether state.json differs from what this process last
 // wrote, once per distinct change: the changed file is copied aside
 // (state.json.changed-<time>, the newest 3 kept) and keptAs names the copy
 // ("deleted" when the file is gone). The live state is not touched: the next
 // write replaces the file with it.
+//
+// The file is read and hashed without the store lock (it is the whole state,
+// and the lock is exclusive), then compared under it with what this process
+// wrote. A write of ours landing during the read (writes counts it) makes the
+// bytes read unreliable either way: the check is skipped, and the next one
+// sees the file as it is.
 func (fs *FileStore) DiskChanged() (changed bool, keptAs string, err error) {
+	fs.mu.RLock()
+	gen := fs.writes
+	fs.mu.RUnlock()
+	b, err := diskRead(fs.path) // #nosec G304 -- data dir
+	var sum [32]byte
+	gone := errors.Is(err, os.ErrNotExist)
+	if err != nil && !gone {
+		return false, "", err
+	}
+	if !gone {
+		sum = sha256.Sum256(b)
+	}
 	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	b, err := os.ReadFile(fs.path) // #nosec G304 -- data dir
-	if errors.Is(err, os.ErrNotExist) {
+	if fs.writes != gen {
+		fs.mu.Unlock()
+		return false, "", nil
+	}
+	if gone {
+		defer fs.mu.Unlock()
 		if fs.reportedGone {
 			return false, "", nil
 		}
 		fs.reportedGone = true
 		return true, "deleted", nil
 	}
-	if err != nil {
-		return false, "", err
-	}
 	fs.reportedGone = false
-	sum := sha256.Sum256(b)
 	if sum == fs.lastSum || sum == fs.reported {
+		fs.mu.Unlock()
 		return false, "", nil
 	}
 	fs.reported = sum
+	fs.mu.Unlock()
+	// The copy aside is of the bytes compared, written outside the lock too.
 	name := changedPrefix + time.Now().UTC().Format("20060102T150405Z")
 	if err := os.WriteFile(filepath.Join(fs.dir, name), b, 0o600); err != nil {
 		return true, "", err

@@ -111,6 +111,22 @@ type Helper struct {
 	healthMu sync.Mutex
 	healthAt time.Time
 	healthOK bool
+
+	// Status while an apply holds mu (a country-set push can take up to a
+	// minute): the last full read, with the apply results published at the
+	// end of every apply, so GET /v1/status never waits behind nft.
+	statusMu   sync.Mutex
+	statusLive *Status    // last successful full read (nil = never read)
+	statusSeq  uint64     // start order of the read in statusLive
+	statusNext uint64     // next read's start order
+	meta       statusMeta // apply results as of the end of the last apply
+}
+
+// statusMeta is the part of Status that lives in memory (no nft).
+type statusMeta struct {
+	last   ApplyResult
+	policy *PolicyStatus
+	geo    *GeoStatus
 }
 
 // staleError: a push older than one already applied (an out-of-order sync
@@ -184,6 +200,7 @@ func (h *Helper) readSets(ctx context.Context, live *liveTable, names []string) 
 func (h *Helper) Ensure(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.publishLocked()
 	return h.ensureLocked(ctx)
 }
 
@@ -284,6 +301,7 @@ func (h *Helper) liveGeo(ctx context.Context) *compiledGeo {
 func (h *Helper) Apply(ctx context.Context, d DesiredState) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.publishLocked()
 	if d.Generation < h.lastGen {
 		return staleError{d.Generation, h.lastGen}
 	}
@@ -325,6 +343,7 @@ func (h *Helper) applyLocked(ctx context.Context, d DesiredState, rebuilt bool) 
 func (h *Helper) ApplyPolicy(ctx context.Context, p Policy) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.publishLocked()
 	if p.Generation < h.policyGen {
 		return staleError{p.Generation, h.policyGen}
 	}
@@ -353,6 +372,7 @@ func (h *Helper) ApplyPolicy(ctx context.Context, p Policy) error {
 func (h *Helper) ApplyGeo(ctx context.Context, g GeoSet) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.publishLocked()
 	if g.Generation < h.geoGen {
 		return staleError{g.Generation, h.geoGen}
 	}
@@ -430,13 +450,15 @@ type Status struct {
 	// Knock datagrams caught by the country sets and by the rate limits.
 	KnockGeoPkts   int64 `json:"knock_geo_packets"`
 	KnockLimitPkts int64 `json:"knock_limited_packets"`
+	// ReadAt is when the live sets and counters were read. Applying: an
+	// apply was running, so this is the last read from before it (with the
+	// latest finished apply results); zero/false from an older helper.
+	ReadAt   time.Time `json:"read_at"`
+	Applying bool      `json:"applying,omitempty"`
 }
 
-// Status reads the live table.
-func (h *Helper) Status(ctx context.Context) (Status, error) {
-	h.mu.Lock()
-	last := h.last
-	spec := h.spec()
+// metaLocked is the in-memory part of the status (h.mu held).
+func (h *Helper) metaLocked() statusMeta {
 	ps := &PolicyStatus{Hash: h.policyHashLocked(), LastApply: h.policyApply}
 	if h.policy != nil {
 		cp := *h.policy
@@ -446,8 +468,79 @@ func (h *Helper) Status(ctx context.Context) (Status, error) {
 	if h.geo != nil {
 		gs.Hash, gs.V4, gs.V6 = h.geo.hash, len(h.geo.v4), len(h.geo.v6)
 	}
+	return statusMeta{last: h.last, policy: ps, geo: gs}
+}
+
+// publishLocked makes the apply results visible to Status calls that arrive
+// while a later apply holds h.mu (h.mu held).
+func (h *Helper) publishLocked() {
+	m := h.metaLocked()
+	h.statusMu.Lock()
+	h.meta = m
+	h.statusMu.Unlock()
+}
+
+// statusBusyPoll: how often Status retries h.mu when an apply holds it and
+// there is no earlier read to answer with.
+const statusBusyPoll = 20 * time.Millisecond
+
+// Status reads the live table. While an apply runs (it holds h.mu, and a
+// country-set push can take up to a minute) it does not wait: it answers the
+// last full read with the latest finished apply results, Applying set and
+// ReadAt saying when the sets and counters were read. With no earlier read it
+// waits for the apply (until ctx is done), never inventing an answer.
+func (h *Helper) Status(ctx context.Context) (Status, error) {
+	if !h.mu.TryLock() {
+		if st, ok := h.cachedStatus(); ok {
+			return st, nil
+		}
+		t := time.NewTicker(statusBusyPoll)
+		defer t.Stop()
+		for !h.mu.TryLock() {
+			select {
+			case <-ctx.Done():
+				return Status{}, fmt.Errorf("firewall status: an apply is still running: %w", ctx.Err())
+			case <-t.C:
+			}
+		}
+	}
+	m := h.metaLocked()
+	spec := h.spec()
+	h.statusMu.Lock()
+	h.meta = m // never older than a read it is paired with
+	h.statusNext++
+	seq := h.statusNext
+	h.statusMu.Unlock()
 	h.mu.Unlock()
-	st := Status{Mode: h.Spec.Mode, LastApply: last, Policy: ps, Geo: gs}
+	st, err := h.readStatus(ctx, spec, m)
+	if err == nil {
+		h.statusMu.Lock()
+		if seq > h.statusSeq {
+			cp := st
+			h.statusLive, h.statusSeq = &cp, seq
+		}
+		h.statusMu.Unlock()
+	}
+	return st, err
+}
+
+// cachedStatus is the last full read with the latest finished apply
+// results, flagged Applying; ok=false when the table was never read.
+func (h *Helper) cachedStatus() (Status, bool) {
+	h.statusMu.Lock()
+	defer h.statusMu.Unlock()
+	if h.statusLive == nil {
+		return Status{}, false
+	}
+	st := *h.statusLive
+	st.LastApply, st.Policy, st.Geo = h.meta.last, h.meta.policy, h.meta.geo
+	st.Applying = true
+	return st, true
+}
+
+// readStatus reads the live sets and counters (h.mu not held).
+func (h *Helper) readStatus(ctx context.Context, spec TableSpec, m statusMeta) (Status, error) {
+	st := Status{Mode: h.Spec.Mode, LastApply: m.last, Policy: m.policy, Geo: m.geo, ReadAt: h.now()}
 	if h.Knocks != nil {
 		st.KnockBase, st.KnockRange = h.Knocks.Base, h.Knocks.Range
 	}

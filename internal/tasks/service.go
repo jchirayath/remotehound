@@ -920,11 +920,20 @@ func (s *Service) Tick(ctx context.Context) error {
 	var created []string
 	var sealErr error
 	var evs []auditLater // recorded only once the change is stored (a failed write would repeat them every tick)
+	// The idle check (most ticks): a read-only pass under the read lock. With
+	// nothing to do, no copy of the state is made and no write lock taken; the
+	// Update below would have returned ErrNoChange anyway.
+	busy := false
+	s.Store.View(func(st *model.State) { busy = tickHasWork(st, now) })
+	if !busy {
+		s.dispatch(ctx, now)
+		return nil
+	}
 	err := s.Store.Update(func(st *model.State) error {
 		evs = nil
 		changed := s.revalidateLocked(st, now, &evs)
 		for _, sch := range st.TaskSchedules {
-			if sch.Finished || sch.Paused || sch.NextRunAt == nil || sch.NextRunAt.After(now) {
+			if !occurrenceDue(sch, now) {
 				continue
 			}
 			scope, _, _ := creatorScope(st, sch) // revalidateLocked paused it if not allowed
@@ -995,7 +1004,7 @@ func (s *Service) Tick(ctx context.Context) error {
 		}
 		// Windows that passed.
 		for _, r := range st.TaskRuns {
-			if (r.Status == model.RunPending || r.Status == model.RunSent) && now.After(r.Deadline) {
+			if windowPassed(r, now) {
 				r.Status, r.FinishedAt, r.SealedSecret = model.RunMissed, &now, ""
 				r.Reason = "the device did not take it within the window"
 				r.Touch(now)
@@ -1033,9 +1042,61 @@ type auditLater struct {
 	attrs           map[string]any
 }
 
+// occurrenceDue: the schedule has an occurrence to take now.
+func occurrenceDue(sch *model.TaskSchedule, now time.Time) bool {
+	return !sch.Finished && !sch.Paused && sch.NextRunAt != nil && !sch.NextRunAt.After(now)
+}
+
+// windowPassed: a waiting run whose window ended (Tick marks it missed).
+func windowPassed(r *model.TaskRun, now time.Time) bool {
+	return (r.Status == model.RunPending || r.Status == model.RunSent) && now.After(r.Deadline)
+}
+
+// tickHasWork reports, without changing st, whether Tick's transaction would
+// change anything: a revalidation (revalidatePlan), a due occurrence, a
+// window that passed, or a stop on failure rate (stopOnFailurePlan). It uses
+// the same predicates as the transaction, so the two cannot disagree; when it
+// is false the transaction would end in ErrNoChange.
+func tickHasWork(st *model.State, now time.Time) bool {
+	if p := revalidatePlan(st, now); len(p.pause) > 0 || len(p.end) > 0 {
+		return true
+	}
+	for _, sch := range st.TaskSchedules {
+		if occurrenceDue(sch, now) {
+			return true
+		}
+	}
+	for _, r := range st.TaskRuns {
+		if windowPassed(r, now) {
+			return true
+		}
+	}
+	return len(stopOnFailurePlan(st)) > 0
+}
+
 // stopOnFailureLocked pauses a schedule whose latest occurrence fails more
 // than its threshold, judged once two runs finished (or the only one did).
 func (s *Service) stopOnFailureLocked(st *model.State, now time.Time, evs *[]auditLater) (changed bool) {
+	for _, p := range stopOnFailurePlan(st) {
+		sch := st.TaskSchedules[p.id]
+		sch.Paused = true
+		sch.PausedReason = fmt.Sprintf("stopped automatically: %d of %d finished runs failed (over %d%%)", p.failed, p.finished, sch.StopFailurePct)
+		sch.Touch(now)
+		*evs = append(*evs, auditLater{"task.pause", "task:" + p.id, map[string]any{"reason": "failure_rate", "failed": p.failed, "finished": p.finished}})
+		changed = true
+	}
+	return changed
+}
+
+// failureStop is a schedule stopOnFailureLocked pauses.
+type failureStop struct {
+	id               string
+	failed, finished int
+}
+
+// stopOnFailurePlan decides, without changing st, which schedules
+// stopOnFailureLocked pauses.
+func stopOnFailurePlan(st *model.State) []failureStop {
 	type agg struct{ total, finished, failed int }
 	latest := map[string]time.Time{}
 	for _, r := range st.TaskRuns {
@@ -1066,20 +1127,17 @@ func (s *Service) stopOnFailureLocked(st *model.State, now time.Time, evs *[]aud
 			a.finished++
 		}
 	}
+	var stops []failureStop
 	for id, a := range counts {
 		sch, ok := st.TaskSchedules[id]
 		if !ok || sch.StopFailurePct == 0 || sch.Paused || a.finished == 0 {
 			continue
 		}
 		if a.finished >= min(2, a.total) && a.failed*100 > sch.StopFailurePct*a.finished {
-			sch.Paused = true
-			sch.PausedReason = fmt.Sprintf("stopped automatically: %d of %d finished runs failed (over %d%%)", a.failed, a.finished, sch.StopFailurePct)
-			sch.Touch(now)
-			*evs = append(*evs, auditLater{"task.pause", "task:" + id, map[string]any{"reason": "failure_rate", "failed": a.failed, "finished": a.finished}})
-			changed = true
+			stops = append(stops, failureStop{id, a.failed, a.finished})
 		}
 	}
-	return changed
+	return stops
 }
 
 // runAAD is the seal label of a run's password (AAD), apart from every other
@@ -1182,36 +1240,61 @@ func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
 // ends waiting runs whose device left the creator's groups or was deleted,
 // and gives up on fetched runs that never reported. Audited.
 func (s *Service) revalidateLocked(st *model.State, now time.Time, evs *[]auditLater) (changed bool) {
+	p := revalidatePlan(st, now)
+	for _, ps := range p.pause {
+		sch := st.TaskSchedules[ps.id]
+		sch.Paused, sch.PausedReason = true, "paused automatically: "+ps.why
+		sch.Touch(now)
+		*evs = append(*evs, auditLater{"task.schedule_paused", "task:" + ps.id, map[string]any{"reason": ps.why}})
+		changed = true
+	}
+	for _, e := range p.end {
+		r := st.TaskRuns[e.id]
+		r.Status, r.Reason, r.FinishedAt, r.SealedSecret = e.status, e.why, &now, ""
+		r.Touch(now)
+		*evs = append(*evs, auditLater{"task.run_ended", "task_run:" + r.ID, map[string]any{"device_id": r.DeviceID, "status": e.status, "reason": e.why}})
+		changed = true
+	}
+	return changed
+}
+
+// schedulePause and runEnd are what revalidateLocked changes.
+type schedulePause struct{ id, why string }
+type runEnd struct{ id, status, why string }
+
+type revalidation struct {
+	pause []schedulePause
+	end   []runEnd
+}
+
+// revalidatePlan decides, without changing st, what revalidateLocked
+// changes. A schedule it pauses counts as paused for the runs after it, as
+// when the pauses are applied first.
+func revalidatePlan(st *model.State, now time.Time) revalidation {
+	var p revalidation
+	pausing := map[string]bool{}
 	for _, sch := range st.TaskSchedules {
 		if sch.Paused || Done(st, sch) {
 			continue
 		}
 		if _, ok, why := creatorScope(st, sch); !ok {
-			sch.Paused, sch.PausedReason = true, "paused automatically: "+why
-			sch.Touch(now)
-			*evs = append(*evs, auditLater{"task.schedule_paused", "task:" + sch.ID, map[string]any{"reason": why}})
-			changed = true
+			p.pause = append(p.pause, schedulePause{sch.ID, why})
+			pausing[sch.ID] = true
 		}
 	}
 	for _, r := range st.TaskRuns {
-		end := func(status, why string) {
-			r.Status, r.Reason, r.FinishedAt, r.SealedSecret = status, why, &now, ""
-			r.Touch(now)
-			*evs = append(*evs, auditLater{"task.run_ended", "task_run:" + r.ID, map[string]any{"device_id": r.DeviceID, "status": status, "reason": why}})
-			changed = true
-		}
 		switch r.Status {
 		case model.RunPending, model.RunSent:
 			if _, ok := st.Devices[r.DeviceID]; !ok {
-				end(model.RunCanceled, "the device was deleted")
+				p.end = append(p.end, runEnd{r.ID, model.RunCanceled, "the device was deleted"})
 				continue
 			}
 			sch := st.TaskSchedules[r.ScheduleID]
-			if sch != nil && sch.Paused {
+			if sch != nil && (sch.Paused || pausing[sch.ID]) {
 				continue // a paused schedule sends nothing; resume re-checks
 			}
 			if ok, why := runAllowed(st, r); !ok {
-				end(model.RunNotEligible, why)
+				p.end = append(p.end, runEnd{r.ID, model.RunNotEligible, why})
 			}
 		case model.RunRunning:
 			timeout := 1800
@@ -1219,11 +1302,11 @@ func (s *Service) revalidateLocked(st *model.State, now time.Time, evs *[]auditL
 				timeout = def.TimeoutSeconds
 			}
 			if r.FetchedAt != nil && now.After(r.FetchedAt.Add(time.Duration(timeout)*time.Second+lostAfter)) {
-				end(model.RunInterrupted, "no result from the device within the task's time limit plus 6 hours")
+				p.end = append(p.end, runEnd{r.ID, model.RunInterrupted, "no result from the device within the task's time limit plus 6 hours"})
 			}
 		}
 	}
-	return changed
+	return p
 }
 
 // dispatch sends `task` lines: pending runs of unpaused schedules (within

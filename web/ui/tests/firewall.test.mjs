@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ROUTES } from '../lib/routes.js'
-import { localToISO, isoToLocal, ownerLabel, stateTone, sourceAddress, statusHeadline } from '../lib/firewall-data.js'
+import { localToISO, isoToLocal, ownerLabel, stateTone, sourceAddress, statusHeadline, countsNote } from '../lib/firewall-data.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const registry = JSON.parse(readFileSync(join(here, '..', 'help', 'registry.json'), 'utf8'))
@@ -53,6 +53,8 @@ test('@feature:firewall blocked-source strings and status headlines', () => {
   assert.equal(statusHeadline({ configured: true, reachable: true, last_push: { error: 'nft: boom' } }).tone, 'warning')
   assert.equal(statusHeadline({ configured: true, reachable: true, mode: 'enforce' }).title, 'Enforcing')
   assert.equal(statusHeadline({ configured: true, reachable: true, mode: 'monitor' }).title, 'Monitoring only')
+  assert.equal(countsNote({ configured: true, reachable: true }), null)
+  assert.match(countsNote({ configured: true, reachable: true, applying: true }), /being applied/)
 })
 
 test('@feature:firewall screens never call fetch or set inline styles', () => {

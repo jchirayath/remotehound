@@ -135,3 +135,53 @@ func TestSetMACAfterRecovery(t *testing.T) {
 		t.Fatalf("next start: %s", got)
 	}
 }
+
+// @kind:unit
+// DiskChanged reads and hashes state.json without holding the store lock (a
+// large file would otherwise stall every request), and a write of this
+// process landing while it reads is not taken for someone else's.
+func TestDiskChangedReadsOutsideTheLock(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { diskRead = os.ReadFile })
+	locked := false
+	diskRead = func(p string) ([]byte, error) {
+		if fs.mu.TryLock() {
+			fs.mu.Unlock()
+		} else {
+			locked = true
+		}
+		return os.ReadFile(p) // #nosec G304 -- test temp dir
+	}
+	if ch, _, err := fs.DiskChanged(); ch || err != nil {
+		t.Fatalf("changed right after open: %v %v", ch, err)
+	}
+	if locked {
+		t.Fatal("state.json was read with the store lock held")
+	}
+	// Our own write between the read and the comparison: the bytes read are
+	// the previous write's, which no longer match; not an outside change.
+	diskRead = func(p string) ([]byte, error) {
+		b, err := os.ReadFile(p) // #nosec G304 -- test temp dir
+		if uerr := fs.Update(func(s *model.State) error { s.Groups["g"] = &model.Group{Name: "x"}; return nil }); uerr != nil {
+			t.Fatal(uerr)
+		}
+		return b, err
+	}
+	if ch, kept, err := fs.DiskChanged(); ch || err != nil {
+		t.Fatalf("own concurrent write reported as outside change: %v %q %v", ch, kept, err)
+	}
+	diskRead = os.ReadFile
+	if ch, _, _ := fs.DiskChanged(); ch {
+		t.Fatal("own write reported")
+	}
+	p := filepath.Join(dir, "state.json")
+	b, _ := os.ReadFile(p)
+	_ = os.WriteFile(p, append(b, ' '), 0o600)
+	if ch, kept, err := fs.DiskChanged(); !ch || kept == "" || err != nil {
+		t.Fatalf("outside write: %v %q %v", ch, kept, err)
+	}
+}

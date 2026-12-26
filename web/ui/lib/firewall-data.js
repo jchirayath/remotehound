@@ -43,6 +43,11 @@ export function statusHeadline(st) {
   return { tone: 'info', title: 'Monitoring only', body: 'Nothing is blocked yet. Addresses that would be blocked are listed below; allow the ones you expect, then an admin switches the helper to enforce.' }
 }
 
+/** Status-card note while the helper applies a change (its counts are from its last read before it); null otherwise. */
+export function countsNote(st) {
+  return st?.reachable && st.applying ? 'A change is being applied on the host. The counts below are from just before it.' : null
+}
+
 /** Display text for a ban reason (model.Ban*). */
 export function banReasonLabel(reason) {
   return {

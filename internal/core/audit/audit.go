@@ -72,6 +72,7 @@ func WithOrigin(ctx context.Context, o Origin) context.Context {
 // Log is the audit sink.
 type Log struct {
 	mu      sync.Mutex
+	pruneMu sync.Mutex // serializes Prune (one temp file)
 	path    string
 	f       *os.File
 	last    string
@@ -135,6 +136,9 @@ func (l *Log) Close() error {
 	return l.f.Close()
 }
 
+// clock stamps records; tests replace it.
+var clock = time.Now
+
 // Record is THE audit call. resource is "kind:id" (e.g. "device:dev_x").
 func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs map[string]any) {
 	resource = safeResource(resource)
@@ -143,7 +147,7 @@ func (l *Log) Record(ctx context.Context, event, outcome, resource string, attrs
 	sc := logx.ScopeFrom(ctx)
 	e := Event{
 		ID:            ids.New("aud"),
-		Timestamp:     time.Now().UTC(),
+		Timestamp:     clock().UTC(),
 		Event:         validText(event),
 		Outcome:       outcome,
 		ClientAddress: validText(o.ClientAddress),
@@ -399,60 +403,114 @@ func (l *Log) Verify() (records int, err error) {
 // rename is os.Rename (a seam for tests).
 var rename = os.Rename
 
+// pruneHook runs while Prune rewrites the kept records (a seam for tests).
+var pruneHook = func() {}
+
 // Prune drops records older than cutoff by rewriting the file with the kept
 // lines byte-for-byte unchanged, so their hashes still verify. The chain then
 // starts at the first kept record (Verify accepts any prev_hash on record 1);
 // the caller records an "audit.retention" event noting what was dropped.
+//
+// Like Verify, it opens the file and takes its size under the lock (a record
+// boundary), then filters that prefix into a temp file without the lock, so
+// Record is not held up for the rewrite. It then retakes the lock, appends
+// the bytes recorded meanwhile verbatim (the first of them chains onto the
+// last prefix record, which is kept unchanged, or becomes record 1 if that
+// was dropped), syncs and renames over the live file. Prunes run one at a time.
 func (l *Log) Prune(cutoff time.Time) (dropped int, err error) {
+	l.pruneMu.Lock()
+	defer l.pruneMu.Unlock()
+
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	f, err := os.Open(l.path) // #nosec G304 -- fixed path
+	var size int64
+	if err == nil {
+		var fi os.FileInfo
+		if fi, err = f.Stat(); err == nil {
+			size = fi.Size()
+		} else {
+			f.Close()
+		}
+	}
+	l.mu.Unlock()
 	if err != nil {
 		return 0, err
 	}
-	var kept [][]byte
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Timestamp.Before(cutoff) {
-			dropped++
-			continue
-		}
-		kept = append(kept, append([]byte{}, sc.Bytes()...))
-	}
-	f.Close()
-	if err := sc.Err(); err != nil || dropped == 0 {
-		return 0, err
-	}
+	defer f.Close()
+
 	tmp := l.path + ".tmp"
 	// O_APPEND: after the rename this handle becomes the live log.
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- fixed path
 	if err != nil {
 		return 0, err
 	}
+	fail := func(err error) (int, error) {
+		out.Close()
+		_ = os.Remove(tmp)
+		return 0, err
+	}
 	w := bufio.NewWriter(out)
-	for _, line := range kept {
-		_, _ = w.Write(append(line, '\n'))
+	droppedIDs := map[string]struct{}{}
+	sc := bufio.NewScanner(io.LimitReader(f, size))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	// Only the leading run of old records is dropped: Record stamps the time
+	// before it takes the lock, so neighbors can be slightly out of order, and
+	// dropping one from the middle would break the chain Verify checks.
+	keeping := false
+	for sc.Scan() {
+		var e Event
+		if !keeping && json.Unmarshal(sc.Bytes(), &e) == nil && e.Timestamp.Before(cutoff) {
+			dropped++
+			droppedIDs[e.ID] = struct{}{}
+			continue
+		}
+		keeping = true
+		_, _ = w.Write(sc.Bytes())
+		_ = w.WriteByte('\n')
+	}
+	if err := sc.Err(); err != nil {
+		return fail(err)
+	}
+	if dropped == 0 {
+		return fail(nil)
 	}
 	if err := w.Flush(); err != nil {
-		out.Close()
-		return 0, err
+		return fail(err)
+	}
+	pruneHook()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// Records written since size, unchanged and in order. Record writes only
+	// under the lock, so nothing is added while this runs.
+	if _, err := f.Seek(size, io.SeekStart); err != nil {
+		return fail(err)
+	}
+	if _, err := io.Copy(w, f); err != nil {
+		return fail(err)
+	}
+	if err := w.Flush(); err != nil {
+		return fail(err)
 	}
 	if err := out.Sync(); err != nil {
-		out.Close()
-		return 0, err
+		return fail(err)
 	}
 	// Rename over the live file, then keep writing through the temp file's
 	// own handle (now the file at l.path): nothing can fail after the rename.
 	// If the rename fails the old handle and file are untouched.
 	if err := rename(tmp, l.path); err != nil {
-		out.Close()
-		_ = os.Remove(tmp)
-		return 0, err
+		return fail(err)
 	}
 	l.f.Close()
 	l.f = out
-	l.recent = nil
-	return dropped, l.load()
+	// l.last is unchanged: the newest record is still the last line.
+	kept := l.recent[:0]
+	for _, e := range l.recent {
+		if _, gone := droppedIDs[e.ID]; !gone {
+			kept = append(kept, e)
+		}
+	}
+	clear(l.recent[len(kept):])
+	l.recent = kept
+	return dropped, nil
 }
