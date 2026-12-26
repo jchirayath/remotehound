@@ -71,13 +71,16 @@ func (n *Notifier) integrityLocked(e audit.Event) {
 			} else {
 				m.lead += " This was found while RemoteHound was running: something other than RemoteHound wrote the file."
 			}
+			if mv, _ := e.Attrs["moved_to"].(string); mv != "" {
+				m.lead += " No record checked out, so the file was moved aside (" + mv + ") and a new one started: sessions from now on are protected again."
+			}
 			m.note = "Records that fail their checksum are left out of the Sessions screen and of every check that reads them. Expected only if you restored history.jsonl from a different backup than state.json, or rotated RH_SECRET_KEY (the checksum is keyed with it). Otherwise compare the file with your backups and the audit log's session.open records. " + integrityNote
 		default:
 			m.title = "State file changed by something other than RemoteHound"
 			m.lead = "state.json on disk no longer matches what RemoteHound wrote. RemoteHound did not load the change and overwrites the file at its next change; the edited file was kept for you to inspect."
 			m.note = "Nothing should write this file while RemoteHound runs. " + integrityNote
 		}
-		m.facts = facts(factOf("Kept as", at("kept_as")), factOf("First problem", at("error")))
+		m.facts = facts(factOf("Kept as", at("kept_as")), factOf("Problems", at("error")), factOf("Moved aside as", at("moved_to")))
 	case "integrity.audit_broken":
 		m.title = "Audit log was edited"
 		m.lead = "The audit log's hash chain no longer checks out: a record was changed or removed."

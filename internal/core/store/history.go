@@ -12,6 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,10 +32,13 @@ import (
 //     the value as it was, the previous line's MAC and its own MAC: a keyed
 //     MAC (the session key under the purpose "history", like state.json's
 //     checksum, ADR-0018) over the record, previous MAC included. So a line
-//     cannot be edited, moved or removed from the middle without the key, and
-//     the newest MAC is kept in state.json (history_head), which is itself
-//     checksummed, so the newest lines cannot be cut off either. Verify checks
-//     all of it; a failure is an integrity signal (internal/app).
+//     cannot be edited, moved or removed from the middle without the key.
+//     state.json, itself checksummed, keeps both ends: the newest MAC
+//     (history_head) and the previous MAC the first line must carry
+//     (history_start, set by retention), so neither the newest nor the oldest
+//     lines can be cut off either. Verify checks all of it, past every
+//     problem; a finding is an integrity signal (internal/app), reported again
+//     whenever it changes. Retention never vouches for lines it did not write.
 //   - Readers skip every line that does not parse or whose MAC does not
 //     match (reported once per change as store.history_corrupt). They do not
 //     follow the chain: a removed line is just not there, and Verify reports it.
@@ -298,68 +304,6 @@ func (h *History) Len() int {
 	return h.records
 }
 
-// Verify checks the whole file: every line parses and carries its MAC, each
-// line's previous MAC is the line before's (the first line's is accepted as
-// it is: retention drops the oldest), and head, the newest MAC as state.json
-// recorded it, is in the file: a line's MAC, or the first line's previous MAC
-// (retention dropped that line). Lines after head are a crash between a
-// history write and its state write, and are accepted, unless exact is set
-// (the running server, which wrote every line itself): then the last line
-// must be head. An empty head checks the chain only (a state written before
-// the history, or by an older version). It returns the first problem.
-func (h *History) Verify(head string, exact bool) (records int, err error) {
-	snap, err := h.Snapshot()
-	if err != nil {
-		return 0, err
-	}
-	defer snap.Close()
-	if exact {
-		head = snap.last // taken with the snapshot, under the lock
-	}
-	prev, first := "", ""
-	seen := head == ""
-	n := 0
-	var bad error
-	err = snap.lines(func(i int, line []byte) bool {
-		n = i
-		r, ok := h.parse(line)
-		if !ok {
-			bad = fmt.Errorf("line %d: unreadable or altered (its MAC does not match)", i)
-			return false
-		}
-		if i == 1 {
-			first = r.Prev
-			seen = seen || r.Prev == head
-		} else if r.Prev != prev {
-			bad = fmt.Errorf("line %d (%s): chain broken (a record before it was removed, added or moved)", i, r.ID)
-			return false
-		}
-		if r.MAC == head {
-			seen = true
-		}
-		prev = r.MAC
-		if r.Kind != kindAnchor {
-			records++
-		}
-		return true
-	})
-	if err != nil {
-		return records, err
-	}
-	if bad != nil {
-		return records, bad
-	}
-	switch {
-	case n == 0 && head != "":
-		return 0, errors.New("the file is empty or missing, but state.json records a newer one")
-	case !seen && head != first:
-		return records, errors.New("the newest records are missing (the file ends before what state.json records)")
-	case exact && prev != head:
-		return records, errors.New("the last line is not the last one RemoteHound wrote")
-	}
-	return records, nil
-}
-
 // HistorySnapshot is the history as it was when Snapshot was called: records
 // appended later are not read. Close it after use.
 type HistorySnapshot struct {
@@ -388,6 +332,158 @@ func (s *HistorySnapshot) Close() {
 	if s.f != nil {
 		_ = s.f.Close()
 	}
+}
+
+// HistoryAnchors are what the authenticated state.json says the history's
+// chain looks like: Head, the newest MAC when the state was written; Start,
+// the previous MAC the first line must carry ("" until a prune dropped a
+// line); StartNext, the start a prune is about to make (set before its
+// rename, cleared after), so a crash between the two is not tampering.
+type HistoryAnchors struct{ Head, Start, StartNext string }
+
+// HistoryCheck is what Verify found. Problems lists every one (the first
+// maxProblems, then a count), not only the first: a second edit made after
+// the first was reported must be reported too.
+type HistoryCheck struct {
+	Problems  []string
+	Lines     int
+	Authentic int    // lines whose MAC matches
+	Size      int64  // bytes read
+	Last      string // the last line's MAC as written ("" when unreadable or empty)
+}
+
+const maxProblems = 20
+
+func (c *HistoryCheck) problem(format string, a ...any) {
+	if len(c.Problems) < maxProblems {
+		c.Problems = append(c.Problems, fmt.Sprintf(format, a...))
+	} else if len(c.Problems) == maxProblems {
+		c.Problems = append(c.Problems, "more problems after these")
+	}
+}
+
+// Err is nil when nothing is wrong, else the problems in one error.
+func (c HistoryCheck) Err() error {
+	switch len(c.Problems) {
+	case 0:
+		return nil
+	case 1:
+		return errors.New(c.Problems[0])
+	}
+	return fmt.Errorf("%s (and %d more: %s)", c.Problems[0], len(c.Problems)-1, strings.Join(c.Problems[1:], "; "))
+}
+
+// Digest identifies this exact finding: every problem and the file's tail,
+// so the same damage is reported once and any change to it again.
+func (c HistoryCheck) Digest() string {
+	if len(c.Problems) == 0 {
+		return ""
+	}
+	s := sha256.New()
+	fmt.Fprintf(s, "%d\x00%s\x00%d\x00", c.Size, c.Last, c.Lines)
+	for _, p := range c.Problems {
+		s.Write([]byte(p))
+		s.Write([]byte{0})
+	}
+	return hex.EncodeToString(s.Sum(nil))
+}
+
+// Unverifiable reports a file none of whose lines authenticates (the key
+// changed, or every line was replaced).
+func (c HistoryCheck) Unverifiable() bool { return c.Lines > 0 && c.Authentic == 0 }
+
+// Verify checks the snapshot against the anchors: every line parses and
+// carries its MAC; each line's previous MAC is the line before's; the first
+// line's is a.Start or a.StartNext (so removing the oldest lines shows); and
+// a.Head is in the file (a line's MAC, or the first line's previous MAC when
+// a prune dropped every line before an anchor), so cutting off the newest
+// shows. Lines after the head are a crash between a history write and its
+// state write, accepted unless exact is set (the running server, which wrote
+// every line itself and knows the last: the snapshot's). An empty head means
+// the state predates the history or was written by an older version: the
+// chain is checked, the ends are not. It goes on past every problem.
+func (s *HistorySnapshot) Verify(a HistoryAnchors, exact bool) HistoryCheck {
+	h := s.h
+	head := a.Head
+	if exact {
+		head = s.last
+	}
+	var c HistoryCheck
+	prev, known := "", false
+	first := ""
+	seen := head == ""
+	err := s.lines(func(i int, line []byte) bool {
+		c.Lines = i
+		c.Size += int64(len(line)) + 1
+		var raw HistoryRecord
+		if json.Unmarshal(line, &raw) != nil || raw.MAC == "" {
+			c.problem("line %d: unreadable", i)
+			c.Last, known = "", false
+			return true
+		}
+		c.Last = raw.MAC
+		if _, ok := h.parse(line); ok {
+			c.Authentic++
+		} else {
+			c.problem("line %d (%s): altered or not made with this server's key (its MAC does not match)", i, raw.ID)
+		}
+		if i == 1 {
+			first = raw.Prev
+		} else if known && raw.Prev != prev {
+			c.problem("line %d (%s): chain broken (a record before it was removed, added or moved)", i, raw.ID)
+		}
+		if raw.MAC == head {
+			seen = true
+		}
+		prev, known = raw.MAC, true
+		return true
+	})
+	if err != nil {
+		c.problem("read: %v", err)
+		return c
+	}
+	if a.Head != "" || exact {
+		if c.Lines > 0 && first != a.Start && (a.StartNext == "" || first != a.StartNext) {
+			c.problem("the oldest records are missing (the file starts after what state.json records)")
+		}
+		switch {
+		case c.Lines == 0 && head != "":
+			c.problem("the file is empty or missing, but state.json records a newer one")
+		case c.Lines > 0 && !seen && head != first:
+			c.problem("the newest records are missing (the file ends before what state.json records)")
+		case exact && c.Lines > 0 && c.Last != head:
+			c.problem("the last line is not the last one RemoteHound wrote")
+		}
+	}
+	return c
+}
+
+// firstPrev is the first line's previous MAC as written ("" when none).
+func (s *HistorySnapshot) firstPrev() string {
+	out := ""
+	_ = s.lines(func(_ int, line []byte) bool {
+		var r HistoryRecord
+		_ = json.Unmarshal(line, &r)
+		out = r.Prev
+		return false
+	})
+	return out
+}
+
+// verifyRunning checks the file as this process wrote it, against anchors
+// read after the snapshot; prunes wait, so the file and the anchors are one
+// moment's.
+func (h *History) verifyRunning(anchors func() HistoryAnchors) HistoryCheck {
+	h.pruneMu.Lock()
+	defer h.pruneMu.Unlock()
+	snap, err := h.Snapshot()
+	if err != nil {
+		var c HistoryCheck
+		c.problem("read: %v", err)
+		return c
+	}
+	defer snap.Close()
+	return snap.Verify(anchors(), true)
 }
 
 // lines calls fn with each line (numbered from 1), oldest first.
@@ -506,57 +602,87 @@ var historyRename = os.Rename
 // historyPruneHook runs while Prune filters the file (a seam for tests).
 var historyPruneHook = func() {}
 
+// ErrHistoryBroken: Prune found the lines it would drop not to be what
+// RemoteHound wrote, and left the file as it was (dropping them, or writing
+// an anchor after them, would vouch for them).
+var ErrHistoryBroken = errors.New("history.jsonl does not check out")
+
 // Prune drops the leading run of records whose kind has a cutoff and whose
 // time is before it (and anchors), keeping every later line byte for byte so
-// the chain still verifies: the first kept line's previous MAC then names a
-// dropped line, which Verify accepts. Only a leading run: records are close
-// to time order, and dropping one from the middle would break the chain. A
-// line that fails its MAC ends the run, so a damaged file is not repaired
-// by retention. If every line goes, an anchor line carries the chain on.
+// their MACs still verify. Only a leading run: records are close to time
+// order, and dropping one from the middle would break the chain.
 //
-// Like audit.Log.Prune it filters the file as it was into a temp file without
-// the lock, then, under the lock, copies the lines appended meanwhile, syncs
-// and renames, so appends wait only for that.
-func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
+// It never vouches for what it did not write: every line it drops must carry
+// its MAC and chain from starts (the first line's expected previous MACs,
+// HistoryAnchors.Start and StartNext) line by line, the first kept line must
+// chain from the last dropped one, and an anchor (written when every line
+// goes) is only written after the last line this process wrote. Otherwise it
+// returns ErrHistoryBroken and changes nothing.
+//
+// The new start (the last dropped line's MAC) must be in the authenticated
+// state before the file changes: commit(newStart) is called before the
+// rename and must persist it as HistoryAnchors.StartNext; the caller then
+// makes it the Start. Like audit.Log.Prune it filters the file as it was into
+// a temp file without the lock, then, under the lock, copies the lines
+// appended meanwhile, syncs and renames, so appends wait only for that.
+func (h *History) Prune(cutoffs map[string]time.Time, starts []string, commit func(newStart string) error) (dropped int, newStart string, err error) {
 	h.pruneMu.Lock()
 	defer h.pruneMu.Unlock()
 	snap, err := h.Snapshot()
 	if err != nil || snap.f == nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer snap.Close()
 
 	tmp := h.path + ".tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- data dir
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	fail := func(err error) (int, error) {
+	fail := func(err error) (int, string, error) {
 		out.Close()
 		_ = os.Remove(tmp)
-		return 0, err
+		return 0, "", err
 	}
 	w := bufio.NewWriter(out)
 	keeping := false
 	anchors := 0
 	var keptBytes int64
 	lastDropped := ""
-	err = snap.lines(func(_ int, line []byte) bool {
+	var broken error
+	err = snap.lines(func(i int, line []byte) bool {
 		if !keeping {
 			r, ok := h.parse(line)
-			switch {
-			case ok && r.Kind == kindAnchor:
-				anchors++
+			if !ok {
+				// Damaged or forged where retention would look next: it is
+				// neither dropped nor stepped over (the file stays as evidence).
+				broken = fmt.Errorf("%w: line %d is altered or not made with this server's key", ErrHistoryBroken, i)
+				return false
+			}
+			c, has := cutoffs[r.Kind]
+			drop := r.Kind == kindAnchor || has && r.At.Before(c)
+			if drop {
+				// It must be ours and in its place before it may go.
+				if i == 1 && !slices.Contains(starts, r.Prev) || i > 1 && r.Prev != lastDropped {
+					broken = fmt.Errorf("%w: line %d (%s) is not where RemoteHound wrote it", ErrHistoryBroken, i, r.ID)
+					return false
+				}
+				if r.Kind == kindAnchor {
+					anchors++
+				} else {
+					dropped++
+				}
 				lastDropped = r.MAC
 				return true
-			case ok:
-				if c, has := cutoffs[r.Kind]; has && r.At.Before(c) {
-					dropped++
-					lastDropped = r.MAC
-					return true
-				}
 			}
 			keeping = true
+			if i > 1 {
+				var raw HistoryRecord
+				if json.Unmarshal(line, &raw) != nil || raw.Prev != lastDropped {
+					broken = fmt.Errorf("%w: line %d does not follow the last old record", ErrHistoryBroken, i)
+					return false
+				}
+			}
 		}
 		keptBytes += int64(len(line)) + 1
 		_, _ = w.Write(line)
@@ -566,13 +692,24 @@ func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 	if err != nil {
 		return fail(err)
 	}
+	if broken != nil {
+		return fail(broken)
+	}
 	if dropped == 0 && (anchors == 0 || !keeping) {
 		return fail(nil) // nothing to drop (a lone anchor stays)
+	}
+	if !keeping && lastDropped != snap.last {
+		// Every line goes and an anchor follows: only after the last line
+		// this process wrote, or it would vouch for a file cut short.
+		return fail(fmt.Errorf("%w: the file does not end with the last record RemoteHound wrote", ErrHistoryBroken))
 	}
 	if err := w.Flush(); err != nil {
 		return fail(err)
 	}
 	historyPruneHook()
+	if err := commit(lastDropped); err != nil {
+		return fail(fmt.Errorf("record the history's new start: %w", err))
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -601,17 +738,33 @@ func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return 0, err
+		return 0, "", err
 	}
 	if err := historyRename(tmp, h.path); err != nil {
 		_ = os.Remove(tmp)
-		return 0, err
+		return 0, "", err
 	}
 	h.records -= dropped
 	h.size = keptBytes + n + int64(len(anchor))
 	h.last = last
-	return dropped, nil
+	return dropped, lastDropped, nil
 }
+
+// moveAside renames the file to history.jsonl.unverified-<time> and starts
+// an empty chain (Open, when no line authenticates). It returns the new name.
+func (h *History) moveAside(now time.Time) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	name := HistoryFile + unverifiedInfix + now.UTC().Format("20060102T150405Z")
+	if err := os.Rename(h.path, filepath.Join(filepath.Dir(h.path), name)); err != nil {
+		return "", err
+	}
+	h.size, h.last, h.records, h.reportedBad = 0, "", 0, 0
+	return name, nil
+}
+
+// unverifiedInfix names a history moved aside: history.jsonl.unverified-<time>.
+const unverifiedInfix = ".unverified-"
 
 // ScanSessions calls fn for each ended session in the history, newest first
 // when backward is set, until fn returns false. Lines that fail their MAC are

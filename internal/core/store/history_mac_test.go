@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,8 @@ func keyedStore(t *testing.T, dir string, n int) *FileStore {
 	}
 	return s
 }
+
+func verifyErr(s *FileStore) error { _, err := s.VerifyHistory(); return err }
 
 func historyLines(t *testing.T, dir string) []string {
 	t.Helper()
@@ -74,7 +77,7 @@ func TestKeyedHistoryVerifies(t *testing.T) {
 	dir := t.TempDir()
 	keyedStore(t, dir, 3)
 	s := reopen(t, dir, "k1")
-	if err := s.VerifyHistory(); err != nil {
+	if err := verifyErr(s); err != nil {
 		t.Fatal(err)
 	}
 	if got := historyIDs(t, s.History()); fmt.Sprint(got) != "[ses_0 ses_1 ses_2]" {
@@ -94,7 +97,7 @@ func TestHistoryEditIsDetectedAndSkipped(t *testing.T) {
 	lines[1] = strings.Replace(lines[1], `"usr_a"`, `"usr_x"`, 1)
 	writeLines(t, dir, lines)
 	s := reopen(t, dir, "k1")
-	if err := s.VerifyHistory(); err == nil || !strings.Contains(err.Error(), "line 2") {
+	if err := verifyErr(s); err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("edit not detected: %v", err)
 	}
 	if FindSession(s.History(), "ses_1") != nil {
@@ -117,12 +120,12 @@ func TestHistoryEditIsDetectedAndSkipped(t *testing.T) {
 	b, _ := json.Marshal(f)
 	writeLines(t, dir, append(lines, string(b)))
 	s = reopen(t, dir, "k1")
-	if s.VerifyHistory() == nil || FindSession(s.History(), "ses_forged") != nil {
+	if verifyErr(s) == nil || FindSession(s.History(), "ses_forged") != nil {
 		t.Fatal("a line without the key was accepted")
 	}
 	// The same file under another key: nothing checks out.
 	s = reopen(t, dir, "k2")
-	if s.VerifyHistory() == nil || len(historyIDs(t, s.History())) != 0 {
+	if verifyErr(s) == nil || len(historyIDs(t, s.History())) != 0 {
 		t.Fatal("records accepted under another key")
 	}
 }
@@ -143,7 +146,7 @@ func TestHistoryDeletionReorderAndTruncationAreDetected(t *testing.T) {
 			dir := t.TempDir()
 			keyedStore(t, dir, 3)
 			writeLines(t, dir, tc.edit(historyLines(t, dir)))
-			if err := reopen(t, dir, "k1").VerifyHistory(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := verifyErr(reopen(t, dir, "k1")); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
@@ -154,7 +157,7 @@ func TestHistoryDeletionReorderAndTruncationAreDetected(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, HistoryFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := reopen(t, dir, "k1").VerifyHistory(); err == nil {
+	if err := verifyErr(reopen(t, dir, "k1")); err == nil {
 		t.Fatal("a removed history was not detected")
 	}
 }
@@ -181,7 +184,7 @@ func TestHistoryLinesAfterTheHeadAreACrash(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(dir, "state.json.tmp"))
 	s2 := reopen(t, dir, "k1")
-	if err := s2.VerifyHistory(); err != nil {
+	if err := verifyErr(s2); err != nil {
 		t.Fatalf("a crash read as tampering: %v", err)
 	}
 	if FindSession(s2.History(), "ses_c") == nil {
@@ -195,23 +198,23 @@ func TestHistoryLinesAfterTheHeadAreACrash(t *testing.T) {
 func TestHistoryPruneKeepsTheChainVerifiable(t *testing.T) {
 	dir := t.TempDir()
 	s := keyedStore(t, dir, 4)
-	if n, err := s.History().Prune(map[string]time.Time{KindSession: h0.Add(2 * time.Hour)}); n != 2 || err != nil {
+	if n, err := s.PruneHistory(map[string]time.Time{KindSession: h0.Add(2 * time.Hour)}); n != 2 || err != nil {
 		t.Fatalf("prune: %d %v", n, err)
 	}
 	if err := s.HistoryChanged(); err != nil {
 		t.Fatalf("running check after prune: %v", err)
 	}
-	if err := reopen(t, dir, "k1").VerifyHistory(); err != nil {
+	if err := verifyErr(reopen(t, dir, "k1")); err != nil {
 		t.Fatalf("start check after prune (head written before it): %v", err)
 	}
 	// Everything old: an anchor, which readers do not see.
-	if n, err := s.History().Prune(map[string]time.Time{KindSession: h0.Add(100 * time.Hour)}); n != 2 || err != nil {
+	if n, err := s.PruneHistory(map[string]time.Time{KindSession: h0.Add(100 * time.Hour)}); n != 2 || err != nil {
 		t.Fatalf("prune all: %d %v", n, err)
 	}
 	if lines := historyLines(t, dir); len(lines) != 1 || !strings.Contains(lines[0], `"k":"anchor"`) || s.History().Len() != 0 || len(historyIDs(t, s.History())) != 0 {
 		t.Fatalf("after pruning everything: %v (len %d)", lines, s.History().Len())
 	}
-	if err := reopen(t, dir, "k1").VerifyHistory(); err != nil {
+	if err := verifyErr(reopen(t, dir, "k1")); err != nil {
 		t.Fatalf("start check with only the anchor: %v", err)
 	}
 	if err := s.Update(func(st *model.State) error {
@@ -224,22 +227,29 @@ func TestHistoryPruneKeepsTheChainVerifiable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The next prune drops the anchor with nothing else.
-	if n, err := s.History().Prune(map[string]time.Time{KindSession: h0}); n != 0 || err != nil {
+	if n, err := s.PruneHistory(map[string]time.Time{KindSession: h0}); n != 0 || err != nil {
 		t.Fatal(n, err)
 	}
 	if lines := historyLines(t, dir); len(lines) != 1 || !strings.Contains(lines[0], "ses_new") {
 		t.Fatalf("anchor kept: %v", lines)
 	}
-	if err := reopen(t, dir, "k1").VerifyHistory(); err != nil {
+	if err := verifyErr(reopen(t, dir, "k1")); err != nil {
 		t.Fatal(err)
 	}
-	// A damaged line ends the leading run: retention does not repair tampering.
+	// A damaged line where retention would look next: it refuses and changes
+	// nothing (retention does not repair tampering).
+	if err := s.Update(func(st *model.State) error {
+		st.Sessions["ses_new2"] = sess("ses_new2", h0.Add(201*time.Hour), true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	lines := historyLines(t, dir)
 	lines[0] = strings.Replace(lines[0], `"usr_a"`, `"usr_x"`, 1)
 	writeLines(t, dir, lines)
 	s3 := reopen(t, dir, "k1")
-	if n, _ := s3.History().Prune(map[string]time.Time{KindSession: h0.Add(1000 * time.Hour)}); n != 0 {
-		t.Fatal("prune dropped a damaged line")
+	if n, err := s3.PruneHistory(map[string]time.Time{KindSession: h0.Add(1000 * time.Hour)}); n != 0 || !errors.Is(err, ErrHistoryBroken) {
+		t.Fatalf("prune over a damaged line: %d %v", n, err)
 	}
 }
 

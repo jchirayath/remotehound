@@ -218,7 +218,9 @@ func (a *App) retention(ctx context.Context) error {
 	// A failure here (logged there) must not keep recordings and audit records
 	// past their time: the job goes on and reports it at the end.
 	// Ended sessions are in the history (live ones are never pruned).
-	sessions, sessionsErr := a.Store.History().Prune(map[string]time.Time{store.KindSession: now.AddDate(0, 0, -st.SessionRetentionDays)})
+	// A history that does not check out is left untouched (ErrHistoryBroken):
+	// the state-integrity job, which checks the whole file, signals it.
+	sessions, sessionsErr := a.Store.PruneHistory(map[string]time.Time{store.KindSession: now.AddDate(0, 0, -st.SessionRetentionDays)})
 	if sessionsErr != nil {
 		logx.L().WarnContext(ctx, "Session history retention could not run", logx.Event("retention.sessions"), logx.Err(sessionsErr))
 	}

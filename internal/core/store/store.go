@@ -79,34 +79,84 @@ type FileStore struct {
 	// moved: Open moved sessions to the history that state.json still holds;
 	// SetMAC writes the state then (with its checksum).
 	moved bool
-	// histErr: what Verify found at Open; histReported: the last problem
-	// HistoryChanged reported, so each is reported once.
+	// histErr: what Verify found at Open; histMoved: where Open moved an
+	// unverifiable history; histReported: the digest of the finding last
+	// reported, so the same finding is reported once and any change to it
+	// again. Under mu.
 	histErr      error
+	histMoved    string
 	histReported string
 }
 
 // VerifyHistory is what the check of history.jsonl at Open found: nil, or
-// the first problem (an edited, moved or removed record). Call it once at
-// start; the integrity signal is the caller's (internal/app).
-func (fs *FileStore) VerifyHistory() error { return fs.histErr }
+// the problems (edited, forged, moved or removed records, a cut start or
+// end). movedTo names history.jsonl.unverified-<time> when no line checked
+// out (the key changed, or every line was replaced): the file was moved
+// aside and a new chain started. Call it once at start; the integrity signal
+// is the caller's (internal/app).
+func (fs *FileStore) VerifyHistory() (movedTo string, err error) { return fs.histMoved, fs.histErr }
+
+// anchors are the history's ends as the live state records them.
+func (fs *FileStore) anchors() HistoryAnchors {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	return HistoryAnchors{Head: fs.state.HistoryHead, Start: fs.state.HistoryStart, StartNext: fs.state.HistoryStartNext}
+}
 
 // HistoryChanged checks history.jsonl against what this process wrote (the
-// state-integrity job): every line authentic and chained, the last one the
-// last written. It reports each distinct problem once (nil afterwards); the
-// file is read without any lock.
+// state-integrity job): every line authentic and chained from the recorded
+// start, the last one the last written. It returns the finding when it
+// differs from the one last reported (nil otherwise, and when all is well).
+// The file is read without the state lock; prunes wait for it.
 func (fs *FileStore) HistoryChanged() error {
-	_, err := fs.hist.Verify("", true)
+	c := fs.hist.verifyRunning(fs.anchors)
+	return fs.reportOnce(c)
+}
+
+// reportOnce returns c's error when its digest was not reported last.
+func (fs *FileStore) reportOnce(c HistoryCheck) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	if err == nil {
-		fs.histReported = ""
+	d := c.Digest()
+	if d == fs.histReported {
 		return nil
 	}
-	if err.Error() == fs.histReported {
-		return nil
+	fs.histReported = d
+	return c.Err()
+}
+
+// PruneHistory applies retention to the history (History.Prune), records the
+// new start in state.json around the rename, and deletes moved-aside
+// histories older than cutoffs[KindSession]. A history that does not check
+// out is left as it is: the error wraps ErrHistoryBroken.
+func (fs *FileStore) PruneHistory(cutoffs map[string]time.Time) (int, error) {
+	a := fs.anchors()
+	starts := []string{a.Start}
+	if a.StartNext != "" {
+		starts = append(starts, a.StartNext)
 	}
-	fs.histReported = err.Error()
-	return err
+	n, start, err := fs.hist.Prune(cutoffs, starts, func(next string) error {
+		return fs.Update(func(s *model.State) error { s.HistoryStartNext = next; return nil })
+	})
+	if err == nil && n > 0 {
+		err = fs.Update(func(s *model.State) error { s.HistoryStart, s.HistoryStartNext = start, ""; return nil })
+	}
+	if c, ok := cutoffs[KindSession]; ok {
+		fs.pruneUnverified(c)
+	}
+	return n, err
+}
+
+// pruneUnverified deletes moved-aside histories older than cutoff: they hold
+// the same personal data as the history and get the same retention.
+func (fs *FileStore) pruneUnverified(cutoff time.Time) {
+	old, _ := filepath.Glob(filepath.Join(fs.dir, HistoryFile+unverifiedInfix+"*"))
+	for _, p := range old {
+		at, err := time.Parse("20060102T150405Z", strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix))
+		if err == nil && at.Before(cutoff) {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 // Option configures Open.
@@ -158,16 +208,49 @@ func Open(dir string, init func(s *model.State), opts ...Option) (*FileStore, er
 	if err := migrate(fs.state); err != nil {
 		return nil, err
 	}
-	// Checked before anything is appended, against the head the state on disk
-	// recorded (VerifyHistory reports it).
-	_, fs.histErr = fs.hist.Verify(fs.state.HistoryHead, false)
-	if fs.histErr != nil {
-		fs.histReported = fs.histErr.Error() // reported at start; the job need not again
+	if err := fs.checkHistory(); err != nil {
+		return nil, err
 	}
 	if err := fs.moveEndedSessions(); err != nil {
 		return nil, err
 	}
 	return fs, nil
+}
+
+// checkHistory verifies the history against the ends the state on disk
+// recorded, before anything is appended (VerifyHistory reports it). A
+// history none of whose lines checks out is moved aside and a new chain
+// started, so records from now on are protected again. A prune that a crash
+// cut off after its rename (the file starts at the StartNext the state
+// recorded before it) is completed.
+func (fs *FileStore) checkHistory() error {
+	snap, err := fs.hist.Snapshot()
+	if err != nil {
+		return err
+	}
+	a := HistoryAnchors{Head: fs.state.HistoryHead, Start: fs.state.HistoryStart, StartNext: fs.state.HistoryStartNext}
+	c := snap.Verify(a, false)
+	first := snap.firstPrev()
+	snap.Close()
+	fs.histErr = c.Err()
+	fs.histReported = c.Digest() // reported at start: the job need not again
+	switch {
+	case c.Unverifiable():
+		name, err := fs.hist.moveAside(time.Now())
+		if err != nil {
+			return fmt.Errorf("move %s aside: %w", HistoryFile, err)
+		}
+		fs.histMoved = name
+		fs.state.HistoryHead, fs.state.HistoryStart, fs.state.HistoryStartNext = "", "", ""
+		fs.moved = true // written by SetMAC
+		fs.histReported = ""
+		logx.L().Warn("Moved an unverifiable history file aside and started a new one", logx.Event("store.history_moved"),
+			slog.String("app.file", name))
+	case a.StartNext != "" && first == a.StartNext:
+		fs.state.HistoryStart, fs.state.HistoryStartNext = a.StartNext, ""
+		fs.moved = true
+	}
+	return nil
 }
 
 // moveEndedSessions is the one-time move of ended sessions out of a state

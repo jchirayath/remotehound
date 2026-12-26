@@ -261,8 +261,16 @@ appending it again. The one-time upgrade is the same step at start: ended sessio
 read it backward and stop at the first record older than they need. A torn last line is cut off at
 start. **Tamper evidence** (ADR-0018, as for `state.json`): each line's MAC is keyed with the session key
 and covers the previous line's MAC, and every state write records the newest MAC as `history_head` in
-`state.json`, which is checksummed itself. So an edited, forged, moved or removed line breaks the chain,
-and cutting off the newest lines disagrees with the head. Open verifies the whole file against the head
+`state.json`, which is checksummed itself; retention records the start (`history_start`: the previous MAC
+the first line must carry). So an edited, forged, moved or removed line breaks the chain, and cutting off
+the newest or the oldest lines disagrees with the ends. A prune writes its new start as
+`history_start_next` before its rename and makes it `history_start` after; either is accepted, and the next
+start completes a prune a crash interrupted. Retention checks every line it drops (MAC and chain from the
+start) and writes an anchor only after the last line this process wrote; otherwise it changes nothing and
+fails (`ErrHistoryBroken`), and the integrity check reports the file. Checks go on past every problem, and
+a finding is reported again whenever any problem or the file's end changes. A file none of whose lines
+checks out (the key was rotated) is moved aside as `history.jsonl.unverified-<time>` and a new chain
+starts; retention deletes such files after the session retention. Open verifies the whole file against the head
 before appending anything (lines after the head are a crash between the two writes and are accepted);
 the `state-integrity` job verifies it every minute against what this process wrote. A failure is
 `integrity.state_changed` (`when` `history_stopped` / `history_running`). Readers skip any line whose MAC

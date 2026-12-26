@@ -5,6 +5,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -323,9 +324,9 @@ func TestHistorySkipsDamagedLines(t *testing.T) {
 	if fmt.Sprint(back) != "[ses_3]" {
 		t.Fatalf("backward read %v", back)
 	}
-	// Retention keeps damaged lines (they are the evidence; Verify reports them).
-	if _, err := s2.History().Prune(map[string]time.Time{KindSession: h0.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
+	// Retention leaves a damaged file as it is (the evidence; Verify reports it).
+	if _, err := s2.PruneHistory(map[string]time.Time{KindSession: h0.Add(time.Hour)}); !errors.Is(err, ErrHistoryBroken) {
+		t.Fatalf("prune over damaged lines: %v", err)
 	}
 	if b, _ := os.ReadFile(p); strings.Count(string(b), "\n") != 3 || s2.History().Len() != 1 {
 		t.Fatalf("after prune: %q", b)
@@ -389,7 +390,7 @@ func TestHistoryPruneKeepsConcurrentAppends(t *testing.T) {
 		time.Sleep(20 * time.Millisecond) // the append is waiting for or done with the lock
 	}
 	t.Cleanup(func() { historyPruneHook = func() {} })
-	dropped, err := h.Prune(map[string]time.Time{KindSession: h0.Add(5 * 24 * time.Hour)})
+	dropped, err := s.PruneHistory(map[string]time.Time{KindSession: h0.Add(5 * 24 * time.Hour)})
 	wg.Wait()
 	if err != nil || dropped != 5 {
 		t.Fatalf("dropped %d: %v", dropped, err)
@@ -407,7 +408,7 @@ func TestHistoryPruneKeepsConcurrentAppends(t *testing.T) {
 		t.Fatalf("after prune: %v", got)
 	}
 	// Nothing old: the file is left alone.
-	if n, err := h.Prune(map[string]time.Time{KindSession: h0}); n != 0 || err != nil {
+	if n, err := s.PruneHistory(map[string]time.Time{KindSession: h0}); n != 0 || err != nil {
 		t.Fatalf("second prune: %d %v", n, err)
 	}
 }

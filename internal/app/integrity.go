@@ -79,8 +79,12 @@ func startIntegrity(st *store.FileStore, aud *audit.Log, verified store.MACResul
 	}
 	// The history's records are keyed and chained, and state.json holds its
 	// newest MAC: checked by Open before anything was appended.
-	if err := st.VerifyHistory(); err != nil {
-		integrity.Signal(ctx, aud, integrity.StateChanged, "", map[string]any{"when": "history_stopped", "file": store.HistoryFile, "error": err.Error()})
+	if moved, err := st.VerifyHistory(); err != nil {
+		attrs := map[string]any{"when": "history_stopped", "file": store.HistoryFile, "error": err.Error()}
+		if moved != "" {
+			attrs["moved_to"] = moved // nothing checked out: kept aside, a new chain started
+		}
+		integrity.Signal(ctx, aud, integrity.StateChanged, "", attrs)
 	}
 	if when != "" {
 		// Sign-ins since the state was last written may be missing from the
