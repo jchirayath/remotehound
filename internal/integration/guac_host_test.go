@@ -30,6 +30,36 @@ type guacBrowser struct {
 	t       *testing.T
 	h       *harness
 	cookies map[string]string
+	// clock, when set, makes the browser honor Max-Age by it (expires).
+	clock   func() time.Time
+	expires map[string]time.Time
+}
+
+// live drops the cookies past their Max-Age when b keeps a clock.
+func (b *guacBrowser) live() map[string]string {
+	if b.clock != nil {
+		for k, at := range b.expires {
+			if !b.clock().Before(at) {
+				delete(b.cookies, k)
+				delete(b.expires, k)
+			}
+		}
+	}
+	return b.cookies
+}
+
+func (b *guacBrowser) keep(ck *http.Cookie) {
+	if ck.MaxAge < 0 {
+		delete(b.cookies, ck.Name)
+		return
+	}
+	b.cookies[ck.Name] = ck.Value
+	if b.clock != nil && ck.MaxAge > 0 {
+		if b.expires == nil {
+			b.expires = map[string]time.Time{}
+		}
+		b.expires[ck.Name] = b.clock().Add(time.Duration(ck.MaxAge) * time.Second)
+	}
 }
 
 func newGuacBrowser(t *testing.T, h *harness) *guacBrowser {
@@ -43,7 +73,7 @@ func (b *guacBrowser) do(method, path string, body io.Reader, hdr ...string) (in
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
-	for k, v := range b.cookies {
+	for k, v := range b.live() {
 		req.AddCookie(&http.Cookie{Name: k, Value: v})
 	}
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -54,11 +84,7 @@ func (b *guacBrowser) do(method, path string, body io.Reader, hdr ...string) (in
 	defer res.Body.Close()
 	out, _ := io.ReadAll(res.Body)
 	for _, ck := range res.Cookies() {
-		if ck.MaxAge < 0 {
-			delete(b.cookies, ck.Name)
-		} else {
-			b.cookies[ck.Name] = ck.Value
-		}
+		b.keep(ck)
 	}
 	return res.StatusCode, res.Header, string(out)
 }
@@ -435,6 +461,28 @@ func plantSignIn(t *testing.T, h *harness, o guac.Owner) *guacBrowser {
 	return b
 }
 
+// plantSignInInto is plantSignIn in browser b, which sends the cookies it
+// still keeps (a handoff that replaces its sign-in, if any).
+func plantSignInInto(t *testing.T, b *guacBrowser, o guac.Owner) *http.Cookie {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/", nil)
+	for k, v := range b.live() {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	rec := httptest.NewRecorder()
+	if b.h.app.API.GuacHost.SignIn(rec, req, o) == nil {
+		t.Fatal("no sign-in")
+	}
+	var signIn *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		b.keep(c)
+		if c.Name == b.h.app.API.GuacHost.CookieName() {
+			signIn = c
+		}
+	}
+	return signIn
+}
+
 func setSessionLimits(t *testing.T, h *harness, idleMinutes, absoluteHours int) {
 	t.Helper()
 	if err := h.app.Store.Update(func(st *model.State) error {
@@ -675,5 +723,66 @@ func TestGuacamoleHostBindingOutlivesTheCap(t *testing.T) {
 	waitFor("closed desktop past the idle limit not ended", func() bool { return fg.wasRevoked(tok) })
 	if !slices.Contains(expiredReasons(h), "idle_timeout") {
 		t.Fatalf("reasons %v", expiredReasons(h))
+	}
+}
+
+// Behind a sign-in proxy the absolute and idle limits run from the first
+// handoff of the console session, kept on the server: a browser that drops
+// the sign-in cookie (by its Max-Age, or by clearing it) and hands off again
+// does not restart them. Once they have run out, a handoff starts afresh.
+func TestGuacamoleHostLimitsOutliveTheCookie(t *testing.T) {
+	h, fg := startGuacHost(t)
+	gh := h.app.API.GuacHost
+	adminID := myID(h)
+	o := guac.Owner{UserID: adminID, SID: "proxy:" + adminID + ":0"}
+	base := time.Now()
+	at := func(d time.Duration) {
+		f := func() time.Time { return base.Add(d) }
+		gh.Now, h.app.API.Now = f, f
+	}
+	t.Cleanup(func() { gh.Now, h.app.API.Now = nil, nil })
+	expire := func() {
+		t.Helper()
+		if err := h.app.API.ExpireGuacSessions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSessionLimits(t, h, 1440, 3)
+	at(0)
+	b := newGuacBrowser(t, h)
+	b.clock = gh.Clock
+	ck := plantSignInInto(t, b, o)
+	if ck == nil || time.Duration(ck.MaxAge)*time.Second < 2*guac.MaxHostSignIn {
+		t.Fatalf("sign-in cookie lives shorter than the server keeps it: %v", ck)
+	}
+	first := guacLogin(t, h, b)
+
+	// Past the cap and past the cookie's Max-Age: the browser has no sign-in
+	// cookie left, and the server has forgotten the sign-in.
+	at(2*time.Hour + time.Minute)
+	expire()
+	if _, ok := b.live()[gh.CookieName()]; ok {
+		t.Fatal("the browser kept the cookie past its Max-Age")
+	}
+	plantSignInInto(t, b, o)
+	tok := guacLogin(t, h, b)
+	at(2*time.Hour + 50*time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
+		t.Fatalf("within the absolute limit: %d", st)
+	}
+	at(3*time.Hour + time.Minute) // 3 h after the first handoff, 1 h after the second
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("the absolute limit restarted with the cookie: %d", st)
+	}
+	expire() // the first sign-in's desktop, on its own binding
+	if !fg.waitRevoked(tok) || !fg.waitRevoked(first) {
+		t.Fatal("Guacamole sessions past the absolute limit not ended")
+	}
+
+	// Run out, the limits start again with the next handoff (no lock-out).
+	plantSignInInto(t, b, o)
+	tok = guacLogin(t, h, b)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
+		t.Fatalf("handoff after the limit ran out: %d", st)
 	}
 }

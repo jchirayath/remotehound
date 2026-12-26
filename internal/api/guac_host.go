@@ -107,6 +107,12 @@ func (s *Server) guacHandoffDenied(w http.ResponseWriter, r *http.Request, reaso
 // sign-in): starting one, and redeeming one.
 func (s *Server) guacHostRoutes() http.Handler {
 	starts, redeems := newLimiter(60, 20), newLimiter(60, 20)
+	// A lineage of sign-ins (one console session's) keeps its start while a
+	// binding that began then could still be within the limits.
+	s.GuacHost.LineHeld = func(o guac.Owner, start, lastUsed time.Time, inUse bool) bool {
+		_, reason := s.guacHostLive(o, start, lastUsed, inUse, s.GuacHost.Clock())
+		return reason == ""
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+guac.HandoffPath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.guacHostRedeem(w, r, redeems) }))
 	mux.Handle(s.GuacPath+"/", s.guacHostSession(starts, s.guacGate(s.GuacProxy)))

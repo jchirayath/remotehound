@@ -322,3 +322,54 @@ func TestHostHandoffConcurrentUseIsSingle(t *testing.T) {
 		}
 	}
 }
+
+// The start of a console session's sign-ins is kept on the server: a browser
+// with no cookie left gets the lineage's start, until LineHeld says it ran
+// out; other sessions, generations and users start their own, and the cookie
+// lives as long as the server keeps the sign-in.
+func TestHostLineageKeepsTheStart(t *testing.T) {
+	h := testHost("guac.example.net")
+	now := time.Now()
+	h.Now = func() time.Time { return now }
+	held := true
+	h.LineHeld = func(Owner, time.Time, time.Time, bool) bool { return held }
+	o := Owner{UserID: "usr_a", SID: "proxy:usr_a:0"}
+	rec := httptest.NewRecorder()
+	g := h.SignIn(rec, httptest.NewRequest("GET", "/", nil), o)
+	if ck := rec.Result().Cookies()[0]; time.Duration(ck.MaxAge)*time.Second != signInKept {
+		t.Fatalf("cookie Max-Age %d", ck.MaxAge)
+	}
+	h.Now = func() time.Time { return now.Add(3 * time.Hour) }
+	h.Sweep(func(*HostGrant) string { return "" }) // forgets g; the lineage is held
+	fresh := func(o Owner) *HostGrant {
+		return h.SignIn(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), o)
+	}
+	if g2 := fresh(o); !g2.Start().Equal(g.Start()) || g2.BindID() == g.BindID() {
+		t.Fatalf("a browser without its cookie: start %v, want %v", g2.Start(), g.Start())
+	}
+	for _, other := range []Owner{{UserID: "usr_a", SID: "proxy:usr_a:1", Gen: 1}, {UserID: "usr_b", SID: "proxy:usr_b:0"}} {
+		if x := fresh(other); x.Start().Equal(g.Start()) {
+			t.Fatalf("%+v inherited the start", other)
+		}
+	}
+	held = false
+	if g3 := fresh(o); g3.Start().Equal(g.Start()) {
+		t.Fatal("a lineage past the limits kept its start")
+	}
+	held = true
+	h.RevokeUser("usr_a")
+	if g4 := fresh(o); !g4.Start().Equal(h.Clock()) {
+		t.Fatal("RevokeUser kept the lineage")
+	}
+	// Lineages still used by a sign-in stay; unused ones past the limits are
+	// swept.
+	held = false
+	h.Sweep(func(*HostGrant) string { return "" })
+	if len(h.lines) == 0 {
+		t.Fatal("swept lineages still in use")
+	}
+	h.Sweep(func(*HostGrant) string { return "sessions_ended" })
+	if len(h.lines) != 0 {
+		t.Fatalf("%d lineages left", len(h.lines))
+	}
+}

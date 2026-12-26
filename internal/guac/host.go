@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,12 +50,34 @@ type Host struct {
 	// read per handoff.
 	ConsoleURL func() string
 	Now        func() time.Time
+	// LineHeld reports whether a lineage (every sign-in of one console
+	// session, started at start, last used at lastUsed, inUse with a tunnel
+	// open) is still within the console's limits; nil: always. A lineage
+	// that is not is dropped, so the next handoff starts a new one.
+	LineHeld func(o Owner, start, lastUsed time.Time, inUse bool) bool
 
 	mu      sync.Mutex
 	hops    map[string]*hop       // hash(code) -> a handoff waiting for the console
 	minted  map[string]*hop       // token nonce -> a handoff the console confirmed
 	signIns map[string]*HostGrant // hash(cookie) -> sign-in
+	lines   map[string]*lineage   // lineKey(owner) -> its sign-ins' common start
 }
+
+// lineage is what the server keeps of one console session's sign-ins on the
+// Guacamole host, whatever the browser keeps: when the first was made and the
+// last use of any, so a browser that loses its cookie (Max-Age, or cleared on
+// purpose) and hands off again does not restart the absolute or idle limits.
+// Behind a sign-in proxy the "console session" is the person's sign-in
+// generation, shared by all of their browsers: limits then run from their
+// first handoff in it.
+type lineage struct {
+	owner Owner
+	start time.Time
+	last  atomic.Int64 // unix nanoseconds
+	open  atomic.Int32 // tunnels open through any of its sign-ins
+}
+
+func lineKey(o Owner) string { return o.UserID + "\n" + o.SID + "\n" + strconv.Itoa(o.Gen) }
 
 // Sealer is the secrets module's authenticated encryption (*secrets.Set).
 type Sealer interface {
@@ -102,6 +125,7 @@ type HostGrant struct {
 	// absolute clock however often the browser hands off again.
 	bind  string
 	start time.Time
+	line  *lineage
 }
 
 // BindID names the binding of this sign-in's Guacamole sessions (a prefix of
@@ -118,7 +142,15 @@ func (g *HostGrant) Created() time.Time { return g.created }
 // an open remote desktop is not idle, as in Sessions.
 func (g *HostGrant) TunnelOpened() (closed func()) {
 	g.open.Add(1)
-	return func() { g.open.Add(-1) }
+	if g.line != nil {
+		g.line.open.Add(1)
+	}
+	return func() {
+		g.open.Add(-1)
+		if g.line != nil {
+			g.line.open.Add(-1)
+		}
+	}
 }
 
 // InUse reports an open tunnel.
@@ -128,7 +160,12 @@ func (g *HostGrant) InUse() bool { return g.open.Load() > 0 }
 func (g *HostGrant) LastUsed() time.Time { return time.Unix(0, g.lastUsed.Load()) }
 
 // Touch records a request.
-func (g *HostGrant) Touch(now time.Time) { g.lastUsed.Store(now.UnixNano()) }
+func (g *HostGrant) Touch(now time.Time) {
+	g.lastUsed.Store(now.UnixNano())
+	if g.line != nil {
+		g.line.last.Store(now.UnixNano())
+	}
+}
 
 type hop struct {
 	next    string // path and query on the Guacamole host
@@ -375,21 +412,44 @@ func (h *Host) Redeem(w http.ResponseWriter, r *http.Request) (o Owner, next, re
 // SignIn sets the sign-in cookie for o, replacing this browser's earlier
 // sign-in (r's cookie, capped or not); nil when the table is full of other
 // people's. A replaced sign-in of the same user and console session hands
-// its binding (BindID, Start) on.
+// its binding (BindID) on; Start is its lineage's, kept on the server, so
+// it does not depend on the browser keeping a cookie.
 func (h *Host) SignIn(w http.ResponseWriter, r *http.Request, o Owner) *HostGrant {
 	now := h.now()
 	cookie := ids.Hex(32)
 	key := hashHex(cookie)
-	g := &HostGrant{Owner: o, created: now, expires: now.Add(MaxHostSignIn), key: key, bind: key[:16], start: now}
-	g.Touch(now)
+	g := &HostGrant{Owner: o, created: now, expires: now.Add(MaxHostSignIn), key: key, bind: key[:16]}
+	lk := lineKey(o)
+	h.mu.Lock()
+	ln := h.lines[lk]
+	h.mu.Unlock()
+	if ln != nil && !h.lineHeld(ln) {
+		h.mu.Lock()
+		if h.lines[lk] == ln {
+			delete(h.lines, lk) // run out: this handoff starts a new lineage
+		}
+		h.mu.Unlock()
+	}
 	h.mu.Lock()
 	if h.signIns == nil {
 		h.signIns = map[string]*HostGrant{}
 	}
+	if h.lines == nil {
+		h.lines = map[string]*lineage{}
+	}
+	if ln = h.lines[lk]; ln == nil {
+		if len(h.lines) >= maxSignIns {
+			h.dropOldestLine()
+		}
+		ln = &lineage{owner: o, start: now}
+		h.lines[lk] = ln
+	}
+	g.line, g.start = ln, ln.start
+	g.Touch(now)
 	if c, err := r.Cookie(h.CookieName()); err == nil {
 		if old := h.signIns[hashHex(c.Value)]; old != nil {
 			if old.Owner.UserID == o.UserID && old.Owner.SID == o.SID && old.Owner.Gen == o.Gen {
-				g.bind, g.start = old.bind, old.start
+				g.bind = old.bind
 			}
 			delete(h.signIns, old.key)
 		}
@@ -416,7 +476,11 @@ func (h *Host) SignIn(w http.ResponseWriter, r *http.Request, o Owner) *HostGran
 	}
 	h.signIns[g.key] = g
 	h.mu.Unlock()
-	http.SetCookie(w, h.cookie(h.CookieName(), cookie, int(MaxHostSignIn/time.Second)))
+	// The cookie lives as long as the server keeps the sign-in (until
+	// forgotten), not just its cap: Capped stops it signing in after
+	// MaxHostSignIn, and until then it lets the next handoff inherit the
+	// binding.
+	http.SetCookie(w, h.cookie(h.CookieName(), cookie, int(signInKept/time.Second)))
 	return g
 }
 
@@ -442,7 +506,36 @@ func (h *Host) Capped(g *HostGrant) bool { return h.now().After(g.expires) }
 // MaxHostSignIn. Its Guacamole sessions stay timed by Sessions.Expire on
 // their own binding.
 func (h *Host) forgotten(g *HostGrant, now time.Time) bool {
-	return now.After(g.expires.Add(MaxHostSignIn))
+	return now.After(g.created.Add(signInKept))
+}
+
+// signInKept is how long the server keeps a sign-in (and its cookie lives):
+// its cap and as long again.
+const signInKept = 2 * MaxHostSignIn
+
+func (h *Host) lineHeld(ln *lineage) bool {
+	if h.LineHeld == nil {
+		return true
+	}
+	return h.LineHeld(ln.owner, ln.start, time.Unix(0, ln.last.Load()), ln.open.Load() > 0)
+}
+
+// dropOldestLine makes room in a full lineage table (h.mu held): the oldest
+// lineage no sign-in uses, or else the oldest.
+func (h *Host) dropOldestLine() {
+	used := map[*lineage]bool{}
+	for _, g := range h.signIns {
+		used[g.line] = true
+	}
+	key, unused := "", false
+	var at time.Time
+	for k, ln := range h.lines {
+		u := !used[ln]
+		if key == "" || (u && !unused) || (u == unused && ln.start.Before(at)) {
+			key, at, unused = k, ln.start, u
+		}
+	}
+	delete(h.lines, key)
 }
 
 // Clock is the host's time (tests move it).
@@ -472,6 +565,11 @@ func (h *Host) RevokeUser(userID string) int {
 		if g.Owner.UserID == userID {
 			delete(h.signIns, k)
 			n++
+		}
+	}
+	for k, ln := range h.lines {
+		if ln.owner.UserID == userID {
+			delete(h.lines, k)
 		}
 	}
 	return n
@@ -513,5 +611,37 @@ func (h *Host) Sweep(dead func(g *HostGrant) string) []EndedGrant {
 			out = append(out, EndedGrant{Grant: g, Reason: reason})
 		}
 	}
+	h.sweepLines(now)
 	return out
+}
+
+// sweepLines drops the lineages no sign-in uses any more once they are past
+// the console's limits (LineHeld), or, without LineHeld, unused for as long
+// as a sign-in is kept.
+func (h *Host) sweepLines(now time.Time) {
+	h.mu.Lock()
+	used := map[*lineage]bool{}
+	for _, g := range h.signIns {
+		used[g.line] = true
+	}
+	idle := map[string]*lineage{}
+	for k, ln := range h.lines {
+		if !used[ln] {
+			idle[k] = ln
+		}
+	}
+	h.mu.Unlock()
+	for k, ln := range idle {
+		drop := !h.lineHeld(ln)
+		if h.LineHeld == nil {
+			drop = now.Sub(time.Unix(0, ln.last.Load())) > signInKept
+		}
+		if drop {
+			h.mu.Lock()
+			if h.lines[k] == ln {
+				delete(h.lines, k)
+			}
+			h.mu.Unlock()
+		}
+	}
 }

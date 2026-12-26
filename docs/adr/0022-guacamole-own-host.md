@@ -44,7 +44,12 @@ that reach; the question was how to sign the browser in there without sharing th
    those are bound to the console session and this sign-in, so one browser's end does not close another's
    desktops. Past its 1 h cap a sign-in whose console session still holds stops signing anything in: its desktops
    keep running and the next page load hands off again through the console, silently; the new sign-in in that
-   browser, for the same console session, inherits the binding (its ID and first-handoff time). The binding's
+   browser, for the same console session, inherits the binding ID. The start time is kept on the server, not in
+   the browser: every sign-in of one console session (behind a proxy, of the person's sign-in generation, shared
+   by all their browsers) belongs to one lineage, whose start is its first handoff, so a browser that loses or
+   clears its cookie and hands off again does not restart the limits. A lineage is dropped only once no sign-in
+   uses it and it is past the limits (or on Sign out / access change); the next handoff then starts a new one.
+   The sign-in cookie's Max-Age (2 h) covers the time the server keeps a capped sign-in. The binding's
    start is what `guac.Sessions` holds as the issue time of those Guacamole sessions, so the expiry job applies
    the absolute limit from it and the idle limit from their last use (an open tunnel counts as use) even after
    every sign-in of the binding is gone (replaced, evicted, or forgotten an hour after its cap). The request then carries that
