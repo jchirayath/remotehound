@@ -801,10 +801,8 @@ func TestGuacamoleHostFileTransfersAreAudited(t *testing.T) {
 	tok := guacLogin(t, h, b)
 	origin := []string{"Origin", "http://" + guacHostName}
 	stream := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/"
-	for _, chunk := range []string{"first-chunk", "second"} {
-		if st, _, body := b.do("POST", stream+"streams/3/plan%20B.docx?token="+tok, strings.NewReader(chunk), origin...); st != 204 {
-			t.Fatalf("upload chunk on the Guacamole host: %d %s", st, body)
-		}
+	if st, _, body := b.do("POST", stream+"streams/3/plan%20B.docx?token="+tok, strings.NewReader("first-chunk"), origin...); st != 204 {
+		t.Fatalf("upload chunk on the Guacamole host: %d %s", st, body)
 	}
 	if st, _, _ := b.get(stream+"streams/4/report.pdf?token="+tok, origin...); st != 200 {
 		t.Fatalf("download on the Guacamole host: %d", st)
@@ -833,5 +831,35 @@ func TestGuacamoleHostFileTransfersAreAudited(t *testing.T) {
 	}
 	if n := len(waitTransfers(h, 3)); n != 2 {
 		t.Fatalf("refused transfers recorded: %d", n)
+	}
+}
+
+// An upload open when its Guacamole host sign-in ends (here: past the idle
+// limit, at the next request) gets its end record, reason session_ended.
+func TestGuacamoleHostUploadClosedWhenTheSignInEnds(t *testing.T) {
+	h, fg := startGuacHost(t)
+	gh := h.app.API.GuacHost
+	adminID := myID(h)
+	o := guac.Owner{UserID: adminID, SID: "proxy:" + adminID + ":0"}
+	base := time.Now()
+	gh.Now = func() time.Time { return base }
+	t.Cleanup(func() { gh.Now = nil })
+	setSessionLimits(t, h, 30, 12)
+	b := plantSignIn(t, h, o)
+	tok := guacLogin(t, h, b)
+	origin := []string{"Origin", "http://" + guacHostName}
+	if st, _, body := b.do("POST", xferStream+"3/big.iso?token="+tok, strings.NewReader(fullChunk), origin...); st != 204 {
+		t.Fatalf("upload chunk: %d %s", st, body)
+	}
+	gh.Now = func() time.Time { return base.Add(31 * time.Minute) }
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("sign-in past the idle limit: %d", st)
+	}
+	if !fg.waitRevoked(tok) {
+		t.Fatal("Guacamole session not ended")
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 || evs[0].Attrs["reason"] != "session_ended" || evs[0].Attrs["bytes"] != int64(guac.UploadChunkSize) || evs[0].UserID != adminID {
+		t.Fatalf("records: %d %+v", len(evs), evs)
 	}
 }

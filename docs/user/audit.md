@@ -30,4 +30,4 @@ The same address or name always gives the same hash, so you can still see that t
 
 ## File transfers
 
-Every file uploaded to or downloaded from a device inside a remote session (drag and drop, the file browser of an RDP drive or SFTP) is recorded as `session.file_transfer`: the direction, the file name, the person, the device and the session. A download also records its size. An upload is recorded once when it starts, whatever its size; Guacamole sends it in pieces and never says how big it is, so uploads have no size.
+Every file uploaded to or downloaded from a device inside a remote session (drag and drop, the file browser of an RDP drive or SFTP) is recorded as `session.file_transfer`: the direction, the file name, the person, the device and the session. A download also records its size. An upload is recorded when it starts and again when it ends, with how many bytes were sent; a small file that goes in one piece has a single record. The file name is the one the browser gave; RemoteHound cannot check it against the file itself. One record covers at most 10 minutes of a long upload, so a big file may show several records with their totals.

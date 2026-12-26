@@ -272,7 +272,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	// (or its token) would outlive Sign out.
 	revoked := 0
 	if s.GuacSessions != nil {
-		revoked = s.GuacSessions.Revoke(r.Context(), a.UserID)
+		revoked = s.guacRevoke(r.Context(), a.UserID)
 	}
 	web := s.revokeWeb(a.UserID, "signed_out")
 	s.GuacHost.RevokeUser(a.UserID) // nil host: none; the generation bump above ends them anyway

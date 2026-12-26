@@ -70,11 +70,9 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 		return resp.StatusCode
 	}
 	stream := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/"
-	// Two chunks of one upload: one record.
-	for _, chunk := range []string{"first-chunk", "second"} {
-		if c := send(h, "POST", stream+"3/plan%20B.docx?token="+tok, chunk); c != 204 {
-			t.Fatalf("upload chunk: %d", c)
-		}
+	// A file that fits in one chunk: one record, with its size.
+	if c := send(h, "POST", stream+"3/plan%20B.docx?token="+tok, "first-chunk"); c != 204 {
+		t.Fatalf("upload chunk: %d", c)
 	}
 	if c := send(h, "GET", stream+"4/report.pdf?token="+tok, ""); c != 200 {
 		t.Fatalf("download: %d", c)
@@ -85,7 +83,7 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	}
 	down, up := evs[0], evs[1]
 	if up.Attrs["direction"] != "upload" || up.Attrs["file_name"] != "plan B.docx" || up.Resource != "device:dev_xfer" ||
-		up.Attrs["session_id"] != "ses_xfer" || up.UserID != admin || up.Outcome != audit.Success {
+		up.Attrs["session_id"] != "ses_xfer" || up.UserID != admin || up.Outcome != audit.Success || up.Attrs["bytes"] != int64(len("first-chunk")) {
 		t.Fatalf("upload record: %+v", up)
 	}
 	if down.Attrs["direction"] != "download" || down.Attrs["file_name"] != "report.pdf" || down.Attrs["bytes"] != int64(len("DOWNLOADED-BYTES")) || down.Resource != "device:dev_xfer" {
@@ -127,13 +125,19 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	if c := send(h, "POST", stream+"1/x.bin?token="+tok2, "x"); c != 204 {
 		t.Fatalf("upload: %d", c)
 	}
-	if e := transfers(h)[0]; e.Resource != "" || e.Attrs["file_name"] != "x.bin" {
+	if e := waitTransfers(h, 3)[0]; e.Resource != "" || e.Attrs["file_name"] != "x.bin" {
 		t.Fatalf("record without a device: %+v", e)
 	}
 }
 
 // transferEnv: a signed-in admin with a Guacamole token, and a sender.
 func transferEnv(t *testing.T) (*harness, string, func(method, path, body string) int) {
+	t.Helper()
+	h, tok, send, _ := transferEnvWith(t)
+	return h, tok, send
+}
+
+func transferEnvWith(t *testing.T) (*harness, string, func(method, path, body string) int, *fakeGuac) {
 	t.Helper()
 	fg := newFakeGuac(t)
 	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
@@ -153,7 +157,7 @@ func transferEnv(t *testing.T) (*harness, string, func(method, path, body string
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	return h, tok, send
+	return h, tok, send, fg
 }
 
 const xferStream = "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/"
@@ -196,13 +200,13 @@ func TestGuacamoleFailedChunkDoesNotHideTheUpload(t *testing.T) {
 	if c := send("POST", up, "FAIL"); c != 500 {
 		t.Fatalf("failing chunk: %d", c)
 	}
-	for _, b := range []string{"one", "two"} {
-		if c := send("POST", up, b); c != 204 {
+	for range 2 { // full chunks: the file goes on
+		if c := send("POST", up, fullChunk); c != 204 {
 			t.Fatalf("chunk: %d", c)
 		}
 	}
-	evs := transfers(h)
-	if len(evs) != 2 || evs[1].Outcome != audit.Failure || evs[0].Outcome != audit.Success {
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 || evs[1].Outcome != audit.Failure || evs[0].Outcome != audit.Success || evs[0].Attrs["part"] != "start" {
 		t.Fatalf("records: %+v", evs)
 	}
 	for range 10 {
@@ -235,6 +239,10 @@ func TestGuacamoleNearMissStreamPathsAreRefused(t *testing.T) {
 		base + "streams/3/f.bin;x=1",
 		base + "streams/3/f.bin/",
 		base + "STREAMS/3/f.bin",
+		// A path parameter on a segment before the tunnel's.
+		"/guacamole/api;x/session/tunnels/0f9c1d2e/streams/3/f.bin",
+		"/guacamole/api/session;x/tunnels/0f9c1d2e/streams/3/f.bin",
+		"/guacamole/api/session/tunnels;x/0f9c1d2e/streams/3/f.bin",
 	} {
 		for _, m := range []string{"GET", "POST"} {
 			c := send(m, p+"?token="+tok, "x")
@@ -341,5 +349,206 @@ func TestTransferAfterTheSessionEndedKeepsItsDevice(t *testing.T) {
 	evs := waitTransfers(h, 1)
 	if len(evs) != 1 || evs[0].Resource != "device:dev_xfer" || evs[0].Attrs["session_id"] != "ses_xfer" {
 		t.Fatalf("transfer after the end: %d %+v", resp.StatusCode, evs)
+	}
+}
+
+// fullChunk: a chunk of the size Guacamole's web app sends for all but the
+// last part of a file.
+var fullChunk = strings.Repeat("x", guac.UploadChunkSize)
+
+// An upload is closed by its short last chunk with its totals; the next file
+// on the same stream index (Guacamole reuses them) is a new record, and the
+// file name is marked as the client's.
+func TestGuacamoleUploadTotalsAndReusedIndex(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	up := xferStream + "3/big.iso?token=" + tok
+	for _, b := range []string{fullChunk, fullChunk, "tail"} {
+		if c := send("POST", up, b); c != 204 {
+			t.Fatalf("chunk: %d", c)
+		}
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	end, start := evs[0], evs[1]
+	if start.Attrs["part"] != "start" || start.Attrs["file_name_source"] != "client" || start.Attrs["bytes"] != nil {
+		t.Fatalf("start: %+v", start.Attrs)
+	}
+	if end.Attrs["part"] != "end" || end.Attrs["chunks"] != int64(3) || end.Attrs["bytes"] != int64(2*guac.UploadChunkSize+4) ||
+		end.Attrs["complete"] != true || end.Attrs["reason"] != "complete" || end.Attrs["file_name"] != "big.iso" || end.Outcome != audit.Success {
+		t.Fatalf("end: %+v", end.Attrs)
+	}
+	// The same label again: another file, one record (it fits in one chunk).
+	if c := send("POST", up, "small"); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	evs = waitTransfers(h, 3)
+	if len(evs) != 3 || evs[0].Attrs["part"] != "whole" || evs[0].Attrs["bytes"] != int64(5) || evs[0].Attrs["chunks"] != int64(1) {
+		t.Fatalf("next file: %d %+v", len(evs), evs[0].Attrs)
+	}
+}
+
+// A failed chunk in the middle of an upload closes it with its totals, a
+// failure, and is not throttled away (the upload had moved data).
+func TestGuacamoleUploadFailingMidwayIsClosed(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	up := xferStream + "3/a.bin?token=" + tok
+	send("POST", up, fullChunk)
+	if c := send("POST", up, "FAIL"); c != 500 {
+		t.Fatalf("failing chunk: %d", c)
+	}
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	if e := evs[0]; e.Outcome != audit.Failure || e.Attrs["reason"] != "failed" || e.Attrs["chunks"] != int64(1) ||
+		e.Attrs["bytes"] != int64(guac.UploadChunkSize+4) || e.Attrs["bytes_sent"] != int64(4) || e.Attrs["status"] != 500 {
+		t.Fatalf("failure: %+v", e.Attrs)
+	}
+}
+
+// An informational answer (103 Early Hints) before the real one does not
+// make a failing download look like a success.
+func TestGuacamoleDownloadAfterAnInformationalAnswer(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("GET", xferStream+"7/early.bin?token="+tok, ""); c != 500 {
+		t.Fatalf("early: %d", c)
+	}
+	evs := waitTransfers(h, 1)
+	if len(evs) != 1 || evs[0].Outcome != audit.Failure || evs[0].Attrs["status"] != 500 {
+		t.Fatalf("records: %+v", evs)
+	}
+}
+
+// Upload chunks the client abandons after Guacamole read some of their bytes
+// moved data: each is recorded (never throttled), with bytes_sent.
+func TestGuacamoleAbortedUploadChunksAreAllAudited(t *testing.T) {
+	h, tok, _, fg := transferEnvWith(t)
+	for i := range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		pr, pw := io.Pipe()
+		req, _ := http.NewRequestWithContext(ctx, "POST", h.srv.URL+xferStream+"8/slowup.bin?token="+tok, pr)
+		req.ContentLength = guac.UploadChunkSize
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if resp, err := h.client.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		_, _ = pw.Write([]byte("DATA"))
+		for j := 0; j < 300; j++ {
+			fg.mu.Lock()
+			n := fg.slowUp
+			fg.mu.Unlock()
+			if n > i {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		pw.CloseWithError(context.Canceled)
+		<-done
+		if evs := waitTransfers(h, i+1); len(evs) != i+1 {
+			t.Fatalf("aborted upload chunk %d not recorded (%d records)", i+1, len(evs))
+		}
+	}
+	for _, e := range transfers(h) {
+		if e.Attrs["aborted"] != true || e.Attrs["bytes_sent"] != int64(4) || e.Outcome != audit.Failure {
+			t.Fatalf("record: %+v", e.Attrs)
+		}
+	}
+}
+
+// An upload whose Guacamole session ends (here: Sign out) is closed with
+// its totals, reason session_ended, the person as actor.
+func TestGuacamoleUploadClosedWhenTheSessionEnds(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("POST", xferStream+"3/big.iso?token="+tok, fullChunk); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	me := myID(h)
+	h.do("POST", "/auth/logout", nil, 204, nil)
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	if e := evs[0]; e.Attrs["part"] != "end" || e.Attrs["reason"] != "session_ended" || e.Attrs["chunks"] != int64(1) ||
+		e.Attrs["bytes"] != int64(guac.UploadChunkSize) || e.UserID != me || e.Attrs["file_name"] != "big.iso" {
+		t.Fatalf("end: %+v %s", e.Attrs, e.UserID)
+	}
+}
+
+// An upload left idle, its token never used again, is closed by the
+// session-expiry job with its totals.
+func TestGuacamoleIdleUploadClosedByTheJob(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("POST", xferStream+"3/big.iso?token="+tok, fullChunk); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	me := myID(h)
+	if err := h.app.API.ExpireGuacSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(transfers(h)); n != 1 {
+		t.Fatalf("an upload still going was closed: %d records", n)
+	}
+	h.app.API.Now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	defer func() { h.app.API.Now = nil }()
+	if err := h.app.API.ExpireGuacSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs := transfers(h)
+	if len(evs) != 2 || evs[0].Attrs["reason"] != "idle" || evs[0].Attrs["bytes"] != int64(guac.UploadChunkSize) || evs[0].UserID != me {
+		t.Fatalf("records: %d %+v", len(evs), evs[0].Attrs)
+	}
+}
+
+// An admin ending user A's access records the end of A's open upload only,
+// for A and without the admin's request (address, request ID); user B's
+// upload stays open.
+func TestGuacamoleRevokeRecordsOnlyThatUsersUploads(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	users := map[string]*harness{}
+	toks := map[string]string{}
+	ids := map[string]string{}
+	for _, name := range []string{"a", "b"} {
+		var u struct{ Data struct{ ID string } }
+		h.do("POST", "/api/v1/users", map[string]any{"email": name + "@example.com", "role": "operator"}, 201, &u)
+		as := h.as(u.Data.ID)
+		_, tok := redeem(t, as, sealFor(t, h, name+"@example.com"))
+		if tok == "" {
+			t.Fatalf("no token for %s", name)
+		}
+		users[name], toks[name], ids[name] = as, tok, u.Data.ID
+		req, _ := http.NewRequest("POST", h.srv.URL+xferStream+"3/"+name+".iso?token="+tok, strings.NewReader(fullChunk))
+		resp, err := as.client.Do(req)
+		if err != nil || resp.StatusCode != 204 {
+			t.Fatalf("upload by %s: %v %v", name, err, resp)
+		}
+		resp.Body.Close()
+	}
+	waitTransfers(h, 2)
+	var cur struct{ Data struct{ ETag string } }
+	h.do("GET", "/api/v1/users/"+ids["a"], nil, 200, &cur)
+	h.do("PATCH", "/api/v1/users/"+ids["a"], map[string]any{"disabled": true}, 200, nil, "If-Match", cur.Data.ETag)
+	if !fg.waitRevoked(toks["a"]) {
+		t.Fatal("A's Guacamole session not ended")
+	}
+	evs := waitTransfers(h, 3)
+	ends := 0
+	for _, e := range evs {
+		if e.Attrs["part"] != "end" {
+			continue
+		}
+		ends++
+		if e.UserID != ids["a"] || e.Attrs["reason"] != "session_ended" || e.RequestID != "" || e.ClientAddress != "" {
+			t.Fatalf("end record: user %s request %q address %q %+v", e.UserID, e.RequestID, e.ClientAddress, e.Attrs)
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("end records: %d", ends)
 	}
 }

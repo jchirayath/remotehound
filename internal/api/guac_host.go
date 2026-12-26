@@ -332,6 +332,7 @@ func (s *Server) endGuacHostGrant(ctx context.Context, g *guac.HostGrant, reason
 		s.Audit.Record(ctx, "session.guacamole_expired", audit.Success, "user:"+e.UserID,
 			map[string]any{"reason": e.Reason, "guacamole_sessions": e.Tokens, "via": "guacamole_host"})
 	}
+	s.recordUploadEnds(s.GuacSessions.TakeUserUploadEnds(g.Owner.UserID)) // uploads open on them: session_ended
 }
 
 // guacHostLive is the per-request check of a Guacamole host sign-in: the

@@ -29,6 +29,7 @@ type fakeGuac struct {
 	loginSeen string // token / content type the last data= login reached Guacamole with
 	otherSeen string // tokens the last other request reached Guacamole with
 	upload    string // the last file-stream upload: content type and body as Guacamole read them
+	slowUp    int    // slowup.bin chunks whose first bytes Guacamole read
 }
 
 func newFakeGuac(t *testing.T) *fakeGuac {
@@ -54,6 +55,18 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 			io.WriteString(w, "PARTIAL")
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
+			return
+		}
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/slowup.bin") {
+			// An upload chunk whose client goes away after its first bytes.
+			buf := make([]byte, 4)
+			if _, err := io.ReadFull(r.Body, buf); err == nil {
+				f.mu.Lock()
+				f.slowUp++
+				f.mu.Unlock()
+			}
+			_, _ = io.Copy(io.Discard, r.Body) // until the proxy gives up on the chunk
+			w.WriteHeader(500)
 			return
 		}
 		f.mu.Lock()
@@ -88,6 +101,11 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/missing.bin"):
 			w.WriteHeader(404) // Guacamole's error page: a body, but no file
 			io.WriteString(w, "<html>stream not found</html>")
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/early.bin"):
+			w.Header().Set("Link", "</guacamole/app.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints) // informational, then the real answer
+			w.WriteHeader(500)
+			io.WriteString(w, "<html>internal error</html>")
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/broken.bin"):
 			w.WriteHeader(500)
 			io.WriteString(w, "<html>internal error</html>")

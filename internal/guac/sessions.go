@@ -48,6 +48,7 @@ type Sessions struct {
 	revGen map[string]uint64      // user -> revocations so far (a token answer from before one is discarded)
 	owners map[string]*ownerState // RemoteHound session ID -> what Expire checks
 	signIn uint64                 // sign-ins answered so far
+	ended  []UploadTotals         // uploads closed with their token, until TakeUploadEnds
 }
 
 // Owner is the RemoteHound session a Guacamole token is issued through.
@@ -67,59 +68,184 @@ type tokenInfo struct {
 	userID    string
 	sid       string
 	lastUsed  time.Time
-	open      int                  // live WebSocket tunnels through the proxy
-	signIn    uint64               // order of the latest sign-in answered with this token; 0: none
-	keepUntil time.Time            // until then KeepOlder may answer once for a token from an earlier sign-in
-	conns     []string             // the connection IDs (or joined IDs) of the blob it was redeemed for
-	uploads   map[string]time.Time // upload stream (tunnel, index, name) -> its last chunk (FirstChunk)
+	open      int                      // live WebSocket tunnels through the proxy
+	signIn    uint64                   // order of the latest sign-in answered with this token; 0: none
+	keepUntil time.Time                // until then KeepOlder may answer once for a token from an earlier sign-in
+	conns     []string                 // the connection IDs (or joined IDs) of the blob it was redeemed for
+	uploads   map[string]*UploadTotals // upload stream (tunnel, index, name) -> the upload open on it (UploadChunk)
 }
 
-// Upload chunks of one file arrive back to back; a stream idle this long is
-// a new upload when it is used again (Guacamole reuses stream indexes).
+// UploadChunkSize is the size of every chunk but the last of a file that
+// Guacamole 1.6.0's web app uploads (tunnelService.js: CHUNK_SIZE, each a
+// POST of file.slice(offset, offset+CHUNK_SIZE)); a shorter chunk, an empty
+// one included, is the end of the file.
+const UploadChunkSize = 4 << 20
+
+// An upload is identified only by the label the client puts in the URL
+// (tunnel, stream index, file name), so what one record covers is bounded:
+// at most uploadSpan from its first chunk, closed when a chunk is short
+// (end of file), fails, or the stream is idle for uploadIdle.
 const (
 	uploadIdle       = 2 * time.Minute
+	uploadSpan       = 10 * time.Minute
 	maxUploadStreams = 64 // per token
 )
 
-// FirstChunk reports whether an upload chunk through token is to be audited:
-// the first chunk that worked of a file (no chunk to that stream worked for
-// uploadIdle), so a file in many chunks is audited once, or one that failed
-// (worked false: never marks the upload as recorded, so a later chunk that works
-// is still audited; the caller throttles failures). Unknown token: true.
-func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time, worked bool) bool {
+// Why an upload's record was closed (UploadTotals.Reason).
+const (
+	EndComplete = "complete" // a short chunk: the end of the file
+	EndFailed   = "failed"   // a chunk failed: the web app stops the upload
+	EndWindow   = "window"   // uploadSpan since its first chunk
+	EndIdle     = "idle"     // no chunk for uploadIdle
+	EndEvicted  = "evicted"  // too many open upload streams on the token
+	// EndSessionEnded: its token was forgotten (revoked, expired, pruned, evicted).
+	EndSessionEnded = "session_ended"
+)
+
+// maxEndedUploads bounds the uploads waiting for TakeUploadEnds.
+const maxEndedUploads = 4096
+
+// UploadTotals is what an upload's chunks forwarded so far add up to.
+type UploadTotals struct {
+	Transfer
+	UserID   string   // the token's owner
+	Conns    []string // the token's connections (its device)
+	Started  time.Time
+	last     time.Time
+	Chunks   int
+	Bytes    int64
+	Complete bool   // ended with a short chunk
+	Reason   string // why it was closed (End*)
+}
+
+// UploadStep says what to record for one upload chunk.
+type UploadStep struct {
+	Start  bool           // record the chunk: the first one that worked of an upload, or any that failed
+	End    *UploadTotals  // the upload this chunk belongs to was closed by it, with its totals
+	Closed []UploadTotals // other uploads on the token closed now (idle, over their span, evicted)
+}
+
+// UploadChunk tracks an upload chunk of n bytes forwarded through token.
+// A chunk that failed (worked false) is reported but never opens, extends or
+// renews an upload; it closes the one open on its stream. Unknown token:
+// Start, nothing tracked.
+func (s *Sessions) UploadChunk(token string, t Transfer, n int64, now time.Time, worked bool) UploadStep {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ti, ok := s.tokens[token]
 	if !ok {
-		return true
+		return UploadStep{Start: true}
 	}
+	step := UploadStep{Closed: sweepLocked(ti, now)}
 	key := t.Tunnel + "\x00" + strconv.Itoa(t.Index) + "\x00" + t.Name
-	last, seen := ti.uploads[key]
-	if seen && now.Sub(last) < uploadIdle {
-		ti.uploads[key] = now // still the same upload
-		return false
-	}
+	u := ti.uploads[key]
 	if !worked {
-		return true
-	}
-	if ti.uploads == nil {
-		ti.uploads = map[string]time.Time{}
-	}
-	if !seen && len(ti.uploads) >= maxUploadStreams {
-		for k, at := range ti.uploads {
-			if now.Sub(at) >= uploadIdle {
-				delete(ti.uploads, k)
-			}
+		step.Start = true
+		if u != nil {
+			u.Bytes += n // forwarded before the chunk failed or was abandoned
+			u.Reason = EndFailed
+			step.End = u
+			delete(ti.uploads, key)
 		}
-		if len(ti.uploads) >= maxUploadStreams { // still full: forget one
-			for k := range ti.uploads {
-				delete(ti.uploads, k)
+		return step
+	}
+	if u == nil {
+		if ti.uploads == nil {
+			ti.uploads = map[string]*UploadTotals{}
+		}
+		if len(ti.uploads) >= maxUploadStreams { // full: close the oldest
+			oldest := ""
+			for k, o := range ti.uploads {
+				if oldest == "" || o.Started.Before(ti.uploads[oldest].Started) {
+					oldest = k
+				}
+			}
+			ti.uploads[oldest].Reason = EndEvicted
+			step.Closed = append(step.Closed, *ti.uploads[oldest])
+			delete(ti.uploads, oldest)
+		}
+		u = &UploadTotals{Transfer: t, UserID: ti.userID, Conns: ti.conns, Started: now}
+		ti.uploads[key] = u
+		step.Start = true
+	}
+	u.last = now
+	u.Chunks++
+	u.Bytes += n
+	if n < UploadChunkSize {
+		u.Complete, u.Reason = true, EndComplete
+		step.End = u
+		delete(ti.uploads, key)
+	}
+	return step
+}
+
+// sweepLocked closes a token's uploads that have run their course: idle for
+// uploadIdle, or uploadSpan since their first chunk.
+func sweepLocked(ti *tokenInfo, now time.Time) []UploadTotals {
+	var out []UploadTotals
+	for k, u := range ti.uploads {
+		switch {
+		case now.Sub(u.last) >= uploadIdle:
+			u.Reason = EndIdle
+		case now.Sub(u.Started) >= uploadSpan:
+			u.Reason = EndWindow
+		default:
+			continue
+		}
+		out = append(out, *u)
+		delete(ti.uploads, k)
+	}
+	return out
+}
+
+// forgetLocked deletes a token; its open uploads wait for TakeUploadEnds,
+// ended with it (EndSessionEnded).
+func (s *Sessions) forgetLocked(token string) {
+	if ti := s.tokens[token]; ti != nil {
+		for _, u := range ti.uploads {
+			if len(s.ended) >= maxEndedUploads {
+				logx.L().Warn("Upload end records dropped", logx.Event("guacamole.upload_ends_dropped"))
 				break
 			}
+			u.Reason = EndSessionEnded
+			s.ended = append(s.ended, *u)
 		}
 	}
-	ti.uploads[key] = now
-	return true
+	delete(s.tokens, token)
+}
+
+// TakeUploadEnds returns, once each, the uploads that ended without a chunk
+// to say so: those whose token was forgotten, and those idle or over their
+// span on any token (the session-expiry job and the proxy call it), so each
+// gets its end record without the token being used again.
+func (s *Sessions) TakeUploadEnds(now time.Time) []UploadTotals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.ended
+	s.ended = nil
+	for _, ti := range s.tokens {
+		out = append(out, sweepLocked(ti, now)...)
+	}
+	return out
+}
+
+// TakeUserUploadEnds returns, once each, the uploads of userID that ended
+// with their token (a revocation of that user); everyone else's stay for
+// TakeUploadEnds.
+func (s *Sessions) TakeUserUploadEnds(userID string) []UploadTotals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []UploadTotals
+	kept := s.ended[:0]
+	for _, u := range s.ended {
+		if u.UserID == userID {
+			out = append(out, u)
+		} else {
+			kept = append(kept, u)
+		}
+	}
+	s.ended = kept
+	return out
 }
 
 type blobInfo struct {
@@ -363,7 +489,7 @@ func (s *Sessions) bindLocked(token string, o Owner, now time.Time) {
 			}
 		}
 		if oldest != "" {
-			delete(s.tokens, oldest)
+			s.forgetLocked(oldest)
 			s.revokeTokens(context.Background(), []string{oldest}) // fail closed: forgotten means ended
 		}
 	}
@@ -460,7 +586,7 @@ func (s *Sessions) Expire(ctx context.Context, check func(o Owner, lastSeen time
 			continue
 		}
 		for _, k := range h.toks {
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 		for _, b := range s.blobs {
 			if b.token != "" && slices.Contains(h.toks, b.token) {
@@ -527,7 +653,7 @@ func (s *Sessions) Revoke(ctx context.Context, userID string) int {
 	for k, t := range s.tokens {
 		if t.userID == userID {
 			toks = append(toks, k)
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 	}
 	for _, b := range s.blobs {
@@ -580,7 +706,7 @@ func (s *Sessions) pruneLocked(now time.Time) {
 	}
 	for k, t := range s.tokens {
 		if now.Sub(t.lastUsed) > maxTokenIdle && t.open == 0 {
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 	}
 }
