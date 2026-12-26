@@ -9,6 +9,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/health"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -190,6 +191,28 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 	var name string
 	unknownJoin, lost := "", false
 	now := time.Now()
+	// A join into a session that has ended: the history has it (read before
+	// the state's lock is taken; only joins the state does not know about).
+	endedJoin := map[string]*model.Session{}
+	s.Store.View(func(st *model.State) {
+		live := map[string]bool{}
+		for _, ss := range st.Sessions {
+			live[ss.GuacConnID] = true
+		}
+		for _, w := range ws {
+			if w.join != "" && !live[w.join] {
+				endedJoin[w.join] = nil
+			}
+		}
+	})
+	if h := s.Store.History(); len(endedJoin) > 0 && h != nil {
+		_ = store.ScanSessions(h, true, func(_ store.HistoryRecord, ss *model.Session) bool {
+			if x, want := endedJoin[ss.GuacConnID]; want && x == nil {
+				endedJoin[ss.GuacConnID] = ss
+			}
+			return true
+		})
+	}
 	s.Store.View(func(st *model.State) {
 		for _, w := range ws {
 			id := w.device
@@ -200,6 +223,9 @@ func (s *Service) BlobAllowed(d guac.AuthData, a *authz.Actor) error {
 						sess = ss
 						break
 					}
+				}
+				if sess == nil {
+					sess = endedJoin[w.join]
 				}
 				if sess == nil { // fail closed: a join into no known session
 					unknownJoin = w.join

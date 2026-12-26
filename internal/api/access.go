@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -69,6 +70,13 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 		})
 		sort.Strings(unshared)
 	}
+	// Ended sessions are in the history, which is not changed: their shares
+	// are revoked in the state (a grantee could still see them otherwise).
+	if s.Devices != nil {
+		ids, err := s.Devices.RevokeEndedShares(func(_ *model.Session, sh model.Share) bool { return sh.UserID == userID })
+		shareErr = errors.Join(shareErr, err)
+		unshared = mergeIDs(unshared, ids)
+	}
 	revoked := 0
 	if s.GuacSessions != nil {
 		revoked = s.GuacSessions.Revoke(ctx, userID)
@@ -119,6 +127,7 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 	type grant struct{ session, user string }
 	var drop []grant
 	lost := map[string]bool{}
+	sees := map[string]bool{} // users who see the device's group now
 	s.Store.View(func(st *model.State) {
 		d := st.Devices[deviceID]
 		if d == nil {
@@ -133,9 +142,11 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 		}
 		now, was := authz.Resource{GroupID: d.GroupID}, authz.Resource{GroupID: oldGroup}
 		for id := range st.Users {
-			if a := actor(id); authz.Can(a, authz.DeviceConnect, was) && !authz.Can(a, authz.DeviceConnect, now) {
+			a := actor(id)
+			if authz.Can(a, authz.DeviceConnect, was) && !authz.Can(a, authz.DeviceConnect, now) {
 				lost[id] = true
 			}
+			sees[id] = authz.SeesGroup(a, d.GroupID)
 		}
 		for _, ss := range st.Sessions {
 			if ss.DeviceID != deviceID || !ss.EndedAt.IsZero() {
@@ -164,12 +175,9 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 	if s.Devices != nil {
 		links = s.Devices.ForgetLinks(deviceID, lost)
 	}
-	ended := []string{}
-	for _, id := range live {
-		if s.Tunnel.TerminateSession(id) {
-			ended = append(ended, id)
-		}
-	}
+	// Shares first: a session terminated below moves to the history as it
+	// ends (its record is not changed after that), so it goes with the shares
+	// that are left.
 	unshared := []string{}
 	if len(drop) > 0 {
 		gone := map[grant]bool{}
@@ -204,6 +212,24 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 		}
 		sort.Strings(unshared)
 	}
+	ended := []string{}
+	for _, id := range live {
+		if s.Tunnel.TerminateSession(id) {
+			ended = append(ended, id)
+		}
+	}
+	// Shares on its ended sessions (in the history, which is not changed,
+	// including those just terminated) are revoked in the state.
+	if s.Devices != nil && len(sees) > 0 {
+		ids, err := s.Devices.RevokeEndedShares(func(ss *model.Session, sh model.Share) bool {
+			return ss.DeviceID == deviceID && !sees[sh.UserID]
+		})
+		if err != nil {
+			s.Audit.Record(ctx, "device.access_ended", audit.Failure, "device:"+deviceID,
+				map[string]any{"reason": reason, "error": "shares on ended sessions not removed", "users": users})
+		}
+		unshared = mergeIDs(unshared, ids)
+	}
 	revoked := 0
 	if s.GuacSessions != nil {
 		for _, u := range users {
@@ -220,4 +246,15 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 	s.Audit.Record(ctx, "device.access_ended", audit.Success, "device:"+deviceID,
 		map[string]any{"reason": reason, "sessions": ended, "shares_removed": unshared, "users": users,
 			"guacamole_sessions": revoked, "links_dropped": links, "web_sign_ins": web})
+}
+
+// mergeIDs adds ids to a sorted list once each, sorted.
+func mergeIDs(list, ids []string) []string {
+	for _, id := range ids {
+		if !slices.Contains(list, id) {
+			list = append(list, id)
+		}
+	}
+	slices.Sort(list)
+	return list
 }

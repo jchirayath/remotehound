@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/authz"
-	"github.com/jchirayath/remotehound/internal/model"
 )
 
 // liveSessionAs opens a Connect as u and plays guacd: it dials the tunnel
@@ -254,11 +253,9 @@ func TestDeviceMovedOutOfGroupEndsAccess(t *testing.T) {
 		t.Fatal("the Guacamole session of someone who lost access with nothing open was not revoked")
 	}
 	var shares []string
-	f.h.app.Store.View(func(st *model.State) {
-		for _, sh := range st.Sessions[sid].Shares {
-			shares = append(shares, sh.UserID)
-		}
-	})
+	for _, sh := range sessionAnywhere(t, f.h, sid).Shares { // ended by the move: in the history
+		shares = append(shares, sh.UserID)
+	}
 	if len(shares) != 1 || shares[0] != stays.Data.ID {
 		t.Fatalf("shares after the move: %v (want only the grantee still in its group)", shares)
 	}

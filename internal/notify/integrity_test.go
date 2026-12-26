@@ -32,6 +32,7 @@ func TestIntegritySignalsAreMailedWithTheirOwnBudget(t *testing.T) {
 		{Event: "integrity.state_changed", Outcome: audit.Failure, Attrs: map[string]any{"when": "stopped"}},
 		{Event: "integrity.state_changed", Outcome: audit.Failure, Attrs: map[string]any{"when": "checksum_missing"}},
 		{Event: "integrity.state_changed", Outcome: audit.Failure, Attrs: map[string]any{"when": "future_times"}},
+		{Event: "integrity.state_changed", Outcome: audit.Failure, Attrs: map[string]any{"when": "history_stopped", "error": "line 3: chain broken"}},
 		{Event: "integrity.restart_changed", Outcome: audit.Success, Attrs: map[string]any{"version_to": "b", "first_start": true}},
 		{Event: "integrity.audit_broken", Outcome: audit.Failure, Attrs: map[string]any{"error": "record 12"}},
 		{Event: "integrity.restart_changed", Outcome: audit.Success, Attrs: map[string]any{"version_from": "a", "version_to": "b", "changed": []string{"RH_SMTP_HOST"}}},
@@ -47,7 +48,7 @@ func TestIntegritySignalsAreMailedWithTheirOwnBudget(t *testing.T) {
 	}
 	for _, want := range []string{"Connection nobody asked for", "Forged connect link refused", "Forged sign-in refused",
 		"State file changed while RemoteHound was stopped", "State file checksum was deleted",
-		"State file holds sign-in times in the future", "RemoteHound started without a record of earlier starts", "Audit log was edited", "RemoteHound restarted with changes"} {
+		"State file holds sign-in times in the future", "Session history was edited", "RemoteHound started without a record of earlier starts", "Audit log was edited", "RemoteHound restarted with changes"} {
 		if !slices.ContainsFunc(m.msgs, func(s sent) bool { return strings.Contains(s.subject, want) }) {
 			t.Fatalf("no e-mail %q in %+v", want, m.msgs)
 		}

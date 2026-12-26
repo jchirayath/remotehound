@@ -17,6 +17,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/jobs"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/health"
@@ -200,20 +201,13 @@ func (a *App) retention(ctx context.Context) error {
 	var st model.Settings
 	a.Store.View(func(s *model.State) { st = s.Settings })
 	now := time.Now().UTC()
-	var expired, sessions int
+	var expired int
 	err := a.Store.Update(func(s *model.State) error {
 		for id, e := range s.Enrollments {
 			// Keep used/expired codes for a week so the UI can show what happened.
 			if e.State(now) != "open" && now.Sub(e.ExpiresAt) > 7*24*time.Hour {
 				delete(s.Enrollments, id)
 				expired++
-			}
-		}
-		cut := now.AddDate(0, 0, -st.SessionRetentionDays)
-		for id, ss := range s.Sessions {
-			if !ss.EndedAt.IsZero() && ss.EndedAt.Before(cut) {
-				delete(s.Sessions, id)
-				sessions++
 			}
 		}
 		return nil
@@ -223,6 +217,13 @@ func (a *App) retention(ctx context.Context) error {
 	}
 	// A failure here (logged there) must not keep recordings and audit records
 	// past their time: the job goes on and reports it at the end.
+	// Ended sessions are in the history (live ones are never pruned).
+	// A history that does not check out is left untouched (ErrHistoryBroken):
+	// the state-integrity job, which checks the whole file, signals it.
+	sessions, sessionsErr := a.Store.PruneHistory(map[string]time.Time{store.KindSession: now.AddDate(0, 0, -st.SessionRetentionDays)})
+	if sessionsErr != nil {
+		logx.L().WarnContext(ctx, "Session history retention could not run", logx.Event("retention.sessions"), logx.Err(sessionsErr))
+	}
 	conns, historyErr := a.History.Purge(now.AddDate(0, 0, -st.ConnectionRetentionDays))
 	recs, err := pruneRecordings(a.Cfg.RecordingsDir, now.AddDate(0, 0, -st.RecordingRetentionDays))
 	if err != nil {
@@ -257,6 +258,9 @@ func (a *App) retention(ctx context.Context) error {
 		slog.Int("app.sessions", sessions), slog.Int("app.connections", conns), slog.Int("app.recordings", recs), slog.Int("app.audit", dropped))
 	if historyErr != nil {
 		return fmt.Errorf("connection history: %w", historyErr)
+	}
+	if sessionsErr != nil {
+		return fmt.Errorf("session history: %w", sessionsErr)
 	}
 	return nil
 }

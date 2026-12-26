@@ -26,7 +26,7 @@ func startOnce(t *testing.T, dir, version string) {
 func startWithKey(t *testing.T, dir, version, key string) {
 	t.Helper()
 	mac := func(b []byte) []byte { m := hmac.New(sha256.New, []byte(key)); m.Write(b); return m.Sum(nil) }
-	st, err := store.Open(dir, nil)
+	st, err := store.Open(dir, nil, store.WithHistoryMAC(func(b []byte) []byte { return mac(append([]byte("history:"), b...)) }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,4 +216,57 @@ func TestStartIntegrityFutureLedgerTimes(t *testing.T) {
 			t.Fatalf("Since still in the future: %s", s.SignIns.Since)
 		}
 	})
+}
+
+// @kind:unit
+// The session history is part of the state's integrity: an edit while
+// RemoteHound was stopped is signaled at start, one while it runs by the
+// state-integrity job, each as integrity.state_changed (once per problem).
+func TestHistoryTamperIsSignaled(t *testing.T) {
+	dir := t.TempDir()
+	startOnce(t, dir, "v1")
+	mac := func(b []byte) []byte { m := hmac.New(sha256.New, []byte("server-key")); m.Write(b); return m.Sum(nil) }
+	hopt := store.WithHistoryMAC(func(b []byte) []byte { return mac(append([]byte("history:"), b...)) })
+	st, err := store.Open(dir, nil, hopt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMAC(mac); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ses_a", "ses_b"} {
+		if err := st.Update(func(s *model.State) error {
+			s.Sessions[id] = &model.Session{Meta: model.Meta{ID: id}, UserID: "usr_a", StartedAt: time.Now(), EndedAt: time.Now()}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := filepath.Join(dir, store.HistoryFile)
+	b, _ := os.ReadFile(p)
+	edited := strings.Replace(string(b), `"usr_a"`, `"usr_x"`, 1)
+	if err := os.WriteFile(p, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// While running: the job.
+	aud, err := audit.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := checkStateFile(t.Context(), st, aud); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aud.Close()
+	got := auditLines(t, dir, integrity.StateChanged)
+	if len(got) != 1 || !strings.Contains(got[0], `"history_running"`) || !strings.Contains(got[0], "line 1") {
+		t.Fatalf("running: %v", got)
+	}
+	// At the next start.
+	startOnce(t, dir, "v1")
+	got = auditLines(t, dir, integrity.StateChanged)
+	if len(got) != 2 || !strings.Contains(got[1], `"history_stopped"`) {
+		t.Fatalf("start: %v", got)
+	}
 }

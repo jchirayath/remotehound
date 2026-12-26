@@ -98,10 +98,11 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 	sshHost := cfg.PublicURL.Hostname()
+	sessions := &auth.Sessions{Key: sec.SessionKey.Bytes(), Secure: cfg.PublicURL.Scheme == "https"}
 	st, err := store.Open(cfg.DataDir, func(s *model.State) {
 		s.Settings = model.DefaultSettings(cfg.PublicURL.String(), sshHost, cfg.SSHPublicPort)
 		s.Settings.LogLevel = cfg.LogLevel
-	})
+	}, store.WithHistoryMAC(historyMAC(sessions)))
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
@@ -110,7 +111,6 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	// ADR-0018: check state.json against the checksum the last write left
 	// before anything writes it, then keep the checksum on every write.
-	sessions := &auth.Sessions{Key: sec.SessionKey.Bytes(), Secure: cfg.PublicURL.Scheme == "https"}
 	verified := st.VerifyMAC(stateMAC(sessions))
 	if err := st.SetMAC(stateMAC(sessions)); err != nil {
 		return nil, fmt.Errorf("store: %w", err)

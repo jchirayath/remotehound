@@ -2,13 +2,14 @@ package device
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -110,48 +111,220 @@ func toSessionView(a *authz.Actor, ss *model.Session, st *model.State, now time.
 }
 
 // ListSessions returns the sessions the actor may see: their own, those shared
-// with them, and (admins) every session's metadata (BAD_PAGE_TOKEN for an
-// unknown token).
+// with them, and (admins) every session's metadata. Live sessions come from
+// the state, ended ones from the history; newest start first (then ID), so the
+// order and the pages are what they were when both lived in the state.
+//
+// Memory stays bounded whatever the history's size: the history is read as a
+// stream, once to count and find the page token, once more to keep only the
+// page (at most PageSize+1 sessions held at a time, plus the live ones). A
+// token that names no session in the list is BAD_PAGE_TOKEN, as store.PageOf
+// answers.
 func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, string, int, error) {
 	now := time.Now().UTC()
-	var out []SessionView
-	var next string
-	var err error
-	total := 0
-	s.Store.View(func(st *model.State) {
-		var all []*model.Session // the live state's: sorted and paged inside View
-		for _, ss := range st.Sessions {
-			if !authz.CanSeeSession(a, ss, now) || (f.DeviceID != "" && ss.DeviceID != f.DeviceID) {
-				continue
-			}
-			active := ss.EndedAt.IsZero()
-			if f.Active != nil && *f.Active != active {
-				continue
-			}
-			switch f.Scope {
-			case "mine":
-				if ss.UserID != a.UserID {
-					continue
-				}
-			case "shared":
-				if ss.ActiveShare(a.UserID, now) == nil {
-					continue
-				}
-			}
-			all = append(all, ss)
+	match := func(ss *model.Session) bool {
+		if !authz.CanSeeSession(a, ss, now) || (f.DeviceID != "" && ss.DeviceID != f.DeviceID) {
+			return false
 		}
-		sort.Slice(all, func(i, j int) bool { return all[i].StartedAt.After(all[j].StartedAt) })
-		var page []*model.Session
-		if page, next, err = store.PageOf(all, func(ss *model.Session) string { return ss.ID }, f.PageSize, f.PageToken); err != nil {
+		if f.Active != nil && *f.Active != ss.EndedAt.IsZero() {
+			return false
+		}
+		switch f.Scope {
+		case "mine":
+			return ss.UserID == a.UserID
+		case "shared":
+			return ss.ActiveShare(a.UserID, now) != nil
+		}
+		return true
+	}
+	// The state first, then the history: a session ending in between is then
+	// in both (and the history's ended copy wins), never in neither.
+	live := map[string]*model.Session{}
+	var revs []model.ShareRevocation // shares removed from ended sessions
+	s.Store.View(func(st *model.State) {
+		revs = slices.Clone(st.ShareRevocations)
+		for _, ss := range st.Sessions {
+			if match(ss) {
+				cp := *ss
+				cp.Shares = slices.Clone(ss.Shares)
+				live[ss.ID] = &cp
+			}
+		}
+	})
+	var snap *store.HistorySnapshot
+	if h := s.Store.History(); h != nil && (f.Active == nil || !*f.Active) {
+		var err error
+		if snap, err = h.Snapshot(); err != nil {
+			logx.L().Error("Could not read the session history", logx.Event("session.history_failed"), logx.Err(err))
+			snap = nil
+		}
+	}
+	if snap != nil {
+		defer snap.Close()
+	}
+	ended := func(fn func(*model.Session)) {
+		if snap == nil {
 			return
 		}
-		out = make([]SessionView, len(page))
-		for i, ss := range page {
+		_ = snap.Scan(func(r store.HistoryRecord) bool {
+			if r.Kind != store.KindSession {
+				return true
+			}
+			ss, err := r.Session()
+			if err != nil {
+				return true
+			}
+			delete(live, ss.ID) // the history's ended copy wins, matched or not
+			model.DropRevoked(ss, revs)
+			if match(ss) {
+				fn(ss)
+			}
+			return true
+		})
+	}
+
+	// Pass 1: the total, the sort key of the page token, and which live
+	// sessions have ended meanwhile.
+	total := 0
+	var tok *model.Session
+	ended(func(ss *model.Session) {
+		total++
+		if f.PageToken != "" && ss.ID == f.PageToken {
+			tok = ss
+		}
+	})
+	total += len(live)
+	if t := live[f.PageToken]; f.PageToken != "" && t != nil {
+		tok = t
+	}
+	if f.PageToken != "" && tok == nil {
+		return nil, "", 0, apierr.BadPageToken()
+	}
+	// Pass 2: the page, after the token.
+	size := f.PageSize
+	if size <= 0 {
+		size = 50
+	}
+	if size > 200 {
+		size = 200
+	}
+	var cand []*model.Session
+	keep := func(ss *model.Session) {
+		if tok != nil && !sessionBefore(tok, ss) {
+			return
+		}
+		cand = append(cand, ss)
+		if len(cand) > 4*(size+1) {
+			slices.SortFunc(cand, sessionOrder)
+			cand = cand[:size+1]
+		}
+	}
+	for _, ss := range live {
+		keep(ss)
+	}
+	if snap != nil && len(live) < total {
+		ended(keep)
+	}
+	slices.SortFunc(cand, sessionOrder)
+	next := ""
+	if len(cand) > size {
+		cand = cand[:size]
+		next = cand[size-1].ID
+	}
+	out := make([]SessionView, len(cand))
+	s.Store.View(func(st *model.State) {
+		for i, ss := range cand {
 			out[i] = toSessionView(a, ss, st, now) // only the page's views are built
 		}
-		total = len(all)
 	})
-	return out, next, total, err
+	return out, next, total, nil
+}
+
+// sessionOrder sorts sessions newest start first, then by ID (descending).
+func sessionOrder(x, y *model.Session) int {
+	if c := y.StartedAt.Compare(x.StartedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(y.ID, x.ID)
+}
+
+// sessionBefore reports whether x sorts before y.
+func sessionBefore(x, y *model.Session) bool { return sessionOrder(x, y) < 0 }
+
+// findSession returns a copy of the session with that ID: the live one from
+// the state, or an ended one from the history (without the shares removed
+// since it ended). ended reports which.
+func (s *Service) findSession(id string) (ss *model.Session, ended bool) {
+	var revs []model.ShareRevocation
+	s.Store.View(func(st *model.State) {
+		if x, ok := st.Sessions[id]; ok {
+			cp := *x
+			cp.Shares = slices.Clone(x.Shares)
+			ss = &cp
+		}
+		revs = slices.Clone(st.ShareRevocations)
+	})
+	if ss != nil {
+		return ss, false
+	}
+	if h := s.Store.History(); h != nil {
+		if x := store.FindSession(h, id); x != nil {
+			model.DropRevoked(x, revs)
+			return x, true
+		}
+	}
+	return nil, false
+}
+
+// RevokeEndedShares records, for every ended session that may still have a
+// live share (it ended less than model.ShareTTLMax ago), the removal of each
+// live share drop selects (the history is not changed: State.RevokeShare).
+// It returns the sessions it removed a share from.
+func (s *Service) RevokeEndedShares(drop func(ss *model.Session, sh model.Share) bool) ([]string, error) {
+	h := s.Store.History()
+	if h == nil {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	type grant struct {
+		session, user string
+		until         time.Time
+	}
+	var revs []model.ShareRevocation
+	s.Store.View(func(st *model.State) { revs = slices.Clone(st.ShareRevocations) })
+	var found []grant
+	err := store.ScanSessions(h, true, func(r store.HistoryRecord, ss *model.Session) bool {
+		if r.At.Before(now.Add(-model.ShareTTLMax - time.Hour)) { // newest end first; the hour allows for order
+			return false
+		}
+		model.DropRevoked(ss, revs)
+		for _, sh := range ss.Shares {
+			if now.Before(sh.ExpiresAt) && drop(ss, sh) {
+				found = append(found, grant{ss.ID, sh.UserID, sh.ExpiresAt})
+			}
+		}
+		return true
+	})
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	err = s.Store.Update(func(st *model.State) error {
+		for _, g := range found {
+			st.RevokeShare(g.session, g.user, g.until, now)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(found))
+	for _, g := range found {
+		if !slices.Contains(ids, g.session) {
+			ids = append(ids, g.session)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (s *Service) sessionNotFound() error {
@@ -214,6 +387,12 @@ func (s *Service) Share(ctx context.Context, a *authz.Actor, sessionID, userID, 
 		return nil
 	})
 	attrs := map[string]any{"grantee": userID, "mode": mode, "ttl_minutes": int(ttl.Minutes())}
+	if err != nil && apierr.As(err).Code == apierr.CodeSessionNotFound {
+		// An ended session is in the history: it is visible but not shared.
+		if ss, ended := s.findSession(sessionID); ended && authz.CanSeeSession(a, ss, now) {
+			err = apierr.Forbidden("Only the person who opened a live session can share it.")
+		}
+	}
 	if err != nil {
 		s.Audit.Record(ctx, "session.share", outcomeOf(err), "session:"+sessionID, attrs)
 		return SessionView{}, err
@@ -245,6 +424,26 @@ func (s *Service) Unshare(ctx context.Context, a *authz.Actor, sessionID, userID
 		out = toSessionView(a, ss, st, now)
 		return nil
 	})
+	if err != nil && apierr.As(err).Code == apierr.CodeSessionNotFound {
+		// An ended session is in the history, which is not changed: the
+		// removal is recorded in the state (a grantee could still see the
+		// session until the share expired).
+		if ss, ended := s.findSession(sessionID); ended && authz.CanSeeSession(a, ss, now) {
+			if ss.UserID != a.UserID && !a.IsAdmin() {
+				return SessionView{}, apierr.Forbidden("Only the session owner or an admin can remove access.")
+			}
+			err = s.Store.Update(func(st *model.State) error {
+				for _, sh := range ss.Shares {
+					if sh.UserID == userID {
+						st.RevokeShare(sessionID, userID, sh.ExpiresAt, now)
+					}
+				}
+				model.DropRevoked(ss, st.ShareRevocations)
+				out = toSessionView(a, ss, st, now)
+				return nil
+			})
+		}
+	}
 	if err == nil {
 		s.Audit.Record(ctx, "session.unshare", audit.Success, "session:"+sessionID, map[string]any{"grantee": userID})
 	}
@@ -259,13 +458,14 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 	var devName, devGroup, label string
 	var ttlSec int
 	found, atRisk := false, false
+	if x, _ := s.findSession(sessionID); x != nil && authz.CanSeeSession(a, x, now) {
+		ss, found = *x, true
+	}
 	s.Store.View(func(st *model.State) {
-		if x, ok := st.Sessions[sessionID]; ok && authz.CanSeeSession(a, x, now) {
-			ss, found = *x, true
-			ss.Shares = append([]model.Share{}, x.Shares...)
-			if d := st.Devices[x.DeviceID]; d != nil {
+		if found {
+			if d := st.Devices[ss.DeviceID]; d != nil {
 				devName, devGroup, atRisk = d.Name, d.GroupID, posture.AtRisk(st, d.ID)
-				if ex := d.ExtraService(x.Service); ex != nil {
+				if ex := d.ExtraService(ss.Service); ex != nil {
 					label = ex.Name
 				}
 			}
@@ -326,14 +526,8 @@ func (s *Service) Join(ctx context.Context, a *authz.Actor, sessionID string) (C
 // Terminate ends a live session at the tunnel (owner or admin).
 func (s *Service) Terminate(ctx context.Context, a *authz.Actor, sessionID string) error {
 	now := time.Now().UTC()
-	var ss *model.Session
-	s.Store.View(func(st *model.State) {
-		if x, ok := st.Sessions[sessionID]; ok && authz.CanSeeSession(a, x, now) {
-			cp := *x
-			ss = &cp
-		}
-	})
-	if ss == nil {
+	ss, _ := s.findSession(sessionID) // an ended one is refused below, as before
+	if ss == nil || !authz.CanSeeSession(a, ss, now) {
 		return s.sessionNotFound()
 	}
 	if !authz.CanEndSession(a, ss) {

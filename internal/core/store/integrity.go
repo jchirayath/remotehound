@@ -63,9 +63,10 @@ func (fs *FileStore) SetMAC(mac func([]byte) []byte) error {
 	defer fs.mu.Unlock()
 	fs.mac = mac
 	b, err := os.ReadFile(fs.path) // #nosec G304 -- data dir
-	if fs.recovered != "" || errors.Is(err, os.ErrNotExist) {
-		// Started from a backup (or the file is gone): write the state this
-		// process holds, which also writes its checksum.
+	if fs.recovered != "" || fs.moved || errors.Is(err, os.ErrNotExist) {
+		// Started from a backup (or the file is gone, or Open moved ended
+		// sessions to the history): write the state this process holds, which
+		// also writes its checksum.
 		return fs.persist(fs.state)
 	}
 	if err != nil {

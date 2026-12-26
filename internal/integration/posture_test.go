@@ -156,7 +156,7 @@ func TestPostureFindingQuarantinesUntilCleared(t *testing.T) {
 	}
 	// The open session is not ended.
 	h.app.Store.View(func(st *model.State) {
-		if !st.Sessions[sid].EndedAt.IsZero() {
+		if ss := st.Sessions[sid]; ss == nil || !ss.EndedAt.IsZero() {
 			t.Error("the open session was ended")
 		}
 	})

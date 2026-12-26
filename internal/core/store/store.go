@@ -8,9 +8,13 @@
 //   - Update(fn) runs fn on a deep copy; if fn returns nil the copy replaces
 //     the live state and is persisted atomically (temp file → fsync → rename).
 //     If fn returns an error nothing changes — Update is a transaction.
-//   - The previous good file is kept as state.json.bak. On boot, a corrupt
-//     state.json falls back to the backup, then to the newest daily snapshot,
-//     and RecoveredFrom() reports it so the UI can raise a banner.
+//   - The previous good file is kept as state.json.bak (a hard link to it, so
+//     keeping it costs no second write). On boot, a corrupt state.json falls
+//     back to the backup, then to the newest daily snapshot, and
+//     RecoveredFrom() reports it so the UI can raise a banner.
+//   - state.json holds live state only, written compact. A session that ends
+//     (EndedAt set in an Update) moves to the history (history.go): it is
+//     appended and synced there first, then dropped from the state written.
 package store
 
 import (
@@ -19,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +45,8 @@ type Store interface {
 	RecoveredFrom() string
 	Path() string
 	Writable() error
+	// History holds finished records (ended sessions), outside the state.
+	History() *History
 }
 
 // FileStore keeps the state in memory and in one JSON file.
@@ -63,14 +70,134 @@ type FileStore struct {
 	// so each is reported once.
 	reported     [32]byte
 	reportedGone bool
+
+	hist *History
+	// inHistory: sessions the history already holds that the state on disk
+	// may still hold (a write of the state failed, or a crash, after the
+	// history write). Update drops them without appending them again. Under mu.
+	inHistory map[string]bool
+	// moved: Open moved sessions to the history that state.json still holds;
+	// SetMAC writes the state then (with its checksum).
+	moved bool
+	// histErr: what Verify found at Open; histMoved: where Open moved an
+	// unverifiable history; histReported: the digest of the finding last
+	// reported, so the same finding is reported once and any change to it
+	// again. Under mu.
+	histErr      error
+	histMoved    string
+	histReported string
+}
+
+// VerifyHistory is what the check of history.jsonl at Open found: nil, or
+// the problems (edited, forged, moved or removed records, a cut start or
+// end). movedTo names history.jsonl.unverified-<time> when no line checked
+// out (the key changed, or every line was replaced): the file was moved
+// aside and a new chain started. Call it once at start; the integrity signal
+// is the caller's (internal/app).
+func (fs *FileStore) VerifyHistory() (movedTo string, err error) { return fs.histMoved, fs.histErr }
+
+// anchors are the history's ends as the live state records them.
+func (fs *FileStore) anchors() HistoryAnchors {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	return stateAnchors(fs.state)
+}
+
+func stateAnchors(s *model.State) HistoryAnchors {
+	// A recorded start is known whether or not the marker is there.
+	known := s.HistoryStartKnown || s.HistoryStart != "" || s.HistoryStartNext != ""
+	return HistoryAnchors{Head: s.HistoryHead, Start: s.HistoryStart, StartNext: s.HistoryStartNext, StartKnown: known}
+}
+
+// HistoryChanged checks history.jsonl against what this process wrote (the
+// state-integrity job): every line authentic and chained from the recorded
+// start, the last one the last written. It returns the finding when it
+// differs from the one last reported (nil otherwise, and when all is well).
+// The file is read without the state lock; prunes wait for it.
+func (fs *FileStore) HistoryChanged() error {
+	c := fs.hist.verifyRunning(fs.anchors)
+	return fs.reportOnce(c)
+}
+
+// reportOnce returns c's error when its digest was not reported last.
+func (fs *FileStore) reportOnce(c HistoryCheck) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	d := c.Digest()
+	if d == fs.histReported {
+		return nil
+	}
+	fs.histReported = d
+	return c.Err()
+}
+
+// PruneHistory applies retention to the history (History.Prune), records the
+// new start in state.json around the rename, and deletes moved-aside
+// histories older than cutoffs[KindSession]. A history that does not check
+// out is left as it is: the error wraps ErrHistoryBroken.
+func (fs *FileStore) PruneHistory(cutoffs map[string]time.Time) (int, error) {
+	a := fs.anchors()
+	starts := []string{a.Start}
+	if a.StartNext != "" {
+		starts = append(starts, a.StartNext)
+	}
+	n, start, err := fs.hist.Prune(cutoffs, starts, func(cur, next string) error {
+		// cur is where the file starts now (a pending start a crash left is
+		// made final here, not overwritten); next is where it will.
+		return fs.Update(func(s *model.State) error {
+			s.HistoryStart, s.HistoryStartNext, s.HistoryStartKnown = cur, next, true
+			return nil
+		})
+	})
+	if start != "" { // the file was rewritten (also when only an anchor went)
+		if e := fs.Update(func(s *model.State) error { s.HistoryStart, s.HistoryStartNext = start, ""; return nil }); e != nil {
+			err = e
+		}
+	}
+	if c, ok := cutoffs[KindSession]; ok {
+		fs.pruneUnverified(c)
+	}
+	return n, err
+}
+
+// pruneUnverified deletes moved-aside histories older than cutoff: they hold
+// the same personal data as the history and get the same retention.
+func (fs *FileStore) pruneUnverified(cutoff time.Time) {
+	old, _ := filepath.Glob(filepath.Join(fs.dir, HistoryFile+unverifiedInfix+"*"))
+	for _, p := range old {
+		at, err := time.Parse(unverifiedLayout, strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix))
+		if err == nil && at.Before(cutoff) {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+// Option configures Open.
+type Option func(*options)
+
+type options struct{ historyMAC func([]byte) []byte }
+
+// WithHistoryMAC keys history.jsonl's records (ADR-0018: the session key under
+// its own purpose). Without it records carry a plain SHA-256, which detects
+// damage but not edits: tests and tools only.
+func WithHistoryMAC(mac func([]byte) []byte) Option {
+	return func(o *options) { o.historyMAC = mac }
 }
 
 // Open loads (or initializes) the store in dir. init seeds a fresh state.
-func Open(dir string, init func(s *model.State)) (*FileStore, error) {
+func Open(dir string, init func(s *model.State), opts ...Option) (*FileStore, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "snapshots"), 0o700); err != nil {
 		return nil, err
 	}
 	fs := &FileStore{dir: dir, path: filepath.Join(dir, "state.json")}
+	var err error
+	if fs.hist, err = openHistory(filepath.Join(dir, HistoryFile), o.historyMAC); err != nil {
+		return nil, fmt.Errorf("open %s: %w", HistoryFile, err)
+	}
 	st, from, err := fs.loadWithFallback()
 	if err != nil {
 		return nil, err
@@ -94,7 +221,164 @@ func Open(dir string, init func(s *model.State)) (*FileStore, error) {
 	if err := migrate(fs.state); err != nil {
 		return nil, err
 	}
+	if err := fs.checkHistory(); err != nil {
+		return nil, err
+	}
+	if err := fs.moveEndedSessions(); err != nil {
+		return nil, err
+	}
 	return fs, nil
+}
+
+// checkHistory verifies the history against the ends the state on disk
+// recorded, before anything is appended (VerifyHistory reports it). A
+// history none of whose lines checks out is moved aside and a new chain
+// started, so records from now on are protected again. A prune that a crash
+// cut off after its rename (the file starts at the StartNext the state
+// recorded before it) is completed.
+func (fs *FileStore) checkHistory() error {
+	snap, err := fs.hist.Snapshot()
+	if err != nil {
+		return err
+	}
+	a := stateAnchors(fs.state)
+	c := snap.Verify(a, false)
+	first, firstOK := snap.first()
+	snap.Close()
+	fs.histErr = c.Err()
+	fs.histReported = c.Digest() // reported at start: the job need not again
+	reset := false
+	switch {
+	case c.Unverifiable():
+		name, err := fs.hist.moveAside(time.Now())
+		if err != nil {
+			return fmt.Errorf("move %s aside: %w", HistoryFile, err)
+		}
+		fs.histMoved, reset = name, true
+		logx.L().Warn("Moved an unverifiable history file aside and started a new one", logx.Event("store.history_moved"),
+			slog.String("app.file", name))
+	case c.Lines == 0 && !a.empty():
+		// Reported: the records are gone, and a new chain starts from nothing.
+		// This is also the start after one that moved the file aside and
+		// stopped before SetMAC recorded the reset ends (they cannot be
+		// written before VerifyMAC has seen state.json as it was): it reports
+		// the problem once more. A moved-aside file is never consulted: its
+		// contents are not authenticated.
+		reset = true
+	case a.StartNext != "" && first == a.StartNext:
+		fs.state.HistoryStart, fs.state.HistoryStartNext = a.StartNext, ""
+		fs.moved = true
+	}
+	switch {
+	case reset:
+		fs.state.HistoryHead, fs.state.HistoryStart, fs.state.HistoryStartNext = "", "", ""
+		fs.state.HistoryStartKnown = true
+		fs.moved = true // written by SetMAC
+		fs.histReported = ""
+	case !a.StartKnown && (c.Lines == 0 || firstOK):
+		// Never recorded (a state from before it was, or from an older
+		// version): the first line's start is adopted, once.
+		fs.state.HistoryStart, fs.state.HistoryStartNext, fs.state.HistoryStartKnown = first, "", true
+		fs.moved = true
+	case !fs.state.HistoryStartKnown && a.StartKnown:
+		// A start recorded without the marker: kept as it is, marked.
+		fs.state.HistoryStartKnown = true
+		fs.moved = true
+	}
+	return nil
+}
+
+// moveEndedSessions is the one-time move of ended sessions out of a state
+// written before the history existed, and the repair after a crash between a
+// history write and the state write. Sessions the history already has are
+// dropped from the state (the history's copy is the ended one); ended ones it
+// lacks are appended and synced first, then dropped. The state is written by
+// the next write (SetMAC at start), so VerifyMAC still sees the file as it was;
+// until then a crash just repeats this, and it appends nothing twice.
+func (fs *FileStore) moveEndedSessions() error {
+	st := fs.state
+	if len(st.Sessions) == 0 {
+		return nil
+	}
+	have := map[string]bool{}
+	err := ScanSessions(fs.hist, false, func(r HistoryRecord, _ *model.Session) bool {
+		if _, ok := st.Sessions[r.ID]; ok {
+			have[r.ID] = true
+		}
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("read %s: %w", HistoryFile, err)
+	}
+	var recs []HistoryRecord
+	var ids []string
+	for id, ss := range st.Sessions {
+		if have[id] || ss.EndedAt.IsZero() {
+			continue
+		}
+		r, err := SessionRecord(ss)
+		if err != nil {
+			return err
+		}
+		recs = append(recs, r)
+		ids = append(ids, id)
+	}
+	// Oldest end first, like the appends of a running server.
+	slices.SortFunc(recs, func(a, b HistoryRecord) int { return a.At.Compare(b.At) })
+	if err := fs.hist.Append(recs...); err != nil {
+		return fmt.Errorf("move ended sessions to %s: %w", HistoryFile, err)
+	}
+	for id := range have {
+		delete(st.Sessions, id)
+	}
+	for _, id := range ids {
+		delete(st.Sessions, id)
+	}
+	if n := len(have) + len(ids); n > 0 {
+		fs.moved = true
+		logx.L().Info("Moved ended sessions from the state file to the history", logx.Event("store.sessions_moved"),
+			slog.Int("app.count", len(ids)), slog.Int("app.already_moved", len(have)))
+	}
+	return nil
+}
+
+// History returns the history beside the state.
+func (fs *FileStore) History() *History { return fs.hist }
+
+// moveEnded is Update's step before the state is written: sessions cp holds
+// that have ended are appended to the history (synced) and dropped from cp, so
+// a session is always in one of the two, never in neither.
+func (fs *FileStore) moveEnded(cp *model.State) error {
+	var recs []HistoryRecord
+	var ids []string
+	for id, ss := range cp.Sessions {
+		switch {
+		case fs.inHistory[id]:
+			delete(cp.Sessions, id)
+		case !ss.EndedAt.IsZero():
+			r, err := SessionRecord(ss)
+			if err != nil {
+				return err
+			}
+			recs = append(recs, r)
+			ids = append(ids, id)
+		}
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	slices.SortFunc(recs, func(a, b HistoryRecord) int { return a.At.Compare(b.At) })
+	if err := fs.hist.Append(recs...); err != nil {
+		return fmt.Errorf("record ended sessions: %w", err)
+	}
+	if fs.inHistory == nil {
+		fs.inHistory = map[string]bool{}
+	}
+	for _, id := range ids {
+		fs.inHistory[id] = true
+		delete(cp.Sessions, id)
+	}
+	return nil
 }
 
 func (fs *FileStore) loadWithFallback() (*model.State, string, error) {
@@ -229,10 +513,14 @@ func (fs *FileStore) Update(fn func(s *model.State) error) error {
 		}
 		return err
 	}
+	if err := fs.moveEnded(cp); err != nil {
+		return err
+	}
 	if err := fs.persist(cp); err != nil {
 		return fmt.Errorf("persist state: %w", err)
 	}
 	fs.state = cp
+	clear(fs.inHistory) // the state on disk holds none of them now
 	return nil
 }
 
@@ -266,7 +554,8 @@ func (fs *FileStore) persist(s *model.State) (err error) {
 			persistFailed(err)
 		}
 	}()
-	b, err := json.MarshalIndent(s, "", " ")
+	s.HistoryHead = fs.hist.Head() // the history is written first: see moveEnded
+	b, err := json.Marshal(s)      // compact: it is rewritten on every change
 	if err != nil {
 		return err
 	}
@@ -287,7 +576,7 @@ func (fs *FileStore) persist(s *model.State) (err error) {
 		return err
 	}
 	if _, err := os.Stat(fs.path); err == nil {
-		if err := copyFile(fs.path, fs.path+".bak"); err != nil {
+		if err := keepBackup(fs.path, fs.path+".bak"); err != nil {
 			return err
 		}
 	}
@@ -296,6 +585,7 @@ func (fs *FileStore) persist(s *model.State) (err error) {
 	}
 	fs.lastSum = sha256.Sum256(b)
 	fs.writes++
+	fs.moved = false
 	if fs.mac != nil {
 		// After the rename: a crash in between leaves a checksum that does not
 		// match, which the next start reports (and says may be a crash). The
@@ -315,6 +605,30 @@ func writeFileAtomic(p string, b []byte) error {
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+// linkFile is os.Link (a test seam).
+var linkFile = os.Link
+
+// keepBackup makes dst the file src is now, before src is replaced: a hard
+// link (the rename that follows gives src a new file and leaves this one to
+// dst), so no second copy of the state is written. Where links are not
+// supported it copies. The link goes in under a temp name and is renamed over
+// dst, so dst is never missing.
+func keepBackup(src, dst string) error {
+	tmp := dst + ".tmp"
+	_ = os.Remove(tmp)
+	if err := linkFile(src, tmp); err != nil {
+		return copyFile(src, dst)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	// rename does nothing when both names are already one file (a write that
+	// failed after its link): the temp name is left; remove it.
+	_ = os.Remove(tmp)
+	return nil
 }
 
 func copyFile(src, dst string) error {

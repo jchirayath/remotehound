@@ -103,7 +103,7 @@ func (s *Server) shareSession(w http.ResponseWriter, r *http.Request) {
 	v.ID("/user_id", in.UserID, "usr")
 	v.Required("/mode", in.Mode)
 	v.OneOf("/mode", in.Mode, model.ShareView, model.ShareControl)
-	v.Range("/ttl_minutes", in.TTLMinutes, 5, 480)
+	v.Range("/ttl_minutes", in.TTLMinutes, 5, int(model.ShareTTLMax/time.Minute))
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return
@@ -532,6 +532,9 @@ func (s *Server) bundle(w http.ResponseWriter, r *http.Request) {
 		counts["devices"], counts["users"], counts["groups"], counts["sessions"], counts["enrollments"] =
 			len(x.Devices), len(x.Users), len(x.Groups), len(x.Sessions), len(x.Enrollments)
 	})
+	if h := s.Store.History(); h != nil {
+		counts["history_records"] = h.Len() // ended sessions
+	}
 	b := map[string]any{
 		"generated_at": time.Now().UTC(), "runtime": s.runtimeInfo(), "jobs": s.Jobs.Statuses(),
 		"integration": s.Guac.Last(), "tunnels": s.Tunnel.Infos(), "settings": st, "counts": counts,

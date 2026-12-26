@@ -52,9 +52,16 @@ REMOTEHOUND_VERSION=<previous> docker compose up -d   # roll back (state schema 
 Take a snapshot first: Debug → Jobs → `store-snapshot` → Run now. To keep a copy longer than the 7 daily ones,
 name it `before-<version>.json`, not `state-….json`: releases up to 0.7.0 count that as one of the 7.
 
+**Session history (`history.jsonl`).** From this release ended sessions live in `history.jsonl`, not in
+`state.json`, which is written compact. The first start moves the ended sessions out of `state.json` once
+(log `store.sessions_moved`). Rolling back is safe: an older binary reads the compact `state.json` (same
+schema version, nothing it needs is gone) but not `history.jsonl`, so its Sessions screen shows only the
+sessions that end while it runs, which it keeps in `state.json` again. Nothing is lost: upgrading again
+moves those to the history too. The pre-upgrade snapshot still holds the ended sessions, if you restore it.
+
 ## Backups and restore (OPS-3) — RPO 24 h, RTO 30 min
 
-Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enroll.
+Back up the `rh-data` volume (`state.json`, `audit.jsonl`, `history.jsonl`, `ssh_host_ed25519_key`, `ssh_host_rsa_key`, `blobs/`, `snapshots/`). `history.jsonl` holds every ended session (the Sessions screen's history; `state.json` holds live ones only): without it the history is gone, nothing else. Without `blobs/` uploaded files are gone, for example signed client versions: Settings → Client updates then says which to upload again. Both host keys are pinned by devices (the RSA one by older Macs): a restore without them makes new ones, and those devices must re-enroll.
 **The host key matters:** devices pin it; losing it means every device must re-enroll.
 ```bash
 docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine tar czf /b/rh-data-$(date +%F).tgz -C /d .
@@ -72,7 +79,7 @@ the device list and `audit-verify`.
 
 | Secret | How | Effect |
 |---|---|---|
-| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it). |
+| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it), plus "Session history was edited" if any session has ended: the history's records are keyed with it too, so RemoteHound moves the old file aside as `history.jsonl.unverified-<time>` and starts a new one (sessions from then on are protected again). Earlier ended sessions no longer show on the Sessions screen; the moved file is kept for you (plain JSON lines) and deleted after the session retention (90 days). |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
 | SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enroll** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
@@ -181,6 +188,7 @@ They go to every admin and to the channels that take every category, and cannot 
 | State file changed by something other than RemoteHound | Never. RemoteHound kept the edited file as `state.json.changed-<time>`: compare it with `state.json`. | Steps 1–3. |
 | State file holds sign-in times in the future | Never. | Steps 1–3. |
 | Started from a backup of its state | A full disk or a crash during a write. | Check the disk; then as above. |
+| Session history was edited | You restored `history.jsonl` and `state.json` from different backups, or rotated `RH_SECRET_KEY` (every earlier record then fails: the e-mail names `history.jsonl.unverified-<time>`, where the old file was moved, and a new one is started). Otherwise never: a crash leaves only a torn last line, which is cut off quietly. | Keep a copy of `history.jsonl`; compare it with your backups and the audit log's `session.open` records; steps 1–3. |
 | Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
 | Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 
