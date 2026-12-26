@@ -717,7 +717,7 @@ tasks_suite() {
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=15' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=16' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
   mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"
@@ -811,11 +811,19 @@ EOF
   tcheck "[$s] runner lock: a signal while letting go leaves the next runner's lock alone" sh -c "
     test -e '$TR/sigrm.once' && grep -qx 999999 '$R/tasks/lock/pid'"
   rm -rf "$R/tasks/lock"
-  # A takeover marker of an earlier client (a folder) is still cleared when old.
+  # A takeover marker of an earlier client (a folder, client v4) decides nothing since v16; an old one is cleared.
   mkdir -p "$R/tasks/lock" "$R/tasks/lock.takeover"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"; touch -t 202001010000 "$R/tasks/lock.takeover"
   lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
   lk2=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
-  tcheck "[$s] runner lock: an old takeover folder (client v4) is cleared, the next runner takes over" test "$lk1 $lk2" = "BUSY HOLD"
+  tcheck "[$s] runner lock: an old takeover folder (client v4) is cleared, the stale lock is taken over" sh -c "
+    test '$lk1 $lk2' = 'HOLD HOLD' && test ! -e '$R/tasks/lock.takeover' && test ! -e '$R/tasks/lock'"
+  # A takeover claim whose maker died (v16): claimed in turn, and every claim goes with the takeover.
+  mkdir -p "$R/tasks/lock"; printf '%s\n' "$dead6" >"$R/tasks/lock/pid"
+  dead7=$(sh -c 'echo $$'); while ps -p "$dead7" >/dev/null 2>&1; do dead7=$(sh -c 'echo $$'); done
+  printf '%s\n' "$dead7" >"$R/tasks/lock/pid.claim.$dead6"
+  lk1=$(env RH_TEST_MODE=1 $(shcmd "$s") "$R/remotehound-tasks" _lock-probe 2>&1)
+  tcheck "[$s] runner lock: a claim left by a runner that died is claimed in turn; nothing is left behind" sh -c "
+    test '$lk1' = HOLD && test ! -e '$R/tasks/lock'"
 
   # -- run folders a hostile server could pile up are pruned --------------------------------
   mkdir -p "$R/tasks/runs/run_olddrop1"; printf 'dropped\n' >"$R/tasks/runs/run_olddrop1/state"; touch -t 202001010000 "$R/tasks/runs/run_olddrop1"

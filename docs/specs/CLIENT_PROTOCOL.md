@@ -4,7 +4,11 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **15** for macOS and Linux, **7** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **16** for macOS and Linux, **9** for Windows.
+Version 16 (Windows 9) changes no command, control line or payload. `uninstall.sh|ps1` names any step that did not
+work and exits 1 instead of saying RemoteHound was removed (§8); a stale lock is taken over by exactly one of several
+at once, for the runner (§12.5), `remotehound-login` (§13.1) and `remotehound-services` (§14); and the new key pair
+replaces the old one without either being lost if a step fails (§2, §10; Windows: stage 5).
 Version 15 lets root on the device allow public links for a web page (`remotehound-services … --public`,
 `public <identity> on|off`) and adds the optional `:public` to its `svc=` entry (§14).
 Version 14 adds the kinds `http` and `https` (web pages) to the services added on the device, never at
@@ -316,6 +320,14 @@ passkey sign-in line from the account's `authorized_keys` (§13.2); if it cannot
 delete by hand. It does not disable sshd/RDP (the person may rely
 on them) but says so. Changes a task made (updates, a user, power settings) stay.
 
+Every step is tried even when one fails. From client v16 (Windows 9) each is then checked: the service stopped
+(`systemctl is-active`; `launchctl print`, which OS X 10.9 does not have, so there only the plist is checked; on
+Windows the Scheduled Task gone), the unit or plist file gone, the watchdog process gone, the passkey line removed,
+the directory gone. If anything is still there, the last lines say `RemoteHound could not be removed completely.
+Still there: <what>.` and how to fix it, and the exit status is 1; only a complete removal prints
+`RemoteHound has been removed from this computer.` and exits 0. (Earlier clients said "removed" in every case.)
+`RH_TEST_MODE=1` still only prints what it would run, and checks nothing.
+
 ## 9. Script-free enrollment over SSH (ADR-0005)
 
 No script is downloaded or run: the person types one command that uses the system's own OpenSSH client
@@ -441,6 +453,10 @@ the install folder (ed25519, or 3072-bit RSA in PEM where ssh-keygen has no ed25
 3 takes the registration from the script (validated like a stage 3 answer; no HTTP); 4 as usual; 5 first
 logs in once more as `<device_id>+install` **with the typed key** and runs `rekey v1 <new public key>` —
 anything but `ok` stops the install with nothing installed — then moves the new key into place at once
+(from v16 without ever deleting it or the earlier pair first: the new `.pub` is copied beside its place and
+renamed over it, the old one kept aside, and the private key is renamed over the old one as the last step; if any
+step fails, the old `.pub` goes back, the new pair stays whole as `id_*.new` — the server knows only it now —
+and the install stops with exit 1; first-time enrollment's stage 5 does the same)
 and from then on ignores a hang-up (a session through the typed tunnel may drop), then writes the files
 (`device.conf` gains `RH_KEYFILE`) and starts the service; 6 waits
 up to 60 s for `server: ok <device_id>` in the lines `tunnel.log` gained since stage 5, instead of polling
@@ -625,10 +641,15 @@ other command is refused (the session ends). The connection is closed after 60 s
   shell itself with `set -C` (`O_CREAT|O_EXCL`), never decided by `mkdir` (client v5): uutils coreutils'
   `mkdir` (Ubuntu 26.04) checks first and creates afterwards, so several runners "created" one folder
   and all held the lock. A lock whose PID is gone (or is not a `remotehound-tasks` process) is stale and
-  taken over — by one runner only: the one that creates the file `tasks/lock.takeover` the same way and
-  then still finds the same dead PID in the lock, which it replaces by rename (a takeover marker older
-  than a minute is removed; a pid file still empty after a minute is stale). A v4 runner that takes the
-  lock at the very moment `client.update` starts the first v5 one can still overlap it, once. A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
+  taken over — by one runner only. From client v16: the one that creates `tasks/lock/pid.claim.<dead PID>`
+  the same way (`none` for a pid file still empty after a minute) and then still finds that PID in the lock,
+  which it replaces by rename, so the pid file is never missing. A claim whose maker is gone is claimed in
+  turn (`pid.claim.<dead PID>.<maker>`, at most 3 deep), and claims are deleted only once the lock no longer
+  names the dead PID, so no claim can be made twice while it does. (Before v16 the marker was
+  `tasks/lock.takeover`, deleted once older than a minute; two runners that both found it old could each
+  delete it, the second deleting a new one, and both take the lock. A v16 runner deletes an old one and
+  otherwise ignores it.) A v4 runner that takes the lock at the very moment `client.update` starts the
+  first v5 one can still overlap it, once. A run ID that arrives while busy waits in `tasks/inbox/<run-id>` and is
   processed afterwards.
 - **Per run** `tasks/runs/<run-id>/`: `payload.json` (with `secret_b64` and `script_b64` blanked:
   the fetch answer is held in memory and only this blanked copy is written, so the password is never on
@@ -815,7 +836,8 @@ instead of the system's), `RH_TEST_SOCKETFILTERFW` (the firewall tool's name, fo
 `RH_TEST_CONSOLE_USER` (the console user; set but empty = nobody signed in), `RH_TEST_PKG_MGR=apt|dnf|none`
 (the Linux package manager `software.install` uses instead of looking for `apt-get` / `dnf`),
 `RH_TEST_KILL_AFTER_FETCH=1` (the runner kills itself right after a fetch), the internal command
-`_lock-probe` (take the lock and hold it 2 s),
+`_lock-probe` (take the lock and hold it 2 s; from v16 `remotehound-login` and `remotehound-services` have one
+too, which holds it half a second and prints `HOLD`, or `OVERLAP` if another holder was in at the same time),
 `RH_TEST_TASKS_LOG` (the watchdog writes the runner commands it would start there instead of starting
 them), and stubbed OS commands on `PATH`.
 
@@ -947,7 +969,7 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 
 ### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '8'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '9'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -1459,6 +1481,9 @@ is refused (the session ends).
   holds against a server that kept the old key.
 - The client gives up on this login after 20 s and limits the size of what it accepts. `enable`, `disable` and
   removal run one at a time (`.login_lock`); `disable` and removal go ahead without the lock after about 130 s.
+  A lock whose PID is gone is taken over as the runner's is (§12.5, `.login_lock.claim.<PID>`), by exactly one
+  (client v16; before, each that found it stale deleted it and made its own, so a second could delete the
+  first one's new lock and both held it).
 
 ### 13.2 What the device writes
 
@@ -1555,6 +1580,8 @@ sudo sh "<dir>/remotehound-services" list
   for, §14.1a). It does not need root itself, but the file is root's, so without root it says to run it with `sudo`.
 - `add`, `remove` and a `public` that changes something then make the tunnel reconnect (as `remotehound-login` does: the watchdog's `ssh` child is
   stopped and the watchdog connects again), so the server sees the change within seconds.
+- Changes run one at a time (`.services_lock`, created with `set -C`); a lock whose PID is gone is taken over by
+  exactly one, as the runner's is (§12.5, `.services_lock.claim.<PID>`; client v16).
 
 `services.conf` (600, root, in the install folder): one entry per line, `<identity> <kind> <host> <port>`, for
 example `10000 rdp 192.168.1.20 3389`, then (client v15) one line `public <identity>` for each web page root

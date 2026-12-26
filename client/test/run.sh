@@ -278,7 +278,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "15" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "16" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -348,7 +348,7 @@ for s in $RUNSHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=15' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=16' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -376,7 +376,7 @@ for s in $RUNSHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v15, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v16, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -539,6 +539,57 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
   check "[$s] uninstall: dry run exit 0" test "$RC" = 0
   check "[$s] uninstall: would remove the folder" has "$O.un" "would run: rm -rf $D"
   check "[$s] uninstall: dry run kept the folder" test -f "$D/device.conf"
+  # -- uninstall for real (client v16): a per-user install in a test home, with stub
+  #    launchctl/systemctl, so nothing on this computer is touched. A step that fails is
+  #    reported, the others are still tried, and only a complete removal says "removed".
+  UN="$WORK/$s unreal"; UB="$UN/bin"; mkdir -p "$UB"
+  cat >"$UB/launchctl" <<'EOF'
+#!/bin/sh
+echo "launchctl $*" >>"$UN_CALLS"
+case $1 in print|list) exit 113 ;; esac   # nothing loaded
+exit 0
+EOF
+  cat >"$UB/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >>"$UN_CALLS"
+case " $* " in *" is-active "*) exit 3 ;; esac   # not running
+exit 0
+EOF
+  cat >"$UB/rm" <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  echo "rm $a" >>"$UN_CALLS"
+  if [ -n "${UN_FAIL1:-}" ] && [ "$a" = "$UN_FAIL1" ]; then exit 1; fi
+  if [ -n "${UN_FAIL2:-}" ] && [ "$a" = "$UN_FAIL2" ]; then exit 1; fi
+done
+exec /bin/rm "$@"
+EOF
+  chmod 755 "$UB"/*
+  # unreal FAIL1 FAIL2: a fresh install in $UN, uninstall.sh run for real; sets RC, UO, UDIR, USVC
+  unreal() {
+    UH="$UN/home"; UDIR="$UN/x/remotehound"; UO="$UN.out"
+    /bin/rm -rf "$UH" "$UN/x" "$UN.calls"; mkdir -p "$UDIR" "$UH/.config/systemd/user" "$UH/Library/LaunchAgents"
+    extract "$BS" RH_UNINSTALL_EOF >"$UDIR/uninstall.sh"; : >"$UDIR/device.conf"
+    case $(uname -s) in
+      Darwin) USVC="$UH/Library/LaunchAgents/net.remotehound.tunnel.plist" ;;
+      *)      USVC="$UH/.config/systemd/user/remotehound-tunnel.service" ;;
+    esac
+    : >"$USVC"
+    env HOME="$UH" PATH="$UB:$PATH" UN_CALLS="$UN.calls" UN_FAIL1="$1" UN_FAIL2="$2" \
+      $(shcmd "$s") "$UDIR/uninstall.sh" >"$UO" 2>&1; RC=$?
+  }
+  unreal "" ""
+  check "[$s] uninstall (real, stubs): everything removed -> exit 0, says removed" sh -c "
+    test $RC = 0 && grep -q '^RemoteHound has been removed from this computer.\$' '$UO' &&
+    test ! -e '$UDIR' && test ! -e '$USVC'"
+  unreal "/dev/null/none" "$UN/x/remotehound"; UFUL=$UDIR
+  check "[$s] uninstall (real, stubs): the folder cannot be deleted -> exit 1, never says removed, names it" sh -c "
+    test $RC = 1 && ! grep -q 'has been removed' '$UO' && grep -q 'could not be removed completely' '$UO' &&
+    grep -qF '$UFUL' '$UO' && test -d '$UFUL'"
+  unreal "$USVC" ""
+  check "[$s] uninstall (real, stubs): the service entry cannot be deleted -> exit 1, the folder is still deleted" sh -c "
+    test $RC = 1 && ! grep -q 'has been removed' '$UO' && grep -q 'could not be removed completely' '$UO' &&
+    grep -qF '$USVC' '$UO' && test -e '$USVC' && test ! -e '$UDIR' && grep -qxF 'rm $UDIR' '$UN.calls'"
 
   # ---------------------------------------------------------------------------
   # (d) watchdog
@@ -568,7 +619,7 @@ assert q and q[-1]['fingerprint']==sys.argv[3], q" "$WORK/requests.jsonl" "$DEV"
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=15' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=16' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -740,7 +791,7 @@ EOF
   # runadopt SCRIPT DIR OUT STUBMODE [HOME]: sets RC; the stub ssh records the rekey login in DIR.stub
   runadopt() {
     mkdir -p "$2.stub"
-    env PATH="$STUB:$PATH" STUB_OUT="$2.stub" STUB_MODE="$4" RH_TEST_MODE=1 RH_TEST_DIR="$2" RH_TEST_SERVICES="ssh:22 vnc:5900" \
+    env PATH="${RA_PATH:+$RA_PATH:}$STUB:$PATH" STUB_OUT="$2.stub" STUB_MODE="$4" RH_TEST_MODE=1 RH_TEST_DIR="$2" RH_TEST_SERVICES="ssh:22 vnc:5900" \
       RH_TEST_ADOPT_HOME="${5:-$AH}" $(shcmd "$s") "$1" >"$3" 2>&1; RC=$?
   }
   AD="$WORK/$s adopt/remotehound"; AO="$WORK/$s.adopt.out"
@@ -779,6 +830,31 @@ EOF
   check "[$s] adopt watchdog: uses the new key and names the pinned (RSA) host key type" sh -c "
     grep -qxF '$AD/$NK' '$SA/args' && grep -qx 'HostKeyAlgorithms=ssh-rsa' '$SA/args' &&
     grep -qx 'dev_adopt01@rh.test.invalid' '$SA/args' && grep -qx 'agent' '$SA/args'"
+  # -- the new key replaces an earlier install's without ever leaving none (client v16): a move
+  #    that fails (a full disk) keeps the old pair in place and the new one whole, never deleted.
+  MVB="$WORK/$s mvbin"; mkdir -p "$MVB"; RA_PATH=""
+  cat >"$MVB/mv" <<'EOF'
+#!/bin/sh
+for a in "$@"; do last=$a; done
+if [ "$last" = "$MV_FAIL" ]; then echo "mv: cannot move to $last (test)" >&2; exit 1; fi
+exec /bin/mv "$@"
+EOF
+  chmod 755 "$MVB/mv"
+  for mvf in pub key; do
+    AM="$WORK/$s adoptmv-$mvf"; AMD="$AM/remotehound"; rm -rf "$AM" "$AM.stub"; mkdir -p "$AMD"
+    ssh-keygen -q -t ed25519 -N '' -C old -f "$AMD/id_ed25519" </dev/null >/dev/null 2>&1   # an earlier install's key
+    cp "$AMD/id_ed25519" "$AM/old.key"; cp "$AMD/id_ed25519.pub" "$AM/old.pub"
+    case $mvf in pub) MV_FAIL="$AMD/id_ed25519.pub" ;; *) MV_FAIL="$AMD/id_ed25519" ;; esac
+    export MV_FAIL; RA_PATH=$MVB
+    runadopt "$WORK/adopt-$s.sh" "$AM" "$AO.mv" rekey
+    RA_PATH=""; unset MV_FAIL
+    check "[$s] adopt: moving the new key fails ($mvf) -> exit 1, says so, the earlier key pair untouched" sh -c "
+      test $RC = 1 && grep -q 'new key could not be put in place' '$AO.mv' &&
+      cmp -s '$AM/old.key' '$AMD/id_ed25519' && cmp -s '$AM/old.pub' '$AMD/id_ed25519.pub'"
+    check "[$s] adopt: moving the new key fails ($mvf) -> the key the server now knows is kept whole, key and .pub" sh -c "
+      b=\$(ssh-keygen -y -f '$AMD/id_ed25519.new' 2>/dev/null | awk '{ print \$2 }') && test -n \"\$b\" &&
+      grep -qxF \"\$b\" '$AM.stub/args' && test \"\$(awk '{ print \$2 }' '$AMD/id_ed25519.new.pub')\" = \"\$b\""
+  done
   # -- reinstall in place (section 10a): the device's own key stays, nothing is bound
   RI="$WORK/$s reinst"; RD="$RI/remotehound"; mkdir -p "$RD"
   ssh-keygen -q -t ed25519 -N '' -C remotehound -f "$RD/id_ed25519" </dev/null >/dev/null 2>&1
@@ -846,7 +922,7 @@ EOF
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrollment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v15); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v16); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
@@ -866,6 +942,39 @@ EOF
   sed -e "s#__RH_UPDATE__#1#" "$BS" >"$WORK/update-raw-$s.sh"
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-raw-$s.sh" >"$O.upd3" 2>&1; RC=$?
   tcheck "[$s] update mode: refuses without the server's address filled in" sh -c "test $RC = 1 && test \"\$(cat '$U/tunnel.sh')\" = tampered"
+
+  # -- one stale lock, six at once (client v16): remotehound-login and remotehound-services.
+  #    The rm stub is slow to delete a lock that still names its dead holder, as a busy machine
+  #    can be between looking at a lock and acting on it: a client that deletes a stale lock and
+  #    creates its own lets a second one delete that new lock too, and both hold it.
+  LKB="$WORK/$s lkbin"; mkdir -p "$LKB"
+  cat >"$LKB/rm" <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "$LK_FILE" ] && [ "$(cat "$a" 2>/dev/null)" = "$LK_DEAD" ]; then sleep "0.$LK_I" 2>/dev/null || sleep 1; fi
+done
+exec /bin/rm "$@"
+EOF
+  chmod 755 "$LKB/rm"
+  for lkt in login services; do
+    LKD="$WORK/$s lk $lkt"; rm -rf "$LKD"; mkdir -p "$LKD"
+    case $lkt in
+      login) extract "$BS" RH_LOGIN_EOF >"$LKD/remotehound-$lkt"; LKF="$LKD/.login_lock" ;;
+      *)     extract "$BS" RH_SERVICES_EOF >"$LKD/remotehound-$lkt"; LKF="$LKD/.services_lock" ;;
+    esac
+    lkdead=$(sh -c 'echo $$'); while ps -p "$lkdead" >/dev/null 2>&1; do lkdead=$(sh -c 'echo $$'); done
+    printf '%s\n' "$lkdead" >"$LKF"
+    lkpids=""
+    for i in 1 2 3 4 5 6; do
+      env RH_TEST_MODE=1 RH_DIR="$LKD" PATH="$LKB:$PATH" LK_FILE="$LKF" LK_DEAD="$lkdead" LK_I="$i" \
+        $(shcmd "$s") "$LKD/remotehound-$lkt" _lock-probe >"$LKD/probe$i" 2>&1 &
+      lkpids="$lkpids $!"
+    done
+    for p in $lkpids; do wait_pid "$p" 600; done
+    [ "$(cat "$LKD"/probe[1-6] | grep -cx HOLD)" = 6 ] || { echo "  $lkt lock probes answered:"; cat "$LKD"/probe[1-6] | sed 's/^/    /'; }
+    check "[$s] $lkt lock: six at once on a stale lock -> never two holders, each gets it in turn, nothing left behind" sh -c "
+      test \$(cat '$LKD'/probe[1-6] | grep -cx HOLD) = 6 && test ! -e '$LKF' && ! ls -A '$LKD' | grep -q 'lock\\.'"
+  done
 
   # ---------------------------------------------------------------------------
   # (f) device tasks: the runner's state machine (tasks.sh)

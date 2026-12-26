@@ -93,7 +93,7 @@ function Invoke-RemoteHoundEnrol {
     $SeenIp = '__RH_SEEN_IP__'
     $SshAddr = '__RH_SSH_ADDR__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '8'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing; 8: more services, remotehound-services.ps1 (section 14)
+    $ClientVersion = '9'    # 2:the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing; 8: more services, remotehound-services.ps1 (section 14); 9: uninstall.ps1 says when a step failed (exit 1), the new key never lost while it replaces the old
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -385,6 +385,28 @@ function Invoke-RemoteHoundEnrol {
         } catch { }
     }
 
+    # The new key pair in place of the old one (Windows client 9). The server
+    # already knows the new key, so nothing here deletes it, and the old pair
+    # stays until the new one is whole: it is set aside as .old, and put back if
+    # a step fails, when the new pair also goes back, whole, to its .new names.
+    function Install-RhKeyPair([string]$New, [string]$Key) {
+        $aside = @()
+        try {
+            foreach ($f in @($Key, "$Key.pub")) {
+                Remove-Item -LiteralPath "$f.old" -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $f) { Move-Item -LiteralPath $f -Destination "$f.old" -ErrorAction Stop; $aside += $f }
+            }
+            Move-Item -LiteralPath $New -Destination $Key -ErrorAction Stop
+            try { Move-Item -LiteralPath "$New.pub" -Destination "$Key.pub" -ErrorAction Stop }
+            catch { Move-Item -LiteralPath $Key -Destination $New -ErrorAction SilentlyContinue; throw }
+        } catch {
+            $why = Clean $_.Exception.Message 160
+            foreach ($f in $aside) { Move-Item -LiteralPath "$f.old" -Destination $f -ErrorAction SilentlyContinue }
+            Fail ("This computer's new key could not be put in place ({0}). It is kept, whole, as {1}; the earlier key is untouched. Fix: free some disk space, then run the command again with a new code." -f $why, $New)
+        }
+        foreach ($f in @($Key, "$Key.pub")) { Remove-Item -LiteralPath "$f.old" -Force -ErrorAction SilentlyContinue }
+    }
+
     try {
         Write-Host 'RemoteHound: connecting this computer for remote support'
         if (($BaseUrl + $Code).Contains('__RH_')) { Fail 'This script has to be downloaded from your RemoteHound server (its settings are not filled in).' }
@@ -635,13 +657,13 @@ function Invoke-RemoteHoundEnrol {
         # service at each update. Each one waits for approval again on the new
         # device entry, and the tunnel checks the file's ACLs and every target
         # again at each connect.
-        foreach ($old in @($key, "$key.pub", 'tunnel.log', 'tunnel.log.1', 'state', 'knock.conf', '.knock_window', 'services.conf.tmp', '.services_lock')) {
+        # The key pair is not deleted first: Install-RhKeyPair replaces it.
+        foreach ($old in @('tunnel.log', 'tunnel.log.1', 'state', 'knock.conf', '.knock_window', 'services.conf.tmp', '.services_lock')) {
             $oldPath = $old; if (-not [IO.Path]::IsPathRooted($old)) { $oldPath = Join-Path $dir $old }
             if (Test-Path -LiteralPath $oldPath) { Remove-Item -LiteralPath $oldPath -Force }
         }
-        Move-Item -LiteralPath $newKey -Destination $key
-        Move-Item -LiteralPath "$newKey.pub" -Destination "$key.pub"
-        $newKey = $null
+        $boundKey = $newKey; $newKey = $null     # the server knows it: never deleted from here on
+        Install-RhKeyPair $boundKey $key
         Write-TextFile (Join-Path $dir 'known_hosts') ($knownHosts + "`n")
         Write-TextFile (Join-Path $dir 'ssh_config') ''
         $conf = @(
@@ -1304,7 +1326,17 @@ try {
 Start-Sleep -Seconds 1
 Set-Location $env:TEMP
 Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
-if (Test-Path -LiteralPath $Dir) { Write-Host "Some files in $Dir could not be removed; delete the folder by hand." }
+# What is still there is named, and then this exits 1 instead of saying RemoteHound was removed (client 9).
+$left = @()
+if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
+    if (Get-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue) { $left += 'the Scheduled Task "RemoteHound Tunnel"' }
+}
+if (Test-Path -LiteralPath $Dir) { $left += "files in $Dir" }
+if ($left.Count -gt 0) {
+    Write-Host ('RemoteHound could not be removed completely. Still there: {0}.' -f ($left -join '; '))
+    Write-Host 'Fix: run this again from an Administrator PowerShell if it was installed as Administrator; if it fails again, remove those by hand (Task Scheduler, File Explorer).'
+    exit 1
+}
 Write-Host 'RemoteHound has been removed from this computer.'
 Write-Host 'Remote Desktop / OpenSSH Server were left as they are; turn them off in Settings if you no longer need them.'
 '@
