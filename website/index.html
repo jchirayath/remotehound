@@ -275,7 +275,7 @@ irm https://your-server/e/CODE | iex</pre>
       <div class="card"><h3><span class="dot" aria-hidden="true">✓</span>Checks and fixes itself</h3><p>Tunnels reconnect on their own. The Services screen shows each part's health, ports and recent errors, and admins can restart them from there.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">#</span>Every action recorded</h3><p>Sign-ins, enrollments, connections and changes go into a tamper-evident audit log, and a timeline shows when each machine was connected over the last 90 days.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">+</span>Health and posture</h3><p>Read-only checks report pending updates, low disks and the machine's own malware protection. A machine whose protection reports a threat is held back from new sessions until an admin clears it.</p></div>
-      <div class="card"><h3><span class="dot" aria-hidden="true">@</span>Alerts that matter</h3><p>E-mail when a new machine joins, one goes at risk, or a knock comes from an address never seen before. The rest waits for a short digest, so a flood of events never becomes a flood of mail.</p></div>
+      <div class="card"><h3><span class="dot" aria-hidden="true">@</span>Alerts that matter</h3><p>Email when a new machine joins, one goes at risk, or a knock comes from an address never seen before. The rest waits for a short digest, so a flood of events never becomes a flood of mail.</p></div>
       <div class="card"><h3><span class="dot" aria-hidden="true">⇡</span>Tasks and updates</h3><p>Schedule updates, restarts and checks on your machines. Each machine decides on its own side what it accepts, and takes a new client only if it is signed with a key it already trusts.</p></div>
     </div>
   </div>
@@ -348,8 +348,8 @@ irm https://your-server/e/CODE | iex</pre>
         <p class="lane__who">About ten minutes</p>
         <h3>Start the bundle</h3>
         <pre class="cmd">curl -fsSL https://raw.githubusercontent.com/jchirayath/remotehound/main/deploy/install.sh | sh</pre>
-        <p>One command. It checks Docker (and offers to install it) and ports 80 and 443, asks for your domain, your e-mail and your sign-in provider's client ID and secret, generates every other secret and starts the bundle. No git clone, no file to edit.</p>
-        <p>Then open your own address and sign in as the first admin: a checklist on the Overview takes you through enrolling your first machine, adding a passkey and turning on e-mail alerts. The <a href="https://github.com/jchirayath/remotehound/blob/main/docs/RUNBOOK.md">setup guide</a> covers the manual way, backups and upgrades.</p>
+        <p>One command. It checks Docker (and offers to install it) and ports 80 and 443, asks for your domain, your email and your sign-in provider's client ID and secret, generates every other secret and starts the bundle. No git clone, no file to edit.</p>
+        <p>Then open your own address and sign in as the first admin: a checklist on the Overview takes you through enrolling your first machine, adding a passkey and turning on email alerts. The <a href="https://github.com/jchirayath/remotehound/blob/main/docs/RUNBOOK.md">setup guide</a> covers the manual way, backups and upgrades.</p>
       </div>
     </div>
   </div>

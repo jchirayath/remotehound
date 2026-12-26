@@ -54,6 +54,6 @@ test('@feature:device-alerts Settings shows the thresholds; the Profile has the 
   await expect(page.getByLabel('"Came online" only after being offline for')).toHaveValue('5')
   await expect(page.getByLabel('"Went offline" only after staying offline for')).toHaveValue('10')
   await open(page, '/profile')
-  const card = page.getByRole('region', { name: 'E-mail notifications' })
+  const card = page.getByRole('region', { name: 'Email notifications' })
   await expect(card.getByRole('switch', { name: /Device online\/offline/ })).toBeChecked()
 })

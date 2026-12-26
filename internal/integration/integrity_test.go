@@ -1,7 +1,7 @@
 package integration
 
 // Integrity signals (ADR-0018): each misuse raises its integrity.* audit
-// record and an e-mail admins cannot opt out of; the normal path raises none.
+// record and an email admins cannot opt out of; the normal path raises none.
 
 import (
 	"context"
@@ -22,7 +22,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/integrity"
 )
 
-// integrityMails counts the e-mails whose subject contains part, after
+// integrityMails counts the emails whose subject contains part, after
 // sending what is queued.
 func integrityMails(t *testing.T, h *harness, m *capMailer, part string) int {
 	t.Helper()
@@ -65,11 +65,11 @@ func TestIntegrityForgedSessionCookieRefused(t *testing.T) {
 		t.Fatalf("integrity.session_forged recorded %d times, want 1", n)
 	}
 	if integrityMails(t, h, m, "Forged sign-in refused") != 1 {
-		t.Fatalf("no forged sign-in e-mail: %+v", m.all())
+		t.Fatalf("no forged sign-in email: %+v", m.all())
 	}
 	// The real sign-in (the harness's own) is in the ledger and keeps working.
 	h.do("GET", "/api/v1/me", nil, 200, nil)
-	// Nobody can opt out of integrity e-mails.
+	// Nobody can opt out of integrity emails.
 	h.do("PUT", "/api/v1/me/notifications", map[string]any{"off": []string{"integrity"}}, 400, nil)
 }
 

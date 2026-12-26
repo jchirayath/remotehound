@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         **Security issue?** Stop here and use *Report a security vulnerability* instead.
-        Before pasting logs, remove domains, hostnames, IPs, e-mail addresses and anything secret.
+        Before pasting logs, remove domains, hostnames, IPs, email addresses and anything secret.
         RemoteHound's own logs are redacted, but Guacamole's and your proxy's may not be.
   - type: textarea
     id: what

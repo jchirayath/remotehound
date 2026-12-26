@@ -21,7 +21,7 @@ tagged and its results folder is attached to the release.
 3. It must exit 0. `e2e/azure/out/<run id>/summary.txt` lists every stage per OS as PASS,
    FAIL or NOT RUN. A release needs every stage PASS, with two exceptions that must be named
    in the release notes:
-   - `Notifications / e-mail` is NOT RUN until a build has e-mail notifications
+   - `Notifications / email` is NOT RUN until a build has email notifications
      (`RH_SMTP_HOST` in `remotehound config-doc`). Once it has them, the stage must pass.
    - `macOS / script install` is NOT RUN on a Mac that already has a RemoteHound user
      install (the script would replace it). Run the gate from a Mac without one when the

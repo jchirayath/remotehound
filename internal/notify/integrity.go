@@ -12,7 +12,7 @@ import (
 const integrityNote = "If nobody you know did this, treat the server as compromised: follow \"If the server is compromised\" in the runbook (rotate the secrets, check who has access to the host)."
 
 // integrityLocked turns an integrity.* audit record (ADR-0018) into one
-// instant e-mail under the integrity budget. Every one is sent, whatever its
+// instant email under the integrity budget. Every one is sent, whatever its
 // outcome: the record itself is the anomaly.
 func (n *Notifier) integrityLocked(e audit.Event) {
 	at := func(k string) any { return e.Attrs[k] }

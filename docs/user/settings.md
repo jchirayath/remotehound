@@ -33,7 +33,7 @@ Listeners, secrets and the identity provider are configured with environment var
 - **Allow public links to device web pages**: off by default. When on, operators and admins can share a web page
   added on a device with anyone who has a link, for 1 hour to 7 days, without that person signing in to
   RemoteHound. Only pages that root on the device allowed can be shared (`remotehound-services public <identity> on`,
-  client version 15 or later), and every link is confirmed with a passkey at least a day old. Admins are e-mailed
+  client version 15 or later), and every link is confirmed with a passkey at least a day old. Admins are emailed
   for each new link, and live links are listed in the security digest. Turning it on asks for your passkey when
   step-up is on (like other security settings). Turning it off ends every public link at once; they stay listed on
   each device as ended. See [Public links](/docs/devices#public-links).
@@ -144,7 +144,7 @@ Refuse, or first just watch, connections from countries you choose. A country ru
 - **Country rule**: **Off** (the default), **Monitor** or **Enforce**. Monitor blocks nothing and lists below every address from a listed country, so you can see who would be blocked. Enforce refuses *new* connections from those countries. Tunnels and sessions that are already open are never cut, so a device is refused only at its next reconnect.
 - **Countries to block** starts empty. Add countries from the list; RemoteHound never picks any for you.
 - **Also apply it to the console, API and enrollment** (on by default). Off: only the device tunnel and knocks are covered. Health checks (`/healthz`, `/readyz`) are never blocked. A blocked browser sees *Access from your location is blocked by this server's administrator* with a request ID.
-- **A correct knock from a blocked country still opens its address** (on by default). A device with automatic knock that moves into a blocked country then lets itself back in, and the knock e-mail says the country was blocked. Off: those knocks are refused and the device stays out until you add an allowlist entry.
+- **A correct knock from a blocked country still opens its address** (on by default). A device with automatic knock that moves into a blocked country then lets itself back in, and the knock email says the country was blocked. Off: those knocks are refused and the device stays out until you add an allowlist entry.
 - **Enrollment requests per address** and **Sign-in attempts per address**: how many requests one address may make each minute to the enrollment script and redeem routes (30 by default), and to sign-in (20). Short bursts of a third of the limit (at least 10) are allowed. An IPv6 address counts per /64.
 
 These are never blocked by a country rule:
@@ -174,9 +174,9 @@ The list below also shows addresses the firewall caught in the last 7 days (**Se
 
 ## IP location
 
-Adds an approximate location to the addresses in **knock** and **new address** e-mails (and the push and chat messages made from them), for example *Berlin, Germany · AS3320 Deutsche Telekom AG*.
+Adds an approximate location to the addresses in **knock** and **new address** emails (and the push and chat messages made from them), for example *Berlin, Germany · AS3320 Deutsche Telekom AG*.
 
-- **Download DB-IP Lite and show locations** (off by default). RemoteHound downloads [DB-IP](https://db-ip.com)'s free Lite databases for countries and network operators, about 10 MB, and keeps them in its data folder. It looks addresses up on this server and never sends them to DB-IP or anyone else. The databases are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): by turning this on you accept that license, and every e-mail that shows a location credits DB-IP.
+- **Download DB-IP Lite and show locations** (off by default). RemoteHound downloads [DB-IP](https://db-ip.com)'s free Lite databases for countries and network operators, about 10 MB, and keeps them in its data folder. It looks addresses up on this server and never sends them to DB-IP or anyone else. The databases are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): by turning this on you accept that license, and every email that shows a location credits DB-IP.
 - **Include the city** uses DB-IP's city database instead (about 60 MB to download, 130 MB on disk), so locations also name a city and region.
 
 DB-IP publishes new files at the start of each month. RemoteHound checks every 6 hours and downloads them once. Until this month's are out, it keeps using last month's. A file that is damaged or isn't the expected database is refused, and the one in use stays. The section shows which month's data is in use and the last download error, if any. If downloads keep failing for 45 days, it warns that the data is old.
@@ -216,18 +216,18 @@ A bar at the bottom shows how many changes are unsaved. Select **Save changes** 
 
 Only Admins can change settings.
 
-## E-mail notifications
+## Email notifications
 
-This card shows whether e-mail is set up, how many admins receive notifications, and how many e-mails were sent or failed, with the last error. **Send me a test e-mail** sends one to your own address.
+This card shows whether email is set up, how many admins receive notifications, and how many emails were sent or failed, with the last error. **Send me a test email** sends one to your own address.
 
 ## Push and chat notifications
 
-Send the same notifications to **ntfy** (push to your phone) or to a **Slack**, **Microsoft Teams** or **Discord** channel, as well as — or instead of — e-mail. They get the same events under the same limits: at most 20 single messages an hour (the rest are counted in the digest) and the security digest at most every 15 minutes.
+Send the same notifications to **ntfy** (push to your phone) or to a **Slack**, **Microsoft Teams** or **Discord** channel, as well as — or instead of — email. They get the same events under the same limits: at most 20 single messages an hour (the rest are counted in the digest) and the security digest at most every 15 minutes.
 
 1. Select **Add channel** and choose the kind.
 2. Paste the **URL** from the service: the ntfy topic URL (`https://ntfy.sh/your-topic`), or the *incoming webhook* URL from Slack, Teams or Discord. For a protected ntfy topic, add its **access token**.
 3. Choose which notifications it gets, and select **Add channel**. Then select **Test**.
 
-The URL and token are secrets (anyone with a webhook URL can post to your channel). They are stored encrypted and never shown again — the list shows only the host. To change one, remove the channel and add it again. Only public `https://` services can be reached: private, loopback and cloud metadata addresses are refused, also when a host name resolves to one. Adding, removing and testing a channel is recorded in the audit log.
+The URL and token are secrets (anyone with a webhook URL can post to your channel). They are stored encrypted and never shown again — the list shows only the host. To change one, delete the channel and add it again. Only public `https://` services can be reached: private, loopback and cloud metadata addresses are refused, also when a host name resolves to one. Adding, removing and testing a channel is recorded in the audit log.
 
-E-mail is set up on the server, not here: `RH_SMTP_HOST`, `RH_SMTP_PORT` (587 with STARTTLS, or 465), `RH_SMTP_USER`, the password (`RH_SMTP_PASSWORD_FILE`) and `RH_SMTP_FROM`. RemoteHound always requires TLS to the mail server. Each admin chooses which notifications they get on their Profile.
+Email is set up on the server, not here: `RH_SMTP_HOST`, `RH_SMTP_PORT` (587 with STARTTLS, or 465), `RH_SMTP_USER`, the password (`RH_SMTP_PASSWORD_FILE`) and `RH_SMTP_FROM`. RemoteHound always requires TLS to the mail server. Each admin chooses which notifications they get on their Profile.

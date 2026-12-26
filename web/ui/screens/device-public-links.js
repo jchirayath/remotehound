@@ -153,9 +153,7 @@ export function publicLinksController(ctx = {}) {
       h('p', { class: 'field__help' }, 'Making the link asks for your passkey, one made at least a day ago, every time.'))
     const make = button({ label: 'Make link', icon: 'action.share', variant: 'primary', type: 'submit' })
     make.setAttribute('form', 'public-link-form')
-    const cancel = button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() })
-    const footer = h('div', { class: 'btn-row' }, cancel, make)
-    const d = drawer({ title: `Share ${ex.name}`, content: form, footer })
+    const d = drawer({ title: `Share ${ex.name}`, content: form, actions: { primary: make } })
     const closed = () => !d.el.isConnected || d.el.classList.contains('is-closing') // closing starts before onClose runs
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
@@ -170,10 +168,9 @@ export function publicLinksController(ctx = {}) {
         links = sortLinks([{ ...r.data, url: undefined }, ...links.filter(x => x.id !== r.data.id)])
         status = 'ready'
         rerender()
-        if (!closed()) showUrl(d, footer, r.data, v.hours)
+        if (!closed()) showUrl(d, r.data, v.hours)
         else { // closed while the request (and its passkey prompt) ran: the one-time URL must still be shown
-          const again = h('div', { class: 'btn-row' })
-          showUrl(drawer({ title: `Link to ${ex.name}`, content: h('div'), footer: again }), again, r.data, v.hours)
+          showUrl(drawer({ title: `Link to ${ex.name}`, content: h('div'), actions: { cancel: false } }), r.data, v.hours)
         }
       } catch (err) {
         if (err?.code === 'PUBLIC_LINKS_OFF') { linksOn = false; rerender() }
@@ -187,14 +184,14 @@ export function publicLinksController(ctx = {}) {
   }
 
   /** The one-time URL, with a copy button. It is never sent again. */
-  function showUrl(d, footer, link, hours) {
+  function showUrl(d, link, hours) {
     d.setTitle(`Link to ${link.service_name || 'the page'}`)
     replace(d.body, h('div', { class: 'form' },
       banner('warning', 'Copy the link now', 'It is not shown again: RemoteHound keeps only a fingerprint of it. If you lose it, revoke it and make another.'),
       codeBlock(link.url || '', { label: 'Copy link', wrap: true }),
       h('p', { class: 'muted' }, `Works for ${hoursLabel(hours)}, until `, h('strong', null, absoluteTime(link.expires_at)), '. Visitors first see a page naming this server (never the device), then the web page.'),
       h('p', { class: 'field__help' }, 'Revoke it under Public links on this tab to end it sooner.')))
-    replace(footer, button({ label: 'Done', icon: 'state.check', variant: 'primary', onClick: () => d.close() }))
+    replace(d.footer, button({ label: 'Done', icon: 'state.check', variant: 'primary', onClick: () => d.close() })) // only Done now: nothing is left to cancel
   }
 
   return { paint, rowPart, section, reload: load }

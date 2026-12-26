@@ -114,7 +114,7 @@ func TestNotificationChannelsLifecycle(t *testing.T) {
 		t.Fatal("failed test not audited")
 	}
 
-	// Real events reach the channels that take their category, with no e-mail set up at all.
+	// Real events reach the channels that take their category, with no email set up at all.
 	var grp struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
 	before := d.n()

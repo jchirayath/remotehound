@@ -6,6 +6,9 @@
  *  absoluteTime(iso)        → "20 Nov 2026, 14:05:09" (locale-formatted, local time zone)
  *  dateTimeTitle(iso)       → full ISO-ish tooltip text incl. time zone
  *  timeOfDay(iso)           → "21:41:43.019" local, for log lines
+ *  timeLabels(iso, now?)    → {relative, exact, full, spoken}: the one source for every time shown.
+ *                             Tables show `relative` with `full` on hover and `spoken` for screen readers;
+ *                             detail pages and the audit log show `exact` (ui.js relTime / exactTime)
  *  bytes(n)                 → "0 B", "1.5 KB", "3.2 GB" (1024 base, IEC-style units without the i)
  *  duration(seconds)        → "45 s", "3 min 20 s", "2 h 5 min", "3 d 4 h"
  *  durationMs(ms)           → "12 ms", "1.2 s"
@@ -73,6 +76,21 @@ export function dateTimeTitle(iso, locale = defaultLocale()) {
   const d = toDate(iso)
   if (!d) return ''
   return new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'long' }).format(d)
+}
+
+/**
+ * Every way the console shows one point in time (tables are relative with the exact time on hover
+ * and for screen readers; detail pages and the audit log are exact). Null for no time or zero time.
+ * @param {string|Date|null|undefined} iso
+ * @param {Date|number} [now]
+ * @param {string} [locale]
+ * @returns {{relative:string, exact:string, full:string, spoken:string}|null}
+ */
+export function timeLabels(iso, now = Date.now(), locale = defaultLocale()) {
+  if (!toDate(iso)) return null
+  const relative = relativeTime(iso, now, locale)
+  const full = dateTimeTitle(iso, locale)
+  return { relative, exact: absoluteTime(iso, locale), full, spoken: `${relative} (${full})` }
 }
 
 /** @param {number|null|undefined} n */

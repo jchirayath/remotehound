@@ -4,15 +4,49 @@
  * All overlays use the native <dialog> element with showModal(), which gives focus trapping, inert
  * background, Escape to close and top-layer stacking for free. Focus returns to the element that
  * opened the overlay. On compact widths the drawer becomes a bottom sheet (CSS only).
+ *
+ * Footer order is the same everywhere (actionOrder): Cancel on the left, any other actions next, the
+ * main action on the right. Drawers take `actions` and build that row themselves; screens never lay
+ * out footer buttons by hand.
  */
 import { h, uid } from './dom.js'
 import { icon } from './icons.js'
 import { focusSpot, returnFocus } from './focus.js'
 
 /**
+ * The order of a dialog's or drawer's footer buttons: Cancel first (left), then the secondary
+ * actions, then the main action last (right). Falsy entries are dropped.
+ * @template T
+ * @param {{cancel?:T|null, secondary?:(T|null|false)[]|T|null, primary?:T|null}} parts
+ * @returns {T[]}
+ */
+export function actionOrder({ cancel = null, secondary = [], primary = null }) {
+  return [cancel, ...[].concat(secondary), primary].filter(Boolean)
+}
+
+/**
+ * @typedef {{primary?:Node|null, secondary?:(Node|null|false)[]|Node|null, cancel?:string|false}} FooterActions
+ *  cancel: the label of the button that closes without acting ('Cancel' by default, 'Close' where
+ *  nothing is pending); false for none (a "Done" footer).
+ */
+
+/**
+ * A footer button row in actionOrder. The cancel button calls `close`.
+ * @param {() => void} close
+ * @param {FooterActions} [actions]
+ */
+export function footerActions(close, actions = {}) {
+  const label = actions.cancel === undefined ? 'Cancel' : actions.cancel
+  const cancel = label === false ? null
+    : h('button', { type: 'button', class: 'btn btn--ghost', 'data-action': 'cancel', onClick: () => close() }, h('span', { class: 'btn__label' }, label))
+  return h('div', { class: 'btn-row', 'data-footer': '' }, actionOrder({ cancel, secondary: actions.secondary, primary: actions.primary }))
+}
+
+/**
  * Open a drawer (side panel; bottom sheet on phones).
- * @param {{title:string|Node, content:Node, footer?:Node, onClose?:()=>void, size?:'md'|'lg', className?:string, headerExtra?:Node}} opts
- * @returns {{el: HTMLDialogElement, body: HTMLElement, close: () => void, setTitle:(t:string)=>void}}
+ * @param {{title:string|Node, content:Node, actions?:FooterActions, onClose?:()=>void, size?:'md'|'lg', className?:string, headerExtra?:Node}} opts
+ *  actions: the footer (see footerActions); leave it out for a drawer without one.
+ * @returns {{el: HTMLDialogElement, body: HTMLElement, footer: HTMLElement|null, close: () => void, setTitle:(t:string)=>void}}
  */
 export function drawer(opts) {
   const titleId = uid('drawer-title')
@@ -21,11 +55,12 @@ export function drawer(opts) {
   const title = h('h2', { id: titleId, class: 'drawer__title' }, opts.title)
   const body = h('div', { class: 'drawer__body' }, opts.content)
   const closeBtn = h('button', { type: 'button', class: 'btn btn--ghost btn--icon', 'aria-label': 'Close', onClick: () => close() }, icon('action.close'))
+  const footer = opts.actions ? footerActions(() => close(), opts.actions) : null
   const el = h('dialog', { class: ['drawer', opts.size === 'lg' && 'drawer--lg', opts.className], 'aria-labelledby': titleId },
     h('div', { class: 'drawer__panel' },
       h('header', { class: 'drawer__header' }, title, opts.headerExtra || null, closeBtn),
       body,
-      opts.footer ? h('footer', { class: 'drawer__footer' }, opts.footer) : null))
+      footer ? h('footer', { class: 'drawer__footer' }, footer) : null))
   let closed = false
   function close() {
     if (closed) return
@@ -40,7 +75,7 @@ export function drawer(opts) {
   el.addEventListener('click', (ev) => { if (ev.target === el) close() })
   document.body.append(el)
   el.showModal()
-  return { el, body, close, setTitle: (t) => { title.textContent = t } }
+  return { el, body, footer, close, setTitle: (t) => { title.textContent = t } }
 }
 
 /**
@@ -72,9 +107,9 @@ export function confirmDialog(opts) {
       h('h2', { id: titleId, class: 'confirm__title' }, opts.title),
       opts.body ? h('div', { id: descId, class: 'confirm__body' }, opts.body) : null,
       typedField,
-      h('div', { class: 'confirm__actions' },
-        h('button', { type: 'submit', class: 'btn btn--secondary', value: 'cancel', formnovalidate: true }, opts.cancelLabel || 'Cancel'),
-        okBtn))
+      h('div', { class: 'confirm__actions' }, actionOrder({
+        cancel: h('button', { type: 'submit', class: 'btn btn--secondary', value: 'cancel', formnovalidate: true }, opts.cancelLabel || 'Cancel'),
+        primary: okBtn })))
     const el = h('dialog', { class: 'confirm', 'aria-labelledby': titleId, 'aria-describedby': opts.body ? descId : null, role: 'alertdialog' }, form)
     el.addEventListener('close', () => {
       const ok = el.returnValue === 'ok'

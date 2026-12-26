@@ -335,7 +335,7 @@ func str(m map[string]any, keys ...string) string {
 	return s
 }
 
-// clean keeps a database string printable and short: it ends up in e-mail
+// clean keeps a database string printable and short: it ends up in email
 // subjects and push messages.
 func clean(s string) string {
 	s = strings.Map(func(r rune) rune {

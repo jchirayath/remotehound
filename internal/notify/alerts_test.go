@@ -22,7 +22,7 @@ func TestPasskeyLoginTurnedOnIsMailed(t *testing.T) {
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Passkey sign-in turned on: Ada laptop (device:dev_ada)") ||
 		!strings.Contains(m.msgs[0].body, "Account: ada") || !strings.Contains(m.msgs[0].body, "https://rh.example.com/devices/dev_ada") {
-		t.Fatalf("e-mails: %+v", m.msgs)
+		t.Fatalf("emails: %+v", m.msgs)
 	}
 }
 
@@ -70,17 +70,17 @@ func TestNewAddressIsMailedUnderTheHourlyCap(t *testing.T) {
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Device connected from a new address: Ada laptop (device:dev_ada) from 198.51.100.5") ||
 		!strings.Contains(m.msgs[0].body, "Previous address: 203.0.113.7") || !strings.Contains(m.msgs[0].body, "https://rh.example.com/devices/dev_ada") {
-		t.Fatalf("e-mails: %+v", m.msgs)
+		t.Fatalf("emails: %+v", m.msgs)
 	}
 	// One device from address after address (a roaming laptop, or a stolen
-	// key) gets perSourceHour e-mails an hour, not the whole shared cap.
+	// key) gets perSourceHour emails an hour, not the whole shared cap.
 	flood := instantPerHour + 5
 	for i := 0; i < flood; i++ {
 		n.OnAudit(ev("192.0.2." + strconv.Itoa(i)))
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != perSourceHour {
-		t.Fatalf("one device: instant e-mails = %d, want %d", len(m.msgs), perSourceHour)
+		t.Fatalf("one device: instant emails = %d, want %d", len(m.msgs), perSourceHour)
 	}
 	// Many devices still share the hourly cap.
 	many := instantPerHour
@@ -89,7 +89,7 @@ func TestNewAddressIsMailedUnderTheHourlyCap(t *testing.T) {
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != instantPerHour {
-		t.Fatalf("many devices: instant e-mails = %d, want the cap %d", len(m.msgs), instantPerHour)
+		t.Fatalf("many devices: instant emails = %d, want the cap %d", len(m.msgs), instantPerHour)
 	}
 	_ = n.Digest(context.Background())
 	folded := (flood - (perSourceHour - 1)) + (many - (instantPerHour - perSourceHour))
@@ -99,7 +99,7 @@ func TestNewAddressIsMailedUnderTheHourlyCap(t *testing.T) {
 }
 
 // A copied knock command opening address after address gets perSourceHour
-// e-mails an hour from the shared budget, not all of it.
+// emails an hour from the shared budget, not all of it.
 func TestKnockOpeningsAreCappedPerCredential(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	n, m := newN(&now)
@@ -108,7 +108,7 @@ func TestKnockOpeningsAreCappedPerCredential(t *testing.T) {
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != perSourceHour {
-		t.Fatalf("knock e-mails = %d, want %d", len(m.msgs), perSourceHour)
+		t.Fatalf("knock emails = %d, want %d", len(m.msgs), perSourceHour)
 	}
 	if len(n.sentTimes) != perSourceHour {
 		t.Fatalf("shared budget used %d, want %d", len(n.sentTimes), perSourceHour)

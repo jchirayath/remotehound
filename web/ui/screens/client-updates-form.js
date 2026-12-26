@@ -48,7 +48,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
           h('span', { class: 'muted' }, `${KIND_LABELS[c.kind] || c.kind} · ${c.source === 'project' ? 'from the project, built into this server' : `uploaded by ${c.uploaded_by}`} · signed with key `, h('span', { class: 'mono' }, c.key_id)),
           c.reason ? h('span', { class: 'muted' }, `Not sent: ${c.reason}.`) : null),
         badge(c.offered ? 'Offered' : 'Not offered', c.offered ? 'success' : 'neutral'),
-        writable && c.source === 'upload' ? iconButton({ icon: 'action.delete', label: `Remove client v${c.version}`, size: 'sm', onClick: () => removeVersion(c) }) : null)))
+        writable && c.source === 'upload' ? iconButton({ icon: 'action.delete', label: `Delete client v${c.version}`, size: 'sm', onClick: () => removeVersion(c) }) : null)))
       : emptyState('settings.client_versions')
 
     replace(box,
@@ -108,8 +108,8 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
   }
 
   async function removeVersion(c) {
-    if (!await confirmDialog({ title: `Remove client v${c.version}?`, body: 'It is no longer sent to devices. Devices that have it keep it.', confirmLabel: 'Remove version', tone: 'danger' })) return
-    try { await api.del(`/api/v1/client-updates/versions/${encodeURIComponent(c.id)}`); toast(`Client v${c.version} removed`, { tone: 'success' }) } catch (err) { toastError(err) }
+    if (!await confirmDialog({ title: `Delete client v${c.version}?`, body: 'It is no longer sent to devices. Devices that have it keep it.', confirmLabel: 'Delete version', tone: 'danger' })) return
+    try { await api.del(`/api/v1/client-updates/versions/${encodeURIComponent(c.id)}`); toast(`Client v${c.version} deleted`, { tone: 'success' }) } catch (err) { toastError(err) }
     load()
   }
 
@@ -138,7 +138,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
       h('p', { class: 'muted' }, 'Only devices that enroll from now on get this key. Devices that are already enrolled follow when they get an update that names it, signed with a key they trust.'), f.el)
     const save = button({ label: 'Add key', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'cu-key-form')
-    const d = drawer({ title: 'Add a public key', content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    const d = drawer({ title: 'Add a public key', content: form, actions: { primary: save } })
     f.input.focus()
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()

@@ -9,7 +9,7 @@ test('ownedSummary names what a user created, singular and plural, and nothing w
   assert.equal(ownedSummary({ notify_channels: 2, provisioning_codes: 1, knock_commands: 3 }), '2 notification channels, 1 provisioning code, 3 knock commands')
 })
 
-test('sharedEmailNote explains what is kept because another user has the same e-mail', () => {
+test('sharedEmailNote explains what is kept because another user has the same email', () => {
   assert.equal(sharedEmailNote(null), '')
   assert.equal(sharedEmailNote({ shared_email: 0 }), '')
   assert.match(sharedEmailNote({ shared_email: 1 }), /^1 more was made .* so it is kept\./)

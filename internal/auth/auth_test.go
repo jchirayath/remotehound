@@ -285,9 +285,9 @@ func TestRolesMapJITAndDenyByDefault(t *testing.T) {
 	}
 }
 
-// Role mapping never creates a second user with an e-mail another user has:
-// an IdP can supply any preferred_username (unverified), and e-mails decide
-// who is matched and whose things are revoked. Without an e-mail, or with a
+// Role mapping never creates a second user with an email another user has:
+// an IdP can supply any preferred_username (unverified), and emails decide
+// who is matched and whose things are revoked. Without an email, or with a
 // new one, it still creates the user.
 func TestRolesMapNeverDuplicatesAnEmail(t *testing.T) {
 	a := newAuth(t)
@@ -307,11 +307,11 @@ func TestRolesMapNeverDuplicatesAnEmail(t *testing.T) {
 		t.Fatalf("users = %d, want 1", n)
 	}
 	if u, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-new", Email: "new@corp.example", Groups: []string{"rh-ops"}}, "", true); err != nil || u.Role != model.RoleOperator {
-		t.Fatalf("a new e-mail was refused: %v", err)
+		t.Fatalf("a new email was refused: %v", err)
 	}
 	// The same refusal on the proxy path (resolved on every request).
 	if _, err := a.Resolve(context.Background(), Identity{Provider: "proxy", Subject: "admin@corp.example", Email: "admin@corp.example", Groups: []string{"rh-ops"}}, "", false); apierr.As(err) == nil {
-		t.Fatal("proxy identity duplicated an e-mail")
+		t.Fatal("proxy identity duplicated an email")
 	}
 	// Unverified look-alikes that case folding cannot catch: a zero-width
 	// space, a trailing space, a Cyrillic "а". A verified one is not ours to judge.
@@ -321,7 +321,7 @@ func TestRolesMapNeverDuplicatesAnEmail(t *testing.T) {
 		}
 	}
 	if _, err := a.Resolve(context.Background(), Identity{Provider: "oidc", Subject: "o-v", Email: "v@corp.example", EmailVerified: true, Groups: []string{"rh-ops"}}, "", true); err != nil {
-		t.Fatalf("verified e-mail refused: %v", err)
+		t.Fatalf("verified email refused: %v", err)
 	}
 }
 

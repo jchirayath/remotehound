@@ -422,7 +422,7 @@ type userView struct {
 	// Owns: what the user made that keeps working without them (GET one user
 	// only), so whoever deletes them can revoke it too.
 	Owns *ownedCounts `json:"owns,omitempty"`
-	// EmailShared: another user has the same e-mail (left from before e-mails
+	// EmailShared: another user has the same email (left from before emails
 	// were kept unique). Shown on the Users screen to clean up; omitted when false.
 	EmailShared bool `json:"email_shared,omitempty"`
 }
@@ -436,7 +436,7 @@ type ownedCounts struct {
 	ProvisioningCodes int `json:"provisioning_codes"`
 	KnockCommands     int `json:"knock_commands"`
 	// SharedEmail: channels and knock commands recorded under this user's
-	// e-mail while another user has the same e-mail. They are not counted (or
+	// email while another user has the same email. They are not counted (or
 	// revoked) as this user's; the console says so, to review them by hand.
 	SharedEmail int `json:"shared_email"`
 }
@@ -446,8 +446,8 @@ type ownedCounts struct {
 // Channels and knock credentials record the creator's email, provisioning
 // codes their ID.
 func owned(st *model.State, u *model.User) (channels, codes, knocks []string, shared int) {
-	// Channels and knock commands record the creator's e-mail, and nothing keeps
-	// e-mails unique (an IdP can supply any preferred_username). The e-mail
+	// Channels and knock commands record the creator's email, and nothing keeps
+	// emails unique (an IdP can supply any preferred_username). The email
 	// counts only while no other user has it, so deleting a look-alike never
 	// takes the real owner's channels or knock commands with it.
 	byEmail := u.Email != ""
@@ -777,7 +777,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	removedKeys := 0
 	var channels, codes, knocks []string
 	var closed map[string]int // knock openings closed, per knock command
-	keptShared := 0           // left in place: recorded under an e-mail another user shares
+	keptShared := 0           // left in place: recorded under an email another user shares
 	err := s.Store.Update(func(st *model.State) error {
 		u, ok := st.Users[id]
 		if !ok {

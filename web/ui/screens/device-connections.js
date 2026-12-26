@@ -6,7 +6,7 @@
 import { h, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { badge, grid, load, relTime, segmented, statCard } from '../lib/ui.js'
-import { absoluteTime, between, duration, number } from '../lib/format.js'
+import { between, duration, number } from '../lib/format.js'
 import { RANGES, rangeLabel, rangeOf, reasonLabel, uptimeText } from '../lib/connections-data.js'
 import { timeline, timelineLegend, timelineReadout } from '../lib/timeline.js'
 
@@ -50,7 +50,7 @@ export function connectionsTab(panel, o) {
     exportName: `connections-${o.device.name}`,
     load: ({ pageToken, signal }) => api.get(`${path}/connections`, { page_size: 50, page_token: pageToken }, { signal }),
     columns: [
-      { id: 'started_at', label: 'Connected', primary: true, render: (c) => absoluteTime(c.started_at) },
+      { id: 'started_at', label: 'Connected', primary: true, render: (c) => relTime(c.started_at) },
       { id: 'ended_at', label: 'Closed', render: (c) => (c.ended_at ? relTime(c.ended_at) : badge('Connected now', 'success', 'status.success')) },
       { id: 'duration', label: 'Duration', align: 'end', value: (c) => between(c.started_at, c.ended_at), render: (c) => duration(between(c.started_at, c.ended_at)) },
       { id: 'reason', label: 'Why it closed', value: (c) => reasonLabel(c) },

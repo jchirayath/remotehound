@@ -120,7 +120,7 @@ Admin-written POSIX sh scripts, at most 64 KiB, versioned. Each version has a **
 
 ### Reference scripts
 
-**New script → Start from a reference script** fills the form with a ready-made script for macOS and Linux. Read it, change it if you like, and save it: it becomes your own script, and runs like any other (as root, on devices at level custom).
+**Add script → Start from a reference script** fills the form with a ready-made script for macOS and Linux. Read it, change it if you like, and save it: it becomes your own script, and runs like any other (as root, on devices at level custom).
 
 | Script | What it does |
 |---|---|
@@ -135,7 +135,7 @@ Admin-written POSIX sh scripts, at most 64 KiB, versioned. Each version has a **
 
 ## Notifications
 
-When runs fail, admins get an e-mail in the **tasks** category (**Profile → E-mail notifications**): the first failure of a schedule is sent at once, further failures are summarized, within the same limit of 20 e-mails an hour as other notifications.
+When runs fail, admins get an email in the **tasks** category (**Profile → Email notifications**): the first failure of a schedule is sent at once, further failures are summarized, within the same limit of 20 emails an hour as other notifications.
 
 ## Who can do what
 

@@ -75,7 +75,7 @@ A later clean report does **not** lift it; only an admin's Clear does.
 - **Open sessions are not ended.** End them from the device's Sessions tab if you need to.
 - **Tasks still run**, so you can check and fix the machine (run a full scan, update signatures, look
   at the protection's own history).
-- Admins get an e-mail (notification category *Device at risk*), at once.
+- Admins get an email (notification category *Device at risk*), at once.
 
 ### Connect anyway
 
@@ -84,7 +84,7 @@ your passkey whatever the step-up policy (a confirmation covers 5 minutes), and 
 in the audit log as an override. Operators and viewers cannot.
 
 Clear and Connect anyway only accept a passkey you added **at least 24 hours ago**, so that a passkey
-someone else added to your account is noticed first (you and the admins get an e-mail when one is added).
+someone else added to your account is noticed first (you and the admins get an email when one is added).
 
 ## Clearing a device
 

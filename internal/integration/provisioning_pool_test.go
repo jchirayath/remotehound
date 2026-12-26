@@ -3,7 +3,7 @@ package integration
 // Keep only the newest N machines (ADR-0011 addendum) end to end: real
 // enrollments with a provisioning code whose machines get a new hostname on
 // every rebuild (AVD), the oldest offline pool members deleted by the system
-// (audited, e-mailed), online, recently active, other codes' and other
+// (audited, emailed), online, recently active, other codes' and other
 // groups' devices kept, admin-only creation, validation and step-up.
 //
 // @kind:integration
@@ -140,7 +140,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 	if strings.Contains(dump, c.Data.Code[4:]) {
 		t.Fatal("the provisioning code reached the audit log")
 	}
-	// The new-device e-mail lists it.
+	// The new-device email lists it.
 	if err := h.app.Notifier.SendQueued(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestProvisioningKeepNewestTrimsTheOldestOfflinePoolMembers(t *testing.T) {
 		}
 	}
 	if !mailed {
-		t.Fatalf("no e-mail lists the trimmed entry: %+v", m.all())
+		t.Fatalf("no email lists the trimmed entry: %+v", m.all())
 	}
 
 	// Recent-activity guard: d5 then d6 enroll back to back; d4 (enrolled

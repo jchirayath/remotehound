@@ -23,7 +23,7 @@ const (
 	CatTasks    = "tasks"    // device task runs that failed (ADR-0007)
 	CatHealth   = "health"   // devices that newly turned critical on a health rule (ADR-0010)
 	// CatDeviceStatus: a device whose alert switches are on came online or
-	// went offline (internal/presence decides; one e-mail each).
+	// went offline (internal/presence decides; one email each).
 	CatDeviceStatus = "device_status"
 	// CatPosture: a device was quarantined because its own protection
 	// reported a threat, or an admin marked it (ADR-0015).
@@ -48,12 +48,12 @@ const (
 )
 
 const (
-	maxQueue          = 500       // instant e-mails waiting (beyond: counted into the digest)
-	instantPerHour    = 20        // instant e-mails per hour, all kinds without a budget of their own (beyond: digest)
-	statusPerHour     = 10        // device online/offline e-mails per hour, a budget of their own (beyond: digest)
-	posturePerHour    = 10        // "device at risk" e-mails per hour, a budget of their own (beyond: digest)
+	maxQueue          = 500       // instant emails waiting (beyond: counted into the digest)
+	instantPerHour    = 20        // instant emails per hour, all kinds without a budget of their own (beyond: digest)
+	statusPerHour     = 10        // device online/offline emails per hour, a budget of their own (beyond: digest)
+	posturePerHour    = 10        // "device at risk" emails per hour, a budget of their own (beyond: digest)
 	integrityPerHour  = 10        // integrity signals per hour, a budget of their own (beyond: digest)
-	taskFailQuiet     = time.Hour // one e-mail per task schedule per hour; more failures go into the digest
+	taskFailQuiet     = time.Hour // one email per task schedule per hour; more failures go into the digest
 	taskFailKind      = "Device task runs that failed (see Tasks → History)"
 	DigestInterval    = 15 * time.Minute
 	topSourcesPerKind = 5
@@ -71,7 +71,7 @@ type Counters struct {
 	TopKnockMisses  map[string]int64 // since the last read: "addr (whose knock)" → wrong-port datagrams
 }
 
-// Notifier turns audit events into e-mails. Safe for concurrent use.
+// Notifier turns audit events into emails. Safe for concurrent use.
 type Notifier struct {
 	Mailer     Mailer                         // nil: notifications off
 	Recipients func(category string) []string // admin addresses not opted out of category
@@ -141,7 +141,7 @@ type targets struct{ channels, addrs []string }
 
 func (t *targets) empty() bool { return t == nil || len(t.channels)+len(t.addrs) == 0 }
 
-// maxSendAttempts bounds how often a queued e-mail is tried (job notify-send,
+// maxSendAttempts bounds how often a queued email is tried (job notify-send,
 // every 10 s): a short SMTP or channel outage delays it, a lasting one drops it.
 const maxSendAttempts = 3
 
@@ -201,12 +201,12 @@ func (n *Notifier) now() time.Time {
 	return time.Now()
 }
 
-// Configured reports whether anything can be delivered (e-mail or a channel).
+// Configured reports whether anything can be delivered (email or a channel).
 func (n *Notifier) Configured() bool {
 	return n != nil && (n.Mailer != nil || n.nChannels.Load() > 0)
 }
 
-// EmailConfigured reports whether e-mail (SMTP) is set up.
+// EmailConfigured reports whether email (SMTP) is set up.
 func (n *Notifier) EmailConfigured() bool { return n != nil && n.Mailer != nil }
 
 // SetChannels replaces the opened push/chat channels (at start and after an
@@ -286,9 +286,9 @@ var securityKinds = map[string]string{
 	"passkey.delete|success":  "Passkeys removed",
 	"stepup.recovery|success": "Step-up turned off by RH_STEPUP_RECOVERY",
 	"firewall.ban|success":    "Addresses banned automatically on the protected ports",
-	// ADR-0015: a quarantine lifted (the instant e-mail went out when it began).
+	// ADR-0015: a quarantine lifted (the instant email went out when it began).
 	"device.posture_clear|success": "Devices cleared after being at risk",
-	// ADR-0020 §5: public links that ended (the instant e-mail went out when
+	// ADR-0020 §5: public links that ended (the instant email went out when
 	// each was made; the digest also says how many are live).
 	"service.public_revoke|success": "Public links revoked",
 	"service.public_end|success":    "Public links that ended (expired, sharing withdrawn, device or service changed)",
@@ -671,8 +671,8 @@ func ownerRef(attrs map[string]any) string {
 }
 
 // taskFailedLocked: the first failure of a task schedule in an hour is an
-// instant e-mail (category tasks, under the hourly cap); the rest are a
-// digest line, so a fleet-wide failure is one e-mail plus a count.
+// instant email (category tasks, under the hourly cap); the rest are a
+// digest line, so a fleet-wide failure is one email plus a count.
 func (n *Notifier) taskFailedLocked(e audit.Event) {
 	sch, _ := e.Attrs["schedule_id"].(string)
 	key := "task|" + sch
@@ -797,14 +797,14 @@ func (n *Notifier) countLocked(kind, src string) {
 	}
 }
 
-// queueLocked adds an instant e-mail, or folds it into the digest when the
+// queueLocked adds an instant email, or folds it into the digest when the
 // hourly cap or the queue is full (a burst of real events stays readable).
 //
 // The categories in ownBudget have an hourly budget of their own and never
 // use the shared one: devices drive their volume (online/offline notices,
 // which operators can also switch on in bulk; a fleet-wide false positive
 // putting many devices at risk), so they must not be able to push
-// new-device, firewall or knock e-mails into the digest (THREAT_MODEL D3).
+// new-device, firewall or knock emails into the digest (THREAT_MODEL D3).
 func (n *Notifier) queueLocked(resource, category string, m message) {
 	now := n.now()
 	budget, limit := &n.sentTimes, instantPerHour
@@ -855,15 +855,15 @@ func (n *Notifier) queueLocked(resource, category string, m message) {
 	n.queue = append(n.queue, instant{resource: resource, category: category, msg: m})
 }
 
-// ownBudget: categories with an hourly e-mail budget of their own (see
+// ownBudget: categories with an hourly email budget of their own (see
 // queueLocked).
 var ownBudget = map[string]int{CatDeviceStatus: statusPerHour, CatPosture: posturePerHour, CatIntegrity: integrityPerHour}
 
-// loginPerDeviceHour: "passkey sign-in turned on" e-mails per device and hour.
+// loginPerDeviceHour: "passkey sign-in turned on" emails per device and hour.
 const loginPerDeviceHour = 3
 
-// perSourceHour: "connected from a new address" e-mails per device, and
-// "knock opened an address" e-mails per knock credential, per hour; more are
+// perSourceHour: "connected from a new address" emails per device, and
+// "knock opened an address" emails per knock credential, per hour; more are
 // counted in the digest. They still use the shared budget, so one device or
 // copied knock command cannot use it all (THREAT_MODEL D3).
 const perSourceHour = 3
@@ -901,7 +901,7 @@ func (n *Notifier) foldLocked(category string) {
 	n.stats.Folded++
 }
 
-// SendQueued sends waiting instant e-mails (job notify-send, every 10 s).
+// SendQueued sends waiting instant emails (job notify-send, every 10 s).
 func (n *Notifier) SendQueued(ctx context.Context) error {
 	if !n.Configured() {
 		return nil
@@ -962,7 +962,7 @@ func (n *Notifier) SendQueued(ctx context.Context) error {
 }
 
 // Digest builds and sends the security digest when something happened
-// (job notify-digest, every 15 min). Nothing to report: no e-mail.
+// (job notify-digest, every 15 min). Nothing to report: no email.
 func (n *Notifier) Digest(ctx context.Context) error {
 	if !n.Configured() {
 		return nil
@@ -1037,7 +1037,7 @@ func (n *Notifier) Digest(ctx context.Context) error {
 		items = append(items, item{text: fmt.Sprintf("%s: %d", c, dg.foldedBy[c])})
 	}
 	held := message{kind: kindNotice, title: fmt.Sprintf("%d alerts held back", total),
-		lead:  "More alerts arrived than the hourly e-mail limit allows. These were counted instead of sent one by one; the detail is in the audit log.",
+		lead:  "More alerts arrived than the hourly email limit allows. These were counted instead of sent one by one; the detail is in the audit log.",
 		items: items, action: "Open the audit log", url: n.link("/audit")}
 	if err := n.deliverExcept(ctx, names, CatSecurity, held); err != nil && firstErr == nil {
 		firstErr = err
@@ -1049,11 +1049,11 @@ func (n *Notifier) Digest(ctx context.Context) error {
 type healthLine struct{ resource, title, reason string }
 
 // blockedAlarm: blocked-packet growth per profile in one digest window that
-// is worth an e-mail on its own (a scan or a flood, not background noise).
+// is worth an email on its own (a scan or a flood, not background noise).
 const blockedAlarm = 500
 
 // knockMissAlarm: wrong-port knock datagrams in one digest window worth an
-// e-mail on their own. A device that loses its first datagram on flaky Wi-Fi
+// email on their own. A device that loses its first datagram on flaky Wi-Fi
 // makes 2, a wrong clock 3; a port spray makes many more.
 const knockMissAlarm = 5
 
@@ -1110,7 +1110,7 @@ func renderDigest(dg digest, prev, cur Counters, now time.Time, auditURL, firewa
 			cats = append(cats, fmt.Sprintf("%s %d", c, k))
 		}
 		sort.Strings(cats)
-		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d e-mails an hour, %d device online/offline or %d devices at risk): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, posturePerHour, dg.folded, strings.Join(cats, ", ")))
+		lines = append(lines, fmt.Sprintf("- Events not mailed one by one (over %d emails an hour, %d device online/offline or %d devices at risk): %d (%s) — see the Audit screen", instantPerHour, statusPerHour, posturePerHour, dg.folded, strings.Join(cats, ", ")))
 		alarm = true
 	}
 	if !alarm || len(lines) == 0 {
@@ -1190,7 +1190,7 @@ func topSources64(m map[string]int64) string {
 }
 
 // deliver sends one message to every recipient of category: each admin's
-// e-mail (when SMTP is set up) and each channel that takes the category.
+// email (when SMTP is set up) and each channel that takes the category.
 func (n *Notifier) deliver(ctx context.Context, category string, m message) error {
 	return n.deliverAny(ctx, []string{category}, m)
 }
@@ -1272,22 +1272,22 @@ func (n *Notifier) deliverTo(ctx context.Context, categories []string, except st
 		}
 		n.mu.Unlock()
 		if err != nil {
-			logx.L().WarnContext(ctx, "Notification e-mail not sent", logx.Event("notify.failed"), slog.String("app.category", category), logx.Err(err))
+			logx.L().WarnContext(ctx, "Notification email not sent", logx.Event("notify.failed"), slog.String("app.category", category), logx.Err(err))
 		} else {
-			logx.L().InfoContext(ctx, "Notification e-mail sent", logx.Event("notify.sent"), slog.String("app.category", category))
+			logx.L().InfoContext(ctx, "Notification email sent", logx.Event("notify.sent"), slog.String("app.category", category))
 		}
 	}
 	return failed, firstErr
 }
 
-// Test sends a test e-mail to one address (Settings → Send test e-mail).
+// Test sends a test email to one address (Settings → Send test email).
 func (n *Notifier) Test(ctx context.Context, to string) error {
 	if !n.EmailConfigured() {
-		return fmt.Errorf("e-mail is not configured (RH_SMTP_HOST is empty)")
+		return fmt.Errorf("email is not configured (RH_SMTP_HOST is empty)")
 	}
-	m := message{kind: kindNotice, title: "Test e-mail", lead: "This is a test from RemoteHound. If you can read it, notifications can reach you.",
+	m := message{kind: kindNotice, title: "Test email", lead: "This is a test from RemoteHound. If you can read it, notifications can reach you.",
 		action: "Open settings", url: n.link("/settings")}
-	err := n.Mailer.Send(ctx, to, m.subject(), m.text(), m.html("Sent from Settings → Send test e-mail.", ""))
+	err := n.Mailer.Send(ctx, to, m.subject(), m.text(), m.html("Sent from Settings → Send test email.", ""))
 	n.mu.Lock()
 	if err != nil {
 		n.stats.Failed++

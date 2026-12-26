@@ -49,8 +49,8 @@ for (const path of SCREENS) {
 
 test('@feature:help @feature:groups drawers, confirm dialogs and the help panel keep full-size targets', async ({ page }) => {
   await open(page, '/groups')
-  await page.getByRole('button', { name: 'New group' }).click() // a drawer with a form
-  await expect(page.getByRole('dialog', { name: 'New group' })).toBeVisible()
+  await page.getByRole('button', { name: 'Add group' }).click() // a drawer with a form
+  await expect(page.getByRole('dialog', { name: 'Add a group' })).toBeVisible()
   expect(await smallTargets(page)).toEqual([])
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /^Delete / }).first().click() // a confirm dialog

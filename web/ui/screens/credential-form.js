@@ -75,7 +75,7 @@ export function openCredentialForm(o = {}) {
   const d = drawer({
     title: o.existing ? `Edit my login · ${o.existing.device_name || o.existing.device_id}` : 'Save my own login',
     content: form,
-    footer: h('div', { class: 'btn-row' }, remove, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save),
+    actions: { secondary: [remove], primary: save },
   })
 
   if (!o.existing) {

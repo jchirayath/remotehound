@@ -31,14 +31,14 @@ import (
 // idempotent and safe to "Run now" from the Debug screen.
 func (a *App) registerJobs() {
 	// Always registered: push/chat channels can be added at runtime (the
-	// jobs do nothing while neither e-mail nor a channel is set up).
+	// jobs do nothing while neither email nor a channel is set up).
 	{
 		a.Jobs.Register(jobs.Job{
-			Name: notify.SendJob, Description: "Sends queued notifications to admins' e-mail and to push/chat channels (new devices, new device addresses, firewall changes).",
+			Name: notify.SendJob, Description: "Sends queued notifications to admins' email and to push/chat channels (new devices, new device addresses, firewall changes).",
 			Interval: 10 * time.Second, Timeout: 2 * time.Minute, Quiet: true, Run: a.Notifier.SendQueued,
 		})
 		a.Jobs.Register(jobs.Job{
-			Name: notify.DigestJob, Description: "Sends the security digest e-mail when something happened in the last 15 minutes (refused/forged knocks, wrong codes, failed sign-ins, blocked-traffic spikes).",
+			Name: notify.DigestJob, Description: "Sends the security digest email when something happened in the last 15 minutes (refused/forged knocks, wrong codes, failed sign-ins, blocked-traffic spikes).",
 			Interval: notify.DigestInterval, Timeout: 2 * time.Minute, Run: a.Notifier.Digest,
 		})
 	}
@@ -180,7 +180,7 @@ func (a *App) registerJobs() {
 			n, err := a.Audit.Verify()
 			if err != nil {
 				logx.L().ErrorContext(ctx, "Audit chain verification failed", logx.Event("audit.verify"), logx.Err(err))
-				a.auditBroken.report(ctx, a.Audit, err) // ADR-0018: e-mailed, once per problem
+				a.auditBroken.report(ctx, a.Audit, err) // ADR-0018: emailed, once per problem
 				return err
 			}
 			logx.L().InfoContext(ctx, "Audit chain verified", logx.Event("audit.verify"), slog.Int("app.records", n))

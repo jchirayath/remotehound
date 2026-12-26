@@ -39,7 +39,7 @@ In **Settings → Host firewall**, an admin can turn on **Allow the address a de
 - on the port profile set in **Port profile for enrollment addresses** (default `tunnel`, the device tunnel port);
 - expiring after **Enrollment address stays allowed for** (default 30 days). Edit the entry to keep it longer, or give the device a knock command for when its address changes.
 
-It is recorded in the audit log as an ordinary `firewall.entry_create` with `by: system`, and admins get the usual *Firewall changes* e-mail. Addresses that are never a remote client (loopback, link-local) are skipped, as are profiles the helper does not have.
+It is recorded in the audit log as an ordinary `firewall.entry_create` with `by: system`, and admins get the usual *Firewall changes* email. Addresses that are never a remote client (loopback, link-local) are skipped, as are profiles the helper does not have.
 
 **Why it makes enforcing safe:** without it, a machine enrolled after you switch to enforce redeems its code over HTTPS (not a protected port) and then cannot open its tunnel, because its address is on no list. With it on, the address that just proved a valid enrollment code is allowed on the tunnel port before the device dials it, so new enrollments keep working in enforce mode without anyone watching the Firewall screen. The address comes from the server's one client-address rule (`X-Forwarded-For` only from `RH_TRUSTED_PROXIES`), so a caller cannot choose it; it is one address, not a range, and only someone with a valid code can add it.
 
@@ -62,7 +62,7 @@ Devices enrolled before this (or while knocking was off) do not knock by themsel
 
 For anything else (a person, an app, an older device), give it a **knock command**:
 
-1. Open the device, go to its **Firewall** tab and select **Create knock command**. You can also use **New knock command** in the Knocking section of the Firewall screen, for a person or app.
+1. Open the device, go to its **Firewall** tab and select **Add knock command**. You can also use **Add knock command** in the Knocking section of the Firewall screen, for a person or app.
 2. Choose which protected ports a knock opens and for how long (default 8 hours).
 3. Copy the command. It is **shown only once** because it contains the secret. There is one for macOS/Linux (Terminal) and one for Windows (PowerShell). The Windows command asks for the **knock key** when it runs: copy the key shown under it and paste it at the prompt (it is not shown as you type). This keeps the secret out of PowerShell's history file and logs.
 4. Run it on the device. It sends three small UDP packets to the server; the server checks them and opens the address they came from. The device can then connect.
@@ -83,7 +83,7 @@ With **Settings → Automatic bans** on (off by default), RemoteHound temporaril
 
 A ban lasts 1 hour; an address banned again within 7 days is banned for 24 hours (both adjustable). Bans survive a restart and are lifted by the host firewall itself when they run out.
 
-**Banned now** on this screen lists the bans in force with the reason and counts; **Unban** lifts one at once and forgets its earlier bans. Every ban and unban is in the audit log (`firewall.ban`, `firewall.unban`), and bans appear in the security digest e-mail.
+**Banned now** on this screen lists the bans in force with the reason and counts; **Unban** lifts one at once and forgets its earlier bans. Every ban and unban is in the audit log (`firewall.ban`, `firewall.unban`), and bans appear in the security digest email.
 
 What is never banned:
 

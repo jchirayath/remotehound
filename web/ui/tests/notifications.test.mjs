@@ -1,4 +1,4 @@
-// E-mail notification preferences (ADR-0008): categories match the server, labels and help exist.
+// Email notification preferences (ADR-0008): categories match the server, labels and help exist.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -28,7 +28,7 @@ test('@feature:notifications toggling keeps a clean, ordered opt-out list', () =
 test('@feature:notifications help and docs exist', () => {
   assert.ok(registry.fields['profile.notifications'])
   assert.ok(registry.errors.NOTIFICATIONS_UNAVAILABLE?.fix)
-  for (const d of ['profile.md', 'settings.md']) assert.match(readFileSync(join(root, 'docs', 'user', d), 'utf8'), /E-mail notifications/)
+  for (const d of ['profile.md', 'settings.md']) assert.match(readFileSync(join(root, 'docs', 'user', d), 'utf8'), /Email notifications/)
 })
 
 test('@feature:notifications every server category can be chosen in the UI', () => {

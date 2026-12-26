@@ -9,6 +9,13 @@ Thanks for helping. RemoteHound is remote-access software: correctness and secur
 - Write American English (enrollment, color, organize, canceled), in code and text. A few stored or published names
   keep an older spelling, because renaming them would break saved data or API callers: `firewall_auto_allow_enrolment`,
   `offences`, the run status `cancelled`, the log event `tunnel.enrol`. Leave those alone.
+  Write "email", never "e-mail", in UI copy, docs and messages people read.
+- UI wording: a create button reads "Add <thing>" and its drawer "Add a <thing>". "Delete" destroys the
+  object; "Remove" takes something out of a list while it lives on (an allowlist entry, a role mapping row,
+  a key or passkey RemoteHound stops trusting). Tables show relative times (`relTime`), detail pages and the
+  audit log exact ones (`exactTime`), both from `format.js` `timeLabels`. Drawer and dialog footers come
+  from `footerActions` / `actionOrder` (Cancel left, main action right). Deleting a device, user or group
+  asks for its name (email for a user) to be typed (`confirmDialog({ typed })`).
 - The UI has no build step and no npm dependencies. Colors/sizes come from `design/` tokens; icons from `web/ui/lib/icons.js`; help text from `web/ui/help/registry.json`.
 - Every change ships with tests in the same PR, including the denied path for anything authorized.
   Tag tests with `@feature:<key>`.

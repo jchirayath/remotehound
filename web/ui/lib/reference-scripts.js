@@ -1,5 +1,5 @@
 /**
- * Reference scripts: starting points an admin can pick in the New script form (Tasks → Scripts).
+ * Reference scripts: starting points an admin can pick in the Add script form (Tasks → Scripts).
  * Picking one only fills the form — the admin reads it, may change it, and saves it as their own
  * script, which then runs like any other (root, level custom, SHA-256 checked on the device).
  * Nothing here reaches a device by itself, and the client and the protocol are unchanged.

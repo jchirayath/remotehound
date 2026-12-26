@@ -86,12 +86,12 @@ export default function render(ctx) {
       .catch((err) => f.group_id.setError(optionsUnavailable('Groups', err, 'the default group will be used')))
     const msg = h('div', { class: 'form__msg' })
     const again = String(ctx.query?.name || '').slice(0, 64)
-    if (again) replace(msg, banner('info', `Registering ${again} again`, 'Select Create code, then run the command it shows on that machine. After it joins, delete the old entry if it still exists.'))
+    if (again) replace(msg, banner('info', `Registering ${again} again`, 'Select Add code, then run the command it shows on that machine. After it joins, delete the old entry if it still exists.'))
     const form = h('form', { class: 'form', novalidate: true },
       h('h2', { id: 'enroll-h', class: 'card__title' }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, '1'), 'Choose where the device goes'),
       msg,
       h('div', { class: 'form__grid' }, f.name.el, f.group_id.el, f.expected_os.el, f.mode.el, f.ttl_minutes.el),
-      h('div', { class: 'form__actions' }, button({ label: 'Create code', icon: 'domain.nav.enroll', variant: 'primary', type: 'submit', size: 'lg' })))
+      h('div', { class: 'form__actions' }, button({ label: 'Add code', icon: 'domain.nav.enroll', variant: 'primary', type: 'submit', size: 'lg' })))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -280,7 +280,7 @@ export default function render(ctx) {
       h('span', { class: 'success__mark', 'aria-hidden': 'true' }, icon('domain.object.clock', { size: 'xl' })),
       h('h2', { id: 'enroll-h', class: 'card__title' }, 'This code is no longer valid'),
       h('p', { class: 'muted' }, fieldHelp('enroll.expired')),
-      button({ label: 'Create a new code', icon: 'action.refresh', variant: 'primary', onClick: stepCreate })))
+      button({ label: 'Add a new code', icon: 'action.refresh', variant: 'primary', onClick: stepCreate })))
   }
 
   /* ── code list ── */
@@ -370,7 +370,7 @@ export default function render(ctx) {
       h('p', { class: 'muted' }, `Code ••••${e.code_hint || ''} keeps working; only what it creates changes.`), msg, f.name.el, f.group_id.el, f.expected_os.el)
     const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'enroll-edit-form')
-    const d = drawer({ title: 'Edit enrollment code', content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    const d = drawer({ title: 'Edit enrollment code', content: form, actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)

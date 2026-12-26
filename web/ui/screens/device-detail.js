@@ -29,11 +29,7 @@ import { h, replace, append } from '../lib/dom.js'
 import { icon } from '../lib/icons.js'
 import { api, terminal } from '../lib/api.js'
 import { can, groups, groupMap } from '../lib/session.js'
-import {
-  page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError,
-  banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock,
-  load, optionsUnavailable,
-} from '../lib/ui.js'
+import { page, tabs, button, iconButton, kv, badge, presence, groupPill, osIcon, relTime, field, applyFieldErrors, formError, banner, drawer, confirmDialog, toast, toastError, grid, errorState, skeleton, emptyState, toggle, describeError, copyButton, unmount, linkButton, installScope, codeBlock, load, optionsUnavailable, exactTime } from '../lib/ui.js'
 import { osLabel, osSupport, serviceLabel, DEFAULT_PORTS, absoluteTime, durationMs, bytes, duration, between } from '../lib/format.js'
 import { fieldHelp } from '../lib/help.js'
 import { openSession } from '../lib/connect.js'
@@ -258,7 +254,7 @@ export default function render(ctx) {
     const err = h('div')
     const submit = button({ label, variant: what === 'clear' ? 'primary' : 'danger' })
     const form = h('form', { class: 'form', novalidate: true }, h('p', null, intro), note.el, err)
-    const d = drawer({ title, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), submit) })
+    const d = drawer({ title, content: form, actions: { primary: submit } })
     const send = async (ev) => {
       ev?.preventDefault()
       replace(err)
@@ -301,10 +297,10 @@ export default function render(ctx) {
       ? button({ label: 'Clear…', icon: 'status.success', size: 'sm', variant: 'primary', onClick: openClear })
       : button({ label: 'Mark at risk…', icon: 'status.warning', size: 'sm', variant: 'secondary', onClick: openMark })) : null
     const rows = [
-      ['State', h('span', null, badge(st.label, st.tone, st.icon), rep.at_risk && rep.since ? [' since ', relTime(rep.since)] : null), fieldHelp('device.posture_state')],
-      ['Last check', rep.checked_at ? relTime(rep.checked_at) : 'Never', fieldHelp('device.posture_checked')],
+      ['State', h('span', null, badge(st.label, st.tone, st.icon), rep.at_risk && rep.since ? [' since ', exactTime(rep.since)] : null), fieldHelp('device.posture_state')],
+      ['Last check', exactTime(rep.checked_at), fieldHelp('device.posture_checked')],
     ]
-    if (rep.cleared_at) rows.push(['Last cleared', relTime(rep.cleared_at)])
+    if (rep.cleared_at) rows.push(['Last cleared', exactTime(rep.cleared_at)])
     const findings = rep.findings || []
     const head = h('section', { class: 'card', 'aria-labelledby': 'posture-h' },
       h('div', { class: 'card__head' }, h('h2', { id: 'posture-h', class: 'card__title' }, 'Security posture'), h('div', { class: 'btn-row' }, check, act)),
@@ -366,7 +362,7 @@ export default function render(ctx) {
     else if (device.status === 'pending') append(p.body, banner('info', 'Waiting for the first connection', 'The device has redeemed its code but has not opened its tunnel yet. Check its client logs if this takes more than a minute.'))
     else if (!device.online && device.transport === 'ssh-attended') append(p.body, banner('info', 'This one-time session has ended',
       'Nothing was installed on the machine, so it cannot reconnect by itself. For another session, create a new one-time code. You can delete this entry.',
-      can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Create a new code', icon: 'domain.nav.enroll', size: 'sm' }) : null))
+      can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Add a new code', icon: 'domain.nav.enroll', size: 'sm' }) : null))
     else if (!device.online && device.transport === 'ssh-manual') append(p.body, banner('info', 'This device is not connected',
       'Its tunnel was typed by hand, so it reconnects only when someone at the machine runs the reconnect command it showed when it joined (or a new enrollment command).',
       can('enrollment.create') ? linkButton({ href: `/enroll?name=${encodeURIComponent(device.name)}`, label: 'Get a new command', icon: 'domain.nav.enroll', size: 'sm' }) : null))
@@ -418,15 +414,15 @@ export default function render(ctx) {
         ['Connection code', device.connection_code ? h('strong', { class: 'mono' }, device.connection_code) : null, fieldHelp('device.connection_code')],
         ['Key fingerprint', device.key_fingerprint ? h('span', { class: 'mono wrap' }, device.key_fingerprint) : null, fieldHelp('device.key_fingerprint')],
         ['Last IP', device.last_ip ? h('span', { class: 'mono' }, device.last_ip) : null],
-        ['Last seen', device.online ? h('span', { class: 'live-text' }, 'Now') : relTime(device.last_seen_at)],
-        ['Connected since', device.connected_since ? relTime(device.connected_since) : null],
+        ['Last seen', device.online ? h('span', { class: 'live-text' }, 'Now') : exactTime(device.last_seen_at)],
+        ['Connected since', device.connected_since ? exactTime(device.connected_since) : null],
         ['Install type', h('span', { class: 'cell-stack' }, installScope(device, { long: true }),
           device.install_scope === 'user' && can('enrollment.create')
             ? h('a', { href: `/enroll?name=${encodeURIComponent(device.name)}` }, 'Make it permanent') : null), fieldHelp('device.install_scope')],
         ['Client version', device.client_version ? h('span', { class: 'mono' }, device.client_version) : null],
-        ['Enrolled', absoluteTime(device.created_at)],
+        ['Enrolled', exactTime(device.created_at)],
         device.provisioning_label ? ['Enrolled with', `Enrolled with provisioning code “${device.provisioning_label}”`, fieldHelp('device.provisioning')] : null,
-        ['Updated', relTime(device.updated_at)],
+        ['Updated', exactTime(device.updated_at)],
       ]))
     // Country rules (ADR-0014): it got in from a blocked country (an exemption, or monitor mode).
     if (device.geo_country) {
@@ -573,7 +569,7 @@ export default function render(ctx) {
             s.forwarded ? badge('Forwarded', 'success', 'domain.presence.online') : badge('Not forwarded', 'neutral', 'domain.presence.offline')),
           editable ? h('div', { class: 'svc__actions' },
             iconButton({ icon: 'action.edit', label: `Edit ${serviceLabel(s.kind)}`, onClick: () => serviceForm(s.kind, s) }),
-            iconButton({ icon: 'action.delete', label: `Remove ${serviceLabel(s.kind)}`, onClick: () => removeService(s) })) : null),
+            iconButton({ icon: 'action.delete', label: `Delete ${serviceLabel(s.kind)}`, onClick: () => removeService(s) })) : null),
         kv([
           ['Port on device', h('span', { class: 'mono' }, String(s.remote_port)), fieldHelp('device.remote_port')],
           ['Tunnel port', s.internal_port ? h('span', { class: 'mono' }, String(s.internal_port)) : 'Assigned on first connect', fieldHelp('device.internal_port')],
@@ -613,7 +609,7 @@ export default function render(ctx) {
     save.setAttribute('form', 'cert-form')
     const clear = c.fingerprint ? button({ label: 'Clear pin', icon: 'action.delete', variant: 'ghost', onClick: () => { f.fingerprint.set(''); form.requestSubmit() } }) : null
     const d = drawer({ title: `RDP certificate of ${device.name}`, content: form,
-      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), clear, save) })
+      actions: { secondary: [clear], primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -650,7 +646,7 @@ export default function render(ctx) {
       username: field({ id: 'device.username', label: 'Username', value: svc?.username || '', maxlength: 128, autocomplete: 'off' }),
       password: field({ id: 'device.password', label: 'Password', type: 'password', maxlength: 512, placeholder: svc?.has_credential ? 'Stored — leave empty to keep' : 'Optional' }),
     }
-    const clearPw = svc?.has_credential ? field({ id: 'device.clear_password', label: 'Remove the stored password', type: 'checkbox', value: false }) : null
+    const clearPw = svc?.has_credential ? field({ id: 'device.clear_password', label: 'Delete the stored password', type: 'checkbox', value: false }) : null
     const optWrap = h('fieldset', { class: 'fieldset' }, h('legend', { class: 'field__label' }, 'Options'))
     const optFields = {}
     const paintOptions = () => {
@@ -672,7 +668,7 @@ export default function render(ctx) {
     const save = button({ label: isNew ? 'Add service' : 'Save service', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'svc-form')
     const d = drawer({ title: isNew ? 'Add a service' : `Edit ${serviceLabel(kind)}`, content: form,
-      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+      actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -705,12 +701,12 @@ export default function render(ctx) {
   }
 
   async function removeService(s) {
-    const ok = await confirmDialog({ title: `Remove ${serviceLabel(s.kind)} from ${device.name}?`, body: 'Sessions using it end and the stored credential is deleted. You can add it again later.', confirmLabel: 'Remove service', tone: 'danger' })
+    const ok = await confirmDialog({ title: `Delete ${serviceLabel(s.kind)} on ${device.name}?`, body: 'Sessions using it end and the stored credential is deleted. You can add it again later.', confirmLabel: 'Delete service', tone: 'danger' })
     if (!ok) return
     try {
       const r = await api.del(`${path}/services/${s.kind}`)
       device = keepSingle(r.data) || { ...device, services: device.services.filter(x => x.kind !== s.kind) }
-      toast(`${serviceLabel(s.kind)} removed`, { tone: 'success' })
+      toast(`${serviceLabel(s.kind)} deleted`, { tone: 'success' })
       activeTab = 'services'
       paint()
     } catch (err) { toastError(err) }
@@ -771,7 +767,7 @@ export default function render(ctx) {
         device.last_ip ? h('span', null, 'Last connected from ', h('span', { class: 'mono' }, device.last_ip)) : null,
         writable && device.last_ip ? button({ label: `Allow ${device.last_ip}`, icon: 'action.add', variant: 'primary', size: 'sm', onClick: () => add(device.last_ip) }) : null,
         writable ? button({ label: 'Allow another address', icon: 'action.add', size: 'sm', onClick: () => add('') }) : null,
-        writable && st.knocking ? button({ label: 'Create knock command', icon: 'object.lock', size: 'sm', onClick: () => openKnockForm({ profiles, deviceId: device.id, deviceName: device.name, onSaved: () => g.reload() }) }) : null))
+        writable && st.knocking ? button({ label: 'Add knock command', icon: 'object.lock', size: 'sm', onClick: () => openKnockForm({ profiles, deviceId: device.id, deviceName: device.name, onSaved: () => g.reload() }) }) : null))
     }).catch(err => { if (err?.name !== 'AbortError') replace(intro, formError(err)) })
   }
 
@@ -821,7 +817,7 @@ export default function render(ctx) {
           h('div', { class: 'btn-row' }, collect, iconButton({ icon: 'action.refresh', label: 'Reload health', onClick: reload }))),
         kv([
           ['Status', badge(lv.label, lv.tone, lv.icon), fieldHelp('device.health_status')],
-          ['Inventory', h('span', null, badge(inv.label, inv.tone), rep.collected_at ? [' ', relTime(rep.collected_at)] : null), fieldHelp('device.health_inventory')],
+          ['Inventory', h('span', null, badge(inv.label, inv.tone), rep.collected_at ? [' ', exactTime(rep.collected_at)] : null), fieldHelp('device.health_inventory')],
           ['Daily collection', rep.collect_enabled ? 'On' : 'Off', fieldHelp('device.health_collect')],
         ]),
         rep.inventory === 'tasks_off' ? h('div', null,

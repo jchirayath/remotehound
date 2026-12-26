@@ -8,7 +8,7 @@ import { test, expect, open, a11y } from '../fixtures.mjs'
 async function createCode(page, mode) {
   await open(page, '/enroll')
   await page.getByLabel('Connection type').selectOption(mode)
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await expect(page.getByRole('heading', { name: /type this on the device/i })).toBeVisible()
 }
 
@@ -53,7 +53,7 @@ test('@feature:enroll revoking the waited-on code from the list stops polling it
   const name = `poll-${Date.now()}`
   await open(page, '/enroll')
   await page.getByLabel('Device name (optional)').first().fill(name)
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await expect(page.getByText('Waiting for the device…')).toBeVisible()
   const polls = []
   const onePath = /^\/api\/v1\/enrollments\/enr_[A-Za-z0-9]+$/
@@ -63,7 +63,7 @@ test('@feature:enroll revoking the waited-on code from the list stops polling it
   await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click()
   await expect(page.getByText('Code revoked')).toBeVisible()
   const revokedAt = Date.now()
-  await expect(page.getByRole('button', { name: 'Create code' })).toBeVisible() // back to step 1
+  await expect(page.getByRole('button', { name: 'Add code' })).toBeVisible() // back to step 1
   await page.waitForTimeout(4000) // nosemgrep: std.web.test-fixed-sleep -- proving an absence: no poll within one 3 s interval
   expect(polls.filter(t => t >= revokedAt)).toEqual([])
 })

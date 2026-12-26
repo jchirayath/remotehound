@@ -49,7 +49,7 @@ type Answers struct {
 	Issuer       string // oidc
 	IssuerName   string // oidc
 	SSHPort      string
-	SMTPHost     string // empty = no e-mail alerts
+	SMTPHost     string // empty = no email alerts
 	SMTPPort     string
 	SMTPUser     string
 	SMTPPassword string
@@ -234,9 +234,9 @@ func (r *run) ask(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	r.checkDNS(ctx, a.Domain)
-	if err := r.until(&a.Admin, "Your e-mail address (you become the first admin)?", "", false, func(v string) (string, error) {
+	if err := r.until(&a.Admin, "Your email address (you become the first admin)?", "", false, func(v string) (string, error) {
 		if !emailRE.MatchString(v) {
-			return "", errors.New("must be an e-mail address the sign-in provider confirms for you.")
+			return "", errors.New("must be an email address the sign-in provider confirms for you.")
 		}
 		if strings.Contains(v, "'") { // the env file single-quotes such a value; a quote inside would end it early
 			return "", errors.New("cannot contain a single quote (') here — set RH_BOOTSTRAP_ADMIN yourself after setup (docs/CONFIG.md).")
@@ -285,17 +285,17 @@ func (r *run) ask(ctx context.Context) (map[string]string, error) {
 			return nil, err
 		}
 		env[pfx+"TENANT"] = a.Tenant
-		if strings.Contains(a.Tenant, "-") { // one tenant: are its directory e-mails verified?
+		if strings.Contains(a.Tenant, "-") { // one tenant: are its directory emails verified?
 			if !r.NonInteractive && a.TrustEmail == "" {
-				r.say("\nRemoteHound matches people by a verified e-mail (you, as first admin, included). Entra does not")
-				r.say("mark e-mails verified, so for a tenant only your organization controls, RemoteHound can trust them.")
-				r.say("Say no if guests or others can set an e-mail in this directory; then add people by role mapping.")
+				r.say("\nRemoteHound matches people by a verified email (you, as first admin, included). Entra does not")
+				r.say("mark emails verified, so for a tenant only your organization controls, RemoteHound can trust them.")
+				r.say("Say no if guests or others can set an email in this directory; then add people by role mapping.")
 			}
 			def := "yes"
 			if r.NonInteractive {
 				def = "" // a decision: --entra-trust-email yes|no, never assumed
 			}
-			if err := r.until(&a.TrustEmail, "Trust this tenant's e-mail addresses?", def, false, func(v string) (string, error) {
+			if err := r.until(&a.TrustEmail, "Trust this tenant's email addresses?", def, false, func(v string) (string, error) {
 				switch strings.ToLower(v) {
 				case "y", "yes", "true":
 					return "yes", nil
@@ -363,7 +363,7 @@ func (r *run) askSMTP(env map[string]string) error {
 		if r.NonInteractive {
 			return nil
 		}
-		h, err := r.line("E-mail alerts to admins: SMTP server (Enter to skip; add it later in .env)?", "", false)
+		h, err := r.line("Email alerts to admins: SMTP server (Enter to skip; add it later in .env)?", "", false)
 		if err != nil || h == "" {
 			return err
 		}

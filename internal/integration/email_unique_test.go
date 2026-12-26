@@ -9,8 +9,8 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// A sign-in never creates a second user with an e-mail another user has: with
-// role mapping on, a stranger whose IdP sends the admin's e-mail (any
+// A sign-in never creates a second user with an email another user has: with
+// role mapping on, a stranger whose IdP sends the admin's email (any
 // preferred_username will do) used to get a look-alike account.
 func TestSignInNeverDuplicatesAnEmail(t *testing.T) {
 	a, srv := proxyApp(t, nil)
@@ -29,7 +29,7 @@ func TestSignInNeverDuplicatesAnEmail(t *testing.T) {
 		t.Fatal("a look-alike of the admin was created by role mapping")
 	}
 	if c := proxyGet(t, srv, "/api/v1/me", "X-Forwarded-Email", "new@example.com", "X-Auth-Request-Sub", "sub-new", "X-Forwarded-Groups", "staff"); c != 200 {
-		t.Fatalf("a new e-mail with a mapped group was refused: %d", c)
+		t.Fatalf("a new email with a mapped group was refused: %d", c)
 	}
 	n := 0
 	a.Store.View(func(st *model.State) {
@@ -40,11 +40,11 @@ func TestSignInNeverDuplicatesAnEmail(t *testing.T) {
 		}
 	})
 	if n != 1 {
-		t.Fatalf("%d users have the admin's e-mail", n)
+		t.Fatalf("%d users have the admin's email", n)
 	}
 }
 
-// An admin cannot give a user another user's e-mail (adding one was already
+// An admin cannot give a user another user's email (adding one was already
 // refused), and duplicates left from before are flagged in the list.
 func TestEditingAUserCannotDuplicateAnEmail(t *testing.T) {
 	h := start(t)

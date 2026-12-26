@@ -13,7 +13,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 )
 
-// E-mail notifications (ADR-0008).
+// Email notifications (ADR-0008).
 
 type notifyStatusView struct {
 	notify.Stats
@@ -40,24 +40,24 @@ func (s *Server) notificationStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // testNotification: POST /api/v1/notifications/test (settings.write) sends a
-// test e-mail to the caller's own address.
+// test email to the caller's own address.
 func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
 	if !s.can(w, r, authz.SettingsWrite) {
 		return
 	}
 	if !s.Notifier.EmailConfigured() {
-		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeNotifyOff, "E-mail is not set up (RH_SMTP_HOST is empty)."))
+		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeNotifyOff, "Email is not set up (RH_SMTP_HOST is empty)."))
 		return
 	}
 	a := authz.ActorFrom(r.Context())
 	if a.Email == "" {
-		s.fail(w, r, apierr.Validation([]apierr.FieldError{{Pointer: "/", Code: "NO_EMAIL", Detail: "Your account has no e-mail address to send to."}}))
+		s.fail(w, r, apierr.Validation([]apierr.FieldError{{Pointer: "/", Code: "NO_EMAIL", Detail: "Your account has no email address to send to."}}))
 		return
 	}
 	err := s.Notifier.Test(r.Context(), a.Email)
 	s.Audit.Record(r.Context(), "notify.test", outcome(err), "user:"+a.UserID, nil)
 	if err != nil {
-		s.fail(w, r, apierr.New(http.StatusBadGateway, apierr.CodeNotifyOff, "The test e-mail was not sent: "+err.Error()))
+		s.fail(w, r, apierr.New(http.StatusBadGateway, apierr.CodeNotifyOff, "The test email was not sent: "+err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sent_to": a.Email}, nil)

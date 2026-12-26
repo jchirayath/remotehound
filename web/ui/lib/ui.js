@@ -10,7 +10,8 @@
  *  Controls        button, iconButton, linkButton, copyButton, tabs, segmented, toggle
  *  Forms           field(spec) → {el, input, get, set, setError}, applyFieldErrors(fields, err), formError(err),
  *                  optionsUnavailable(label, err, note) / filterUnavailable(filterEl, label, err) for pickers whose list failed
- *  Display         badge, presenceDot, groupPill, serviceChip, osIcon, relTime, statCard, kv, codeBlock
+ *  Display         badge, presenceDot, groupPill, serviceChip, osIcon, relTime (tables), exactTime (detail
+ *                  pages, audit log), statCard, kv, codeBlock
  *  Overlays        drawer, confirmDialog, toast (from overlay.js), toastError(err, fallback)
  *
  * Help text, empty-state copy and error fixes come from the help registry (help.js) — never inline.
@@ -19,15 +20,15 @@
 import { h, append, replace, uid } from './dom.js'
 import { icon } from './icons.js'
 import { fieldHelp, columnHelp, emptyHelp, errorHelp, openHelp, openDoc } from './help.js'
-import { relativeTime, dateTimeTitle, osLabel, serviceLabel, csvCell } from './format.js'
-import { drawer, confirmDialog, toast } from './overlay.js'
+import { timeLabels, osLabel, serviceLabel, csvCell } from './format.js'
+import { drawer, confirmDialog, toast, footerActions, actionOrder } from './overlay.js'
 import { focusSpot, refocus } from './focus.js'
 import { loadPage, BAD_PAGE_TOKEN } from './paging.js'
 import { optionsUnavailable } from './options-data.js'
 import { can } from './session.js'
 import { log } from './log.js'
 
-export { drawer, confirmDialog, toast, optionsUnavailable }
+export { drawer, confirmDialog, toast, footerActions, actionOrder, optionsUnavailable }
 
 /* ───────────────────────── page chrome ───────────────────────── */
 
@@ -265,16 +266,34 @@ export function osIcon(os, { withText = false } = {}) {
   return h('span', { class: 'os' }, icon(`domain.os.${key}`, { size: 'sm', label: withText ? undefined : osLabel(os) }), withText ? osLabel(os) : null)
 }
 
-/** Relative time with absolute tooltip; kept fresh by a shared 30 s ticker. */
+/**
+ * Times (one formatter: format.js timeLabels). Tables use relTime: "3 min ago", the exact time on
+ * hover (title) and, for screen readers, in the text itself ("3 min ago (Friday, ...)"), kept fresh
+ * by a shared 30 s ticker. Detail pages and the audit log use exactTime.
+ */
 export function relTime(iso, { never = 'Never' } = {}) {
-  if (!iso) return h('span', { class: 'muted' }, never)
-  const t = h('time', { datetime: iso, title: dateTimeTitle(iso), class: 'reltime' }, relativeTime(iso))
+  const l = timeLabels(iso)
+  if (!l) return h('span', { class: 'muted' }, never)
+  const t = h('time', { datetime: iso, title: l.full, class: 'reltime' },
+    h('span', { 'aria-hidden': 'true' }, l.relative),
+    h('span', { class: 'sr-only' }, l.spoken))
   t.dataset.rel = iso
   return t
 }
 setInterval(() => {
-  for (const t of document.querySelectorAll('time[data-rel]')) t.textContent = relativeTime(t.dataset.rel)
+  for (const t of document.querySelectorAll('time[data-rel]')) {
+    const l = timeLabels(t.dataset.rel)
+    const [shown, spoken] = t.children
+    if (l && shown && spoken) { shown.textContent = l.relative; spoken.textContent = l.spoken }
+  }
 }, 30000)
+
+/** Exact time for detail pages and the audit log ("20 Nov 2026, 14:05:09"), the zone on hover. */
+export function exactTime(iso, { never = 'Never' } = {}) {
+  const l = timeLabels(iso)
+  if (!l) return h('span', { class: 'muted' }, never)
+  return h('time', { datetime: iso, title: l.full, class: 'exacttime' }, l.exact)
+}
 
 /**
  * A stat / metric card with ⓘ help (HELP-2).

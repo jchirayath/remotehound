@@ -100,8 +100,8 @@ func TestDeletingAUserCanRevokeWhatTheyCreated(t *testing.T) {
 	}
 }
 
-// Nothing keeps e-mails unique (an IdP can supply any preferred_username), so
-// a look-alike user with an admin's e-mail must not "own" — nor, deleted with
+// Nothing keeps emails unique (an IdP can supply any preferred_username), so
+// a look-alike user with an admin's email must not "own" — nor, deleted with
 // revoke_owned, take away — the channels and knock commands that admin made.
 func TestDeletingALookAlikeKeepsTheRealOwnersThings(t *testing.T) {
 	h, _, _ := startWithKnocks(t)
@@ -127,11 +127,11 @@ func TestDeletingALookAlikeKeepsTheRealOwnersThings(t *testing.T) {
 	}
 	h.do("GET", "/api/v1/users/usr_lookalike1", nil, 200, &got)
 	if o := got.Data.Owns; o.NotifyChannels != 0 || o.KnockCommands != 0 || o.SharedEmail != 2 {
-		t.Fatalf("the look-alike owns %+v (want nothing, 2 kept for a shared e-mail)", o)
+		t.Fatalf("the look-alike owns %+v (want nothing, 2 kept for a shared email)", o)
 	}
 	h.do("DELETE", "/api/v1/users/usr_lookalike1?revoke_owned=true", nil, 204, nil)
 	if n, _ := lastAudit(t, h, "user.delete")["owned_kept_shared_email"].(float64); n != 2 {
-		t.Errorf("user.delete does not record the 2 kept for a shared e-mail: %v", lastAudit(t, h, "user.delete"))
+		t.Errorf("user.delete does not record the 2 kept for a shared email: %v", lastAudit(t, h, "user.delete"))
 	}
 	var ch, kn int
 	h.app.Store.View(func(st *model.State) {
@@ -149,7 +149,7 @@ func TestDeletingALookAlikeKeepsTheRealOwnersThings(t *testing.T) {
 	if ch != 1 || kn != 1 {
 		t.Fatalf("deleting the look-alike took the real owner's channels %d / knocks %d", 1-ch, 1-kn)
 	}
-	// Once the e-mail is the user's alone again, the counts come back.
+	// Once the email is the user's alone again, the counts come back.
 	h.do("GET", "/api/v1/users/"+u.Data.ID, nil, 200, &got)
 	if o := got.Data.Owns; o.NotifyChannels != 1 || o.KnockCommands != 1 {
 		t.Fatalf("the real owner owns %+v", o)

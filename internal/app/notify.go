@@ -63,7 +63,7 @@ func describeDevice(s *model.State, id string) string {
 	return out
 }
 
-// newNotifier builds the e-mail notifier (ADR-0008). Without RH_SMTP_HOST it
+// newNotifier builds the email notifier (ADR-0008). Without RH_SMTP_HOST it
 // is a no-op notifier (Configured() false).
 func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec notify.Sealer) (*notify.Notifier, error) {
 	n := &notify.Notifier{
@@ -171,6 +171,6 @@ func newNotifier(cfg *config.Config, st store.Store, fw *firewall.Service, sec n
 		return nil, err
 	}
 	n.Mailer = &notify.SMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Password: pw, From: cfg.SMTPFrom}
-	logx.L().Info("E-mail notifications enabled", logx.Event("notify.enabled"), slog.String("server.address", cfg.SMTPHost))
+	logx.L().Info("Email notifications enabled", logx.Event("notify.enabled"), slog.String("server.address", cfg.SMTPHost))
 	return n, nil
 }

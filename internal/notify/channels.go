@@ -22,7 +22,7 @@ import (
 )
 
 // Push and chat channels (ADR-0008): ntfy topics and incoming webhooks for
-// Slack, Teams and Discord. They get the same events as e-mail, from the same
+// Slack, Teams and Discord. They get the same events as email, from the same
 // queue, so the same caps apply (20 instant messages an hour, the digest at
 // most every 15 minutes). Each channel's URL and token are credentials,
 // sealed in state.json and only opened here.

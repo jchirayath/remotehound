@@ -341,7 +341,7 @@ type meView struct {
 	Version     string              `json:"version"`
 	Identities  []identityView      `json:"identities"`
 	Providers   []auth.ProviderInfo `json:"providers"`
-	// Notifications (ADR-0008): whether e-mail is set up, whether this user
+	// Notifications (ADR-0008): whether email is set up, whether this user
 	// receives notifications (admins), and the categories they turned off.
 	Notifications struct {
 		Configured bool     `json:"configured"`

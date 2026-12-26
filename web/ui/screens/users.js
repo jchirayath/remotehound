@@ -62,7 +62,7 @@ export default function render(ctx) {
       msg, f.email.el, f.display_name.el, f.role.el, roleNote, f.group_ids.el, f.disabled.el, resetKeys)
     const save = button({ label: isNew ? 'Add user' : 'Save user', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'user-form')
-    const d = drawer({ title: isNew ? 'Add a user' : `Edit ${user.display_name || user.email}`, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    const d = drawer({ title: isNew ? 'Add a user' : `Edit ${user.display_name || user.email}`, content: form, actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -96,7 +96,8 @@ export default function render(ctx) {
       h('p', null, 'They are signed out and cannot sign in again unless you add them back. Their audit history is kept.'),
       revoke ? revoke.el : null,
       shared ? h('p', { class: 'muted' }, shared) : null)
-    const ok = await confirmDialog({ title: `Delete ${user.display_name || user.email}?`, body, confirmLabel: 'Delete user', tone: 'danger' })
+    // Typed like a device's delete: the email, since display names need not be unique.
+    const ok = await confirmDialog({ title: `Delete ${user.display_name || user.email}?`, body, confirmLabel: 'Delete user', tone: 'danger', typed: user.email })
     if (!ok) return
     try {
       await api.del(`/api/v1/users/${encodeURIComponent(user.id)}${revoke && revoke.get().includes('yes') ? '?revoke_owned=true' : ''}`)
@@ -125,7 +126,7 @@ export default function render(ctx) {
       return api.get('/api/v1/users', { ...query, page_size: 50, page_token: pageToken }, { signal })
     },
     columns: [
-      { id: 'name', label: 'Name', primary: true, value: (u) => u.display_name || u.email, render: (u) => h('span', { class: 'cell-stack' }, h('span', { class: 'cell-title' }, u.display_name || u.email, u.id === session.me?.id ? h('span', { class: 'muted' }, ' (you)') : null), u.display_name ? h('span', { class: 'cell-sub' }, u.email) : null, u.email_shared ? h('span', { title: 'Another user has this e-mail. Delete or change the one that should not have it.' }, badge('Same e-mail as another user', 'warning')) : null) },
+      { id: 'name', label: 'Name', primary: true, value: (u) => u.display_name || u.email, render: (u) => h('span', { class: 'cell-stack' }, h('span', { class: 'cell-title' }, u.display_name || u.email, u.id === session.me?.id ? h('span', { class: 'muted' }, ' (you)') : null), u.display_name ? h('span', { class: 'cell-sub' }, u.email) : null, u.email_shared ? h('span', { title: 'Another user has this email. Delete or change the one that should not have it.' }, badge('Same email as another user', 'warning')) : null) },
       { id: 'role', label: 'Role', render: (u) => badge(u.role, ROLE_TONE[u.role] || 'neutral') },
       { id: 'groups', label: 'Groups', sortable: false, value: (u) => (u.group_ids || []).map(id => gmap.get(id)?.name || id).join(', '),
         render: (u) => (u.role === 'admin' ? h('span', { class: 'muted' }, 'All groups') : (u.group_ids || []).length ? h('span', { class: 'chips' }, u.group_ids.map(id => groupPill(gmap.get(id) || { name: id, color: 'slate' }))) : h('span', { class: 'muted' }, 'None')) },

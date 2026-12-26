@@ -270,7 +270,7 @@ const InventoryTaskName = "system.inventory"
 
 func TestTitlesCarryNoDeviceText(t *testing.T) {
 	// A device chooses its os_version (allow-listed, but free text): titles and
-	// reasons, which reach the health digest e-mail, carry only the parsed major.
+	// reasons, which reach the health digest email, carry only the parsed major.
 	d := eligible()
 	d.OS = "macos"
 	inv := model.Inventory{CollectedAt: t0, OSVersion: "10.Call 555 now"}

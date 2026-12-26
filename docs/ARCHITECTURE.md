@@ -100,8 +100,8 @@ browser in by a one-time handoff from the console and re-checks the console sess
     custom scripts) delivered over the tunnel (`agent v2`). Each device's task level (`off` / `catalog`
     / `custom`) is set on the device and enforced there; the console can only lower it. Catalog tasks
     are code inside the client — the server sends a name and checked parameters, not commands.
-11. **E-mail notifications** ([ADR-0008](adr/0008-email-notifications.md)). One SMTP sender
-    (`internal/notify`) and per-user channels: one e-mail per event that needs action (new device, firewall
+11. **Email notifications** ([ADR-0008](adr/0008-email-notifications.md)). One SMTP sender
+    (`internal/notify`) and per-user channels: one email per event that needs action (new device, firewall
     change, a knock from a **new** address, a device at risk), and a rate-limited security digest for
     the rest, so a flood never becomes a flood of mail. Each device and knock command has its own budget.
 12. **Passkey step-up for dangerous actions** ([ADR-0009](adr/0009-passkey-step-up.md)). WebAuthn,
@@ -131,7 +131,7 @@ browser in by a one-time handoff from the console and re-checks the console sess
     new entry in one store update; shared logins by admins only.
 20. **Integrity signals** ([ADR-0018](adr/0018-integrity-signals.md)): RemoteHound notices what only an
     intruder or a leaked secret should cause (a connection nobody asked for, a forged connect link or
-    session, its state file or audit log edited, a restart with changes) and sends an e-mail that cannot be
+    session, its state file or audit log edited, a restart with changes) and sends an email that cannot be
     turned off. A sign-in ledger makes forged session cookies detectable; it does not stop root on the host.
 21. **Reinstalling the client in place** ([ADR-0019](adr/0019-reinstall-in-place.md)): a person opens one hour,
     in which the device's existing key may fetch the install script over SSH; the device's first connection after
@@ -185,7 +185,7 @@ internal/sshca/             per-device SSH CA and short-lived certificates for p
 internal/webauthn/          passkey registration and assertion checks, standard library only (ADR-0009)
 internal/stepup/            which actions need a passkey, challenges, and the step-up policy (ADR-0009)
 internal/integrity/         integrity signals (audit, log, metric) and the keyed configuration fingerprint (ADR-0018)
-internal/notify/            e-mail and push/chat channels, per-event mails, budgets and the security digest (ADR-0008)
+internal/notify/            email and push/chat channels, per-event mails, budgets and the security digest (ADR-0008)
 internal/firewall/          rh-firewall (nftables), its client, the allowlist and knock service (ADR-0006)
 internal/geo/               IP location from DB-IP Lite, downloaded monthly, read locally (ADR-0014)
 internal/geoblock/          country rules for the console, the tunnel and knocks (ADR-0014)
@@ -459,7 +459,7 @@ one does is in the user guide's [Settings](user/settings.md) page.
   knocks reopen a device's changed address without widening what its key can do (ADR-0006).
 - Saved logins never move between device entries by themselves (ADR-0017).
 - Forged sessions and connect links, edits to the state file or audit log, connections nobody asked for and
-  restarts with changes raise **integrity e-mails** that cannot be turned off (ADR-0018). Root on the host
+  restarts with changes raise **integrity emails** that cannot be turned off (ADR-0018). Root on the host
   is caught from outside it (RUNBOOK, "If the server is compromised").
 
 ## 11. Optional client (later)

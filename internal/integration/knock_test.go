@@ -245,7 +245,7 @@ func TestKnockFromABlockedCountry(t *testing.T) {
 		t.Fatalf("open record: %+v", aud.Data)
 	}
 	// Every knock is recorded; the record says whether the address is new (only
-	// then is it e-mailed). Another knock command from the same place is not.
+	// then is it emailed). Another knock command from the same place is not.
 	if aud.Data[0].Attrs["known_addr"] != false {
 		t.Fatalf("the first knock from an address: %+v", aud.Data[0].Attrs)
 	}

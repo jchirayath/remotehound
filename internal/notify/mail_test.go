@@ -32,9 +32,9 @@ func TestMailKindsLookDifferent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 3 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
-	want := []struct{ kind, title string }{{kindDevice, "New device joined"}, {kindKnock, "Knock opened 198.51.100.5"}, {kindNotice, "Test e-mail"}}
+	want := []struct{ kind, title string }{{kindDevice, "New device joined"}, {kindKnock, "Knock opened 198.51.100.5"}, {kindNotice, "Test email"}}
 	seen := map[string]bool{}
 	for i, w := range want {
 		got, k := m.msgs[i], kinds[w.kind]
@@ -42,7 +42,7 @@ func TestMailKindsLookDifferent(t *testing.T) {
 			t.Errorf("subject %d: %q", i, got.subject)
 		}
 		if !strings.Contains(got.html, k.label) || !strings.Contains(got.html, "background:"+k.strong) || got.body == "" {
-			t.Errorf("e-mail %d (%s) lacks its badge or color", i, w.kind)
+			t.Errorf("email %d (%s) lacks its badge or color", i, w.kind)
 		}
 		seen[k.strong+k.icon] = true
 	}
@@ -50,11 +50,11 @@ func TestMailKindsLookDifferent(t *testing.T) {
 		t.Fatal("two kinds share a look")
 	}
 	if !strings.Contains(m.msgs[0].html, `href="https://rh.example.com/devices/dev_ada"`) || !strings.Contains(m.msgs[0].html, "203.0.113.7") {
-		t.Fatalf("device e-mail lacks its facts or button:\n%s", m.msgs[0].html)
+		t.Fatalf("device email lacks its facts or button:\n%s", m.msgs[0].html)
 	}
 }
 
-// Firewall e-mails say whose knock or entry it is: the device by name (not
+// Firewall emails say whose knock or entry it is: the device by name (not
 // its ID), whether the knock was the device's automatic one, the previous
 // address, and a button to the device. A resource deleted since is marked.
 func TestFirewallMailsNameTheDevice(t *testing.T) {
@@ -74,7 +74,7 @@ func TestFirewallMailsNameTheDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 3 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
 	knock, entry, created := m.msgs[0], m.msgs[1], m.msgs[2]
 	if !strings.Contains(knock.subject, "Knock opened 198.51.100.5 for axa (linux, group VMs)") {
@@ -82,14 +82,14 @@ func TestFirewallMailsNameTheDevice(t *testing.T) {
 	}
 	for _, want := range []string{"automatic", "203.0.113.9", `href="https://rh.example.com/devices/dev_axa?tab=firewall"`} {
 		if !strings.Contains(knock.html, want) {
-			t.Errorf("knock e-mail lacks %q", want)
+			t.Errorf("knock email lacks %q", want)
 		}
 	}
 	if strings.Contains(knock.body, "dev_axa (") || strings.Contains(knock.body, "kn_auto") {
-		t.Errorf("knock e-mail shows raw IDs:\n%s", knock.body)
+		t.Errorf("knock email shows raw IDs:\n%s", knock.body)
 	}
 	if !strings.Contains(entry.subject, "for group VMs") || !strings.Contains(entry.body, "office") {
-		t.Errorf("entry e-mail: %q\n%s", entry.subject, entry.body)
+		t.Errorf("entry email: %q\n%s", entry.subject, entry.body)
 	}
 	if !strings.Contains(created.body, "dev_gone (no longer exists)") || !strings.Contains(created.subject, "travel") {
 		t.Errorf("deleted device not marked: %q\n%s", created.subject, created.body)
@@ -147,14 +147,14 @@ func TestMessageIsMultipartWithTextAndHTML(t *testing.T) {
 	}
 }
 
-// The e-mail palette is the design tokens' (THEME): resolve design/tokens and
-// compare, so a token change cannot leave the e-mails behind.
+// The email palette is the design tokens' (THEME): resolve design/tokens and
+// compare, so a token change cannot leave the emails behind.
 func TestMailPaletteMatchesTokens(t *testing.T) {
 	light, dark := loadTokens(t, "semantic.light.json"), loadTokens(t, "semantic.dark.json")
 	check := func(got, tok string, set map[string]string) {
 		t.Helper()
 		if !strings.EqualFold(set[tok], got) {
-			t.Errorf("%s: e-mail has %s, token is %s", tok, got, set[tok])
+			t.Errorf("%s: email has %s, token is %s", tok, got, set[tok])
 		}
 	}
 	for _, k := range kinds {

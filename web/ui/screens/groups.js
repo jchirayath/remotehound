@@ -35,7 +35,7 @@ export default function render(ctx) {
     title: 'Groups',
     subtitle: 'Groups organize devices and decide which devices operators and viewers can see.',
     helpKey: 'groups',
-    actions: [button({ label: 'New group', icon: 'action.add', variant: 'primary', permission: 'group.write', onClick: () => edit(null) })],
+    actions: [button({ label: 'Add group', icon: 'action.add', variant: 'primary', permission: 'group.write', onClick: () => edit(null) })],
   })
 
   function edit(group) {
@@ -47,9 +47,9 @@ export default function render(ctx) {
     }
     const msg = h('div', { class: 'form__msg' })
     const form = h('form', { class: 'form', novalidate: true, id: 'group-form' }, msg, f.name.el, f.description.el, f.color.el)
-    const save = button({ label: isNew ? 'Create group' : 'Save group', icon: 'action.save', variant: 'primary', type: 'submit' })
+    const save = button({ label: isNew ? 'Add group' : 'Save group', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'group-form')
-    const d = drawer({ title: isNew ? 'New group' : `Edit ${group.name}`, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    const d = drawer({ title: isNew ? 'Add a group' : `Edit ${group.name}`, content: form, actions: { primary: save } })
     f.name.input.focus()
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
@@ -62,7 +62,7 @@ export default function render(ctx) {
         else await api.patch(`/api/v1/groups/${encodeURIComponent(group.id)}`, body, group.etag)
         invalidateGroups()
         d.close()
-        toast(isNew ? `Group ${body.name} created` : `Group ${body.name} saved`, { tone: 'success' })
+        toast(isNew ? `Group ${body.name} added` : `Group ${body.name} saved`, { tone: 'success' })
         g.reload()
       } catch (err) {
         if (err.status === 412) replace(msg, banner('warning', 'Someone else changed this group', 'Close this panel and open the group again to see the latest version.'))
@@ -75,7 +75,7 @@ export default function render(ctx) {
     const ok = await confirmDialog({
       title: `Delete ${group.name}?`,
       body: group.device_count ? `It still has ${number(group.device_count)} devices. Move them to another group first.` : 'Users scoped to this group lose access to it.',
-      confirmLabel: 'Delete group', tone: 'danger',
+      confirmLabel: 'Delete group', tone: 'danger', typed: group.name,
     })
     if (!ok) return
     try {

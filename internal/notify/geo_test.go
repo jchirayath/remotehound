@@ -11,7 +11,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 )
 
-// Knock and new-address e-mails say where the addresses are when IP location
+// Knock and new-address emails say where the addresses are when IP location
 // is on, and then credit DB-IP (CC BY 4.0); without it they are unchanged.
 func TestMailsCarryLocationAndCredit(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
@@ -29,7 +29,7 @@ func TestMailsCarryLocationAndCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 3 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
 	for _, msg := range m.msgs[:2] {
 		for _, want := range []string{"Location: Berlin, Germany · AS3320 Deutsche Telekom AG", "203.0.113.9 (Canada)", "IP location by DB-IP (https://db-ip.com)"} {
@@ -42,7 +42,7 @@ func TestMailsCarryLocationAndCredit(t *testing.T) {
 		}
 	}
 	if strings.Contains(m.msgs[2].body, "DB-IP") || strings.Contains(m.msgs[2].body, "Location") {
-		t.Errorf("an e-mail without a location credits DB-IP:\n%s", m.msgs[2].body)
+		t.Errorf("an email without a location credits DB-IP:\n%s", m.msgs[2].body)
 	}
 }
 
@@ -56,6 +56,6 @@ func TestKnockMailFromABlockedCountry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].body, "from a blocked country (CN)") {
-		t.Fatalf("e-mail: %+v", m.msgs)
+		t.Fatalf("email: %+v", m.msgs)
 	}
 }

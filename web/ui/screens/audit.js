@@ -5,7 +5,7 @@
  */
 import { h, append } from '../lib/dom.js'
 import { api } from '../lib/api.js'
-import { page, grid, filterSelect, badge, button, relTime, toast, toastError } from '../lib/ui.js'
+import { page, grid, filterSelect, badge, button, toast, toastError, exactTime } from '../lib/ui.js'
 import { absoluteTime, eventLabel as humanEvent } from '../lib/format.js'
 
 const OUTCOME_TONE = { success: 'success', failure: 'danger', denied: 'warning' }
@@ -46,7 +46,7 @@ export default function render(ctx) {
       h('pre', { class: 'logdetail__json', tabindex: '0', 'aria-label': 'Event attributes as JSON' }, JSON.stringify(e.attrs || {}, null, 2)),
       e.hash ? h('p', { class: 'muted mono wrap' }, `hash ${e.hash}`) : null),
     columns: [
-      { id: 'timestamp', label: 'Time', render: (e) => relTime(e.timestamp) },
+      { id: 'timestamp', label: 'Time', render: (e) => exactTime(e.timestamp) },
       { id: 'event', label: 'Event', render: (e) => h('span', { class: 'cell-stack' }, h('span', { class: 'cell-title' }, humanEvent(e.event)), h('span', { class: 'cell-sub mono' }, e.event)) },
       { id: 'outcome', label: 'Outcome', render: (e) => badge(e.outcome, OUTCOME_TONE[e.outcome] || 'neutral') },
       { id: 'user_email', label: 'User', render: (e) => h('span', { class: 'cell-stack' }, e.user_email || 'system', (e.user_roles || []).length ? h('span', { class: 'cell-sub' }, e.user_roles.join(', ')) : null) },

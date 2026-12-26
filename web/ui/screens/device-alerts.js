@@ -2,7 +2,7 @@
  * Device online/offline alerts: the two switches on a device's Overview, and the bulk "Alerts…"
  * drawer of the device list. Data: PATCH /api/v1/devices/{id}/alerts {notify_online?, notify_offline?}
  * (device.update: operators on their groups' devices, admins anywhere). Notices go to the
- * device_status notification category (admins' e-mail per Profile, and channels that take it).
+ * device_status notification category (admins' email per Profile, and channels that take it).
  */
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -57,7 +57,7 @@ export function openBulkAlerts(ids, o = {}) {
   // would be placed inside it (toasts join the top-most open dialog) and removed with it.
   let done = null
   const d = drawer({ title: 'Online/offline alerts', content: form, onClose: () => { if (done) toast(done, { tone: 'success' }) },
-    footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), apply) })
+    actions: { primary: apply } })
   form.addEventListener('submit', (ev) => { ev.preventDefault(); apply.click() })
 
   async function submit() {

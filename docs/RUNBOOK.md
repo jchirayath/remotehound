@@ -21,7 +21,7 @@
    `gh attestation verify oci://ghcr.io/jchirayath/remotehound:<version> --repo jchirayath/remotehound`, then
    install that version with `REMOTEHOUND_VERSION=<version>`.
 4. Sign in → **Integration**: every check green → **Settings**: confirm SSH public host/port. The Overview's
-   checklist covers the rest (first device, passkey, e-mail alerts, inviting the team).
+   checklist covers the rest (first device, passkey, email alerts, inviting the team).
 
 `setup` writes `.env` (0600, fresh `RH_SECRET_KEY` and `RH_GUAC_JSON_SECRET`, the image's version pinned in
 `REMOTEHOUND_VERSION`) from `.env.example`, so every other setting is there, commented, to change later.
@@ -71,7 +71,7 @@ docker run --rm -v remotehound_rh-data:/d -v "$PWD":/b alpine sh -c 'rm -rf /d/*
 docker compose start remotehound
 ```
 Removing `state.json.mac` tells RemoteHound the state was restored: it sends one "State file checksum was
-deleted" e-mail (expected) and quietly signs out whoever signed in after the backup, instead of reporting
+deleted" email (expected) and quietly signs out whoever signed in after the backup, instead of reporting
 their sessions as forged (ADR-0018). Restore test each quarter: restore into a scratch project (`docker compose -p rh-restore …`) and check
 the device list and `audit-verify`.
 
@@ -79,7 +79,7 @@ the device list and `audit-verify`.
 
 | Secret | How | Effect |
 |---|---|---|
-| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it), plus "Session history was edited" if any session has ended: the history's records are keyed with it too, so RemoteHound moves the old file aside as `history.jsonl.unverified-<time>` and starts a new one (sessions from then on are protected again). Earlier ended sessions no longer show on the Sessions screen; the moved file is kept for you (plain JSON lines) and deleted after the session retention (90 days). |
+| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two emails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it), plus "Session history was edited" if any session has ended: the history's records are keyed with it too, so RemoteHound moves the old file aside as `history.jsonl.unverified-<time>` and starts a new one (sessions from then on are protected again). Earlier ended sessions no longer show on the Sessions screen; the moved file is kept for you (plain JSON lines) and deleted after the session retention (90 days). |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
 | SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enroll** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
@@ -120,8 +120,8 @@ note to users; blameless postmortem within 5 business days (REL-4).
 | `audit.verify` failed | Treat as SEV1 security incident: preserve `/data`, compare with backups, rotate `RH_SECRET_KEY`. |
 | `store.recovered` banner | state.json was unreadable; RemoteHound started from the backup named in Debug → Runtime. Check disk space; compare device list. |
 | Suspected compromise | Follow **If the server is compromised** below. |
-| An "Integrity" e-mail (`integrity.*` in Audit) | See **Integrity e-mails** below: each one names what only an intruder or a leaked secret should cause. |
-| "Device connected from a new address" e-mail | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enroll it after checking the machine. |
+| An "Integrity" email (`integrity.*` in Audit) | See **Integrity emails** below: each one names what only an intruder or a leaked secret should cause. |
+| "Device connected from a new address" email | Device → Overview → **Seen from** shows its earlier addresses. Expected (travel, a new home connection, mobile data): nothing to do. Unexplained: disable the device (its tunnel closes at once), check Audit for `session.open` on it, and re-enroll it after checking the machine. |
 | `firewall.ban` in Audit / bans in the digest | Firewall → **Banned now**: the reason and counts. A device or person of yours: **Unban**, allowlist the address, fix the failing key or code. Otherwise nothing to do; it lifts by itself. |
 | Devices offline after enforcing the firewall | Firewall screen → **Blocked in the last day**: allow the device's new address, or give it a knock command (device → Firewall → Create knock command). Break-glass: set `RH_FIREWALL_MODE=monitor` and `docker compose --profile firewall up -d rh-firewall` (seconds), or `nft delete table inet remotehound` on the host. |
 
@@ -134,16 +134,16 @@ add a new one. Channel URLs are sealed with `RH_SECRET_KEY`; rotating that key m
 ## If the server is compromised
 
 RemoteHound is the root of trust for every enrolled machine, so treat any of these as **SEV1**: an
-unexplained integrity e-mail, someone who should not have root on the host, or a leaked `.env`.
+unexplained integrity email, someone who should not have root on the host, or a leaked `.env`.
 
 **What each kind of access gives** (THREAT_MODEL, the secrets table):
 
 | Access | What it gives | What RemoteHound notices (ADR-0018) |
 |---|---|---|
-| Root on the host | Everything below: the `.env` secrets, `state.json` and the saved logins in it, direct connections to every device's tunnel listener, the program itself. It can also stop RemoteHound or its e-mail. | Edits to `state.json`, a restart with another version or configuration, and connections nobody asked for, **unless** root silences RemoteHound first. Root must be caught from outside the host: the host's own monitoring and the cloud provider's activity log. |
+| Root on the host | Everything below: the `.env` secrets, `state.json` and the saved logins in it, direct connections to every device's tunnel listener, the program itself. It can also stop RemoteHound or its email. | Edits to `state.json`, a restart with another version or configuration, and connections nobody asked for, **unless** root silences RemoteHound first. Root must be caught from outside the host: the host's own monitoring and the cloud provider's activity log. |
 | `RH_SECRET_KEY` | Signed-in sessions as anyone; with a copy of `state.json`, the saved logins, stored service passwords and channel URLs. | A forged session is refused (`integrity.session_forged`). Reading a stolen copy of the state leaves no mark. |
 | `RH_GUAC_JSON_SECRET` | Guacamole connections to any device, outside RemoteHound's permissions. | Through the proxy: refused (`integrity.guac_link_forged`). From inside the host's network: `integrity.session_unclaimed`, unless someone used that device and service in the last 12 hours. |
-| A device's key | That device's tunnel only. | Firewall bans and "new address" e-mails. |
+| A device's key | That device's tunnel only. | Firewall bans and "new address" emails. |
 
 **Steps, in this order:**
 
@@ -174,12 +174,12 @@ unexplained integrity e-mail, someone who should not have root on the host, or a
    `compose.yml` and the data folder.
 7. **Write it up** (blameless postmortem, REL-4), including how the access was gained.
 
-### Integrity e-mails
+### Integrity emails
 
 They go to every admin and to the channels that take every category, and cannot be turned off
 (ADR-0018). Each one names what to do; in short:
 
-| E-mail | Expected when | Otherwise |
+| Email | Expected when | Otherwise |
 |---|---|---|
 | Connection nobody asked for | Rarely: a Guacamole reconnect long after the session started. | End it on the Sessions screen; then steps 1–3 (`RH_GUAC_JSON_SECRET`, or a process on the internal network). |
 | Forged connect link refused | Never. | Rotate `RH_GUAC_JSON_SECRET`; find out how it leaked (steps 1–3). |
@@ -188,8 +188,8 @@ They go to every admin and to the channels that take every category, and cannot 
 | State file changed by something other than RemoteHound | Never. RemoteHound kept the edited file as `state.json.changed-<time>`: compare it with `state.json`. | Steps 1–3. |
 | State file holds sign-in times in the future | Never. | Steps 1–3. |
 | Started from a backup of its state | A full disk or a crash during a write. | Check the disk; then as above. |
-| Session history was edited | You restored `history.jsonl` and `state.json` from different backups, or rotated `RH_SECRET_KEY` (every earlier record then fails: the e-mail names `history.jsonl.unverified-<time>`, where the old file was moved, and a new one is started). Otherwise never: a crash leaves only a torn last line, which is cut off quietly. | Keep a copy of `history.jsonl`; compare it with your backups and the audit log's `session.open` records; steps 1–3. |
-| Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
+| Session history was edited | You restored `history.jsonl` and `state.json` from different backups, or rotated `RH_SECRET_KEY` (every earlier record then fails: the email names `history.jsonl.unverified-<time>`, where the old file was moved, and a new one is started). Otherwise never: a crash leaves only a torn last line, which is cut off quietly. | Keep a copy of `history.jsonl`; compare it with your backups and the audit log's `session.open` records; steps 1–3. |
+| Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the email names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
 | Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 
 ## Guacamole on its own host (optional, ADR-0022)
@@ -392,7 +392,7 @@ order of preference:
 3. **Restore/rollback** is never needed for this; do not hand-edit `state.json`.
 
 Risk: anyone who can set the container's environment can turn step-up off for an hour — the same
-people who can already read the data volume and master key. The security digest e-mail
+people who can already read the data volume and master key. The security digest email
 (ADR-0008) reports each use.
 
 Changing the public URL's **host** while step-up is on is refused (the host is every passkey's RP

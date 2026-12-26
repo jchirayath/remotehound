@@ -23,7 +23,7 @@ function showCommands(kc) {
     codeBlock(kc.commands.windows, { label: 'Copy Windows command' }),
     codeBlock(kc.commands.key, { label: 'Copy knock key' }),
     h('p', { class: 'muted' }, 'Run it on the device, from the network it connects from. It opens that network’s address for the time you chose; then the device can connect.'))
-  const d = drawer({ title: `Knock command for ${kc.label}`, content, footer: h('div', { class: 'btn-row' }, button({ label: 'Done', variant: 'primary', onClick: () => d.close() })) })
+  const d = drawer({ title: `Knock command for ${kc.label}`, content, actions: { cancel: false, primary: button({ label: 'Done', variant: 'primary', onClick: () => d.close() }) } })
 }
 
 /**
@@ -39,9 +39,9 @@ export function openKnockForm(o) {
   const form = h('form', { class: 'form', novalidate: true, id: 'knock-form' }, msg,
     o.deviceId ? h('p', { class: 'muted' }, `For ${o.deviceName || 'this device'}: it stops working when the device is disabled or deleted.`) : null,
     f.label.el, f.profiles.el, f.open_seconds.el)
-  const save = button({ label: 'Create knock command', icon: 'action.add', variant: 'primary', type: 'submit' })
+  const save = button({ label: 'Add knock command', icon: 'action.add', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'knock-form')
-  const d = drawer({ title: 'New knock command', content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+  const d = drawer({ title: 'Add a knock command', content: form, actions: { primary: save } })
   f.label.input.focus()
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()

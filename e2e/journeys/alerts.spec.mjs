@@ -59,7 +59,7 @@ test('@feature:firewall the Firewall screen shows Banned now and follows the Set
   }
 })
 
-test('@feature:notifications an admin adds a Slack channel, tests it and removes it; the URL is never shown again', async ({ page, request }) => {
+test('@feature:notifications an admin adds a Slack channel, tests it and deletes it; the URL is never shown again', async ({ page, request }) => {
   const url = 'https://hooks.slack.example/services/T0ADA/B0ADA/e2eSecretPart'
   page.allowedErrors = [/status of 502/] // the test send fails (.example never resolves)
   for (const c of (await api(request, ADMIN, 'GET', '/api/v1/notifications/channels')).body.data) {
@@ -93,8 +93,8 @@ test('@feature:notifications an admin adds a Slack channel, tests it and removes
   const alert = page.getByRole('alert').filter({ hasText: 'hooks.slack.example' })
   await expect(alert).toBeVisible()
   await alert.getByRole('button', { name: 'Dismiss notification' }).click()
-  await card.getByRole('button', { name: 'Remove e2e Ada Slack' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove channel' }).click()
+  await card.getByRole('button', { name: 'Delete e2e Ada Slack' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete channel' }).click()
   await expect(card.getByText('e2e Ada Slack')).toHaveCount(0)
   expect((await auditFor(request, 'notify.channel_delete', `notify_channel:${ch.id}`)).length).toBe(1)
 })

@@ -21,7 +21,7 @@ services:
   remotehound:
     environment:
       RH_PUBLIC_URL: ${RH_E2E_URL:?}
-      # E-mail to the admins (ADR-0008) through mailpit over STARTTLS: the
+      # Email to the admins (ADR-0008) through mailpit over STARTTLS: the
       # certificate is the run's own test CA, which only this throwaway
       # bundle trusts (SSL_CERT_FILE replaces the system roots here).
       RH_SMTP_HOST: mailpit

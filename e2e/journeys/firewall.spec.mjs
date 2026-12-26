@@ -63,10 +63,10 @@ test('@feature:firewall create a knock command for a device, see it once, then d
   await page.getByRole('searchbox', { name: 'Search devices' }).fill(SEED_DEVICE)
   await page.getByRole('row', { name: new RegExp(SEED_DEVICE) }).click()
   await page.getByRole('tab', { name: /firewall/i }).click()
-  await page.getByRole('button', { name: 'Create knock command' }).click()
-  const d = page.getByRole('dialog', { name: 'New knock command' })
+  await page.getByRole('button', { name: 'Add knock command' }).click()
+  const d = page.getByRole('dialog', { name: 'Add a knock command' })
   await d.getByLabel('Name').fill('e2e knock')
-  await d.getByRole('button', { name: 'Create knock command' }).click()
+  await d.getByRole('button', { name: 'Add knock command' }).click()
   const shown = page.getByRole('dialog', { name: /Knock command for e2e knock/ })
   // The secret is read from a here-document, never put on a command line (`ps`).
   await expect(shown.getByText(/openssl dgst -sha256 -binary/)).toBeVisible()

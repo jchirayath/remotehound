@@ -11,7 +11,7 @@ import (
 // Every notification is a message: a kind (which sets its color, icon and
 // badge), a title, a lead sentence, label/value facts, optional list items, an
 // optional callout and one action link. It renders three ways: the subject,
-// plain text (chat channels and the text/plain part) and HTML (the e-mail's
+// plain text (chat channels and the text/plain part) and HTML (the email's
 // text/html part), so a knock, a new device and a notice look different at a
 // glance in the inbox and in the message.
 
@@ -215,7 +215,7 @@ func (m message) text() string {
 	return b.String()
 }
 
-// html renders the e-mail. Table layout and inline styles (what mail clients
+// html renders the email. Table layout and inline styles (what mail clients
 // honor); every value is escaped — device names and addresses come from
 // devices and the network.
 func (m message) html(footer, footerURL string) string {

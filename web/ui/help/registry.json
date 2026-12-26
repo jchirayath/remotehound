@@ -124,7 +124,7 @@
         "To connect as yourself, select **Use my own login** below the Connect button and save your credentials (see **Profile → My saved logins**).",
         "After enrolling a machine again, select **Move saved logins…** on its new entry to take over the logins saved on the old one. Do it before you delete the old entry.",
         "Where a Mac or Linux machine allows it, **Connect SSH** signs you in with your passkey instead of the machine's password. **Overview → Passkey sign-in (SSH)** shows whether it is on and the command that turns it on.",
-        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an e-mail when a device connects from an address it has not used before.",
+        "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an email when a device connects from an address it has not used before.",
         "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears.",
         "If the device shows **At risk**, its own malware protection reported a threat (or an admin marked it): new sessions are refused. Open **Health → Security posture** to see why. Admins check the machine (tasks still run), then select **Clear…** and confirm with their passkey; in an emergency an admin can use **Connect anyway (passkey)**."
       ],
@@ -175,7 +175,7 @@
       "title": "Enroll a device",
       "purpose": "Add a machine to RemoteHound with one short command typed on that machine. Nothing is installed: the command uses the ssh client the operating system already has.",
       "how_to": [
-        "Optionally type a **Device name** and pick a **Group**, then select **Create code**.",
+        "Optionally type a **Device name** and pick a **Group**, then select **Add code**.",
         "Pick **Connection type**: **Install** for a machine you will reach again, **One-time** for a support session where nothing may be installed (or where security software blocks scripts).",
         "Admins: pick **Provisioning** under **Connection type** for a reusable code a build script can use unattended (a VM rebuilt from a template). See **Provisioning codes** below and the build-script guide.",
         "On the device, open Terminal (macOS / Linux) or PowerShell (Windows) and type the command shown. Use an administrator shell to let the script turn on SSH or Remote Desktop.",
@@ -198,7 +198,7 @@
         "Codes are single use and expire after 15 minutes by default; change the default in **Settings**.",
         "Re-running the command with a new code on an already enrolled machine is safe; it replaces the old registration.",
         "Security software (Defender, EDR) often blocks the install script. The **No script (ssh)** tab and **One-time** codes run only the ssh client the system already has; ssh opening a reverse tunnel can still be flagged, so tell your security team what to expect.",
-        "A **provisioning code** is reusable and long, for build scripts only: store it in a secret manager, never in a script, and revoke it if it leaks. Every machine it enrolls is e-mailed to admins with its label."
+        "A **provisioning code** is reusable and long, for build scripts only: store it in a secret manager, never in a script, and revoke it if it leaks. Every machine it enrolls is emailed to admins with its label."
       ],
       "troubleshooting": [
         {
@@ -228,7 +228,7 @@
       "title": "Groups",
       "purpose": "Organize devices and decide which devices operators and viewers can see. A device belongs to one group; a user can have several.",
       "how_to": [
-        "Select **New group**, type a name, pick a color and select **Create group**.",
+        "Select **Add group**, type a name, pick a color and select **Add group** in the panel.",
         "Move devices into the group from each device's page, or set it when you create an enrollment code.",
         "Give users access to the group on the **Users** screen."
       ],
@@ -439,7 +439,7 @@
         "Select **Save changes**, or **Discard** to go back to the saved values.",
         "Under **Sign-in roles**, map values of an identity-provider claim (such as a group name) to RemoteHound roles.",
         "Under **Step-up confirmation**, choose when dangerous actions need a passkey: **Off**, **Admins with a passkey**, or **Required for everyone**. Before Required, check the list of admins who have no passkey yet.",
-        "Under **E-mail notifications**, check that e-mail is set up and select **Send me a test e-mail**.",
+        "Under **Email notifications**, check that email is set up and select **Send me a test email**.",
         "Under **Host firewall**, turn on **Allow the address a device enrolls from** before switching the firewall to enforce, so new devices can connect.",
         "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
         "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it.",
@@ -494,7 +494,7 @@
         "Select **Download CSV** for the full filtered log, or use the grid's CSV/JSON buttons for the rows loaded."
       ],
       "columns": {
-        "timestamp": "When it happened.",
+        "timestamp": "When it happened, in your local time (hover for the time zone).",
         "event": "What happened, for example device.delete or session.open.",
         "outcome": "success, failure (it was allowed but did not work) or denied (not permitted).",
         "user_email": "Who did it and their role at the time. 'system' for background jobs.",
@@ -561,10 +561,10 @@
       "how_to": [
         "Pick **System**, **Light** or **Dark** under Appearance. The choice follows you to other browsers.",
         "Under **Sign-in methods**, select **Link** to add another provider, or **Unlink** to remove one. You always keep at least one.",
-        "Under **Passkeys**, give it a name and select **Add a passkey**, then confirm on your device. Rename or delete passkeys from the list; deleting asks you to confirm with a passkey.",
+        "Under **Passkeys**, give it a name and select **Add a passkey**, then confirm on your device. Rename or remove passkeys from the list; removing one asks you to confirm with a passkey.",
         "Admins: under **Terminal access**, add your SSH public key, then select **Open terminal access** for 1 to 12 hours and use the command shown. Both ask you to confirm with a passkey. Select **Close** when you are done.",
         "Under **My saved logins**, select **Save a login**, choose the device and service, then enter your own username and password. Connect then uses your login.",
-        "If you are an admin, choose which **E-mail notifications** you get: new devices, firewall changes, and the security digest."
+        "If you are an admin, choose which **Email notifications** you get: new devices, firewall changes, and the security digest."
       ],
       "columns": {
         "device_name": "The device this login is for.",
@@ -649,7 +649,7 @@
         "To allow a device from wherever it last connected, open the device, go to its **Firewall** tab and select **Allow** with its address.",
         "Next to an address under **Would be blocked**, select **Allow…** to add it in one step.",
         "Changes are applied to the host straight away. **Apply now** pushes the whole list again if the status shows an error.",
-        "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Create knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose.",
+        "To let a device whose address changes get back in, open the device, go to **Firewall** and select **Add knock command**. Copy the command shown (only once) and run it on the device; it opens the device's current address for the time you chose.",
         "Devices installed with the enrollment command while knocking is on need no command: they get their own knock credential, marked **Auto**, and knock by themselves when they cannot connect. Deleting an **Auto** credential stops that until the device is enrolled again.",
         "Admins: **Banned now** lists sources that kept failing and are blocked on every protected port for a while (when **Settings → Automatic bans** is on). Select **Unban** to lift a ban at once."
       ],
@@ -749,7 +749,7 @@
         "Patches, software installs and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
         "Install software sends only package IDs from a fixed list, never commands; the device maps each ID to its own package manager and never adds repositories.",
         "Analyze error logs works out a summary of the device's recent error entries on the device itself (counts, top sources, most frequent messages, latest entries) and sends back only that. Log lines can name people, so it is for admins only: operators see the run but not its output.",
-        "Task failures are e-mailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
+        "Task failures are emailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
       ],
       "troubleshooting": [
         {
@@ -795,7 +795,7 @@
         "Watch **Uses left** and **Last used**; revoke a code you no longer need or that may have leaked."
       ],
       "columns": {
-        "label": "The name you gave the code. It is shown on every device the code enrolls and in the new-device e-mail. The last four characters of the code are shown to whoever created it.",
+        "label": "The name you gave the code. It is shown on every device the code enrolls and in the new-device email. The last four characters of the code are shown to whoever created it.",
         "os": "The only machine type the code enrolls. A machine reporting another operating system is refused and no use is taken.",
         "group": "The group every machine enrolled with this code joins.",
         "uses_left": "How many more machines the code can enroll. Each successful enrollment takes one.",
@@ -848,7 +848,7 @@
     "device.extra_target_local": "The device forwards this to a port on itself. Approving it needs no passkey.",
     "device.extra_web_url": "The page's own address. Open signs you in there for up to 8 hours, never longer than your RemoteHound sign-in, and only while you can still connect to this device. The address is a separate site from RemoteHound, so the page can never act as you in the console.",
     "device.extra_cert_fingerprint": "An https page usually has a self-signed certificate, so none is checked against a certificate authority. An admin can pin its SHA-256 fingerprint: the page then opens only while the device's service presents that exact certificate. Empty: the first certificate is remembered.",
-    "device.extra_cert": "Without a pin, RemoteHound remembers the certificate the page presents the first time it is opened. If a different one appears later, people see a warning they can continue past for their own sign-in, admins get an e-mail, public links stop, and an admin can accept the new one here.",
+    "device.extra_cert": "Without a pin, RemoteHound remembers the certificate the page presents the first time it is opened. If a different one appears later, people see a warning they can continue past for their own sign-in, admins get an email, public links stop, and an admin can accept the new one here.",
     "device.extra_cert_any": "For a page that makes a new self-signed certificate at every start: no warning when it changes. Anything on the device's network that pretends to be the page goes unnoticed, so leave this off when you can.",
     "device.public_links": "Share a web page added on the device with anyone who has the link, without signing in to RemoteHound, for 1 hour to 7 days. It needs three agreements: an admin turned public links on in Settings, root on the device allowed it for this page, and someone with access to the device's group makes the link with their passkey. Live links come first; each can be revoked at any time.",
     "device.public_links_off": "An admin turns them on in Settings → Public links. Until then no link can be made, and every link that was live has ended.",
@@ -910,7 +910,7 @@
     "settings.default_group_id": "Group for new devices when the enrollment code does not name one.",
     "settings.vnc_enabled": "Allow VNC sessions. VNC is weaker than SSH and RDP; turn it off if you do not need it.",
     "settings.terminal_access": "Off by default. When on, admins can add SSH keys and open a window (1 to 12 hours) on their Profile to reach SSH, RDP and VNC services from their own SSH client through RemoteHound. Turning it on may ask for your passkey; turning it off ends every open terminal login at once.",
-    "settings.public_links": "Off by default. When on, operators and admins can share a device's web page with anyone who has a link, for 1 hour to 7 days, but only for pages root on the device allowed (remotehound-services public <identity> on; client version 15 or later, Windows client 8 or later). Every link is confirmed with a passkey at least a day old, and admins are e-mailed. Turning it on may ask for your passkey; turning it off ends every public link at once.",
+    "settings.public_links": "Off by default. When on, operators and admins can share a device's web page with anyone who has a link, for 1 hour to 7 days, but only for pages root on the device allowed (remotehound-services public <identity> on; client version 15 or later, Windows client 8 or later). Every link is confirmed with a passkey at least a day old, and admins are emailed. Turning it on may ask for your passkey; turning it off ends every public link at once.",
     "settings.session_idle_minutes": "Sign people out of RemoteHound after this long without activity. Their remote sessions end too, unless a desktop is open (an open desktop counts as activity).",
     "settings.rdp_certs": "Ignore accepts any RDP certificate (what servers did before this setting). Verify accepts only a CA-valid certificate or the device's pinned fingerprint: pin each Windows machine's fingerprint on its Services tab first, or its connections fail.",
     "settings.session_absolute_hours": "Sign people out after this long regardless of activity, 1 to 168 hours. Their remote sessions end at the same time, even with a desktop open.",
@@ -959,7 +959,7 @@
     "firewall.knock_label": "A name you will recognize, e.g. the device or the person. Up to 80 characters.",
     "firewall.knock_profiles": "Which protected ports a successful knock opens for the knocking address.",
     "firewall.knock_open": "How long the address stays open after a knock. The device can knock again any time.",
-    "profile.notifications": "Choose which e-mails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarized in the digest). The security digest comes at most every 15 minutes, and only when something happened. Integrity alerts (a connection nobody asked for, a forged sign-in or link, the server's files edited, a restart with changes) always come and cannot be turned off. Accounts: one email when a person's role changes at sign-in because of their identity provider groups, and once a day a count of sign-ins refused behind a sign-in proxy. A passkey that may have been copied, or a link to a device's web page used from another browser, is emailed at once to admins and to the person it is about.",
+    "profile.notifications": "Choose which emails you get. New devices, devices coming online or going offline (only those with their alerts on), firewall changes and device task failures arrive one by one (at most 20 an hour in total; more are summarized in the digest). The security digest comes at most every 15 minutes, and only when something happened. Integrity alerts (a connection nobody asked for, a forged sign-in or link, the server's files edited, a restart with changes) always come and cannot be turned off. Accounts: one email when a person's role changes at sign-in because of their identity provider groups, and once a day a count of sign-ins refused behind a sign-in proxy. A passkey that may have been copied, or a link to a device's web page used from another browser, is emailed at once to admins and to the person it is about.",
     "profile.passkeys": "A passkey (Touch ID, Windows Hello, your phone or a security key) confirms dangerous actions such as deleting a device or changing someone's role, so a stolen session cannot do them. Only its public key is stored here.",
     "profile.passkey_name": "Optional. A name that tells your passkeys apart, such as the device it lives on.",
     "profile.passkey_rename": "Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
@@ -982,13 +982,13 @@
     "profile.ssh_key_name": "A name that tells your keys apart, such as the computer it lives on. 1 to 60 characters.",
     "profile.ssh_key_public": "One line from your .pub file, for example the contents of ~/.ssh/id_ed25519.pub. Never paste the private key. Adding a key always asks for your passkey.",
     "profile.ssh_key_remove": "Your SSH client can no longer sign in with this key, your open terminal logins end now, and any certificates you got are revoked. You can add it again later.",
-    "profile.passkey_delete": "You will no longer be able to confirm with it. Deleting a passkey asks you to confirm with a passkey first.",
+    "profile.passkey_delete": "You will no longer be able to confirm with it. Removing a passkey asks you to confirm with a passkey first.",
     "profile.passkey_delete_last": "This is your last passkey. Without one, dangerous actions are blocked for you when passkeys are required. You can add a new one at any time.",
     "profile.passkey_added": "Dangerous actions now ask you to confirm with a passkey when the server's policy covers you.",
     "settings.step_up_policy": "Off: never ask. Admins with a passkey: admins who have one confirm with it, admins without one are reminded. Required: everyone doing a dangerous action needs a passkey.",
     "settings.step_up_missing": "With Required, these admins cannot do dangerous actions until they add a passkey on their Profile. They can still add one, so nobody is locked out.",
     "settings.step_up_need_own": "Add a passkey on your Profile before switching to Required. Saving asks you to confirm with it, so you cannot switch on a rule you could not meet yourself.",
-    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrollment), admins get a \"connected from a new address\" e-mail, once per address.",
+    "device.seen_addrs": "The last 20 addresses this device enrolled or connected from. When its tunnel connects from an address that is not in this list (except the very first connection after enrollment), admins get a \"connected from a new address\" email, once per address.",
     "settings.firewall_auto_allow_enrolment": "When a device enrolls, add an allowlist entry for the address it enrolled from, owned by the device, so it can reach the tunnel port once the firewall enforces. Off by default. Needs the rh-firewall helper.",
     "settings.firewall_auto_allow_days": "How long an enrollment-address entry stays (1–365 days, default 30). Edit the entry on the device's Firewall tab to keep it longer.",
     "settings.firewall_auto_allow_profile": "The protected port profile an enrollment-address entry opens, as the firewall helper names it (default tunnel). A profile the helper does not have adds nothing.",
@@ -1009,7 +1009,7 @@
     "settings.channel_label": "A name for this channel, e.g. Ops on Slack.",
     "settings.channel_url": "The https URL the service gives you: the ntfy topic URL (https://ntfy.sh/your-topic) or the incoming webhook URL. It is a secret: stored encrypted and never shown again. Only public addresses can be reached.",
     "settings.channel_token": "ntfy only, optional: an access token for a protected topic (sent as a bearer token). Stored encrypted and never shown again.",
-    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the e-mails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes).",
+    "settings.channel_categories": "Which notifications this channel gets. They are the same messages as the emails, under the same limits (at most 20 single messages an hour, the security digest at most every 15 minutes).",
     "tasks.task": "What to run. Catalog tasks are built into the RemoteHound client; 'Custom script' runs an admin-written script (devices at level custom only).",
     "tasks.script_id": "The script to run. Its latest version is used.",
     "tasks.name": "A name for the Scheduled list. Defaults to the task.",
@@ -1053,11 +1053,11 @@
     "device.health_status": "The worst result of this device's health checks: Healthy, Info, Needs attention (warning) or Critical. The server works it out from what it knows (presence, OS, client version) plus the latest inventory.",
     "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
     "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
-    "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address e-mails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 license, so e-mails with a location credit DB-IP. Off by default.",
+    "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address emails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 license, so emails with a location credit DB-IP. Off by default.",
     "settings.geo_mode": "Off: no country is blocked. Monitor: nothing is blocked; addresses from the listed countries are counted and listed below, so you can see who would be. Enforce: new tunnel connections, knocks (unless knock bypass is on) and, with the console option, console and API requests from those countries are refused. Open tunnels and sessions are never cut. Unknown addresses are never blocked. Changing it asks for your passkey.",
     "settings.geo_countries": "The countries to block, by their two-letter code. The list starts empty and RemoteHound never picks countries for you. A country rule removes background scanning; VPNs and cloud hosts in other countries walk straight past it, so it is not a replacement for keys and passkeys.",
     "settings.geo_web": "Also apply the rule to the web console, the API, enrollment and remote sessions in the browser. Off: only the device tunnel and knocks are covered. Health checks (/healthz, /readyz) are never blocked.",
-    "settings.geo_knock_bypass": "On: a correct knock from a blocked country still opens its address, so a device that moves into a blocked country heals itself, and the knock e-mail says the country was blocked. Off: such knocks are refused and the device stays out until an admin adds an allowlist entry.",
+    "settings.geo_knock_bypass": "On: a correct knock from a blocked country still opens its address, so a device that moves into a blocked country heals itself, and the knock email says the country was blocked. Off: such knocks are refused and the device stays out until an admin adds an allowlist entry.",
     "settings.rate_limit_public_per_minute": "Requests per minute one address may make to the public routes (enrollment script and redeem). An IPv6 address counts per /64. Short bursts of a third of this (at least 10) are allowed. 5 to 1000; 30 by default.",
     "settings.rate_limit_login_per_minute": "Sign-in starts and callbacks per minute from one address (IPv6: per /64). 5 to 1000; 20 by default.",
     "settings.geo_city": "Uses DB-IP's city database instead of the country one, so locations name a city and region too. It is a 60 MB monthly download, about 130 MB on disk. City-level results are often wrong by tens of kilometers.",
@@ -1081,7 +1081,7 @@
     "devices.bulk_alerts": "Choose On or Off for either alert; \"Leave as it is\" keeps each device's current choice. Devices you cannot edit are skipped.",
     "devices.bulk_notify_online": "Turn \"Notify when it comes online\" on or off for every selected device.",
     "devices.bulk_notify_offline": "Turn \"Notify when it goes offline\" on or off for every selected device.",
-    "provisioning.label": "A name you will recognize in e-mails and on device pages, e.g. \"AVD session hosts\". Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
+    "provisioning.label": "A name you will recognize in emails and on device pages, e.g. \"AVD session hosts\". Letters, numbers, spaces and . _ ' ( ) - (up to 64).",
     "provisioning.group_id": "Every machine enrolled with this code joins this group. Replacing an old entry only ever happens inside it.",
     "provisioning.os": "Required. Only machines reporting this operating system can use the code; others are refused without taking a use.",
     "provisioning.max_uses": "How many machines the code may enroll in total (1 to 100). Use the smallest number your rebuilds need.",
@@ -1169,16 +1169,16 @@
         {
           "id": "email",
           "admin": true,
-          "label": "Turn on e-mail alerts",
-          "href": "/docs/getting-started#turn-on-e-mail-alerts",
-          "hint": "New devices, firewall changes and a security digest, by e-mail to admins."
+          "label": "Turn on email alerts",
+          "href": "/docs/getting-started#turn-on-email-alerts",
+          "hint": "New devices, firewall changes and a security digest, by email to admins."
         },
         {
           "id": "team",
           "admin": true,
           "label": "Invite your team",
           "href": "/users",
-          "hint": "Add their e-mail and role; they sign in with the same provider."
+          "hint": "Add their email and role; they sign in with the same provider."
         }
       ]
     },
@@ -1392,7 +1392,7 @@
     },
     "settings.channels": {
       "title": "No push or chat channels",
-      "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by e-mail."
+      "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by email."
     },
     "settings.client_versions": {
       "title": "No signed versions",
@@ -1652,8 +1652,8 @@
       "doc": "/docs/errors"
     },
     "EMAIL_IN_USE": {
-      "title": "That e-mail belongs to another user",
-      "fix": "This sign-in is not linked to any RemoteHound user, and its e-mail already belongs to one. Sign in the way you usually do, then link this sign-in method from your profile, or ask an admin.",
+      "title": "That email belongs to another user",
+      "fix": "This sign-in is not linked to any RemoteHound user, and its email already belongs to one. Sign in the way you usually do, then link this sign-in method from your profile, or ask an admin.",
       "doc": "/docs/errors"
     },
     "USER_EXISTS": {
@@ -1727,8 +1727,8 @@
       "doc": "/docs/errors"
     },
     "NOTIFICATIONS_UNAVAILABLE": {
-      "title": "E-mail is not available",
-      "fix": "E-mail is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
+      "title": "Email is not available",
+      "fix": "Email is not set up on the server (RH_SMTP_HOST), or the mail server refused the message. An admin checks the SMTP settings; the Settings screen shows the last error.",
       "doc": "/docs/errors"
     },
     "PASSKEY_TOO_NEW": {

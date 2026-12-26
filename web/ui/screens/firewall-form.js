@@ -35,7 +35,7 @@ export function openEntryForm(o) {
   const save = button({ label: isNew ? 'Add to allowlist' : 'Save entry', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'fw-form')
   const d = drawer({ title: isNew ? 'Allow an address' : `Edit ${e.label}`, content: form,
-    footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    actions: { primary: save } })
   f.cidr.input.focus()
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()

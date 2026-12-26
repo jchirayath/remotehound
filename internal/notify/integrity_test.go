@@ -44,19 +44,19 @@ func TestIntegritySignalsAreMailedWithTheirOwnBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != len(events) {
-		t.Fatalf("%d e-mails for %d signals", len(m.msgs), len(events))
+		t.Fatalf("%d emails for %d signals", len(m.msgs), len(events))
 	}
 	for _, want := range []string{"Connection nobody asked for", "Forged connect link refused", "Forged sign-in refused",
 		"State file changed while RemoteHound was stopped", "State file checksum was deleted",
 		"State file holds sign-in times in the future", "Session history was edited", "RemoteHound started without a record of earlier starts", "Audit log was edited", "RemoteHound restarted with changes"} {
 		if !slices.ContainsFunc(m.msgs, func(s sent) bool { return strings.Contains(s.subject, want) }) {
-			t.Fatalf("no e-mail %q in %+v", want, m.msgs)
+			t.Fatalf("no email %q in %+v", want, m.msgs)
 		}
 	}
 	if !slices.ContainsFunc(m.msgs, func(s sent) bool {
 		return strings.Contains(s.body, "RH_SMTP_HOST") && strings.Contains(s.body, "a → b")
 	}) {
-		t.Fatal("restart e-mail does not name the changed setting and version")
+		t.Fatal("restart email does not name the changed setting and version")
 	}
 	if !slices.Contains(asked, CatIntegrity) {
 		t.Fatalf("recipients asked for %v", asked)
@@ -69,7 +69,7 @@ func TestIntegritySignalsAreMailedWithTheirOwnBudget(t *testing.T) {
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != integrityPerHour-len(events) {
-		t.Fatalf("%d integrity e-mails sent past the budget", len(m.msgs))
+		t.Fatalf("%d integrity emails sent past the budget", len(m.msgs))
 	}
 	// ...and the shared budget other alerts use is untouched.
 	m.msgs = nil

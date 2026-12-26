@@ -19,14 +19,14 @@ test('@feature:provisioning create a provisioning code, enroll two rebuilds with
   const host = `e2e-prov-${stamp}`
   await open(page, '/enroll')
   await page.getByRole('combobox', { name: 'Connection type' }).selectOption('provisioning')
-  await expect(page.getByRole('heading', { name: 'Create a provisioning code' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add a provisioning code' })).toBeVisible()
   await expect(page.getByText('Treat a provisioning code like a password').first()).toBeVisible()
   await page.getByRole('textbox', { name: 'Label' }).fill(label)
   await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
   await page.getByRole('spinbutton', { name: 'Enrollments allowed' }).fill('2')
   await page.getByRole('combobox', { name: 'Device tasks allowed' }).selectOption('catalog')
   await page.getByText('Replace the old entry of a rebuilt machine').click()
-  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await page.getByRole('button', { name: 'Add provisioning code' }).click()
 
   // Shown once, with the build-script command that reads it from the environment.
   await expect(page.getByRole('heading', { name: `Provisioning code “${label}”` })).toBeVisible()
@@ -91,7 +91,7 @@ test('@feature:provisioning keep only the newest machines: created, listed, rece
   await page.getByRole('combobox', { name: 'Machine type' }).selectOption('linux')
   await page.getByRole('spinbutton', { name: 'Enrollments allowed' }).fill('100')
   await page.getByRole('spinbutton', { name: 'Keep only the newest machines' }).fill('1')
-  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await page.getByRole('button', { name: 'Add provisioning code' }).click()
   await expect(page.getByText('keeps only the newest 1 machines')).toBeVisible()
   const code = (await page.locator('.code pre').nth(0).textContent()).trim()
   await page.getByRole('button', { name: 'Done, I stored the code' }).click()
