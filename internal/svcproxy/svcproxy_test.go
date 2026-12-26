@@ -4,6 +4,8 @@ package svcproxy
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"io"
 	"net"
@@ -82,7 +84,8 @@ func setup(t *testing.T, upstream http.Handler) (*Proxy, *fakeHooks, *httptest.S
 	t.Cleanup(up.Close)
 	h := &fakeHooks{target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "http", TargetHost: "localhost", TargetPort: 8123},
 		addr: up.Listener.Addr().String()}
-	p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"}}
+	p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, StripHeaders: []string{"X-Auth-Request-Email"},
+		MarkerMAC: testMAC}
 	t.Cleanup(p.EndAll)
 	return p, h, up
 }
@@ -95,6 +98,13 @@ func do(p *Proxy, method, target string, hdr map[string]string) *httptest.Respon
 	w := httptest.NewRecorder()
 	p.ServeHTTP(w, r)
 	return w
+}
+
+// testMAC stands in for the server's keyed MAC (auth.Sessions.MAC).
+func testMAC(b []byte) []byte {
+	m := hmac.New(sha256.New, []byte("test key"))
+	m.Write(b)
+	return m.Sum(nil)
 }
 
 var owner = Owner{UserID: "usr_1", SID: "sid", Gen: 1, IssuedAt: time.Now()}
@@ -118,6 +128,23 @@ func signIn(t *testing.T, p *Proxy, h *fakeHooks) string {
 // check with the browser's console sign-in o, and back. It returns the
 // sign-in cookie to send.
 func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string) string {
+	t.Helper()
+	ck, _ := followBoth(t, p, link, o, hdr)
+	return ck
+}
+
+// signInBoth is signIn that also returns the host's marker cookie header.
+func signInBoth(t *testing.T, p *Proxy, h *fakeHooks) (string, string) {
+	t.Helper()
+	link, err := p.Mint(owner, h.target, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return followBoth(t, p, link, owner, nil)
+}
+
+// followBoth is follow that also returns the marker cookie header.
+func followBoth(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string) (string, string) {
 	t.Helper()
 	w := do(p, "GET", link, hdr)
 	loc := w.Header().Get("Location")
@@ -152,7 +179,11 @@ func follow(t *testing.T, p *Proxy, link string, o Owner, hdr map[string]string)
 	if cookiePrefixed(t, w, "__Host-rh_svc_open_").MaxAge >= 0 {
 		t.Fatal("the open cookie was not cleared")
 	}
-	return c.Name + "=" + c.Value
+	m := cookieNamed(t, w, "__Host-rh_svc_m")
+	if !m.Secure || !m.HttpOnly || m.SameSite != http.SameSiteLaxMode || m.Domain != "" || m.Path != "/" || m.MaxAge != 30*24*3600 || m.Value == "" {
+		t.Fatalf("marker %+v", m)
+	}
+	return c.Name + "=" + c.Value, m.Name + "=" + m.Value
 }
 
 func cookiePrefixed(t *testing.T, w *httptest.ResponseRecorder, prefix string) *http.Cookie {
@@ -418,7 +449,7 @@ func TestHTTPSPin(t *testing.T) {
 	}{{"", 200}, {right, 200}, {strings.Repeat("ab:", 31) + "ab", http.StatusBadGateway}} {
 		h := &fakeHooks{addr: up.Listener.Addr().String(),
 			target: Target{DeviceID: "dev_1", ServiceID: "svc_1", Kind: "https", TargetHost: "192.168.1.1", TargetPort: 443, CertFingerprint: tc.pin}}
-		p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h}
+		p := &Proxy{Domain: "rh-services.net", ConsoleURL: func() string { return "https://rh.example.com" }, Hooks: h, MarkerMAC: testMAC}
 		ck := signIn(t, p, h)
 		w := do(p, "GET", "https://"+label+".rh-services.net/", map[string]string{"Cookie": ck})
 		if w.Code != tc.want {
@@ -679,5 +710,226 @@ func TestWayBackForAnotherService(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.denied) != 1 || h.denied[0] != "wrong_host" {
 		t.Fatalf("audited: %v", h.denied)
+	}
+}
+
+// A device page may not install a service worker on its host: one would
+// keep answering for the page (from its cache, or by script) after the
+// sign-in ended, where the proxy no longer sees the requests.
+func TestServiceWorkerScriptsRefused(t *testing.T) {
+	var reached atomic.Int32
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		io.WriteString(w, "self.addEventListener('fetch', e => {})")
+	}))
+	ck := signIn(t, p, h)
+	sw := "https://" + label + ".rh-services.net/sw.js"
+	for _, v := range []string{"script", "Script"} {
+		w := do(p, "GET", sw, map[string]string{"Cookie": ck, "Service-Worker": v, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "serviceworker"})
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "addEventListener") {
+			t.Fatalf("Service-Worker: %s: %d %s", v, w.Code, w.Body)
+		}
+	}
+	if reached.Load() != 0 {
+		t.Fatal("a service worker script request reached the device")
+	}
+	// The same script fetched as a plain script still loads.
+	if w := do(p, "GET", sw, map[string]string{"Cookie": ck, "Sec-Fetch-Site": "same-origin"}); w.Code != 200 || reached.Load() != 1 {
+		t.Fatalf("plain script: %d", w.Code)
+	}
+	// Not a sign-in check: someone signed out is told so, as before.
+	if w := do(p, "GET", sw, map[string]string{"Service-Worker": "script"}); w.Code != http.StatusForbidden || reached.Load() != 1 {
+		t.Fatalf("signed out: %d", w.Code)
+	}
+}
+
+// When a sign-in ends, the next answer on the page's host tells the browser
+// to drop the host's storage, which unregisters any service worker there.
+func TestClearSiteDataWhenAccessEnds(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	page := "https://" + label + ".rh-services.net/"
+	ck, mk := signInBoth(t, p, h)
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// Revoked (sign out, access change): the grant is gone.
+	p.RevokeUser(owner.UserID, "signed_out")
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	// Ended by the per-request check.
+	ck = signIn(t, p, h)
+	h.set(func(h *fakeHooks) { h.live = "no_access" })
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after access ended: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	h.set(func(h *fakeHooks) { h.live = "" })
+	// A spent link does not wipe a page someone may still be signed in to.
+	link, _ := p.Mint(owner, h.target, label)
+	do(p, "GET", link, nil)
+	if w := do(p, "GET", link, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("spent link: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	// The device cannot send one itself (it would apply to the whole site).
+	p2, h2, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+	}))
+	ck = signIn(t, p2, h2)
+	if w := do(p2, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("device's own Clear-Site-Data passed: %v", w.Header())
+	}
+}
+
+func TestLocationToTheDeviceItselfRewritten(t *testing.T) {
+	const origin = "https://" + label + ".rh-services.net"
+	for _, tc := range []struct {
+		kind, host string
+		port       int
+		loc, want  string
+	}{
+		{"http", "localhost", 8123, "http://localhost:8123/a/b?c=1&d=%2F#frag", origin + "/a/b?c=1&d=%2F#frag"},
+		{"http", "localhost", 8123, "http://127.0.0.1:8123/x", origin + "/x"},
+		{"http", "localhost", 8123, "http://[::1]:8123/x?y", origin + "/x?y"},
+		{"http", "localhost", 8123, "http://LocalHost:8123", origin},
+		{"http", "localhost", 8123, "https://localhost:8123/tls", origin + "/tls"},
+		{"http", "localhost", 8123, "//localhost:8123/net-path", origin + "/net-path"},
+		{"http", "localhost", 8123, "http://user:pw@localhost:8123/u", origin + "/u"},
+		{"http", "printer.lan", 8123, "http://printer.lan:8123/p", origin + "/p"},
+		{"http", "printer.lan", 8123, "http://PRINTER.lan:8123/p", origin + "/p"},
+		{"http", "192.168.1.20", 80, "http://192.168.1.20/p", origin + "/p"},
+		{"http", "192.168.1.20", 80, "http://192.168.1.20:80/p", origin + "/p"},
+		{"https", "nas.lan", 443, "https://nas.lan/login", origin + "/login"},
+		{"https", "localhost", 5001, "https://localhost:5001/", origin + "/"},
+		{"http", "::1", 8123, "http://[::1]:8123/v6", origin + "/v6"},
+		// Untouched: another host, another port, relative, junk.
+		{"http", "localhost", 8123, "https://example.com/x", "https://example.com/x"},
+		{"http", "localhost", 8123, "https://localhost.example.com:8123/x", "https://localhost.example.com:8123/x"},
+		{"http", "localhost", 8123, "http://localhost:9999/x", "http://localhost:9999/x"},
+		{"http", "localhost", 8123, "http://localhost/x", "http://localhost/x"},
+		{"http", "localhost", 8123, "https://localhost/x", "https://localhost/x"},
+		{"http", "printer.lan", 8123, "http://other.lan:8123/x", "http://other.lan:8123/x"},
+		{"http", "localhost", 8123, "/relative?q=1", "/relative?q=1"},
+		{"http", "localhost", 8123, "relative", "relative"},
+		{"http", "localhost", 8123, "ftp://localhost:8123/x", "ftp://localhost:8123/x"},
+		{"http", "localhost", 8123, "http://localhost:8123x/", "http://localhost:8123x/"},
+	} {
+		tg := Target{Kind: tc.kind, TargetHost: tc.host, TargetPort: tc.port}
+		if got := rewriteLocation(tc.loc, tg, origin); got != tc.want {
+			t.Errorf("%s %s:%d %q -> %q, want %q", tc.kind, tc.host, tc.port, tc.loc, got, tc.want)
+		}
+	}
+	// Through the proxy, signed in.
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			http.Redirect(w, r, "http://localhost:8123/home?x=1#top", http.StatusFound)
+		default:
+			http.Redirect(w, r, "https://idp.example.com/authorize?redirect_uri=http://localhost:8123/cb", http.StatusFound)
+		}
+	}))
+	ck := signIn(t, p, h)
+	if w := do(p, "GET", origin+"/login", map[string]string{"Cookie": ck}); w.Code != 302 || w.Header().Get("Location") != origin+"/home?x=1#top" {
+		t.Fatalf("local redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(p, "GET", origin+"/sso", map[string]string{"Cookie": ck}); w.Code != 302 ||
+		w.Header().Get("Location") != "https://idp.example.com/authorize?redirect_uri=http://localhost:8123/cb" {
+		t.Fatalf("external redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+// Every proxied answer varies on Service-Worker, so a plain fetch of a
+// script the browser cached cannot answer a later service worker request
+// without asking the proxy; the device's own Vary is kept.
+func TestVaryServiceWorker(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Cache-Control", "max-age=3600")
+		io.WriteString(w, "self.addEventListener('fetch', e => {})")
+	}))
+	ck := signIn(t, p, h)
+	w := do(p, "GET", "https://"+label+".rh-services.net/sw.js", map[string]string{"Cookie": ck})
+	if w.Code != 200 || !varies(w.Header(), "Service-Worker") || !varies(w.Header(), "Accept-Encoding") {
+		t.Fatalf("%d Vary %q", w.Code, w.Header().Values("Vary"))
+	}
+}
+
+func varies(h http.Header, name string) bool {
+	for _, v := range h.Values("Vary") {
+		for _, f := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(f), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A request that merely lacks the cookie (a cross-site subresource in a
+// browser without Sec-Fetch headers, where SameSite holds the cookie back)
+// must not wipe the storage of a browser that is still signed in.
+func TestClearSiteDataOnlyWithAnEndedCookie(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	page := "https://" + label + ".rh-services.net/"
+	ck, mk := signInBoth(t, p, h)
+	if w := do(p, "GET", page, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("no cookie, signed in elsewhere in this browser: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 {
+		t.Fatalf("still signed in: %d", w.Code)
+	}
+	p.RevokeUser(owner.UserID, "signed_out")
+	// An ended access cookie alone proves nothing (anyone can send one).
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("ended cookie without the marker: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("ended cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}
+
+// The access cookie lives as long as the sign-in, so after a natural expiry
+// the browser has dropped it: the marker (30 days, no access) is what lets
+// the proxy clear the host's storage, once.
+func TestMarkerClearsOnceAfterSignInExpires(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Cookie"), "rh_svc") {
+			t.Error("the marker reached the device")
+		}
+		io.WriteString(w, "ok")
+	}))
+	page := "https://" + label + ".rh-services.net/"
+	ck, mk := signInBoth(t, p, h)
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck + "; " + mk}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// The marker alone grants nothing.
+	if w := do(p, "GET", page, map[string]string{"Cookie": mk}); w.Code != 403 || strings.Contains(w.Body.String(), "ok") {
+		t.Fatalf("marker as access: %d", w.Code)
+	}
+	ck, mk = signInBoth(t, p, h)
+	now := time.Now()
+	p.Now = func() time.Time { return now.Add(MaxSignIn + time.Minute) }
+	// The browser honored the access cookie's MaxAge (MaxSignIn) and kept the marker.
+	w := do(p, "GET", page, map[string]string{"Cookie": mk})
+	if w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after expiry: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if m := cookieNamed(t, w, "__Host-rh_svc_m"); m.MaxAge >= 0 {
+		t.Fatalf("marker not expired: %+v", m)
+	}
+	// The browser dropped the marker too: nothing more to clear.
+	if w := do(p, "GET", page, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("cleared twice: %q", w.Header().Get("Clear-Site-Data"))
+	}
+	// A made-up marker wipes nothing.
+	for _, v := range []string{"__Host-rh_svc_m=" + strings.Repeat("0", 64), "__Host-rh_svc_m=x"} {
+		if w := do(p, "GET", page, map[string]string{"Cookie": v}); w.Header().Get("Clear-Site-Data") != "" || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("bogus marker %q: %v", v, w.Header())
+		}
+	}
+	// A marker from another host does not verify here.
+	other := "__Host-rh_svc_m=" + p.markerValue("zzzzz23456")
+	if w := do(p, "GET", page, map[string]string{"Cookie": other}); w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatal("another host's marker cleared this one")
 	}
 }

@@ -3,6 +3,7 @@ package svcproxy
 // @feature:devices
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,13 @@ func pubURL(path string) string { return "https://" + pubLabel + ".rh-services.n
 // visit passes the banner and returns the cookie header.
 func visit(t *testing.T, p *Proxy, key string) string {
 	t.Helper()
+	ck, _ := visitBoth(t, p, key)
+	return ck
+}
+
+// visitBoth is visit that also returns the link host's marker cookie header.
+func visitBoth(t *testing.T, p *Proxy, key string) (string, string) {
+	t.Helper()
 	share := p.ShareURL(pubLabel, key)
 	if !strings.HasPrefix(share, pubURL(SharePath+"?k=")) {
 		t.Fatalf("share URL %s", share)
@@ -88,11 +96,16 @@ func visit(t *testing.T, p *Proxy, key string) string {
 	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/" {
 		t.Fatalf("continue: %d %s", rw.Code, rw.Body)
 	}
-	c := rw.Result().Cookies()
-	if len(c) != 1 || c[0].Name != "__Host-rh_pub" || !c[0].Secure || !c[0].HttpOnly || c[0].Domain != "" || c[0].MaxAge <= 0 || c[0].MaxAge > 3600 {
+	c := cookieNamed(t, rw, "__Host-rh_pub")
+	if !c.Secure || !c.HttpOnly || c.Domain != "" || c.MaxAge <= 0 || c.MaxAge > 3600 {
 		t.Fatalf("cookie %+v", c)
 	}
-	return c[0].Name + "=" + c[0].Value
+	m := cookieNamed(t, rw, "__Host-rh_pub_m")
+	if len(rw.Result().Cookies()) != 2 || !m.Secure || !m.HttpOnly || m.SameSite != http.SameSiteLaxMode || m.Domain != "" || m.Path != "/" ||
+		m.MaxAge != 30*24*3600 || m.Value == "" {
+		t.Fatalf("marker %+v", m)
+	}
+	return c.Name + "=" + c.Value, m.Name + "=" + m.Value
 }
 
 func TestPublicLinkFlow(t *testing.T) {
@@ -387,3 +400,140 @@ func TestPublicRateTableBounds(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestPublicServiceWorkerRefusedAndClearedOnEnd(t *testing.T) {
+	var reached int
+	var mu sync.Mutex
+	p, h, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reached++
+		mu.Unlock()
+		if r.URL.Path == "/go" {
+			http.Redirect(w, r, "http://127.0.0.1:8123/there", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "ok")
+	}))
+	ck, mk := visitBoth(t, p, key)
+	if w := do(p, "GET", pubURL("/sw.js"), map[string]string{"Cookie": ck, "Service-Worker": "script", "Sec-Fetch-Site": "same-origin"}); w.Code != http.StatusForbidden {
+		t.Fatalf("service worker on a public link: %d", w.Code)
+	}
+	mu.Lock()
+	n := reached
+	mu.Unlock()
+	if n != 0 {
+		t.Fatal("a service worker script request reached the device")
+	}
+	if w := do(p, "GET", pubURL("/go"), map[string]string{"Cookie": ck}); w.Code != 302 || w.Header().Get("Location") != pubURL("/there") {
+		t.Fatalf("local redirect on a public link: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// Revoked: the link's host tells the browser to drop its storage.
+	p.EndPublic("pub_1", "revoked")
+	h.pmu.Lock()
+	h.plive = "revoked"
+	h.pmu.Unlock()
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck + "; " + mk}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}
+
+func TestPublicVaryServiceWorker(t *testing.T) {
+	p, _, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		io.WriteString(w, "ok")
+	}))
+	ck := visit(t, p, key)
+	w := do(p, "GET", pubURL("/sw.js"), map[string]string{"Cookie": ck})
+	if w.Code != 200 || !varies(w.Header(), "Service-Worker") || !varies(w.Header(), "Accept-Encoding") {
+		t.Fatalf("%d Vary %q", w.Code, w.Header().Values("Vary"))
+	}
+}
+
+// A wrong key for a live link (any page can make a browser send one, with
+// an image for example) must not wipe a visitor's storage, and nobody
+// without the key may tell a live link from an ended one.
+func TestPublicClearSiteDataOnlyWhenTheLinkEnded(t *testing.T) {
+	p, h, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	ck, mk := visitBoth(t, p, key)
+	wrong := "__Host-rh_pub=" + strings.Repeat("0", 64)
+	unknown := do(p, "GET", "https://zzzzzzzzzzzz.rh-services.net/", nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"wrong cookie": do(p, "GET", pubURL("/"), map[string]string{"Cookie": wrong}),
+		"wrong key":    do(p, "GET", pubURL(SharePath+"?k="+strings.Repeat("a", 64)), nil),
+		"no key":       do(p, "GET", pubURL("/"), nil),
+	} {
+		if w.Header().Get("Clear-Site-Data") != "" {
+			t.Errorf("%s on a live link: Clear-Site-Data %q", name, w.Header().Get("Clear-Site-Data"))
+		}
+		if w.Code != unknown.Code || w.Body.String() != unknown.Body.String() || w.Header().Get("Clear-Site-Data") != unknown.Header().Get("Clear-Site-Data") {
+			t.Errorf("%s: distinguishable from an unknown host: %d %v", name, w.Code, w.Header())
+		}
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != 200 {
+		t.Fatalf("live: %d", w.Code)
+	}
+	h.pmu.Lock()
+	h.plive = "revoked"
+	h.pmu.Unlock()
+	if w := do(p, "GET", pubURL("/"), nil); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("ended, no cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("ended, access cookie without the marker: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck + "; " + mk}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("ended, visitor's marker: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}
+
+// The same made-up cookies get the same answer, header for header, from a
+// live link, an ended one and a host that never had one.
+func TestPublicBogusCookiesIndistinguishable(t *testing.T) {
+	p, h, _ := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("reached the device") }))
+	bogus := map[string]string{"Cookie": "__Host-rh_pub=" + strings.Repeat("0", 64) + "; __Host-rh_pub_m=" + strings.Repeat("1", 64)}
+	unknown := do(p, "GET", "https://zzzzzzzzzzzz.rh-services.net/", bogus)
+	live := do(p, "GET", pubURL("/"), bogus)
+	h.pmu.Lock()
+	h.plive = "revoked"
+	h.pmu.Unlock()
+	ended := do(p, "GET", pubURL("/"), bogus)
+	for name, w := range map[string]*httptest.ResponseRecorder{"live": live, "ended": ended} {
+		if w.Code != unknown.Code || w.Body.String() != unknown.Body.String() || fmt.Sprint(w.Header()) != fmt.Sprint(unknown.Header()) {
+			t.Errorf("%s: %d %v, unknown host: %d %v", name, w.Code, w.Header(), unknown.Code, unknown.Header())
+		}
+	}
+}
+
+func TestPublicMarkerClearsOnceAfterLinkExpires(t *testing.T) {
+	p, h, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Cookie"), "rh_pub") {
+			t.Error("a proxy cookie reached the device")
+		}
+		io.WriteString(w, "ok")
+	}))
+	ck, mk := visitBoth(t, p, key)
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck + "; " + mk}); w.Code != 200 {
+		t.Fatalf("live: %d", w.Code)
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": mk}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("marker on a live link: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	h.pmu.Lock()
+	exp := h.pt.Expires
+	h.pmu.Unlock()
+	p.Now = func() time.Time { return exp.Add(time.Minute) }
+	// The browser honored the access cookie's MaxAge (the link's end) and kept the marker.
+	w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": mk})
+	if w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after expiry: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if m := cookieNamed(t, w, "__Host-rh_pub_m"); m.MaxAge >= 0 {
+		t.Fatalf("marker not expired: %+v", m)
+	}
+	if w := do(p, "GET", pubURL("/"), nil); w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatal("cleared twice")
+	}
+}

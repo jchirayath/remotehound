@@ -258,17 +258,26 @@ func (p *Proxy) sweepPublic(now time.Time) []Ended {
 // servePublic serves one request on a public link's host.
 func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string) {
 	ph := p.publicHooks()
-	gone := func() {
+	// gone answers like a host that does not exist. ended: the link has
+	// really ended (or there is none); only then, and only to a browser
+	// holding the host's genuine marker (a MAC of its label), is it told to
+	// drop what the page stored. A wrong key for a live link (any page can
+	// make a browser send one) wipes nothing, and without the marker the
+	// answer is the same for a live, ended or unknown host.
+	gone := func(ended bool) {
 		countPublic("unknown")
+		if ended {
+			p.clearIfMarked(w, r, label, true)
+		}
 		p.publicPage(w, http.StatusNotFound, "This link has ended", "This shared page is no longer available. Ask the person who shared it for a new link.")
 	}
 	if ph == nil {
-		gone()
+		gone(true)
 		return
 	}
 	pt, ok := ph.PublicResolve(label)
 	if !ok {
-		gone()
+		gone(true)
 		return
 	}
 	now := p.now()
@@ -280,7 +289,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		if !p.EndPublic(pt.LinkID, reason) {
 			ph.PublicEnded(pt.LinkID, reason, 0, 0) // nothing served yet: still record the end
 		}
-		gone()
+		gone(true)
 		return
 	}
 	// The key first: in the link (the banner), the banner's form (Continue)
@@ -305,7 +314,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		}
 	}
 	if !keyMatches(key, pt.KeyHash) {
-		gone()
+		gone(false)
 		return
 	}
 	if !p.allow(label, p.Hooks.ClientIP(r), now) {
@@ -319,7 +328,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		p.banner(w, pt, key)
 		return
 	case r.URL.Path == ContinuePath:
-		p.continuePublic(w, r, pt, key)
+		p.continuePublic(w, r, pt, label, key)
 		return
 	}
 	if !sameOrigin(r) { // a sibling page under the service domain, riding the cookie
@@ -328,6 +337,10 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		return
 	}
 	g := p.publicGrant(pt, label, now)
+	if serviceWorker(r) {
+		p.refuseServiceWorker(w, g)
+		return
+	}
 	select {
 	case g.slots <- struct{}{}:
 	default:
@@ -369,7 +382,7 @@ func (p *Proxy) banner(w http.ResponseWriter, pt PublicTarget, key string) {
 
 // continuePublic checks the key again, keeps it in a host-only cookie and
 // sends the browser to the page.
-func (p *Proxy) continuePublic(w http.ResponseWriter, r *http.Request, pt PublicTarget, key string) {
+func (p *Proxy) continuePublic(w http.ResponseWriter, r *http.Request, pt PublicTarget, label, key string) {
 	maxAge := int(pt.Expires.Sub(p.now()).Seconds())
 	if maxAge > publicCookieMaxSecs {
 		maxAge = publicCookieMaxSecs
@@ -379,6 +392,7 @@ func (p *Proxy) continuePublic(w http.ResponseWriter, r *http.Request, pt Public
 	}
 	http.SetCookie(w, &http.Cookie{Name: p.publicCookie(), Value: key, Path: "/", MaxAge: maxAge, HttpOnly: true,
 		Secure: !p.Insecure, SameSite: http.SameSiteLaxMode})
+	p.setMarker(w, label, true)
 	countPublic("continued")
 	logx.L().Debug("Public link banner passed", logx.Event("publiclink.continue"), slog.String("app.link.id", pt.LinkID))
 	http.Redirect(w, r, "/", http.StatusSeeOther)

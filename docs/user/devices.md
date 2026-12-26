@@ -204,7 +204,13 @@ The page asks for its own login, if it has one; RemoteHound never stores one for
 Opening signs you in on that address only, for up to 8 hours and never longer than your RemoteHound sign-in. It
 ends at once when you sign out, when you can no longer connect to the device, when the page is refused or
 changed, or when the device is put at risk. An admin or the session's owner can also **End** it under
-**Sessions**, where each opening counts as one session.
+**Sessions**, where each opening counts as one session. When the browser next reaches the page after it has
+ended, it is told to forget what the page stored on its address (its local storage and caches).
+
+A page opened this way cannot install a service worker, so parts of the page that need one (working offline,
+push notifications) do not work. If the page sends you to its own address on the device (for example
+`http://localhost:8123/login`), RemoteHound sends you to the same path on the page's RemoteHound address instead.
+Redirects to any other site are not changed. These apply to public links too.
 
 For an `https` page RemoteHound remembers the certificate the page presents the first time it is opened
 (**Certificate: Remembered**). If it presents a different one later, the page shows **Certificate: Changed**:

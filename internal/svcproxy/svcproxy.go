@@ -15,8 +15,22 @@
 // Toward the browser the proxy removes Strict-Transport-Security (a device
 // must not pin the whole service domain), Set-Cookie with a Domain attribute
 // (a service must not set cookies for another) or with the proxy's own
-// cookie name, and Alt-Svc; it adds X-Robots-Tag: noindex. Bodies are
-// streamed, never rewritten. WebSockets pass through.
+// cookie name, and Alt-Svc; it adds X-Robots-Tag: noindex. A Location that
+// points at the device's own address for the service (localhost, 127.0.0.1,
+// [::1] or its target, on the target's port) is pointed at the service's
+// host instead. Bodies are streamed, never rewritten. WebSockets pass
+// through.
+//
+// No page may install a service worker on its host (a request with
+// Service-Worker: script is refused): one would keep answering for the page
+// after access ended, where the proxy no longer sees the requests. When a
+// sign-in or public link has ended, the host's answers to a browser that
+// presents the host's marker cookie carry Clear-Site-Data: "storage", which
+// also unregisters any service worker. The marker is set with the access
+// cookie, outlives it (30 days), grants nothing and is a MAC of the host's
+// label, so a made-up one wipes nothing and tells nobody anything. Every proxied answer has Vary:
+// Service-Worker, so the HTTP cache cannot hand a plain fetch's copy of a
+// script to a service worker request.
 package svcproxy
 
 import (
@@ -63,6 +77,9 @@ const (
 	maxPerUser     = 16 // sign-ins per person; a 17th ends their oldest
 	headerTimeout  = 60 * time.Second
 	handshakeLimit = 10 * time.Second
+	// MarkerMaxAge: how long a host's marker cookie (no access, only "this
+	// browser opened this host") outlives any sign-in or link on it.
+	MarkerMaxAge = 30 * 24 * time.Hour
 )
 
 // Target is one web service as the console approved it.
@@ -139,7 +156,12 @@ type Proxy struct {
 	// StripHeaders are request headers never forwarded to a device: the
 	// sign-in proxy's identity headers and shared secret.
 	StripHeaders []string
-	Now          func() time.Time
+	// MarkerMAC is the server's keyed MAC (auth.Sessions.MAC under a purpose
+	// of its own) that binds a host's marker cookie to that host. Without it
+	// no marker is set, and only a sign-in the per-request check ends clears
+	// the host's storage.
+	MarkerMAC func([]byte) []byte
+	Now       func() time.Time
 
 	mu      sync.Mutex
 	bounces map[string]*link  // sha256(code) -> a link redeemed, on its way through the console (ADR-0021 5a)
@@ -177,7 +199,8 @@ type grant struct {
 	connMu    sync.Mutex
 	conns     map[net.Conn]struct{}
 	ended     atomic.Bool
-	publicID  string // a public link's proxy (public.go): its link ID
+	swLogged  atomic.Bool // a refused service worker was logged for this sign-in or link
+	publicID  string      // a public link's proxy (public.go): its link ID
 	// ADR-0021 5b: the changed certificate last shown on the warning page,
 	// and the one the person chose to continue with.
 	certPending atomic.Pointer[CertChangedError]
@@ -327,13 +350,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g := p.grantOf(r, label)
 	if g == nil {
+		// No live sign-in: the host's marker shows that this browser had one
+		// here (revoked, signed out, End, or expired and its access cookie
+		// dropped). Without it nothing is wiped: from another site SameSite
+		// holds both cookies back, even while the browser is signed in.
+		p.clearIfMarked(w, r, label, false)
 		p.signedOut(w, r, "no_sign_in")
 		return
 	}
 	now := p.now()
 	if reason := p.check(g, t, now); reason != "" {
 		p.end(g, reason)
+		p.wipe(w, false) // the request carried the sign-in's own cookie
 		p.signedOut(w, r, reason)
+		return
+	}
+	if serviceWorker(r) {
+		p.refuseServiceWorker(w, g)
 		return
 	}
 	select {
@@ -624,6 +657,7 @@ func (p *Proxy) finish(w http.ResponseWriter, r *http.Request, label string, t T
 	p.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: p.cookieName(), Value: cookie, Path: "/", HttpOnly: true, Secure: !p.Insecure,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(MaxSignIn / time.Second)})
+	p.setMarker(w, label, false)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -716,10 +750,16 @@ func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.
 				pr.Out.Header.Set("X-Forwarded-Proto", "https")
 			}
 		},
-		Transport:      tr,
-		FlushInterval:  -1,
-		ErrorLog:       slog.NewLogLogger(logx.L().Handler(), slog.LevelDebug),
-		ModifyResponse: func(res *http.Response) error { cleanResponse(res.Header, cookieName); return nil },
+		Transport:     tr,
+		FlushInterval: -1,
+		ErrorLog:      slog.NewLogLogger(logx.L().Handler(), slog.LevelDebug),
+		ModifyResponse: func(res *http.Response) error {
+			cleanResponse(res.Header, cookieName)
+			if loc := res.Header.Get("Location"); loc != "" {
+				res.Header.Set("Location", rewriteLocation(loc, t, p.URL(label)))
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			var ce *CertChangedError
 			if errors.As(err, &ce) {
@@ -849,6 +889,145 @@ func cleanResponse(h http.Header, cookieName string) {
 		}
 	}
 	h.Set("X-Robots-Tag", "noindex, nofollow")
+	// A script the browser cached from a plain fetch must not answer a later
+	// service worker request (refused by the proxy) from the HTTP cache.
+	h.Add("Vary", "Service-Worker")
+}
+
+// rewriteLocation points a redirect at the device's own address for the
+// service (localhost, 127.0.0.1, [::1] or the target host as the device
+// reported it, on the target's port; http or https, with or without a
+// scheme) at origin, the service's host, keeping path, query and fragment
+// as they were. A page that builds absolute redirects from its own address
+// would otherwise send the browser to the person's own machine. Any other
+// host or port, a relative Location and anything unparsable are left alone.
+func rewriteLocation(loc string, t Target, origin string) string {
+	scheme, rest := "", ""
+	if strings.HasPrefix(loc, "//") { // network-path reference: the device's own scheme
+		scheme, rest = t.Kind, loc[2:]
+	} else {
+		s, r, ok := strings.Cut(loc, "://")
+		if !ok {
+			return loc
+		}
+		scheme, rest = strings.ToLower(s), r
+	}
+	if scheme != "http" && scheme != "https" {
+		return loc
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, tail := rest[:end], rest[end:]
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		authority = authority[i+1:] // user info in a redirect is dropped with the host
+	}
+	host, port := authority, ""
+	if h, pt, err := net.SplitHostPort(authority); err == nil {
+		host, port = h, pt
+	} else if strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]") {
+		host = authority[1 : len(authority)-1]
+	} else if strings.Contains(authority, ":") {
+		return loc
+	}
+	n := 80
+	if scheme == "https" {
+		n = 443
+	}
+	if port != "" {
+		v, err := strconv.Atoi(port)
+		if err != nil || v < 1 || v > 65535 {
+			return loc
+		}
+		n = v
+	}
+	if n != t.TargetPort {
+		return loc
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	own := strings.TrimSuffix(strings.ToLower(strings.Trim(t.TargetHost, "[]")), ".")
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" && (own == "" || host != own) {
+		return loc
+	}
+	return origin + tail
+}
+
+// serviceWorker reports whether r is a browser fetching a service worker's
+// script (to register or update it).
+func serviceWorker(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Service-Worker")), "script")
+}
+
+// refuseServiceWorker answers a service worker's script with 403: nothing
+// reaches the device. Counted every time, logged once per sign-in or link
+// (a page may try at every load).
+func (p *Proxy) refuseServiceWorker(w http.ResponseWriter, g *grant) {
+	if g.publicID != "" {
+		countPublic("service_worker")
+	} else {
+		metrics.Default.Inc("remotehound_webproxy_requests_total", "Requests to device web pages (ADR-0020).", "outcome", "service_worker")
+	}
+	if g.swLogged.CompareAndSwap(false, true) {
+		logx.L().Info("Device web page tried to install a service worker; refused", logx.Event("webproxy.service_worker_denied"),
+			slog.String("app.device.id", g.target.DeviceID), slog.String("app.service", g.target.ServiceID), slog.String("app.link.id", g.publicID))
+	}
+	p.pageWith(w, http.StatusForbidden, "Not allowed", "Pages opened through RemoteHound cannot install a service worker.", g.publicID == "")
+}
+
+// clearSite tells the browser to drop everything the page's host stored:
+// local storage, IndexedDB, caches and service worker registrations. It is
+// scoped to the origin (this host), unlike "cookies", which would reach every
+// host under the service domain.
+func clearSite(w http.ResponseWriter) { w.Header().Set("Clear-Site-Data", `"storage"`) }
+
+// markerName is the host's marker cookie: it starts with the proxy's cookie
+// name, so the device never sees it nor can set it.
+func (p *Proxy) markerName(public bool) string {
+	if public {
+		return p.publicCookie() + "_m"
+	}
+	return p.cookieName() + "_m"
+}
+
+// markerValue binds a marker to the host's label ("" without MarkerMAC).
+func (p *Proxy) markerValue(label string) string {
+	if p.MarkerMAC == nil {
+		return ""
+	}
+	return hex.EncodeToString(p.MarkerMAC([]byte("svcproxy-marker-v1:" + label)))
+}
+
+func (p *Proxy) setMarker(w http.ResponseWriter, label string, public bool) {
+	v := p.markerValue(label)
+	if v == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: p.markerName(public), Value: v, Path: "/", HttpOnly: true, Secure: !p.Insecure,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(MarkerMaxAge / time.Second)})
+}
+
+// wipe clears the host's storage and expires its marker.
+func (p *Proxy) wipe(w http.ResponseWriter, public bool) {
+	clearSite(w)
+	if p.MarkerMAC != nil {
+		http.SetCookie(w, &http.Cookie{Name: p.markerName(public), Value: "", Path: "/", HttpOnly: true, Secure: !p.Insecure,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+}
+
+// clearIfMarked wipes the host when r carries its genuine marker; any other
+// value changes nothing in the answer.
+func (p *Proxy) clearIfMarked(w http.ResponseWriter, r *http.Request, label string, public bool) {
+	want := p.markerValue(label)
+	if want == "" {
+		return
+	}
+	c, err := r.Cookie(p.markerName(public))
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(want)) != 1 {
+		return
+	}
+	p.wipe(w, public)
 }
 
 // hasDomainAttr catches a Domain attribute the parser might not report
