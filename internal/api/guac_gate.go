@@ -39,6 +39,12 @@ func (s *Server) guacGate(next http.Handler) http.Handler {
 		if sess := sessionFrom(r.Context()); sess != nil {
 			owner.SID, owner.Gen, owner.IssuedAt = sess.SID, sess.Gen, sess.IssuedAt
 		}
+		if guac.AmbiguousStreamPath(r, s.GuacPath) {
+			// Fail closed: a stream spelled any other way could be served
+			// by Guacamole without the transfer being audited.
+			s.guacDenied(w, r, guac.ErrStreamPath)
+			return
+		}
 		if r.Header.Get("Content-Type") == "" && guac.IsStreamUpload(r, s.GuacPath) {
 			// A file-upload chunk (an untyped Blob from Guacamole's app): its
 			// bytes are the file, never form fields. Typed explicitly, so
@@ -194,27 +200,63 @@ const fileNameFor = 90 * 24 * time.Hour
 // a file in 4 MiB chunks and says nothing of its size). The token was
 // checked by Allow, so the person is the actor; the device is the one whose
 // session the token's connect link was for, when RemoteHound knows it.
+//
+// The record is written in a defer, so a download the client abandons (the
+// reverse proxy then aborts the handler with a panic, which is passed on) is
+// still recorded: failure, aborted true, with the bytes sent so far. A
+// failed request is recorded at most once per token and stream a minute.
 func (s *Server) guacTransfer(w http.ResponseWriter, r *http.Request, next http.Handler, tr guac.Transfer, tok string) {
 	cw := &countingWriter{ResponseWriter: w}
+	defer func() {
+		rec := recover()
+		s.recordTransfer(r, tr, tok, cw, rec != nil || r.Context().Err() != nil)
+		if rec != nil {
+			panic(rec)
+		}
+	}()
 	next.ServeHTTP(cw, r)
+}
+
+// xferFailedEvery: failure records per token and stream.
+const xferFailedEvery = time.Minute
+
+func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, cw *countingWriter, aborted bool) {
 	status := cw.status
-	if status == 0 {
+	if status == 0 && !aborted {
 		status = http.StatusOK
 	}
-	if tr.Direction == guac.Upload && !s.GuacSessions.FirstChunk(tok, tr, time.Now()) {
+	failed := aborted || status >= 300
+	now := time.Now()
+	if tr.Direction == guac.Upload && !s.GuacSessions.FirstChunk(tok, tr, now, !failed) {
 		return
 	}
 	attrs := map[string]any{"direction": tr.Direction, "file_name": audit.RedactAfter(truncate(tr.Name, 255), fileNameFor), "stream": tr.Index}
-	if tr.Direction == guac.Download && status < 300 {
+	if failed {
+		key := tok + "\x00" + tr.Direction + "\x00" + tr.Tunnel + "\x00" + strconv.Itoa(tr.Index) + "\x00" + tr.Name
+		ok, held := s.xferFailed.Allow(key, now, xferFailedEvery, 4096)
+		if !ok {
+			return
+		}
+		if held > 0 {
+			attrs["held_back"] = held
+		}
+	}
+	if tr.Direction == guac.Download && (!failed || aborted) {
 		attrs["bytes"] = cw.n
+	}
+	if aborted {
+		attrs["aborted"] = true
 	}
 	resource := ""
 	if dev, sess := s.transferSession(s.GuacSessions.Connections(tok)); dev != "" {
 		resource, attrs["session_id"] = "device:"+dev, sess
 	}
 	outcome := audit.Success
-	if status >= 300 {
+	switch {
+	case status >= 300:
 		outcome, attrs["status"] = audit.Failure, status
+	case aborted:
+		outcome = audit.Failure
 	}
 	s.Audit.Record(r.Context(), "session.file_transfer", outcome, resource, attrs)
 }

@@ -182,7 +182,7 @@ func (a *Authenticator) fromProxy(r *http.Request) (*authz.Actor, *Session) {
 func (a *Authenticator) proxyDenied(r *http.Request, id Identity, err error) {
 	reason := RefusalReason(err)
 	logx.L().DebugContext(r.Context(), "Proxy sign-in refused", logx.Event("auth.proxy_rejected"), slog.String("app.reason", reason))
-	ok, held := a.proxyRefused.Allow(id.Email+"\x00"+reason, a.now(), proxyRefusedEvery, proxyRefusedMax)
+	ok, held := a.proxyRefused.Allow(id.Provider+"\x00"+id.Subject+"\x00"+id.Email+"\x00"+reason, a.now(), proxyRefusedEvery, proxyRefusedMax)
 	if !ok {
 		return
 	}

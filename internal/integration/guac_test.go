@@ -47,6 +47,15 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 			_, _ = io.Copy(io.Discard, c)
 			return
 		}
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/slow.bin") {
+			// A download that stalls after its first bytes until the client
+			// goes away (no f.mu held meanwhile).
+			w.Header().Set("Content-Type", "application/octet-stream")
+			io.WriteString(w, "PARTIAL")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		switch {
@@ -71,6 +80,10 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 		case r.Method == "POST" && strings.Contains(r.URL.Path, "/streams/"):
 			b, _ := io.ReadAll(r.Body)
 			f.upload = "ct=" + r.Header.Get("Content-Type") + " token=" + r.URL.Query().Get("token") + " body=" + string(b)
+			if string(b) == "FAIL" { // Guacamole refusing a chunk (stream closed, disk full on the remote side)
+				w.WriteHeader(500)
+				return
+			}
 			w.WriteHeader(204)
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/streams/"):
 			// A download: the stream's bytes (Guacamole sends no length).
@@ -394,7 +407,7 @@ func TestGuacamoleFileUploadChunk(t *testing.T) {
 	if n := countAudit(t, h, "session.guacamole_denied"); n != denials {
 		t.Fatalf("stale-token upload audited as a denial (%d → %d)", denials, n)
 	}
-	// Near misses keep the untyped-body refusal: not POST, extra or missing
+	// Near misses stay refused: not POST, extra or missing
 	// segments, a non-numeric index, a path parameter, another prefix.
 	for _, p := range []string{
 		"/guacamole/api/session/tunnels/T/streams/3/f/extra?token=" + tok,
@@ -405,10 +418,11 @@ func TestGuacamoleFileUploadChunk(t *testing.T) {
 		"/guacamole/api/session/tunnels//streams/3/f?token=" + tok,
 		"/guacamole/tunnel/api/session/tunnels/T/streams/3/f?token=" + tok,
 	} {
-		// 415 from the gate, or the router's redirect of an unclean path:
-		// either way the body never reaches Guacamole.
-		if c := post(h, p, "", "token="+tok); c != 415 && c != 307 {
-			t.Errorf("untyped body to %s: %d, want 415", p, c)
+		// 415 from the gate, 403 for a near-miss stream path (refused
+		// before its body is read), or the router's redirect of an unclean
+		// path: either way the body never reaches Guacamole.
+		if c := post(h, p, "", "token="+tok); c != 415 && c != 403 && c != 307 {
+			t.Errorf("untyped body to %s: %d, want 415 or 403", p, c)
 		}
 		fg.mu.Lock()
 		leaked := fg.upload + fg.otherSeen

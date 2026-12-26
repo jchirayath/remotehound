@@ -1,9 +1,11 @@
 package guac
 
 import (
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -53,6 +55,33 @@ type Transfer struct {
 	Tunnel    string
 	Index     int
 	Name      string // the file name the web app put in the path (decoded)
+}
+
+// ErrStreamPath: a request that names Guacamole's stream resource in any
+// spelling but the exact one StreamTransfer reads.
+var ErrStreamPath = errors.New("file stream path is not in its exact form")
+
+// AmbiguousStreamPath reports a request that Guacamole's container may route
+// to the stream resource (the decoded, cleaned path is under
+// <base>/api/session/tunnels/ and has a streams segment, in any case or with
+// a path parameter) although StreamTransfer does not read it as a transfer:
+// %33 for a digit, +3, %73treams, double slashes, a trailing slash, ";x".
+// The gate refuses those, so a file is never served without its audit record.
+func AmbiguousStreamPath(r *http.Request, base string) bool {
+	if _, ok := StreamTransfer(r, base); ok {
+		return false
+	}
+	clean := path.Clean("/" + strings.ToLower(r.URL.Path))
+	rest, ok := strings.CutPrefix(clean, strings.ToLower(base)+"/api/session/tunnels/")
+	if !ok {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if name, _, _ := strings.Cut(seg, ";"); strings.TrimSpace(name) == "streams" {
+			return true
+		}
+	}
+	return false
 }
 
 // StreamTransfer reports r as a Transfer when it is a stream request spelled

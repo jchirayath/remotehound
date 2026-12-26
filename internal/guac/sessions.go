@@ -81,10 +81,12 @@ const (
 	maxUploadStreams = 64 // per token
 )
 
-// FirstChunk reports whether an upload chunk through token starts a file
-// (nothing was sent to that stream for uploadIdle), so a file in many chunks
-// is audited once. Unknown token: true.
-func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time) bool {
+// FirstChunk reports whether an upload chunk through token is to be audited:
+// the first chunk that worked of a file (no chunk to that stream worked for
+// uploadIdle), so a file in many chunks is audited once, or one that failed
+// (worked false: never marks the upload as recorded, so a later chunk that works
+// is still audited; the caller throttles failures). Unknown token: true.
+func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time, worked bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ti, ok := s.tokens[token]
@@ -93,6 +95,13 @@ func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time) bool {
 	}
 	key := t.Tunnel + "\x00" + strconv.Itoa(t.Index) + "\x00" + t.Name
 	last, seen := ti.uploads[key]
+	if seen && now.Sub(last) < uploadIdle {
+		ti.uploads[key] = now // still the same upload
+		return false
+	}
+	if !worked {
+		return true
+	}
 	if ti.uploads == nil {
 		ti.uploads = map[string]time.Time{}
 	}
@@ -110,7 +119,7 @@ func (s *Sessions) FirstChunk(token string, t Transfer, now time.Time) bool {
 		}
 	}
 	ti.uploads[key] = now
-	return !seen || now.Sub(last) >= uploadIdle
+	return true
 }
 
 type blobInfo struct {

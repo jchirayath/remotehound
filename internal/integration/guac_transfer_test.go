@@ -4,6 +4,7 @@ package integration
 // @feature:sessions @feature:audit
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -17,6 +18,17 @@ import (
 
 func transfers(h *harness) []audit.Event {
 	evs, _ := h.app.Audit.List(audit.Query{Event: "session.file_transfer", Limit: 500})
+	return evs
+}
+
+// waitTransfers waits up to 3 s for n records: a download's is written once
+// the proxy has returned, which can be just after the client read the end.
+func waitTransfers(h *harness, n int) []audit.Event {
+	evs := transfers(h)
+	for i := 0; i < 300 && len(evs) < n; i++ {
+		time.Sleep(10 * time.Millisecond)
+		evs = transfers(h)
+	}
 	return evs
 }
 
@@ -67,7 +79,7 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	if c := send(h, "GET", stream+"4/report.pdf?token="+tok, ""); c != 200 {
 		t.Fatalf("download: %d", c)
 	}
-	evs := transfers(h)
+	evs := waitTransfers(h, 2)
 	if len(evs) != 2 {
 		t.Fatalf("transfer records: %d %+v", len(evs), evs)
 	}
@@ -106,7 +118,7 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	if c := send(op, "POST", stream+"6/other.bin?token="+tok, "x"); c != 403 {
 		t.Fatalf("cross-user upload: %d", c)
 	}
-	if n := len(transfers(h)); n != 2 {
+	if n := len(waitTransfers(h, 3)); n != 2 {
 		t.Fatalf("refused transfers recorded: %d", n)
 	}
 
@@ -117,5 +129,127 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 	}
 	if e := transfers(h)[0]; e.Resource != "" || e.Attrs["file_name"] != "x.bin" {
 		t.Fatalf("record without a device: %+v", e)
+	}
+}
+
+// transferEnv: a signed-in admin with a Guacamole token, and a sender.
+func transferEnv(t *testing.T) (*harness, string, func(method, path, body string) int) {
+	t.Helper()
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	_, tok := redeem(t, h, sealFor(t, h, "dev@localhost"))
+	if tok == "" {
+		t.Fatal("no token")
+	}
+	send := func(method, path, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest(method, h.srv.URL+path, strings.NewReader(body))
+		req.URL.Opaque = "" // keep the path exactly as written below
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	return h, tok, send
+}
+
+const xferStream = "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/"
+
+// A download the client abandons midway is still recorded, as aborted,
+// with the bytes sent so far.
+func TestGuacamoleAbortedDownloadIsAudited(t *testing.T) {
+	h, tok, _ := transferEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", h.srv.URL+xferStream+"2/slow.bin?token="+tok, nil)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 7)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "PARTIAL" {
+		t.Fatalf("first bytes: %q %v", buf, err)
+	}
+	cancel()
+	resp.Body.Close()
+	var evs []audit.Event
+	for i := 0; i < 300 && len(evs) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+		evs = transfers(h)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("aborted download not recorded: %d", len(evs))
+	}
+	if e := evs[0]; e.Attrs["aborted"] != true || e.Attrs["bytes"] != int64(7) || e.Attrs["file_name"] != "slow.bin" || e.Outcome != audit.Failure {
+		t.Fatalf("record: %+v", e)
+	}
+}
+
+// A refused first chunk does not hide the upload that then works: the
+// failure and the success are each recorded, later chunks are not, and
+// repeated failures on one stream are throttled.
+func TestGuacamoleFailedChunkDoesNotHideTheUpload(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	up := xferStream + "3/a.bin?token=" + tok
+	if c := send("POST", up, "FAIL"); c != 500 {
+		t.Fatalf("failing chunk: %d", c)
+	}
+	for _, b := range []string{"one", "two"} {
+		if c := send("POST", up, b); c != 204 {
+			t.Fatalf("chunk: %d", c)
+		}
+	}
+	evs := transfers(h)
+	if len(evs) != 2 || evs[1].Outcome != audit.Failure || evs[0].Outcome != audit.Success {
+		t.Fatalf("records: %+v", evs)
+	}
+	for range 10 {
+		send("POST", xferStream+"4/b.bin?token="+tok, "FAIL")
+	}
+	fails := 0
+	for _, e := range transfers(h) {
+		if e.Outcome == audit.Failure {
+			fails++
+		}
+	}
+	if fails != 2 {
+		t.Fatalf("failure records not throttled: %d", fails)
+	}
+}
+
+// Spellings of a stream path that Guacamole's container may still route to
+// the stream resource, but that are not its exact form, are refused before
+// anything is forwarded (fail closed: a transfer is never served unaudited).
+func TestGuacamoleNearMissStreamPathsAreRefused(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	base := "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/"
+	for _, p := range []string{
+		base + "streams/%33/f.bin",
+		base + "streams/+3/f.bin",
+		base + "%73treams/3/f.bin",
+		base + "streams//3/f.bin",
+		base + "/streams/3/f.bin",
+		"/guacamole/api/session/tunnels//0f9c1d2e/streams/3/f.bin",
+		base + "streams/3/f.bin;x=1",
+		base + "streams/3/f.bin/",
+		base + "STREAMS/3/f.bin",
+	} {
+		for _, m := range []string{"GET", "POST"} {
+			c := send(m, p+"?token="+tok, "x")
+			// An empty segment: the router itself redirects to the cleaned
+			// path (the exact form, which is audited) before the gate.
+			if c != 403 && !(c == 307 && strings.Contains(p, "//")) {
+				t.Errorf("%s %s: %d, want 403", m, p, c)
+			}
+		}
+	}
+	if n := len(transfers(h)); n != 0 {
+		t.Fatalf("near-miss paths recorded as transfers: %d", n)
+	}
+	// The exact form still works.
+	if c := send("GET", base+"streams/3/f.bin?token="+tok, ""); c != 200 {
+		t.Fatalf("exact form: %d", c)
 	}
 }

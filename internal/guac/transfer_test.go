@@ -75,24 +75,71 @@ func TestFirstChunk(t *testing.T) {
 	_, _ = s.Redeem("usr_a", "a@example.com", blob, now)
 	s.Redeemed(context.Background(), Owner{UserID: "usr_a", SID: "s1"}, blob, "tok", nil, now)
 	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
-	if !s.FirstChunk("tok", f, now) || s.FirstChunk("tok", f, now.Add(time.Second)) || s.FirstChunk("tok", f, now.Add(time.Minute)) {
+	if !s.FirstChunk("tok", f, now, true) || s.FirstChunk("tok", f, now.Add(time.Second), true) || s.FirstChunk("tok", f, now.Add(time.Minute), true) {
 		t.Fatal("one upload counted more than once")
 	}
 	g := f
 	g.Name = "b.bin"
-	if !s.FirstChunk("tok", g, now.Add(time.Minute)) {
+	if !s.FirstChunk("tok", g, now.Add(time.Minute), true) {
 		t.Fatal("another file on the same index not counted")
 	}
-	if !s.FirstChunk("tok", f, now.Add(4*time.Minute)) {
+	if !s.FirstChunk("tok", f, now.Add(4*time.Minute), true) {
 		t.Fatal("an upload after a pause not counted")
 	}
 	for i := range 200 { // bounded
-		s.FirstChunk("tok", Transfer{Tunnel: "t", Index: i, Name: "x"}, now)
+		s.FirstChunk("tok", Transfer{Tunnel: "t", Index: i, Name: "x"}, now, true)
 	}
 	s.mu.Lock()
 	n := len(s.tokens["tok"].uploads)
 	s.mu.Unlock()
 	if n > maxUploadStreams {
 		t.Fatalf("%d upload streams remembered", n)
+	}
+}
+
+// A failed chunk is audited but does not count as the upload: the next chunk
+// that works is audited too, and after it the rest are not.
+func TestFirstChunkAfterAFailure(t *testing.T) {
+	s, _, key := newRegistry(t)
+	now := time.Now()
+	blob, _ := Seal(key, AuthData{Username: "a@example.com", Expires: Expiry(now, time.Minute)})
+	_, _ = s.Redeem("usr_a", "a@example.com", blob, now)
+	s.Redeemed(context.Background(), Owner{UserID: "usr_a", SID: "s1"}, blob, "tok", nil, now)
+	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
+	if !s.FirstChunk("tok", f, now, false) || !s.FirstChunk("tok", f, now, false) {
+		t.Fatal("failed chunks not reported")
+	}
+	if !s.FirstChunk("tok", f, now.Add(time.Second), true) {
+		t.Fatal("the upload that worked after a failure was not reported")
+	}
+	if s.FirstChunk("tok", f, now.Add(2*time.Second), true) || s.FirstChunk("tok", f, now.Add(3*time.Second), false) {
+		t.Fatal("later chunks of a recorded upload reported")
+	}
+}
+
+func TestAmbiguousStreamPath(t *testing.T) {
+	b := "/guacamole/api/session/tunnels/abc/"
+	for p, want := range map[string]bool{
+		b + "streams/3/f.bin":                        false,
+		b + "streams/%33/f.bin":                      true,
+		b + "streams/+3/f.bin":                       true,
+		b + "%73treams/3/f.bin":                      true,
+		b + "STREAMS/3/f.bin":                        true,
+		b + "streams//3/f.bin":                       true,
+		b + "/streams/3/f.bin":                       true,
+		b + "streams/3/f.bin/":                       true,
+		b + "streams/3/f;x/":                         true,
+		b + "streams;x/3/f.bin":                      true,
+		b + "protocol":                               false,
+		"/guacamole/api/tokens":                      false,
+		"/other/api/session/tunnels/abc/streams/x/f": false,
+	} {
+		r := httptest.NewRequest("GET", "http://h"+p, nil)
+		if got := AmbiguousStreamPath(r, "/guacamole"); got != want {
+			t.Errorf("%s: %v, want %v", p, got, want)
+		}
+	}
+	if !AmbiguousStreamPath(httptest.NewRequest("PUT", b+"streams/3/f.bin", nil), "/guacamole") {
+		t.Error("PUT on a stream not refused")
 	}
 }
