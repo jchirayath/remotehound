@@ -247,7 +247,7 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | connection history (blob store `connections/`) | per device: connected, closed, why, address; the server's own running times | ADR-0016. Beside `state.json`, not in it; kept 90 days by default. |
 | IP location (blob store `geo/`) | DB-IP Lite country/ASN (and optional city) databases | ADR-0014. Downloaded monthly once turned on. |
 | audit (append-only file) | OTel-shaped record + `prev_hash`, `hash` | Hash chain verified by the `audit-verify` job. |
-| history (`history.jsonl`, append-only) | one JSON line per finished record: `k` (kind, `session`), `id`, `t` (end time, what retention counts from), `d` (the record as it was in the state), `c` (first 8 bytes of SHA-256 of `d`) | Ended sessions, kept `session_retention_days` (default 90) by the `retention` job. `internal/core/store` (history.go), own lock: appends, reads and pruning never take the state lock. See below. |
+| history (`history.jsonl`, append-only) | one JSON line per finished record: `k` (kind, `session`; `anchor` after retention emptied it), `id`, `t` (end time, what retention counts from), `d` (the record as it was in the state), `p` (the previous line's MAC), `m` (HMAC-SHA256 of the record, `p` included, with the session key under the purpose `history`) | Ended sessions, kept `session_retention_days` (default 90) by the `retention` job. `internal/core/store` (history.go), own lock: appends, reads and pruning never take the state lock. See below. |
 
 **State file and history.** `state.json` holds live state only and is written compact (no indentation);
 it is rewritten on every change, so what only grows lives beside it. When an `Update` ends a session
@@ -259,11 +259,19 @@ appending it again. The one-time upgrade is the same step at start: ended sessio
 `SetMAC` at start. Readers stream the history with bounded memory: the sessions list reads it twice
 (count and page token, then only the page's sessions), the overview and the unclaimed-session check
 read it backward and stop at the first record older than they need. A torn last line is cut off at
-start; a line that does not parse or whose checksum does not match is skipped and reported
-(`store.history_corrupt`). The checksum catches damage, not edits: someone who can write the data
-directory can rewrite a line and its checksum (the audit log, which records every session open, is the
-tamper-evident record). Pruning works like the audit log's: it filters a snapshot of the file outside
-the lock, then copies what was appended meanwhile and renames under it. An older binary reads the new
+start. **Tamper evidence** (ADR-0018, as for `state.json`): each line's MAC is keyed with the session key
+and covers the previous line's MAC, and every state write records the newest MAC as `history_head` in
+`state.json`, which is checksummed itself. So an edited, forged, moved or removed line breaks the chain,
+and cutting off the newest lines disagrees with the head. Open verifies the whole file against the head
+before appending anything (lines after the head are a crash between the two writes and are accepted);
+the `state-integrity` job verifies it every minute against what this process wrote. A failure is
+`integrity.state_changed` (`when` `history_stopped` / `history_running`). Readers skip any line whose MAC
+does not match (`store.history_corrupt`), so a forged record never reaches the Sessions screen or the
+unclaimed-session, join and share checks. Pruning works like the audit log's: it drops only the leading
+run of old records (the first kept line's previous MAC is then accepted as it is) by filtering a snapshot
+of the file outside the lock, then copies what was appended meanwhile and renames under it; when it drops
+every record it writes an `anchor` line so the chain and the head go on. Damaged lines end the run: they
+stay as evidence. An older binary reads the new
 `state.json` (same schema, same `sessions` key) but does not read the history: after a rollback the
 sessions list shows only what ended under it; nothing is lost, and going forward again moves those.
 
@@ -359,7 +367,7 @@ providers by their user API over TLS. Users may link several identities; matchin
 | RemoteHound crash | panic in a job or handler | Panics are recovered per request and per job run (logged as `ERROR`, job backs off); compose restarts the process; devices reconnect on their own. |
 | State file | corrupt / partial write | Writes are temp-file + fsync + rename; `state.json.bak` is the last good copy (a hard link to the previous file, made before the rename, so it costs no second write; copied where links are not supported); boot falls back to the newest valid backup and raises a banner (and `integrity.state_changed`). A keyed checksum (`state.json.mac`) is checked at start, and the file on disk against the last write every minute (ADR-0018). Daily snapshot job keeps 7; it counts, deletes and recovers from only the dated names it writes itself (`snapshots/state-<date>T<time>Z.json`). |
 | Audit chain | tampered / truncated | `audit-verify` job recomputes the chain and reports the first bad record. |
-| History file | torn last line / damaged line | A torn last line (a crash in a write, never acknowledged) is cut off at start (`store.history_torn`); damaged lines are skipped by readers, reported (`store.history_corrupt`) and dropped by the next retention run. |
+| History file | torn last line / damaged line | A torn last line (a crash in a write, never acknowledged) is cut off at start (`store.history_torn`); damaged, forged, moved or removed lines and a cut-off end are an integrity signal (`integrity.state_changed`, `when` `history_*`), at start and every minute; readers skip lines that fail their MAC. |
 
 ## 8. Runtime settings (UI-managed)
 

@@ -79,14 +79,62 @@ type FileStore struct {
 	// moved: Open moved sessions to the history that state.json still holds;
 	// SetMAC writes the state then (with its checksum).
 	moved bool
+	// histErr: what Verify found at Open; histReported: the last problem
+	// HistoryChanged reported, so each is reported once.
+	histErr      error
+	histReported string
+}
+
+// VerifyHistory is what the check of history.jsonl at Open found: nil, or
+// the first problem (an edited, moved or removed record). Call it once at
+// start; the integrity signal is the caller's (internal/app).
+func (fs *FileStore) VerifyHistory() error { return fs.histErr }
+
+// HistoryChanged checks history.jsonl against what this process wrote (the
+// state-integrity job): every line authentic and chained, the last one the
+// last written. It reports each distinct problem once (nil afterwards); the
+// file is read without any lock.
+func (fs *FileStore) HistoryChanged() error {
+	_, err := fs.hist.Verify("", true)
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if err == nil {
+		fs.histReported = ""
+		return nil
+	}
+	if err.Error() == fs.histReported {
+		return nil
+	}
+	fs.histReported = err.Error()
+	return err
+}
+
+// Option configures Open.
+type Option func(*options)
+
+type options struct{ historyMAC func([]byte) []byte }
+
+// WithHistoryMAC keys history.jsonl's records (ADR-0018: the session key under
+// its own purpose). Without it records carry a plain SHA-256, which detects
+// damage but not edits: tests and tools only.
+func WithHistoryMAC(mac func([]byte) []byte) Option {
+	return func(o *options) { o.historyMAC = mac }
 }
 
 // Open loads (or initializes) the store in dir. init seeds a fresh state.
-func Open(dir string, init func(s *model.State)) (*FileStore, error) {
+func Open(dir string, init func(s *model.State), opts ...Option) (*FileStore, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "snapshots"), 0o700); err != nil {
 		return nil, err
 	}
 	fs := &FileStore{dir: dir, path: filepath.Join(dir, "state.json")}
+	var err error
+	if fs.hist, err = openHistory(filepath.Join(dir, HistoryFile), o.historyMAC); err != nil {
+		return nil, fmt.Errorf("open %s: %w", HistoryFile, err)
+	}
 	st, from, err := fs.loadWithFallback()
 	if err != nil {
 		return nil, err
@@ -110,8 +158,11 @@ func Open(dir string, init func(s *model.State)) (*FileStore, error) {
 	if err := migrate(fs.state); err != nil {
 		return nil, err
 	}
-	if fs.hist, err = openHistory(filepath.Join(dir, HistoryFile)); err != nil {
-		return nil, fmt.Errorf("open %s: %w", HistoryFile, err)
+	// Checked before anything is appended, against the head the state on disk
+	// recorded (VerifyHistory reports it).
+	_, fs.histErr = fs.hist.Verify(fs.state.HistoryHead, false)
+	if fs.histErr != nil {
+		fs.histReported = fs.histErr.Error() // reported at start; the job need not again
 	}
 	if err := fs.moveEndedSessions(); err != nil {
 		return nil, err
@@ -385,7 +436,8 @@ func (fs *FileStore) persist(s *model.State) (err error) {
 			persistFailed(err)
 		}
 	}()
-	b, err := json.Marshal(s) // compact: it is rewritten on every change
+	s.HistoryHead = fs.hist.Head() // the history is written first: see moveEnded
+	b, err := json.Marshal(s)      // compact: it is rewritten on every change
 	if err != nil {
 		return err
 	}

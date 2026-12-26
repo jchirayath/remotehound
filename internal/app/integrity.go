@@ -77,6 +77,11 @@ func startIntegrity(st *store.FileStore, aud *audit.Log, verified store.MACResul
 		}
 		integrity.Signal(ctx, aud, integrity.StateChanged, "", attrs)
 	}
+	// The history's records are keyed and chained, and state.json holds its
+	// newest MAC: checked by Open before anything was appended.
+	if err := st.VerifyHistory(); err != nil {
+		integrity.Signal(ctx, aud, integrity.StateChanged, "", map[string]any{"when": "history_stopped", "file": store.HistoryFile, "error": err.Error()})
+	}
 	if when != "" {
 		// Sign-ins since the state was last written may be missing from the
 		// ledger: refuse them quietly instead of reporting them as forged.
@@ -116,6 +121,12 @@ func stateMAC(sessions *auth.Sessions) integrity.MAC {
 	return func(b []byte) []byte { return sessions.MAC("state", b) }
 }
 
+// historyMAC keys each history.jsonl record the same way, under its own
+// purpose: a record cannot be edited, moved or removed without the key.
+func historyMAC(sessions *auth.Sessions) func([]byte) []byte {
+	return func(b []byte) []byte { return sessions.MAC("history", b) }
+}
+
 // configMAC keys the start fingerprint the same way, under another purpose.
 func configMAC(sessions *auth.Sessions) integrity.MAC {
 	return func(b []byte) []byte { return sessions.MAC("config", b) }
@@ -126,6 +137,10 @@ func checkStateFile(ctx context.Context, st *store.FileStore, aud *audit.Log) er
 	changed, kept, err := st.DiskChanged()
 	if changed {
 		integrity.Signal(ctx, aud, integrity.StateChanged, "", map[string]any{"when": "running", "kept_as": kept})
+	}
+	// history.jsonl: once per distinct problem (HistoryChanged remembers).
+	if herr := st.HistoryChanged(); herr != nil {
+		integrity.Signal(ctx, aud, integrity.StateChanged, "", map[string]any{"when": "history_running", "file": store.HistoryFile, "error": herr.Error()})
 	}
 	return err
 }

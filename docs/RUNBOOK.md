@@ -79,7 +79,7 @@ the device list and `audit-verify`.
 
 | Secret | How | Effect |
 |---|---|---|
-| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it). |
+| `RH_SECRET_KEY` | New value in `.env`, `docker compose up -d remotehound` | All operators signed out; stored service passwords become unreadable — re-enter them; open enrollment codes stop working. Two e-mails at the next start, both expected: "RemoteHound restarted with changes" (every setting) and "State file changed while RemoteHound was stopped" saying the key seems to have changed (the integrity checks are keyed with it), plus "Session history was edited" if any session has ended: the history's records are keyed with it too, so earlier ended sessions no longer show on the Sessions screen (they stay in `history.jsonl` until retention removes them). |
 | `RH_GUAC_JSON_SECRET` | New value in `.env`, `docker compose up -d remotehound guacamole` | In-flight connect links fail; nothing else. |
 | OIDC client secret | IdP → new secret → `.env` → restart remotehound | None. |
 | SSH host keys | Delete **both** `/data/ssh_host_ed25519_key` and `/data/ssh_host_rsa_key`, restart | **Every device must re-enroll** (pinned key). Only after a host compromise. Deleting only one leaves the other compromised key in use. |
@@ -188,6 +188,7 @@ They go to every admin and to the channels that take every category, and cannot 
 | State file changed by something other than RemoteHound | Never. RemoteHound kept the edited file as `state.json.changed-<time>`: compare it with `state.json`. | Steps 1–3. |
 | State file holds sign-in times in the future | Never. | Steps 1–3. |
 | Started from a backup of its state | A full disk or a crash during a write. | Check the disk; then as above. |
+| Session history was edited | You restored `history.jsonl` and `state.json` from different backups, or rotated `RH_SECRET_KEY` (every earlier record then fails: those sessions leave the Sessions screen). Otherwise never: a crash leaves only a torn last line, which is cut off quietly. | Keep a copy of `history.jsonl`; compare it with your backups and the audit log's `session.open` records; steps 1–3. |
 | Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
 | Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 

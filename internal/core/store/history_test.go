@@ -290,7 +290,7 @@ func TestEndingIsCrashSafe(t *testing.T) {
 }
 
 // A line that is not valid, or whose value was altered, is skipped; the rest
-// is read.
+// is read, and retention leaves the damaged lines in place.
 func TestHistorySkipsDamagedLines(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir, nil)
@@ -323,11 +323,11 @@ func TestHistorySkipsDamagedLines(t *testing.T) {
 	if fmt.Sprint(back) != "[ses_3]" {
 		t.Fatalf("backward read %v", back)
 	}
-	// Prune drops what cannot be read.
-	if _, err := s2.History().Prune(nil); err != nil {
+	// Retention keeps damaged lines (they are the evidence; Verify reports them).
+	if _, err := s2.History().Prune(map[string]time.Time{KindSession: h0.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); strings.Count(string(b), "\n") != 1 || s2.History().Len() != 1 {
+	if b, _ := os.ReadFile(p); strings.Count(string(b), "\n") != 3 || s2.History().Len() != 1 {
 		t.Fatalf("after prune: %q", b)
 	}
 }

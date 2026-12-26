@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,12 +26,19 @@ import (
 //
 // Contract:
 //   - One JSON line per record: kind, ID, time (what retention counts from),
-//     the value as it was, and a checksum of the value. A line that does not
-//     parse or whose checksum does not match is skipped by every reader and
-//     reported once (store.history_corrupt), never fatal.
+//     the value as it was, the previous line's MAC and its own MAC: a keyed
+//     MAC (the session key under the purpose "history", like state.json's
+//     checksum, ADR-0018) over the record, previous MAC included. So a line
+//     cannot be edited, moved or removed from the middle without the key, and
+//     the newest MAC is kept in state.json (history_head), which is itself
+//     checksummed, so the newest lines cannot be cut off either. Verify checks
+//     all of it; a failure is an integrity signal (internal/app).
+//   - Readers skip every line that does not parse or whose MAC does not
+//     match (reported once per change as store.history_corrupt). They do not
+//     follow the chain: a removed line is just not there, and Verify reports it.
 //   - Append writes whole lines in one write and fsyncs before returning, so a
 //     caller may drop the live copy once it returns. A torn last line (a crash
-//     in the write) is cut off at the next Open.
+//     in the write, never acknowledged) is cut off at the next Open.
 //   - History has its own lock and never takes the state lock: readers read a
 //     snapshot (the file and its size, taken under the lock at a line
 //     boundary) without any lock, and Prune rewrites the file outside the lock
@@ -41,8 +49,10 @@ type History struct {
 	mu      sync.Mutex // appends, the start of a snapshot, the end of a prune
 	pruneMu sync.Mutex // one prune at a time (one temp file)
 	path    string
-	size    int64 // bytes of whole lines in the file
-	records int
+	mac     func([]byte) []byte
+	size    int64  // bytes of whole lines in the file
+	last    string // MAC of the last line ("" when empty)
+	records int    // readable records, anchors left out
 
 	// reportedBad: the unreadable-line count last reported, so a damaged file
 	// is reported when it changes, not on every read.
@@ -55,6 +65,9 @@ const HistoryFile = "history.jsonl"
 // Record kinds.
 const (
 	KindSession = "session"
+	// kindAnchor: written by Prune when it drops every record, so the chain
+	// (and the head state.json holds) still has a line to start from.
+	kindAnchor = "anchor"
 )
 
 // maxHistoryLine bounds one line (a session is well under 4 kB).
@@ -66,21 +79,17 @@ type HistoryRecord struct {
 	ID   string          `json:"id"`
 	At   time.Time       `json:"t"`
 	Data json.RawMessage `json:"d"`
-	Sum  string          `json:"c"` // first 8 bytes of SHA-256(d), hex
+	Prev string          `json:"p"` // the previous line's MAC; "" for the first line ever
+	MAC  string          `json:"m"` // hex MAC of the record with MAC empty
 }
 
-func valueSum(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:8])
-}
-
-// NewHistoryRecord encodes v as a record.
+// NewHistoryRecord encodes v as a record (Append chains and authenticates it).
 func NewHistoryRecord(kind, id string, at time.Time, v any) (HistoryRecord, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return HistoryRecord{}, err
 	}
-	return HistoryRecord{Kind: kind, ID: id, At: at.UTC(), Data: b, Sum: valueSum(b)}, nil
+	return HistoryRecord{Kind: kind, ID: id, At: at.UTC(), Data: b}, nil
 }
 
 // SessionRecord is an ended session as a history record (At: its end).
@@ -103,19 +112,38 @@ func (r HistoryRecord) Session() (*model.Session, error) {
 	return ss, nil
 }
 
-// parseHistoryLine decodes one line and checks its checksum.
-func parseHistoryLine(line []byte) (HistoryRecord, bool) {
+// unkeyed is the MAC of a history opened without a key (tests, tools): a
+// plain SHA-256, which detects damage only.
+func unkeyed(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
+
+// sum is r's MAC.
+func (h *History) sum(r HistoryRecord) string {
+	r.MAC = ""
+	b, _ := json.Marshal(r) // plain types and valid JSON: cannot fail
+	return hex.EncodeToString(h.mac(b))
+}
+
+// parse decodes one line and checks its MAC (not its place in the chain).
+func (h *History) parse(line []byte) (HistoryRecord, bool) {
 	var r HistoryRecord
-	if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.ID == "" || valueSum(r.Data) != r.Sum {
+	if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.ID == "" || r.MAC == "" {
+		return HistoryRecord{}, false
+	}
+	want, _ := hex.DecodeString(r.MAC)
+	got, _ := hex.DecodeString(h.sum(r))
+	if !hmac.Equal(want, got) {
 		return HistoryRecord{}, false
 	}
 	return r, true
 }
 
-// openHistory opens the history at path: it counts the records and cuts off
-// a torn last line.
-func openHistory(path string) (*History, error) {
-	h := &History{path: path}
+// openHistory opens the history at path with mac (nil: unkeyed): it cuts off
+// a torn last line and counts the records.
+func openHistory(path string, mac func([]byte) []byte) (*History, error) {
+	if mac == nil {
+		mac = unkeyed
+	}
+	h := &History{path: path, mac: mac}
 	f, err := os.OpenFile(path, os.O_RDWR, 0o600) // #nosec G304 -- data dir
 	if errors.Is(err, os.ErrNotExist) {
 		return h, nil
@@ -147,7 +175,18 @@ func openHistory(path string) (*History, error) {
 	}
 	h.size = end
 	snap := &HistorySnapshot{h: h, f: f, size: end}
-	err = snap.Scan(func(HistoryRecord) bool { h.records++; return true })
+	err = snap.lines(func(_ int, line []byte) bool {
+		// The chain goes on from the last line as written, whatever Verify
+		// says of it: a line appended now must not hide a problem before it.
+		var r HistoryRecord
+		if json.Unmarshal(line, &r) == nil {
+			h.last = r.MAC
+		}
+		if r, ok := h.parse(line); ok && r.Kind != kindAnchor {
+			h.records++
+		}
+		return true
+	})
 	return h, err
 }
 
@@ -178,8 +217,8 @@ func historyFailed(err error) {
 // the state write is simulated by failing what follows).
 var historySync = func(f *os.File) error { return f.Sync() }
 
-// Append writes recs as whole lines and syncs them to disk. On an error
-// nothing of them is left in the file.
+// Append chains and authenticates recs, writes them as whole lines and syncs
+// them to disk. On an error nothing of them is left in the file.
 func (h *History) Append(recs ...HistoryRecord) (err error) {
 	if len(recs) == 0 {
 		return nil
@@ -189,8 +228,18 @@ func (h *History) Append(recs ...HistoryRecord) (err error) {
 			historyFailed(err)
 		}
 	}()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.appendLocked(recs)
+}
+
+func (h *History) appendLocked(recs []HistoryRecord) error {
 	var buf bytes.Buffer
+	last := h.last
 	for _, r := range recs {
+		r.Prev = last
+		r.MAC = h.sum(r)
+		last = r.MAC
 		line, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -198,8 +247,6 @@ func (h *History) Append(recs ...HistoryRecord) (err error) {
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	f, err := os.OpenFile(h.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600) // #nosec G304 -- data dir
 	if err != nil {
 		return err
@@ -212,11 +259,11 @@ func (h *History) Append(recs ...HistoryRecord) (err error) {
 	prev := fi.Size() // the file as it is, should anything else have changed it
 	out := buf.Bytes()
 	if prev > 0 {
-		last := make([]byte, 1)
-		if _, err := f.ReadAt(last, prev-1); err != nil {
+		b := make([]byte, 1)
+		if _, err := f.ReadAt(b, prev-1); err != nil {
 			return err
 		}
-		if last[0] != '\n' { // a line cut short by someone else: ours starts a line of its own
+		if b[0] != '\n' { // a line cut short by someone else: ours starts a line of its own
 			out = append([]byte{'\n'}, out...)
 		}
 	}
@@ -228,8 +275,20 @@ func (h *History) Append(recs ...HistoryRecord) (err error) {
 		return err
 	}
 	h.size = prev + int64(len(out))
-	h.records += len(recs)
+	h.last = last
+	for _, r := range recs {
+		if r.Kind != kindAnchor {
+			h.records++
+		}
+	}
 	return nil
+}
+
+// Head is the MAC of the newest line: state.json keeps it (history_head).
+func (h *History) Head() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.last
 }
 
 // Len is the number of readable records in the file.
@@ -239,12 +298,75 @@ func (h *History) Len() int {
 	return h.records
 }
 
+// Verify checks the whole file: every line parses and carries its MAC, each
+// line's previous MAC is the line before's (the first line's is accepted as
+// it is: retention drops the oldest), and head, the newest MAC as state.json
+// recorded it, is in the file: a line's MAC, or the first line's previous MAC
+// (retention dropped that line). Lines after head are a crash between a
+// history write and its state write, and are accepted, unless exact is set
+// (the running server, which wrote every line itself): then the last line
+// must be head. An empty head checks the chain only (a state written before
+// the history, or by an older version). It returns the first problem.
+func (h *History) Verify(head string, exact bool) (records int, err error) {
+	snap, err := h.Snapshot()
+	if err != nil {
+		return 0, err
+	}
+	defer snap.Close()
+	if exact {
+		head = snap.last // taken with the snapshot, under the lock
+	}
+	prev, first := "", ""
+	seen := head == ""
+	n := 0
+	var bad error
+	err = snap.lines(func(i int, line []byte) bool {
+		n = i
+		r, ok := h.parse(line)
+		if !ok {
+			bad = fmt.Errorf("line %d: unreadable or altered (its MAC does not match)", i)
+			return false
+		}
+		if i == 1 {
+			first = r.Prev
+			seen = seen || r.Prev == head
+		} else if r.Prev != prev {
+			bad = fmt.Errorf("line %d (%s): chain broken (a record before it was removed, added or moved)", i, r.ID)
+			return false
+		}
+		if r.MAC == head {
+			seen = true
+		}
+		prev = r.MAC
+		if r.Kind != kindAnchor {
+			records++
+		}
+		return true
+	})
+	if err != nil {
+		return records, err
+	}
+	if bad != nil {
+		return records, bad
+	}
+	switch {
+	case n == 0 && head != "":
+		return 0, errors.New("the file is empty or missing, but state.json records a newer one")
+	case !seen && head != first:
+		return records, errors.New("the newest records are missing (the file ends before what state.json records)")
+	case exact && prev != head:
+		return records, errors.New("the last line is not the last one RemoteHound wrote")
+	}
+	return records, nil
+}
+
 // HistorySnapshot is the history as it was when Snapshot was called: records
 // appended later are not read. Close it after use.
 type HistorySnapshot struct {
 	h    *History
 	f    *os.File // nil: no file yet
 	size int64
+	last string // the history's last MAC at the snapshot
 }
 
 // Snapshot opens the history for reading.
@@ -253,12 +375,12 @@ func (h *History) Snapshot() (*HistorySnapshot, error) {
 	defer h.mu.Unlock()
 	f, err := os.Open(h.path) // #nosec G304 -- data dir
 	if errors.Is(err, os.ErrNotExist) {
-		return &HistorySnapshot{h: h}, nil
+		return &HistorySnapshot{h: h, last: h.last}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &HistorySnapshot{h: h, f: f, size: h.size}, nil
+	return &HistorySnapshot{h: h, f: f, size: h.size, last: h.last}, nil
 }
 
 // Close releases the snapshot.
@@ -266,6 +388,21 @@ func (s *HistorySnapshot) Close() {
 	if s.f != nil {
 		_ = s.f.Close()
 	}
+}
+
+// lines calls fn with each line (numbered from 1), oldest first.
+func (s *HistorySnapshot) lines(fn func(i int, line []byte) bool) error {
+	if s.f == nil || s.size == 0 {
+		return nil
+	}
+	sc := bufio.NewScanner(io.NewSectionReader(s.f, 0, s.size))
+	sc.Buffer(make([]byte, 64*1024), maxHistoryLine)
+	for i := 1; sc.Scan(); i++ {
+		if !fn(i, sc.Bytes()) {
+			return nil
+		}
+	}
+	return sc.Err()
 }
 
 // badLines reports unreadable lines found by one full read, when their number
@@ -279,40 +416,39 @@ func (s *HistorySnapshot) badLines(n, first int) {
 		return
 	}
 	metrics.Default.Add("remotehound_history_corrupt_lines_total", "Unreadable or altered lines found in history.jsonl (skipped).", float64(n))
-	logx.L().Warn("The history file has lines that cannot be read; they are skipped", logx.Event("store.history_corrupt"),
+	logx.L().Warn("The history file has lines that cannot be read or fail their MAC; they are skipped", logx.Event("store.history_corrupt"),
 		slog.Int("app.count", n), slog.Int("app.first_line", first))
 }
 
-// Scan calls fn for each readable record, oldest first, until fn returns false.
+// Scan calls fn for each authentic record, oldest first, until fn returns false.
 func (s *HistorySnapshot) Scan(fn func(HistoryRecord) bool) error {
-	if s.f == nil || s.size == 0 {
-		return nil
-	}
-	sc := bufio.NewScanner(io.NewSectionReader(s.f, 0, s.size))
-	sc.Buffer(make([]byte, 64*1024), maxHistoryLine)
-	bad, first, line := 0, 0, 0
-	for sc.Scan() {
-		line++
-		r, ok := parseHistoryLine(sc.Bytes())
+	bad, first := 0, 0
+	stopped := false
+	err := s.lines(func(i int, line []byte) bool {
+		r, ok := s.h.parse(line)
 		if !ok {
 			if bad == 0 {
-				first = line
+				first = i
 			}
 			bad++
-			continue
+			return true
+		}
+		if r.Kind == kindAnchor {
+			return true
 		}
 		if !fn(r) {
-			return nil
+			stopped = true
+			return false
 		}
+		return true
+	})
+	if err == nil && !stopped {
+		s.badLines(bad, first)
 	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	s.badLines(bad, first)
-	return nil
+	return err
 }
 
-// ScanBackward calls fn for each readable record, newest first, until fn
+// ScanBackward calls fn for each authentic record, newest first, until fn
 // returns false.
 func (s *HistorySnapshot) ScanBackward(fn func(HistoryRecord) bool) error {
 	if s.f == nil || s.size == 0 {
@@ -357,8 +493,8 @@ func (s *HistorySnapshot) emit(line []byte, fn func(HistoryRecord) bool) bool {
 	if len(line) == 0 {
 		return true
 	}
-	r, ok := parseHistoryLine(line)
-	if !ok {
+	r, ok := s.h.parse(line)
+	if !ok || r.Kind == kindAnchor {
 		return true // Scan reports damaged lines; a partial backward read cannot count them all
 	}
 	return fn(r)
@@ -370,10 +506,17 @@ var historyRename = os.Rename
 // historyPruneHook runs while Prune filters the file (a seam for tests).
 var historyPruneHook = func() {}
 
-// Prune drops records whose kind has a cutoff and whose time is before it,
-// and lines that cannot be read. Like audit.Log.Prune it filters the file as
-// it was into a temp file without the lock, then, under the lock, copies the
-// lines appended meanwhile, syncs and renames, so appends wait only for that.
+// Prune drops the leading run of records whose kind has a cutoff and whose
+// time is before it (and anchors), keeping every later line byte for byte so
+// the chain still verifies: the first kept line's previous MAC then names a
+// dropped line, which Verify accepts. Only a leading run: records are close
+// to time order, and dropping one from the middle would break the chain. A
+// line that fails its MAC ends the run, so a damaged file is not repaired
+// by retention. If every line goes, an anchor line carries the chain on.
+//
+// Like audit.Log.Prune it filters the file as it was into a temp file without
+// the lock, then, under the lock, copies the lines appended meanwhile, syncs
+// and renames, so appends wait only for that.
 func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 	h.pruneMu.Lock()
 	defer h.pruneMu.Unlock()
@@ -394,30 +537,37 @@ func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 		return 0, err
 	}
 	w := bufio.NewWriter(out)
-	sc := bufio.NewScanner(io.NewSectionReader(snap.f, 0, snap.size))
-	sc.Buffer(make([]byte, 64*1024), maxHistoryLine)
-	kept, bad := 0, 0
+	keeping := false
+	anchors := 0
 	var keptBytes int64
-	for sc.Scan() {
-		r, ok := parseHistoryLine(sc.Bytes())
-		if !ok {
-			bad++
-			continue
+	lastDropped := ""
+	err = snap.lines(func(_ int, line []byte) bool {
+		if !keeping {
+			r, ok := h.parse(line)
+			switch {
+			case ok && r.Kind == kindAnchor:
+				anchors++
+				lastDropped = r.MAC
+				return true
+			case ok:
+				if c, has := cutoffs[r.Kind]; has && r.At.Before(c) {
+					dropped++
+					lastDropped = r.MAC
+					return true
+				}
+			}
+			keeping = true
 		}
-		if c, has := cutoffs[r.Kind]; has && r.At.Before(c) {
-			dropped++
-			continue
-		}
-		kept++
-		keptBytes += int64(len(sc.Bytes())) + 1
-		_, _ = w.Write(sc.Bytes())
+		keptBytes += int64(len(line)) + 1
+		_, _ = w.Write(line)
 		_ = w.WriteByte('\n')
-	}
-	if err := sc.Err(); err != nil {
+		return true
+	})
+	if err != nil {
 		return fail(err)
 	}
-	if dropped+bad == 0 {
-		return fail(nil)
+	if dropped == 0 && (anchors == 0 || !keeping) {
+		return fail(nil) // nothing to drop (a lone anchor stays)
 	}
 	if err := w.Flush(); err != nil {
 		return fail(err)
@@ -433,6 +583,16 @@ func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 	if err != nil {
 		return fail(err)
 	}
+	var anchor []byte
+	last := h.last
+	if keptBytes+n == 0 {
+		a := HistoryRecord{Kind: kindAnchor, ID: kindAnchor, At: time.Now().UTC(), Data: json.RawMessage("{}"), Prev: lastDropped}
+		a.MAC = h.sum(a)
+		anchor, _ = json.Marshal(a)
+		anchor = append(anchor, '\n')
+		_, _ = w.Write(anchor)
+		last = a.MAC
+	}
 	if err := w.Flush(); err != nil {
 		return fail(err)
 	}
@@ -447,17 +607,15 @@ func (h *History) Prune(cutoffs map[string]time.Time) (dropped int, err error) {
 		_ = os.Remove(tmp)
 		return 0, err
 	}
-	h.records -= dropped // bad lines were never counted
-	h.size = keptBytes + n
-	if bad > 0 {
-		h.reportedBad = 0
-		logx.L().Warn("Dropped unreadable lines from the history file", logx.Event("store.history_corrupt"), slog.Int("app.count", bad))
-	}
+	h.records -= dropped
+	h.size = keptBytes + n + int64(len(anchor))
+	h.last = last
 	return dropped, nil
 }
 
 // ScanSessions calls fn for each ended session in the history, newest first
-// when backward is set, until fn returns false.
+// when backward is set, until fn returns false. Lines that fail their MAC are
+// never handed out.
 func ScanSessions(h *History, backward bool, fn func(r HistoryRecord, ss *model.Session) bool) error {
 	snap, err := h.Snapshot()
 	if err != nil {
@@ -470,7 +628,7 @@ func ScanSessions(h *History, backward bool, fn func(r HistoryRecord, ss *model.
 		}
 		ss, err := r.Session()
 		if err != nil {
-			return true // the checksum matched, so this is a shape this binary cannot read
+			return true // authentic, so this is a shape this binary cannot read
 		}
 		return fn(r, ss)
 	}

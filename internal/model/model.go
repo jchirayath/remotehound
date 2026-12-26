@@ -1423,7 +1423,12 @@ type State struct {
 	// LastStart: version and configuration fingerprint of the previous start
 	// (ADR-0018), compared at each start.
 	LastStart *StartRecord `json:"last_start,omitempty"`
-	Settings  Settings     `json:"settings"`
+	// HistoryHead: the MAC of the newest line of history.jsonl when this
+	// state was written (internal/core/store, history.go), so cutting the
+	// newest records off the history shows. Set by the store on every write;
+	// an older version drops it, and an empty head checks the chain only.
+	HistoryHead string   `json:"history_head,omitempty"`
+	Settings    Settings `json:"settings"`
 	// PublicLinks (ADR-0020 §5), keyed by PublicLink.ID; added like the task
 	// maps (no schema bump). Ended links are kept for the audit trail until
 	// PublicLinkKeep has passed.
