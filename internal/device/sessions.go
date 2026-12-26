@@ -140,7 +140,9 @@ func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, 
 	// The state first, then the history: a session ending in between is then
 	// in both (and the history's ended copy wins), never in neither.
 	live := map[string]*model.Session{}
+	var revs []model.ShareRevocation // shares removed from ended sessions
 	s.Store.View(func(st *model.State) {
+		revs = slices.Clone(st.ShareRevocations)
 		for _, ss := range st.Sessions {
 			if match(ss) {
 				cp := *ss
@@ -168,7 +170,13 @@ func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, 
 			if r.Kind != store.KindSession {
 				return true
 			}
-			if ss, err := r.Session(); err == nil && match(ss) {
+			ss, err := r.Session()
+			if err != nil {
+				return true
+			}
+			delete(live, ss.ID) // the history's ended copy wins, matched or not
+			model.DropRevoked(ss, revs)
+			if match(ss) {
 				fn(ss)
 			}
 			return true
@@ -181,7 +189,6 @@ func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, 
 	var tok *model.Session
 	ended(func(ss *model.Session) {
 		total++
-		delete(live, ss.ID)
 		if f.PageToken != "" && ss.ID == f.PageToken {
 			tok = ss
 		}
@@ -245,24 +252,79 @@ func sessionOrder(x, y *model.Session) int {
 func sessionBefore(x, y *model.Session) bool { return sessionOrder(x, y) < 0 }
 
 // findSession returns a copy of the session with that ID: the live one from
-// the state, or an ended one from the history. ended reports which.
+// the state, or an ended one from the history (without the shares removed
+// since it ended). ended reports which.
 func (s *Service) findSession(id string) (ss *model.Session, ended bool) {
+	var revs []model.ShareRevocation
 	s.Store.View(func(st *model.State) {
 		if x, ok := st.Sessions[id]; ok {
 			cp := *x
 			cp.Shares = slices.Clone(x.Shares)
 			ss = &cp
 		}
+		revs = slices.Clone(st.ShareRevocations)
 	})
 	if ss != nil {
 		return ss, false
 	}
 	if h := s.Store.History(); h != nil {
 		if x := store.FindSession(h, id); x != nil {
+			model.DropRevoked(x, revs)
 			return x, true
 		}
 	}
 	return nil, false
+}
+
+// RevokeEndedShares records, for every ended session that may still have a
+// live share (it ended less than model.ShareTTLMax ago), the removal of each
+// live share drop selects (the history is not changed: State.RevokeShare).
+// It returns the sessions it removed a share from.
+func (s *Service) RevokeEndedShares(drop func(ss *model.Session, sh model.Share) bool) ([]string, error) {
+	h := s.Store.History()
+	if h == nil {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	type grant struct {
+		session, user string
+		until         time.Time
+	}
+	var revs []model.ShareRevocation
+	s.Store.View(func(st *model.State) { revs = slices.Clone(st.ShareRevocations) })
+	var found []grant
+	err := store.ScanSessions(h, true, func(r store.HistoryRecord, ss *model.Session) bool {
+		if r.At.Before(now.Add(-model.ShareTTLMax - time.Hour)) { // newest end first; the hour allows for order
+			return false
+		}
+		model.DropRevoked(ss, revs)
+		for _, sh := range ss.Shares {
+			if now.Before(sh.ExpiresAt) && drop(ss, sh) {
+				found = append(found, grant{ss.ID, sh.UserID, sh.ExpiresAt})
+			}
+		}
+		return true
+	})
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	err = s.Store.Update(func(st *model.State) error {
+		for _, g := range found {
+			st.RevokeShare(g.session, g.user, g.until, now)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(found))
+	for _, g := range found {
+		if !slices.Contains(ids, g.session) {
+			ids = append(ids, g.session)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (s *Service) sessionNotFound() error {
@@ -363,13 +425,23 @@ func (s *Service) Unshare(ctx context.Context, a *authz.Actor, sessionID, userID
 		return nil
 	})
 	if err != nil && apierr.As(err).Code == apierr.CodeSessionNotFound {
-		// An ended session is in the history, which is not changed: its grants
-		// can no longer be used, so there is nothing to remove.
+		// An ended session is in the history, which is not changed: the
+		// removal is recorded in the state (a grantee could still see the
+		// session until the share expired).
 		if ss, ended := s.findSession(sessionID); ended && authz.CanSeeSession(a, ss, now) {
 			if ss.UserID != a.UserID && !a.IsAdmin() {
 				return SessionView{}, apierr.Forbidden("Only the session owner or an admin can remove access.")
 			}
-			return SessionView{}, apierr.Conflict(apierr.CodeSessionNotFound, "That session has already ended.")
+			err = s.Store.Update(func(st *model.State) error {
+				for _, sh := range ss.Shares {
+					if sh.UserID == userID {
+						st.RevokeShare(sessionID, userID, sh.ExpiresAt, now)
+					}
+				}
+				model.DropRevoked(ss, st.ShareRevocations)
+				out = toSessionView(a, ss, st, now)
+				return nil
+			})
 		}
 	}
 	if err == nil {

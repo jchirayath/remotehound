@@ -304,3 +304,42 @@ func TestGuacamoleFailingDownloadsWithABodyAreThrottled(t *testing.T) {
 		}
 	}
 }
+
+// A transfer just after its session ended (the session is in the history
+// then) is still put on the session's device: the state is read first, then
+// the history, newest first.
+func TestTransferAfterTheSessionEndedKeepsItsDevice(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	admin := myID(h)
+	now := time.Now().UTC()
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Devices["dev_xfer"] = &model.Device{Meta: model.Meta{ID: "dev_xfer", Version: 1, CreatedAt: now}, Name: "Ada laptop"}
+		st.Sessions["ses_xfer"] = &model.Session{Meta: model.Meta{ID: "ses_xfer", Version: 1, CreatedAt: now}, DeviceID: "dev_xfer", Service: "rdp",
+			UserID: admin, GuacConnID: "gcn_xfer", StartedAt: now, Shares: []model.Share{}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := guac.Seal(guacKey(t, h), guac.AuthData{Username: "dev@localhost", Expires: guac.Expiry(time.Now(), time.Minute),
+		Connections: map[string]guac.Connection{"Ada laptop": {Join: "gcn_xfer"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, tok := redeem(t, h, blob)
+	if code != 200 || tok == "" {
+		t.Fatalf("redeem: %d", code)
+	}
+	h.app.Devices.SessionClosed("ses_xfer", 1, 2) // ends: moves to the history
+	req, _ := http.NewRequest("POST", h.srv.URL+xferStream+"3/late.txt?token="+tok, strings.NewReader("x"))
+	resp, err := h.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	evs := waitTransfers(h, 1)
+	if len(evs) != 1 || evs[0].Resource != "device:dev_xfer" || evs[0].Attrs["session_id"] != "ses_xfer" {
+		t.Fatalf("transfer after the end: %d %+v", resp.StatusCode, evs)
+	}
+}

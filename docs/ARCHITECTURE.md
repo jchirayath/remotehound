@@ -290,7 +290,12 @@ before appending anything (lines after the head are a crash between the two writ
 the `state-integrity` job verifies it every minute against what this process wrote. A failure is
 `integrity.state_changed` (`when` `history_stopped` / `history_running`). Readers skip any line whose MAC
 does not match (`store.history_corrupt`), so a forged record never reaches the Sessions screen or the
-unclaimed-session, join and share checks. Pruning works like the audit log's: it drops only the leading
+unclaimed-session, join and share checks. A record is never changed, so a share taken away after the
+session ended (removed by the owner, or by `EndUserAccess` / `EndDeviceAccessLost`) is kept in the live
+state as `share_revocations` (session and grantee, until the share would have expired, at most
+`model.ShareTTLMax`) and dropped from every ended session read from the history (the Sessions list and the
+single-session lookups). The file-transfer audit (`session.file_transfer`) finds a connection's device in
+the state, then in the history newest first. Pruning works like the audit log's: it drops only the leading
 run of old records (the first kept line's previous MAC is then accepted as it is) by filtering a snapshot
 of the file outside the lock, then copies what was appended meanwhile and renames under it; when it drops
 every record it writes an `anchor` line so the chain and the head go on. Damaged lines end the run: they

@@ -18,6 +18,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/device"
 	"github.com/jchirayath/remotehound/internal/guac"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -268,25 +269,50 @@ func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, c
 }
 
 // transferSession finds the device (and RemoteHound session) of a token's
-// connections: only when they name exactly one device.
+// connections: only when they name exactly one device. Live sessions come
+// from the state; a connection no live session has is looked up in the
+// history, newest end first (a transfer just after its session ended), as
+// BlobAllowed does. The state is read first: a session ending in between is
+// then in the history.
 func (s *Server) transferSession(conns []string) (deviceID, sessionID string) {
 	if len(conns) == 0 {
 		return "", ""
 	}
+	conflict := false
+	pick := func(ss *model.Session) {
+		switch {
+		case deviceID != "" && deviceID != ss.DeviceID:
+			conflict = true
+		case deviceID == "" || ss.EndedAt.IsZero(): // the live one when a connection ID was reused
+			deviceID, sessionID = ss.DeviceID, ss.ID
+		}
+	}
+	want := map[string]bool{}
+	for _, c := range conns {
+		if c != "" {
+			want[c] = true
+		}
+	}
 	s.Store.View(func(st *model.State) {
 		for _, ss := range st.Sessions {
-			if ss.GuacConnID == "" || !slices.Contains(conns, ss.GuacConnID) {
-				continue
-			}
-			if deviceID != "" && deviceID != ss.DeviceID {
-				deviceID, sessionID = "", ""
-				return
-			}
-			if deviceID == "" || ss.EndedAt.IsZero() { // the live one when a connection ID was reused
-				deviceID, sessionID = ss.DeviceID, ss.ID
+			if ss.GuacConnID != "" && slices.Contains(conns, ss.GuacConnID) {
+				pick(ss)
+				delete(want, ss.GuacConnID)
 			}
 		}
 	})
+	if h := s.Store.History(); h != nil && !conflict && len(want) > 0 {
+		_ = store.ScanSessions(h, true, func(_ store.HistoryRecord, ss *model.Session) bool {
+			if want[ss.GuacConnID] {
+				delete(want, ss.GuacConnID) // the newest ended one per connection
+				pick(ss)
+			}
+			return !conflict && len(want) > 0
+		})
+	}
+	if conflict {
+		return "", ""
+	}
 	return deviceID, sessionID
 }
 

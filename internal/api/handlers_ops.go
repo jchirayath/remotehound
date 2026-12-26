@@ -103,7 +103,7 @@ func (s *Server) shareSession(w http.ResponseWriter, r *http.Request) {
 	v.ID("/user_id", in.UserID, "usr")
 	v.Required("/mode", in.Mode)
 	v.OneOf("/mode", in.Mode, model.ShareView, model.ShareControl)
-	v.Range("/ttl_minutes", in.TTLMinutes, 5, 480)
+	v.Range("/ttl_minutes", in.TTLMinutes, 5, int(model.ShareTTLMax/time.Minute))
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return

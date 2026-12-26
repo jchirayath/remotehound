@@ -163,7 +163,7 @@ func TestActionsOnEndedSessionInHistory(t *testing.T) {
 	if _, err := s.Share(t.Context(), owner, "ses_x", "usr_b", model.ShareView, time.Hour); status(err) != 403 {
 		t.Fatalf("share: %v", err)
 	}
-	if _, err := s.Unshare(t.Context(), owner, "ses_x", "usr_b"); status(err) != 409 {
+	if _, err := s.Unshare(t.Context(), owner, "ses_x", "usr_b"); status(err) != 200 { // recorded as a revocation
 		t.Fatalf("unshare: %v", err)
 	}
 	if _, err := s.Join(t.Context(), owner, "ses_x"); status(err) != 403 {

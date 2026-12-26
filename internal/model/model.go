@@ -6,6 +6,7 @@ package model
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -618,6 +619,56 @@ const (
 	ViaWeb      = "web"
 	ViaTerminal = "terminal"
 )
+
+// ShareTTLMax is the longest a share lasts (the API's ttl_minutes maximum):
+// no share on a session that ended earlier than this ago is still live.
+const ShareTTLMax = 8 * time.Hour
+
+// ShareRevocation is a share removed from an ENDED session. Ended sessions are
+// kept unchanged in the history (internal/core/store), so the removal is kept
+// in the live state instead and applied whenever an ended session is read
+// (State.DropRevoked). Until is when the share would have expired anyway: the
+// record is dropped after it.
+type ShareRevocation struct {
+	SessionID string    `json:"session_id"`
+	UserID    string    `json:"user_id"`
+	Until     time.Time `json:"until"`
+}
+
+// RevokeShare records that userID's share on the ended session is removed
+// (once), and drops records whose share has expired.
+func (st *State) RevokeShare(sessionID, userID string, until, now time.Time) {
+	kept := st.ShareRevocations[:0]
+	found := false
+	for _, r := range st.ShareRevocations {
+		if !now.Before(r.Until) {
+			continue
+		}
+		if r.SessionID == sessionID && r.UserID == userID {
+			found = true
+		}
+		kept = append(kept, r)
+	}
+	st.ShareRevocations = kept
+	if !found && now.Before(until) {
+		st.ShareRevocations = append(st.ShareRevocations, ShareRevocation{SessionID: sessionID, UserID: userID, Until: until})
+	}
+}
+
+// DropRevoked removes from ss (an ended session read from the history) the
+// shares revs revoke. Call it on a copy.
+func DropRevoked(ss *Session, revs []ShareRevocation) {
+	if len(revs) == 0 || len(ss.Shares) == 0 {
+		return
+	}
+	kept := ss.Shares[:0]
+	for _, sh := range ss.Shares {
+		if !slices.ContainsFunc(revs, func(r ShareRevocation) bool { return r.SessionID == ss.ID && r.UserID == sh.UserID }) {
+			kept = append(kept, sh)
+		}
+	}
+	ss.Shares = kept
+}
 
 // ActiveShare returns the user's unexpired grant on the session, if any.
 func (s *Session) ActiveShare(userID string, now time.Time) *Share {
@@ -1435,10 +1486,12 @@ type State struct {
 	// pruned" (known, empty start) from "never recorded" (a state written
 	// before the start was, or by an older version, which drops these): an
 	// unknown start is taken from the first line once, when it checks out.
-	HistoryStart      string   `json:"history_start,omitempty"`
-	HistoryStartNext  string   `json:"history_start_next,omitempty"`
-	HistoryStartKnown bool     `json:"history_start_known,omitempty"`
-	Settings          Settings `json:"settings"`
+	HistoryStart      string `json:"history_start,omitempty"`
+	HistoryStartNext  string `json:"history_start_next,omitempty"`
+	HistoryStartKnown bool   `json:"history_start_known,omitempty"`
+	// ShareRevocations: shares removed from ended sessions (ShareRevocation).
+	ShareRevocations []ShareRevocation `json:"share_revocations,omitempty"`
+	Settings         Settings          `json:"settings"`
 	// PublicLinks (ADR-0020 §5), keyed by PublicLink.ID; added like the task
 	// maps (no schema bump). Ended links are kept for the audit trail until
 	// PublicLinkKeep has passed.
