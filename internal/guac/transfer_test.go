@@ -247,3 +247,24 @@ func TestUploadEndsWithoutFurtherUse(t *testing.T) {
 		t.Fatalf("pruned: %+v", got)
 	}
 }
+
+// A revocation takes only the revoked user's ended uploads: another user's
+// idle upload is left to the expiry job's sweep.
+func TestUserUploadEndsAreOnlyThatUsers(t *testing.T) {
+	s, _, key := newRegistry(t)
+	now := time.Now()
+	for _, u := range []string{"a", "b"} {
+		blob, _ := Seal(key, AuthData{Username: u + "@example.com", Expires: Expiry(now, time.Minute)})
+		_, _ = s.Redeem("usr_"+u, u+"@example.com", blob, now)
+		s.Redeemed(context.Background(), Owner{UserID: "usr_" + u, SID: "s_" + u}, blob, "tok_"+u, nil, now)
+		s.UploadChunk("tok_"+u, Transfer{Direction: Upload, Tunnel: "t", Index: 1, Name: u + ".bin"}, UploadChunkSize, now, true)
+	}
+	s.Revoke(context.Background(), "usr_a")
+	got := s.TakeUserUploadEnds("usr_a")
+	if len(got) != 1 || got[0].UserID != "usr_a" {
+		t.Fatalf("revoked user's ends: %+v", got)
+	}
+	if got := s.TakeUploadEnds(now.Add(uploadIdle)); len(got) != 1 || got[0].UserID != "usr_b" || got[0].Reason != EndIdle {
+		t.Fatalf("the sweep: %+v", got)
+	}
+}

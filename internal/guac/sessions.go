@@ -229,6 +229,25 @@ func (s *Sessions) TakeUploadEnds(now time.Time) []UploadTotals {
 	return out
 }
 
+// TakeUserUploadEnds returns, once each, the uploads of userID that ended
+// with their token (a revocation of that user); everyone else's stay for
+// TakeUploadEnds.
+func (s *Sessions) TakeUserUploadEnds(userID string) []UploadTotals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []UploadTotals
+	kept := s.ended[:0]
+	for _, u := range s.ended {
+		if u.UserID == userID {
+			out = append(out, u)
+		} else {
+			kept = append(kept, u)
+		}
+	}
+	s.ended = kept
+	return out
+}
+
 type blobInfo struct {
 	userID  string
 	expires time.Time

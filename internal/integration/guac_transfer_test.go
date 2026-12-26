@@ -400,7 +400,7 @@ func TestGuacamoleUploadFailingMidwayIsClosed(t *testing.T) {
 		t.Fatalf("records: %d", len(evs))
 	}
 	if e := evs[0]; e.Outcome != audit.Failure || e.Attrs["reason"] != "failed" || e.Attrs["chunks"] != int64(1) ||
-		e.Attrs["bytes"] != int64(guac.UploadChunkSize) || e.Attrs["status"] != 500 {
+		e.Attrs["bytes"] != int64(guac.UploadChunkSize+4) || e.Attrs["bytes_sent"] != int64(4) || e.Attrs["status"] != 500 {
 		t.Fatalf("failure: %+v", e.Attrs)
 	}
 }
@@ -499,5 +499,53 @@ func TestGuacamoleIdleUploadClosedByTheJob(t *testing.T) {
 	evs := transfers(h)
 	if len(evs) != 2 || evs[0].Attrs["reason"] != "idle" || evs[0].Attrs["bytes"] != int64(guac.UploadChunkSize) || evs[0].UserID != me {
 		t.Fatalf("records: %d %+v", len(evs), evs[0].Attrs)
+	}
+}
+
+// An admin ending user A's access records the end of A's open upload only,
+// for A and without the admin's request (address, request ID); user B's
+// upload stays open.
+func TestGuacamoleRevokeRecordsOnlyThatUsersUploads(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	users := map[string]*harness{}
+	toks := map[string]string{}
+	ids := map[string]string{}
+	for _, name := range []string{"a", "b"} {
+		var u struct{ Data struct{ ID string } }
+		h.do("POST", "/api/v1/users", map[string]any{"email": name + "@example.com", "role": "operator"}, 201, &u)
+		as := h.as(u.Data.ID)
+		_, tok := redeem(t, as, sealFor(t, h, name+"@example.com"))
+		if tok == "" {
+			t.Fatalf("no token for %s", name)
+		}
+		users[name], toks[name], ids[name] = as, tok, u.Data.ID
+		req, _ := http.NewRequest("POST", h.srv.URL+xferStream+"3/"+name+".iso?token="+tok, strings.NewReader(fullChunk))
+		resp, err := as.client.Do(req)
+		if err != nil || resp.StatusCode != 204 {
+			t.Fatalf("upload by %s: %v %v", name, err, resp)
+		}
+		resp.Body.Close()
+	}
+	waitTransfers(h, 2)
+	var cur struct{ Data struct{ ETag string } }
+	h.do("GET", "/api/v1/users/"+ids["a"], nil, 200, &cur)
+	h.do("PATCH", "/api/v1/users/"+ids["a"], map[string]any{"disabled": true}, 200, nil, "If-Match", cur.Data.ETag)
+	if !fg.waitRevoked(toks["a"]) {
+		t.Fatal("A's Guacamole session not ended")
+	}
+	evs := waitTransfers(h, 3)
+	ends := 0
+	for _, e := range evs {
+		if e.Attrs["part"] != "end" {
+			continue
+		}
+		ends++
+		if e.UserID != ids["a"] || e.Attrs["reason"] != "session_ended" || e.RequestID != "" || e.ClientAddress != "" {
+			t.Fatalf("end record: user %s request %q address %q %+v", e.UserID, e.RequestID, e.ClientAddress, e.Attrs)
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("end records: %d", ends)
 	}
 }

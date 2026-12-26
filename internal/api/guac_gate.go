@@ -333,17 +333,22 @@ func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, c
 }
 
 // guacRevoke ends userID's Guacamole sessions (guac.Sessions.Revoke) and
-// records the end of every upload that was open on them.
+// records the end of every upload that was open on them, and only those
+// (other users' idle uploads are the expiry job's).
 func (s *Server) guacRevoke(ctx context.Context, userID string) int {
 	n := s.GuacSessions.Revoke(ctx, userID)
-	s.recordUploadEnds(ctx, s.GuacSessions.TakeUploadEnds(time.Now()))
+	s.recordUploadEnds(s.GuacSessions.TakeUserUploadEnds(userID))
 	return n
 }
 
 // recordUploadEnds writes the end record of uploads that ended without a
 // chunk to say so (their token forgotten, idle, over their span): the
-// token's owner is the actor, its device the resource when known.
-func (s *Server) recordUploadEnds(ctx context.Context, ends []guac.UploadTotals) {
+// token's owner is the actor, its device the resource when known. Recorded
+// on a context of their own: the request or job that ended them (an admin
+// revoking someone, say) is not the uploader's, so its address, agent and
+// request ID are not put on the record.
+func (s *Server) recordUploadEnds(ends []guac.UploadTotals) {
+	ctx := context.Background()
 	for i := range ends {
 		u := &ends[i]
 		var actor *authz.Actor
@@ -523,7 +528,7 @@ func (s *Server) ExpireGuacSessions(ctx context.Context) error {
 	}
 	// Uploads open on the sessions just ended, or on tokens forgotten since
 	// the last run, and idle or over-span ones on any token.
-	s.recordUploadEnds(ctx, s.GuacSessions.TakeUploadEnds(now))
+	s.recordUploadEnds(s.GuacSessions.TakeUploadEnds(now))
 	return nil
 }
 
