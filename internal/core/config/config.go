@@ -78,7 +78,7 @@ var Keys = []Key{
 	{Name: "RH_GEO_DISABLE", Default: "false", Help: "Set true to turn every country rule (Settings → Location and rate limits, ADR-0014) off at the next start, whatever Settings say: the way back in for someone who can reach the host but is locked out of the console."},
 	{Name: "RH_FIREWALL_MODE", Default: "monitor", Help: "rh-firewall only: monitor (count and list would-be-blocked addresses, block nothing) | enforce (drop protected-port traffic from addresses not allowed). Start in monitor."},
 	{Name: "RH_FIREWALL_NFT", Default: "/usr/sbin/nft", Help: "rh-firewall only: path of the nft binary in the helper image."},
-	{Name: "RH_SMTP_HOST", Default: "", Help: "Optional: SMTP submission server for admin e-mail notifications (new devices, firewall changes, security digest; ADR-0008). TLS is always required: STARTTLS, or implicit TLS on port 465. Empty = notifications off."},
+	{Name: "RH_SMTP_HOST", Default: "", Help: "Optional: SMTP submission server for admin email notifications (new devices, firewall changes, security digest; ADR-0008). TLS is always required: STARTTLS, or implicit TLS on port 465. Empty = notifications off."},
 	{Name: "RH_SMTP_PORT", Default: "587", Help: "SMTP port: 587 (STARTTLS) or 465 (implicit TLS)."},
 	{Name: "RH_SMTP_USER", Default: "", Help: "SMTP login (usually the sending address)."},
 	{Name: "RH_SMTP_PASSWORD", Secret: true, Help: "SMTP password. Prefer RH_SMTP_PASSWORD_FILE."},

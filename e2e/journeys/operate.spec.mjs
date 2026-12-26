@@ -25,7 +25,7 @@ test('@feature:overview @feature:setup the getting-started checklist ticks itsel
   await expect(list.getByRole('listitem').filter({ hasText: 'Check the Guacamole integration' })).toContainText('(done)')
   await expect(list.getByRole('listitem').filter({ hasText: 'Open a session' })).toContainText('(to do)')
   await expect(list.getByRole('link', { name: 'Invite your team' })).toHaveAttribute('href', '/users')
-  await expect(list.getByRole('link', { name: 'Turn on e-mail alerts' })).toBeVisible()
+  await expect(list.getByRole('link', { name: 'Turn on email alerts' })).toBeVisible()
   await a11y(page)
   await list.getByRole('button', { name: 'Hide checklist' }).click()
   await expect(list).toHaveCount(0)
@@ -37,7 +37,7 @@ test('@feature:overview @feature:setup the getting-started checklist ticks itsel
 
 test('@feature:enroll create an enrollment code and see both one-liners', async ({ page }) => {
   await open(page, '/enroll')
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await page.getByRole('tab', { name: /macos/i }).click() // the default tab follows the browser's OS
   // Both install types are offered; Permanent (sudo) is selected first.
   await expect(page.getByRole('radio', { name: 'Permanent' })).toBeChecked()
@@ -113,10 +113,11 @@ test('@feature:devices edit, disable, enable and delete a device; each change au
 test('@feature:groups create, edit and delete a group; each change audited once', async ({ page, request }) => {
   const name = 'Journey ' + Date.now().toString(36)
   await open(page, '/groups')
-  await page.getByRole('button', { name: 'New group' }).click()
-  await page.getByLabel(/^name/i).fill(name)
-  await page.getByRole('button', { name: 'Create group' }).click()
-  await expect(page.getByText(`Group ${name} created`)).toBeVisible()
+  await page.getByRole('button', { name: 'Add group' }).click()
+  const add = page.getByRole('dialog', { name: 'Add a group' })
+  await add.getByLabel(/^name/i).fill(name)
+  await add.getByRole('button', { name: 'Add group' }).click()
+  await expect(page.getByText(`Group ${name} added`)).toBeVisible()
   await expect(page.getByRole('cell', { name, exact: true })).toBeVisible()
   const id = (await api(request, ADMIN, 'GET', '/api/v1/groups')).body.data.find(g => g.name === name).id
 
@@ -132,8 +133,12 @@ test('@feature:groups create, edit and delete a group; each change audited once'
   const after = (await api(request, ADMIN, 'GET', `/api/v1/groups/${id}`)).body.data
   expect([after.name, after.description, after.color]).toEqual([`${name} v2`, 'Second floor', 'rose'])
 
+  // Delete needs the name typed, as for a device.
   await page.getByRole('button', { name: `Delete ${name} v2` }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: /delete/i }).click()
+  const gdlg = page.getByRole('alertdialog')
+  await expect(gdlg.getByRole('button', { name: 'Delete group' })).toBeDisabled()
+  await gdlg.getByRole('textbox').fill(`${name} v2`)
+  await gdlg.getByRole('button', { name: 'Delete group' }).click()
   await expect(page.getByRole('cell', { name: `${name} v2`, exact: true })).toHaveCount(0)
 
   for (const ev of ['group.create', 'group.update', 'group.delete']) expect(await auditFor(request, ev, `group:${id}`), ev).toHaveLength(1)
@@ -182,6 +187,8 @@ test('@feature:users add, edit, block and delete a user; each change audited onc
   await expect(also).toBeChecked()
   await a11y(page)
   const del = page.waitForRequest(r => r.method() === 'DELETE' && r.url().includes(`/api/v1/users/${id}`))
+  await expect(confirm.getByRole('button', { name: 'Delete user' })).toBeDisabled() // until the email is typed
+  await confirm.getByRole('textbox').fill(email)
   await confirm.getByRole('button', { name: 'Delete user' }).click()
   expect((await del).url()).toContain('revoke_owned=true')
   await expect(page.getByText('User deleted')).toBeVisible()
@@ -445,7 +452,7 @@ test('@feature:enroll @feature:devices a wrong-machine enrollment is refused or 
   await open(page, '/enroll')
   await page.getByRole('textbox', { name: /Device name/ }).fill(`srv-${stamp}`)
   await page.getByLabel('Machine type').selectOption('linux')
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await expect(page.getByText('Only a Linux machine can use it.')).toBeVisible()
   const code = (await page.locator('.keycaps').getAttribute('aria-label')).replace('Enrollment code ', '').replace(/ /g, '')
   const wrong = await redeem(code, 'macos', `mac-${stamp}`)
@@ -477,7 +484,7 @@ test('@feature:enroll @feature:devices a wrong-machine enrollment is refused or 
 test('@feature:enroll edit an open code, clear used and expired codes, revoke the open one', async ({ page }) => {
   await open(page, '/enroll')
   await page.getByLabel('Device name (optional)').first().fill('typo-nmae')
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await expect(page.getByText('Waiting for the device…')).toBeVisible()
   const codes = page.getByRole('region', { name: 'Enrollment codes' }).or(page.locator('section[aria-labelledby=codes-h]'))
   const row = codes.getByRole('row').filter({ hasText: 'typo-nmae' }).first()
@@ -502,7 +509,7 @@ test('@feature:enroll edit an open code, clear used and expired codes, revoke th
   await expect(page.getByText('Code revoked')).toBeVisible()
 })
 
-test('@feature:users e-mails are unique: a duplicate is refused, and an old one is marked on the list', async ({ page, request }) => {
+test('@feature:users emails are unique: a duplicate is refused, and an old one is marked on the list', async ({ page, request }) => {
   const email = `e2e-dup-${Date.now().toString(36)}@example.com`
   const made = await api(request, ADMIN, 'POST', '/api/v1/users', { email, role: 'viewer' })
   expect(made.status).toBe(201)
@@ -517,7 +524,7 @@ test('@feature:users e-mails are unique: a duplicate is refused, and an old one 
   })
   await open(page, '/users')
   const row = page.getByRole('row', { name: new RegExp(email) })
-  await expect(row.getByText('Same e-mail as another user')).toBeVisible()
-  await expect(page.getByRole('row', { name: /admin@example\.com/ }).getByText('Same e-mail as another user')).toHaveCount(0)
+  await expect(row.getByText('Same email as another user')).toBeVisible()
+  await expect(page.getByRole('row', { name: /admin@example\.com/ }).getByText('Same email as another user')).toHaveCount(0)
   await api(request, ADMIN, 'DELETE', `/api/v1/users/${made.body.data.id}`)
 })

@@ -76,7 +76,7 @@ export default function render(ctx) {
   function scriptsTab(panel) {
     append(panel, h('div', { class: 'btn-row task-toolbar' },
       h('p', { class: 'muted' }, 'Admin-written sh scripts. They run only on devices whose owners chose level custom, and only if their SHA-256 matches.'),
-      button({ label: 'New script', icon: 'action.add', variant: 'primary', onClick: () => openScriptForm({ onSaved: () => sg.reload() }) })))
+      button({ label: 'Add script', icon: 'action.add', variant: 'primary', onClick: () => openScriptForm({ onSaved: () => sg.reload() }) })))
     const sg = grid({
       label: 'Scripts',
       helpScreen: 'tasks',
@@ -92,7 +92,7 @@ export default function render(ctx) {
         { id: 'created_at', label: 'Created', render: (s) => relTime(s.created_at) },
         { id: 'actions', label: 'Actions', sortable: false, exportable: false, help: false, render: (s) => h('span', { class: 'btn-row btn-row--tight' },
           iconButton({ icon: 'domain.action.run', label: `Run ${s.name}`, size: 'sm', permission: 'tasks.run', onClick: () => run({ task: 'script', scriptId: s.id }) }),
-          iconButton({ icon: 'action.edit', label: `New version of ${s.name}`, size: 'sm', onClick: () => openScriptForm({ script: s, onSaved: () => sg.reload() }) }),
+          iconButton({ icon: 'action.edit', label: `Add a version of ${s.name}`, size: 'sm', onClick: () => openScriptForm({ script: s, onSaved: () => sg.reload() }) }),
           iconButton({ icon: 'action.delete', label: `Delete ${s.name}`, size: 'sm', onClick: () => deleteScript(s, () => sg.reload()) })) },
       ],
     })
@@ -227,9 +227,8 @@ function latest(s) {
 function showScript(s, onChanged) {
   const body = h('div', { class: 'form' }, skeleton('detail', 3))
   const d = drawer({ title: s.name, size: 'lg', content: body,
-    footer: h('div', { class: 'btn-row' },
-      button({ label: 'New version', icon: 'action.edit', onClick: () => { d.close(); openScriptForm({ script: s, onSaved: onChanged }) } }),
-      button({ label: 'Close', variant: 'ghost', onClick: () => d.close() })) })
+    actions: { cancel: 'Close',
+      primary: button({ label: 'Add version', icon: 'action.add', onClick: () => { d.close(); openScriptForm({ script: s, onSaved: onChanged }) } }) } })
   api.get(`/api/v1/tasks/scripts/${encodeURIComponent(s.id)}`).then(r => {
     const sc = r.data
     replace(body,

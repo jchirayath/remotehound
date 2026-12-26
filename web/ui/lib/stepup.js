@@ -8,6 +8,7 @@
  */
 import { h, uid, replace } from './dom.js'
 import { icon } from './icons.js'
+import { actionOrder } from './overlay.js'
 import { passkeys } from './api.js'
 import { session } from './session.js'
 import { actionLabel, coverage, passkeyFailure } from './stepup-data.js'
@@ -34,7 +35,7 @@ export function openStepUp(err) {
           h('p', null, h('strong', null, what), ' is a dangerous action.'),
           h('p', null, 'Use the passkey you added to RemoteHound (Touch ID, Windows Hello, your phone or a security key). ' + coverage(err.stepup?.action))),
         status,
-        h('div', { class: 'confirm__actions' }, cancel, go)))
+        h('div', { class: 'confirm__actions' }, actionOrder({ cancel, primary: go }))))
     let settled = false
     function finish(v) {
       if (settled) return

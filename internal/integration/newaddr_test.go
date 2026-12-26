@@ -21,8 +21,8 @@ func TestNewAddressAlertsOncePerAddress(t *testing.T) {
 	h.do("POST", "/api/v1/groups", map[string]any{"name": "Ops"}, 201, &grp)
 	devID := enrollOnline(t, h, grp.Data.ID) // enrollment and first login from 127.0.0.1: no alert
 	_ = h.app.Notifier.SendQueued(context.Background())
-	if n := len(m.all()); n != 1 { // the "new device" e-mail only
-		t.Fatalf("e-mails after enrollment: %d", n)
+	if n := len(m.all()); n != 1 { // the "new device" email only
+		t.Fatalf("emails after enrollment: %d", n)
 	}
 	if auditHas(t, h, "device.new_address", "success") {
 		t.Fatal("the first login after enrollment raised device.new_address")
@@ -36,7 +36,7 @@ func TestNewAddressAlertsOncePerAddress(t *testing.T) {
 	got := m.all()
 	if len(got) != 2 || !strings.Contains(got[1].subject, "Device connected from a new address: shared-box") ||
 		!strings.Contains(got[1].body, "198.51.100.5") || !strings.Contains(got[1].body, "Previous address: 127.0.0.1") {
-		t.Fatalf("e-mails: %+v", got)
+		t.Fatalf("emails: %+v", got)
 	}
 	var evs struct {
 		Data []struct {
@@ -71,11 +71,11 @@ func TestNewAddressAlertsOncePerAddress(t *testing.T) {
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{other.Data.ID}}, 201, &op)
 	h.as(op.Data.ID).do("GET", "/api/v1/devices/"+devID, nil, 404, nil)
 
-	// Admins who opted out of "devices" get no new-address e-mail.
+	// Admins who opted out of "devices" get no new-address email.
 	h.do("PUT", "/api/v1/me/notifications", map[string]any{"off": []string{"devices"}}, 200, nil)
 	h.app.Devices.Connected(devID, "192.0.2.77", tunnel.Facts{})
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if n := len(m.all()); n != 2 {
-		t.Fatalf("opted-out admin got %d e-mails", n)
+		t.Fatalf("opted-out admin got %d emails", n)
 	}
 }

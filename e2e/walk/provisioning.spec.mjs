@@ -37,7 +37,7 @@ test('@feature:provisioning the provisioning form and the list with data, light 
   for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme })
     await open(page, '/enroll?mode=provisioning')
-    await expect(page.getByRole('heading', { name: 'Create a provisioning code' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Add a provisioning code' })).toBeVisible()
     const list = page.getByRole('region', { name: 'Provisioning codes' })
     await expect(list.locator('[aria-busy="true"]')).toHaveCount(0)
     await expect(list.getByRole('row').filter({ hasText: 'AVD session hosts' })).toContainText('7 of 10 left')
@@ -52,16 +52,16 @@ test('@feature:provisioning the provisioning form and the list with data, light 
   }
   // The form checks itself before sending: machine type is required.
   await page.getByRole('textbox', { name: 'Label' }).fill('Walk')
-  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await page.getByRole('button', { name: 'Add provisioning code' }).click()
   await expect(page.getByText('Choose the machine type: Linux, Windows or macOS.')).toBeVisible()
   // Keep only the newest machines: 1 to 100, checked before sending.
   await page.getByRole('combobox', { name: 'Machine type' }).selectOption('windows')
   await page.getByRole('spinbutton', { name: 'Keep only the newest machines' }).fill('101')
-  await page.getByRole('button', { name: 'Create provisioning code' }).click()
+  await page.getByRole('button', { name: 'Add provisioning code' }).click()
   await expect(page.getByText('Between 1 and 100, or leave it empty to keep every machine.')).toBeVisible()
   // Back returns to the one-time code wizard.
   await page.getByRole('button', { name: 'Back' }).click()
-  await expect(page.getByRole('button', { name: 'Create code', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add code', exact: true })).toBeVisible()
 })
 
 test('@feature:provisioning the list: empty state', async ({ page }) => {

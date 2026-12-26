@@ -86,8 +86,8 @@ After the task runs, the health changes with the next inventory: use **Collect n
 
 ## Notifications
 
-When a device newly turns **critical** on a check, admins get it in a **Device health** e-mail digest
-(sent with the 15-minute digest, under the same hourly e-mail limit). Each device and check is mailed at
+When a device newly turns **critical** on a check, admins get it in a **Device health** email digest
+(sent with the 15-minute digest, under the same hourly email limit). Each device and check is mailed at
 most once a day. Turn the category off in **Profile → Notifications**.
 
 ## Troubleshooting

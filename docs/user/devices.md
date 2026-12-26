@@ -109,7 +109,7 @@ The **Overview** tab's **Alerts** card has two switches, both off for a new devi
 - **Notify when it comes online** — sent when the device connects again after it had been offline for at least 5 minutes. Its very first connection after enrollment is not announced.
 - **Notify when it goes offline** — sent once the device has stayed offline for 10 minutes. If it reconnects sooner, nothing is sent.
 
-The notice goes to every admin who keeps **Device online/offline** on in their [Profile](profile.md#e-mail-notifications), and to push and chat channels that take that kind ([Settings](settings.md#push-and-chat-notifications)). The e-mail has a button that opens the device. A device that keeps dropping and coming back sends at most one "online" and one "offline" every 30 minutes, and these notices have their own limit of 10 e-mails an hour (the rest are counted in the digest), so a flaky connection cannot flood anyone or crowd out the other notifications. An admin can change the 5 and 10 minutes in **Settings → Notifications: device online/offline**.
+The notice goes to every admin who keeps **Device online/offline** on in their [Profile](profile.md#email-notifications), and to push and chat channels that take that kind ([Settings](settings.md#push-and-chat-notifications)). The email has a button that opens the device. A device that keeps dropping and coming back sends at most one "online" and one "offline" every 30 minutes, and these notices have their own limit of 10 emails an hour (the rest are counted in the digest), so a flaky connection cannot flood anyone or crowd out the other notifications. An admin can change the 5 and 10 minutes in **Settings → Notifications: device online/offline**.
 
 When RemoteHound itself restarts (for example during an upgrade), every tunnel drops and reconnects. Devices that come back within the offline time are not announced. A device with **Notify when it goes offline** on that was connected just before the restart and does not come back gets one "went offline" notice when that time is up.
 
@@ -119,7 +119,7 @@ To change several devices at once, tick them in the **Devices** list and select 
 
 The **Overview** tab's **Seen from** table lists the last 20 addresses the device enrolled and connected from: first and last time, how many tunnel connections came from each, and which one it enrolled from. IPv6 addresses count once per /64, because devices change the rest of the address by themselves.
 
-When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** e-mail (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrollment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These e-mails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
+When a device's tunnel connects from an address that is not in this list, admins get a **"Device connected from a new address"** email (category *New devices* on their Profile), once per address, and the audit log records `device.new_address`. The very first connection after enrollment never alerts: that is the address the device was just set up from. A laptop that travels or a home connection that gets a new address will alert too — that is expected; an address you cannot explain is a reason to disable the device. These emails count towards the 20-an-hour limit, so a device that roams a lot cannot flood your inbox.
 
 ## Connection history
 
@@ -217,7 +217,7 @@ For an `https` page RemoteHound remembers the certificate the page presents the 
 
 - People opening it first see a warning with both fingerprints. **Continue anyway** opens it for their own sign-in
   only, and is recorded.
-- Admins get an e-mail, and the page's public links stop until the change is accepted.
+- Admins get an email, and the page's public links stop until the change is accepted.
 - An admin selects **Accept the new certificate** when the change is expected (the service was reinstalled or
   renewed its certificate). The new one is remembered and nobody sees the warning.
 
@@ -251,7 +251,7 @@ Three agreements are needed, and any one of them can end it:
    command for this device. The console can never allow it on the device's behalf.
 3. **An operator or admin of the device's group** makes the link: **Share…** on the approved page, choose how
    many hours it lasts, then **Make link**. It always asks for your passkey, one added at least a day ago, and
-   one confirmation makes one link. Admins are e-mailed for every new link.
+   one confirmation makes one link. Admins are emailed for every new link.
 
 The link is then shown **once**, with a copy button. **Copy it now**: RemoteHound keeps only a fingerprint of it
 and cannot show it again. If you lose it, revoke it and make another.
@@ -270,7 +270,7 @@ also ends by itself when:
 - root on the device withdraws sharing (`public <identity> off`, or removes the page);
 - the page changes on the device, or is refused;
 - the device is put at risk, disabled or deleted;
-- the person who made it is removed, disabled or loses access to the device's group;
+- the person who made it is deleted, disabled or loses access to the device's group;
 - an admin turns public links off in Settings, or the server's service domain is removed.
 
 A web page can have 5 live links at a time, and the server 50 (`PUBLIC_LINK_LIMIT`). Ended links stay listed for 30

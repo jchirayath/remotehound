@@ -1,7 +1,7 @@
 /**
  * Overview (/) — fleet health at a glance: stat cards, Guacamole health, recent activity, quick
  * actions, and a getting-started checklist until its steps are done or it is hidden (first-run
- * steps for admins: passkey, e-mail alerts, inviting the team; lib/overview-data.js).
+ * steps for admins: passkey, email alerts, inviting the team; lib/overview-data.js).
  * Data: GET /api/v1/overview (refreshed every 30 s while visible); the Health card (ADR-0010) reads
  * GET /api/v1/health/summary on the same refresh and has its own loading / empty / error states.
  */

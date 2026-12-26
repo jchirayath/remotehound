@@ -155,7 +155,7 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
     const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'extra-form')
     const d = drawer({ title: `Edit ${ex.name}`, content: form,
-      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+      actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -191,7 +191,7 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
       username: field({ id: 'device.username', label: 'Username', value: ex.username || '', maxlength: 128, autocomplete: 'off' }),
       password: field({ id: 'device.password', label: 'Password', type: 'password', maxlength: 512, placeholder: ex.has_credential ? 'Stored — leave empty to keep' : 'Optional' }),
     }
-    const clearPw = ex.has_credential ? field({ id: 'device.clear_password', label: 'Remove the stored password', type: 'checkbox', value: false }) : null
+    const clearPw = ex.has_credential ? field({ id: 'device.clear_password', label: 'Delete the stored password', type: 'checkbox', value: false }) : null
     const optFields = {}
     const optWrap = h('fieldset', { class: 'fieldset' }, h('legend', { class: 'field__label' }, 'Options'))
     for (const [name, spec] of Object.entries(options)) {
@@ -209,7 +209,7 @@ export function extraServicesSection(device, { options, onChanged, publicLinks =
     const save = button({ label: 'Save', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'extra-form')
     const d = drawer({ title: `Edit ${ex.name}`, content: form,
-      footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+      actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)

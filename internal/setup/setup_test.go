@@ -57,7 +57,7 @@ func TestInteractiveSetupWritesAWorkingBundle(t *testing.T) {
 		"9", "1", // a wrong choice, then Google
 		"1234.apps.googleusercontent.com", "s3cret-value",
 		"", // SSH port: default 2222
-		"", // no e-mail alerts
+		"", // no email alerts
 	}, "\n") + "\n"
 	out, err := runWith(t, dir, input, Options{Version: "v1.4.2", HideInput: func() (func(), error) { hidden++; return func() {}, nil }})
 	if err != nil {
@@ -77,7 +77,7 @@ func TestInteractiveSetupWritesAWorkingBundle(t *testing.T) {
 		t.Errorf("secrets not generated: %q %q", env["RH_SECRET_KEY"], env["RH_GUAC_JSON_SECRET"])
 	}
 	if _, ok := env["RH_SMTP_HOST"]; ok {
-		t.Error("skipped e-mail alerts still set RH_SMTP_HOST")
+		t.Error("skipped email alerts still set RH_SMTP_HOST")
 	}
 	if fi, _ := os.Stat(filepath.Join(dir, ".env")); fi.Mode().Perm() != 0o600 {
 		t.Errorf(".env mode %v, want 0600", fi.Mode().Perm())
@@ -90,7 +90,7 @@ func TestInteractiveSetupWritesAWorkingBundle(t *testing.T) {
 	if hidden != 1 {
 		t.Errorf("echo turned off %d times, want once (the client secret)", hidden)
 	}
-	for _, s := range []string{"https://remote.example.com/auth/callback/google", "must be an e-mail address", "pick a number", "resolves to 203.0.113.10", "docker compose up -d --wait"} {
+	for _, s := range []string{"https://remote.example.com/auth/callback/google", "must be an email address", "pick a number", "resolves to 203.0.113.10", "docker compose up -d --wait"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("output lacks %q:\n%s", s, out)
 		}
@@ -112,8 +112,8 @@ func mustRead(t *testing.T, p string) []byte {
 	return b
 }
 
-// Entra on one tenant trusts its directory e-mails; a generic OIDC issuer gets
-// its issuer and button name; e-mail alerts fill the SMTP keys.
+// Entra on one tenant trusts its directory emails; a generic OIDC issuer gets
+// its issuer and button name; email alerts fill the SMTP keys.
 func TestProvidersAndEmailAlerts(t *testing.T) {
 	t.Run("entra", func(t *testing.T) {
 		dir := t.TempDir()
@@ -266,7 +266,7 @@ func TestValuesReachComposeUnchanged(t *testing.T) {
 	}
 }
 
-// Entra: trusting the tenant's e-mails is a decision, never assumed; without
+// Entra: trusting the tenant's emails is a decision, never assumed; without
 // an answer, an unattended run refuses.
 func TestEntraTrustIsAsked(t *testing.T) {
 	a := Answers{Domain: "rh.example.org", Admin: "it@example.org", Provider: "entra", Tenant: "72f988bf-86f1-41af-91ab-2d7cd011db47", ClientID: "id", ClientSecret: "s"}

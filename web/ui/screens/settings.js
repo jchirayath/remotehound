@@ -128,7 +128,7 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'rate_limit_tunnel_conns_per_source', label: 'Open tunnel connections per address', type: 'number', min: 1, max: 10000, suffix: 'at once' },
     { k: 'rate_limit_knock_per_second', label: 'Knock datagrams per address', type: 'number', min: 1, max: 10000, suffix: 'per second' },
   ], (cur, fields, onChange) => geoRulesPanel({ current: cur, fields, writable, signal: ctx.signal, onChange })],
-  ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address e-mails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
+  ['IP location', 'Add an approximate location (country or city, and the network operator) to addresses in knock and new-address emails. RemoteHound downloads DB-IP\'s free Lite databases once a month and looks addresses up on this server; no address is sent anywhere.', [
     { k: 'geo_enabled', label: 'Download DB-IP Lite and show locations (I accept its CC BY 4.0 license)', type: 'checkbox' },
     { k: 'geo_city', label: 'Include the city (a larger download: about 130 MB on disk instead of 20 MB)', type: 'checkbox' },
   ], cur => geoStatus(cur.geo)],
@@ -330,24 +330,24 @@ export default function render(ctx) {
           h('ul', null, actions.map(a => h('li', null, a.label)))) : null))
   }
 
-  /** E-mail notifications (ADR-0008): status from the server, and a test send. */
+  /** Email notifications (ADR-0008): status from the server, and a test send. */
   function notifySection() {
     const box = h('div', { class: 'settings__fields' }, skeleton('rows', 2))
     const sec = h('section', { class: 'card settings__section', 'aria-labelledby': 's-notify' },
-      h('div', { class: 'settings__intro' }, h('h2', { id: 's-notify', class: 'card__title' }, 'E-mail notifications'),
-        h('p', { class: 'muted' }, 'Admins get an e-mail for new devices and firewall changes, and a security digest. Each admin chooses which on their Profile.')),
+      h('div', { class: 'settings__intro' }, h('h2', { id: 's-notify', class: 'card__title' }, 'Email notifications'),
+        h('p', { class: 'muted' }, 'Admins get an email for new devices and firewall changes, and a security digest. Each admin chooses which on their Profile.')),
       box)
     const paintN = (st) => replace(box,
       st.configured
         ? kv([
-          ['Recipients', `${st.recipients} admin${st.recipients === 1 ? '' : 's'} with an e-mail address`],
+          ['Recipients', `${st.recipients} admin${st.recipients === 1 ? '' : 's'} with an email address`],
           ['Sent / failed', `${st.sent} / ${st.failed}`],
           ['Last sent', relTime(st.last_sent_at && !st.last_sent_at.startsWith('0001') ? st.last_sent_at : '')],
           st.last_error ? ['Last error', h('span', { class: 'mono' }, st.last_error)] : null,
         ])
-        : banner('info', 'E-mail is not set up', 'Set RH_SMTP_HOST, RH_SMTP_FROM and the SMTP login on the server, then restart RemoteHound. See the help.'),
-      st.configured && writable ? h('div', { class: 'btn-row' }, button({ label: 'Send me a test e-mail', icon: 'status.success', busyLabel: 'Sending…', onClick: async () => {
-        try { const r = await api.post('/api/v1/notifications/test', {}); toast(`Test e-mail sent to ${r.data.sent_to}`, { tone: 'success' }) } catch (err) { toastError(err) }
+        : banner('info', 'Email is not set up', 'Set RH_SMTP_HOST, RH_SMTP_FROM and the SMTP login on the server, then restart RemoteHound. See the help.'),
+      st.configured && writable ? h('div', { class: 'btn-row' }, button({ label: 'Send me a test email', icon: 'status.success', busyLabel: 'Sending…', onClick: async () => {
+        try { const r = await api.post('/api/v1/notifications/test', {}); toast(`Test email sent to ${r.data.sent_to}`, { tone: 'success' }) } catch (err) { toastError(err) }
         loadN()
       } })) : null)
     async function loadN() {

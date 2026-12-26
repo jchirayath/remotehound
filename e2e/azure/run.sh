@@ -5,7 +5,7 @@
 # from THIS Mac, through the API, Guacamole and a browser. Covers script and
 # script-free enrollment, the Diagnostics block, the host firewall in monitor
 # and enforce mode, knocking from bash and PowerShell, and (when the build has
-# it) e-mail notifications. Creates ONE resource group and always deletes it
+# it) email notifications. Creates ONE resource group and always deletes it
 # at the end; the Mac's own test enrollment is always removed too
 # (RH_E2E_KEEP=1 keeps the resource group for debugging). See e2e/azure/README.md.
 #
@@ -722,8 +722,8 @@ t rh auto-knock-opened "$U18A" "$U18_IP" 60
 t rh wait-online "$U18A" true 90
 t rh audit-has firewall.knock_open success
 
-# ---- notifications (only when this build sends e-mail) ------------------------------
-stage "Notifications / e-mail" "A new device and a knock opening each send an e-mail (mailpit)"
+# ---- notifications (only when this build sends email) ------------------------------
+stage "Notifications / email" "A new device and a knock opening each send an email (mailpit)"
 if srv "sudo docker exec remotehound-remotehound-1 /usr/local/bin/remotehound config-doc" 2>/dev/null | grep -q 'RH_SMTP_HOST'; then
   srv "curl -fsS '$MAILPIT_API/api/v1/messages?limit=200'" > "$OUT/mail.json" 2>/dev/null || echo '{}' > "$OUT/mail.json"
   python3 -I - "$OUT/mail.json" <<'EOF' | tee -a "$OUT/results.txt" > "$WORK/mail.res"
@@ -732,7 +732,7 @@ msgs = json.load(open(sys.argv[1])).get("messages") or []
 text = [(m.get("Subject", "") + " " + m.get("Snippet", "")).lower() for m in msgs]
 for what, words in (("new device", ("ubuntu 22.04 script", "windows 11 script")), ("knock opening", ("knock",))):
     hit = any(any(w in t for w in words) for t in text)
-    print(("PASS" if hit else "FAIL") + f" e-mail for a {what} ({len(msgs)} messages in mailpit)")
+    print(("PASS" if hit else "FAIL") + f" email for a {what} ({len(msgs)} messages in mailpit)")
 EOF
   while read -r r _; do if [ "$r" = PASS ]; then record PASS; else record FAIL; FAILS=$((FAILS + 1)); fi; done < "$WORK/mail.res"
 else

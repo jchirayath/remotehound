@@ -159,7 +159,7 @@ func TestDeviceOnlineOfflineAlerts(t *testing.T) {
 	cl := dial()
 	waitFor(t, "first login", func() bool { return h.app.Tunnel.Online(id) && auditCount(h, "device.connect_tunnel", res) == 1 })
 	_ = h.app.Notifier.SendQueued(context.Background())
-	base := len(m.all()) // the "new device joined" e-mail
+	base := len(m.all()) // the "new device joined" email
 
 	// Switches: off by default; who may set them.
 	var dev struct {
@@ -253,10 +253,10 @@ func TestDeviceOnlineOfflineAlerts(t *testing.T) {
 	got := m.all()[base:]
 	if len(got) != 2 || !strings.Contains(got[0].subject, "Device went offline: presence-box") ||
 		!strings.Contains(got[1].subject, "Device came online: presence-box") || !strings.Contains(got[1].body, "/devices/"+id) {
-		t.Fatalf("e-mails: %+v", got)
+		t.Fatalf("emails: %+v", got)
 	}
 
-	// An admin who opted out of device_status gets no e-mail (the audit
+	// An admin who opted out of device_status gets no email (the audit
 	// record still happens). Past the cooldown first.
 	h.do("PUT", "/api/v1/me/notifications", map[string]any{"off": []string{"device_status"}}, 200, nil)
 	fc.Advance(presence.Cooldown)
@@ -267,7 +267,7 @@ func TestDeviceOnlineOfflineAlerts(t *testing.T) {
 	}
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if n := len(m.all()) - base; n != 2 {
-		t.Fatalf("opted-out admin got %d presence e-mails, want the 2 from before", n)
+		t.Fatalf("opted-out admin got %d presence emails, want the 2 from before", n)
 	}
 
 	// Switching off stops the notices.

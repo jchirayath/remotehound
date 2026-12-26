@@ -69,13 +69,13 @@ func TestNewDeviceSendsOneEMailWithTheDeviceAndALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 1 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
 	got := m.msgs[0]
 	if got.to != "ada@example.com" || !strings.Contains(got.subject, "New device joined: Ada laptop (device:dev_ada)") ||
 		!strings.Contains(got.body, "From: 203.0.113.7") || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada") ||
 		!strings.Contains(got.body, "https://rh.example.com/profile") {
-		t.Fatalf("e-mail: %+v", got)
+		t.Fatalf("email: %+v", got)
 	}
 	// Failures do not send instant mail.
 	n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Failure, Resource: "device:x"})
@@ -99,7 +99,7 @@ func TestProvisionedDeviceMailNamesTheCodeAndReplacedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 1 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
 	b := m.msgs[0].body
 	for _, want := range []string{`provisioning code "AVD hosts"`, "Provisioning code: AVD hosts", "Enrollments left: 4", "Replaced (deleted): avd-0, avd-0 (old)", "revoke the provisioning code"} {
@@ -120,7 +120,7 @@ func TestProvisionedDeviceMailNamesTrimmedPoolEntries(t *testing.T) {
 		"provisioning_code": "prv_x", "provisioning_label": "AVD hosts", "uses_left": 90,
 		"trimmed": []any{"dev_a", "dev_b"}, "trimmed_names": []any{"avdh1a2b", "avdh3c4d"}, "keep_newest": 3}})
 	if err := n.SendQueued(context.Background()); err != nil || len(m.msgs) != 1 {
-		t.Fatalf("e-mails %d, %v", len(m.msgs), err)
+		t.Fatalf("emails %d, %v", len(m.msgs), err)
 	}
 	b := m.msgs[0].body
 	if !strings.Contains(b, "Removed from the pool (deleted): avdh1a2b, avdh3c4d (keeps the newest 3)") || strings.Contains(b, "Replaced (deleted)") {
@@ -140,7 +140,7 @@ func TestOnlyAKnockFromANewAddressIsMailed(t *testing.T) {
 	}
 	knock("198.51.100.5", false)
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "198.51.100.5") {
-		t.Fatalf("e-mails: %+v", m.msgs)
+		t.Fatalf("emails: %+v", m.msgs)
 	}
 	for i := 0; i < 10; i++ {
 		now = now.Add(7 * time.Hour)
@@ -168,7 +168,7 @@ func TestAutoKnockCredentialIsNotMailed(t *testing.T) {
 		Attrs: map[string]any{"profiles": []string{"tunnel"}}})
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "Knock command created") || !strings.Contains(m.msgs[0].body, "By: ada@example.com") {
-		t.Fatalf("e-mails: %+v", m.msgs)
+		t.Fatalf("emails: %+v", m.msgs)
 	}
 }
 
@@ -180,7 +180,7 @@ func TestBurstsAreFoldedIntoTheDigest(t *testing.T) {
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != instantPerHour {
-		t.Fatalf("instant e-mails = %d, want the hourly cap %d", len(m.msgs), instantPerHour)
+		t.Fatalf("instant emails = %d, want the hourly cap %d", len(m.msgs), instantPerHour)
 	}
 	if err := n.Digest(context.Background()); err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestAnAddedPasskeyIsMailedToItsOwner(t *testing.T) {
 	}
 	for _, x := range m.msgs {
 		if !strings.Contains(x.subject, "Passkey added for op@example.com") || !strings.Contains(x.body, "198.51.100.5") || !strings.Contains(x.body, "Work laptop") {
-			t.Fatalf("e-mail: %+v", x)
+			t.Fatalf("email: %+v", x)
 		}
 	}
 	if strings.Contains(m.msgs[1].body, "you are a RemoteHound admin") {
@@ -252,7 +252,7 @@ func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 	if len(m.msgs) != 0 {
 		t.Fatal("an empty digest was sent")
 	}
-	// Two failed sign-ins: below the threshold, no e-mail.
+	// Two failed sign-ins: below the threshold, no email.
 	for i := 0; i < 2; i++ {
 		n.OnAudit(audit.Event{Event: "auth.login", Outcome: audit.Failure, ClientAddress: "192.0.2.1"})
 	}
@@ -260,7 +260,7 @@ func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 	if len(m.msgs) != 0 {
 		t.Fatal("background noise produced a digest")
 	}
-	// Forged knocks and a refused knock: e-mail with counts and top sources.
+	// Forged knocks and a refused knock: email with counts and top sources.
 	c = Counters{KnockJunk: 40, TopKnockSources: map[string]int64{"192.0.2.66": 30, "192.0.2.67": 10}, BlockedPackets: map[string]int64{"tunnel": 0}}
 	n.OnAudit(audit.Event{Event: "firewall.knock_refused", Outcome: audit.Denied, Resource: "knock:kn_ada", Attrs: map[string]any{"addr": "203.0.113.99", "reason": "replay"}})
 	_ = n.Digest(context.Background())
@@ -274,7 +274,7 @@ func TestDigestOnlyWhenSomethingHappened(t *testing.T) {
 		}
 	}
 	// A couple of wrong-port knocks (a device whose first datagram was lost)
-	// are not worth an e-mail on their own.
+	// are not worth an email on their own.
 	c = Counters{KnockJunk: 40, KnockMisses: knockMissAlarm - 1, BlockedPackets: map[string]int64{"tunnel": 2},
 		TopKnockMisses: map[string]int64{"198.51.100.7 (Ada laptop)": knockMissAlarm - 1}}
 	_ = n.Digest(context.Background())
@@ -304,7 +304,7 @@ func TestNotConfiguredDoesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := n.Test(context.Background(), "ada@example.com"); err == nil {
-		t.Fatal("test e-mail without SMTP must fail clearly")
+		t.Fatal("test email without SMTP must fail clearly")
 	}
 }
 
@@ -433,12 +433,12 @@ func TestPublicLinksAreMailedAndCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 1 {
-		t.Fatalf("got %d e-mails", len(m.msgs))
+		t.Fatalf("got %d emails", len(m.msgs))
 	}
 	got := m.msgs[0]
 	if !strings.Contains(got.subject, "Public link made: Ada laptop") || !strings.Contains(got.body, "Home Assistant") ||
 		!strings.Contains(got.body, "bo@example.com") || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada?tab=services") {
-		t.Fatalf("e-mail: %+v", got)
+		t.Fatalf("email: %+v", got)
 	}
 	// A revoke is counted in the digest (no alarm on its own); a digest that
 	// goes out names the live links.
@@ -477,7 +477,7 @@ func TestWebCertificateChangeIsMailed(t *testing.T) {
 	if len(m.msgs) != 1 || !strings.Contains(m.msgs[0].subject, "certificate changed: Ada laptop") || !strings.Contains(m.msgs[0].body, "cc:dd") ||
 		!strings.Contains(m.msgs[0].body, "Accept the new certificate") || !strings.HasPrefix(m.msgs[0].subject, "🔏") ||
 		strings.Contains(m.msgs[0].subject, "🔗") {
-		t.Fatalf("e-mail: %+v", m.msgs)
+		t.Fatalf("email: %+v", m.msgs)
 	}
 	// Records the device layer marks mail false (a restore, or one more
 	// change within 10 minutes) send nothing.
@@ -487,7 +487,7 @@ func TestWebCertificateChangeIsMailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 1 {
-		t.Fatalf("mail false sent %d e-mails", len(m.msgs)-1)
+		t.Fatalf("mail false sent %d emails", len(m.msgs)-1)
 	}
 	// ...but a change not mailed is counted in the security digest.
 	now = now.Add(25 * time.Hour)
@@ -495,7 +495,7 @@ func TestWebCertificateChangeIsMailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 2 {
-		t.Fatalf("no digest for a change that was not mailed: %d e-mails", len(m.msgs))
+		t.Fatalf("no digest for a change that was not mailed: %d emails", len(m.msgs))
 	}
 }
 
@@ -515,7 +515,7 @@ func TestSSHCertificateIssueIsMailed(t *testing.T) {
 	for _, msg := range m.msgs {
 		to[msg.to] = true
 		if !strings.Contains(msg.subject, "SSH certificate issued: bo@example.com") || !strings.Contains(msg.body, "1234") {
-			t.Fatalf("e-mail: %+v", msg)
+			t.Fatalf("email: %+v", msg)
 		}
 	}
 	if !to["bo@example.com"] || !to["ada@example.com"] {

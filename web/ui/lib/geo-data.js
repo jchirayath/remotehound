@@ -20,7 +20,7 @@ export function monthOf(iso) {
  * `geo` is GET /settings → geo; null when the server does not report it.
  */
 export function geoStatus(geo) {
-  if (!geo || geo.state === 'off' || !geo.enabled) return { tone: 'neutral', text: 'Off. Addresses in e-mails have no location.' }
+  if (!geo || geo.state === 'off' || !geo.enabled) return { tone: 'neutral', text: 'Off. Addresses in emails have no location.' }
   const files = (geo.files || []).filter(f => EDITIONS[f.edition])
   const what = files.map(f => EDITIONS[f.edition]).join(' and ')
   const month = files.length ? monthOf(files.map(f => f.built_at).sort()[0]) : ''
@@ -29,7 +29,7 @@ export function geoStatus(geo) {
     case 'waiting':
       return geo.error
         ? { tone: 'warning', text: `Not downloaded yet.${err}` }
-        : { tone: 'info', text: 'Downloading the databases. Locations appear in e-mails once they are in.' }
+        : { tone: 'info', text: 'Downloading the databases. Locations appear in emails once they are in.' }
     case 'stale':
       return { tone: 'warning', text: `Using data from ${month} (${what}); newer files could not be downloaded.${err}` }
     case 'ready':

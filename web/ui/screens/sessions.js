@@ -169,7 +169,7 @@ export default function render(ctx) {
     const save = button({ label: 'Share session', icon: 'action.share', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'share-form')
     const d = drawer({ title: `Share ${serviceLabel(s.service)} on ${s.device_name || 'device'}`, content: form,
-      footer: h('div', { class: 'btn-row' }, button({ label: 'Close', variant: 'ghost', onClick: () => d.close() }), save),
+      actions: { cancel: 'Close', primary: save },
       onClose: () => clearTimeout(timer) })
     q.focus()
     search()
@@ -251,7 +251,7 @@ export default function render(ctx) {
         { id: 'device_name', label: 'Device', primary: true, render: device },
         { id: 'service', label: 'Service', value: (s) => serviceLabel(s.service), render: svc },
         { id: 'owner', label: 'Owner', value: (s) => (s.mine ? 'you' : s.user_email), render: owner },
-        { id: 'started_at', label: 'Started', value: (s) => s.started_at, render: (s) => h('time', { datetime: s.started_at, title: absoluteTime(s.started_at) }, absoluteTime(s.started_at)) },
+        { id: 'started_at', label: 'Started', value: (s) => s.started_at, render: (s) => relTime(s.started_at) },
         { id: 'duration', label: 'Duration', value: (s) => between(s.started_at, s.ended_at), render: (s) => duration(between(s.started_at, s.ended_at)) },
         { id: 'bytes', label: 'Traffic', align: 'end', value: (s) => (s.bytes_in || 0) + (s.bytes_out || 0), render: traffic },
         { id: 'recording', label: 'Recording', render: (s) => (s.recording && can('recording.read') ? downloadButton(s.recording) : null) },

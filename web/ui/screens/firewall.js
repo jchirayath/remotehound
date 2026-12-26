@@ -196,7 +196,7 @@ export default function render(ctx) {
     replace(knockBox,
       h('div', { class: 'card__head' },
         h('h2', { id: 'fw-knock-h', class: 'card__title' }, 'Knocking'),
-        st?.knocking && writable ? button({ label: 'New knock command', icon: 'action.add', size: 'sm', onClick: () => openKnockForm({ profiles, onSaved: refresh }) }) : null),
+        st?.knocking && writable ? button({ label: 'Add knock command', icon: 'action.add', size: 'sm', onClick: () => openKnockForm({ profiles, onSaved: refresh }) }) : null),
       st?.knocking
         ? h('p', { class: 'muted' }, `A device whose address changes runs its knock command to open its new address for a while. Knocks arrive on ${st.knock_ports}.`)
         : banner('info', 'Knocking is off', 'An admin enables it on the firewall helper (RH_FIREWALL_KNOCK_PORTS). See the help.'),

@@ -30,7 +30,7 @@ func (f *flakyMailer) Send(_ context.Context, to, _, _, _ string) error {
 	return nil
 }
 
-// A queued e-mail that failed for one recipient is sent again to that
+// A queued email that failed for one recipient is sent again to that
 // recipient only (the others are not mailed twice), and given up after
 // maxSendAttempts tries.
 func TestQueuedMailRetriesOnlyWhoMissedIt(t *testing.T) {
@@ -53,7 +53,7 @@ func TestQueuedMailRetriesOnlyWhoMissedIt(t *testing.T) {
 		t.Fatalf("after the retry: %v (want each once)", m.got)
 	}
 	if len(n.queue) != 0 {
-		t.Fatalf("%d e-mails still queued after delivery", len(n.queue))
+		t.Fatalf("%d emails still queued after delivery", len(n.queue))
 	}
 
 	m.fails["bob@example.com"] = 100 // a lasting failure
@@ -62,13 +62,13 @@ func TestQueuedMailRetriesOnlyWhoMissedIt(t *testing.T) {
 		_ = n.SendQueued(context.Background())
 	}
 	if len(n.queue) != 0 {
-		t.Fatalf("an e-mail that keeps failing stayed queued after %d attempts", maxSendAttempts)
+		t.Fatalf("an email that keeps failing stayed queued after %d attempts", maxSendAttempts)
 	}
 	if want := 100 - maxSendAttempts; m.fails["bob@example.com"] != want {
 		t.Fatalf("tried %d times, want %d", 100-m.fails["bob@example.com"], maxSendAttempts)
 	}
 	if m.got["ada@example.com"] != 2 {
-		t.Fatalf("ada got the second e-mail %d times, want once", m.got["ada@example.com"]-1)
+		t.Fatalf("ada got the second email %d times, want once", m.got["ada@example.com"]-1)
 	}
 }
 

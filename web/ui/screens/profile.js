@@ -6,7 +6,7 @@
  * linking is a full navigation to /auth/link/{provider}; DELETE /api/v1/me/identities/{provider}
  * (409 LAST_IDENTITY when it is your only method); GET/PUT/DELETE /api/v1/me/credentials[/{device_id}/{service}].
  * Passkeys (ADR-0009): GET /api/v1/me/passkeys; add = passkeys.register() in lib/api.js; PATCH (rename)
- * and DELETE /api/v1/me/passkeys/{id} (deleting asks for step-up, handled by lib/api.js).
+ * and DELETE /api/v1/me/passkeys/{id} (removing asks for step-up, handled by lib/api.js).
  * Terminal access (ADR-0020 §4, admins): profile-terminal.js.
  */
 import { h, replace, append } from '../lib/dom.js'
@@ -121,7 +121,7 @@ export default function render(ctx) {
     const form = h('form', { class: 'form', novalidate: true, id: 'passkey-rename' }, msg, f.el)
     const save = button({ label: 'Save name', icon: 'action.save', variant: 'primary', type: 'submit' })
     save.setAttribute('form', 'passkey-rename')
-    const d = drawer({ title: `Rename ${pk.name}`, content: form, footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    const d = drawer({ title: `Rename ${pk.name}`, content: form, actions: { primary: save } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       replace(msg)
@@ -139,10 +139,10 @@ export default function render(ctx) {
 
   async function deletePasskey(pk) {
     const last = (me.stepup?.passkeys || 0) <= 1
-    if (!(await confirmDialog({ title: `Delete ${pk.name}?`, body: last ? fieldHelp('profile.passkey_delete_last') : fieldHelp('profile.passkey_delete'), confirmLabel: 'Delete passkey', tone: 'danger' }))) return
+    if (!(await confirmDialog({ title: `Remove ${pk.name}?`, body: last ? fieldHelp('profile.passkey_delete_last') : fieldHelp('profile.passkey_delete'), confirmLabel: 'Remove passkey', tone: 'danger' }))) return
     try {
       await api.del(`/api/v1/me/passkeys/${encodeURIComponent(pk.id)}`)
-      toast('Passkey deleted', { tone: 'success' })
+      toast('Passkey removed', { tone: 'success' })
       await refreshMe()
       loadPasskeys()
     } catch (err) { toastError(err) }
@@ -177,7 +177,7 @@ export default function render(ctx) {
           pk.usable ? null : badge('Other address', 'warning', 'status.warning'),
           h('span', { class: 'btn-row btn-row--tight' },
             iconButton({ icon: 'action.edit', label: `Rename ${pk.name}`, size: 'sm', onClick: () => renamePasskey(pk) }),
-            iconButton({ icon: 'action.delete', label: `Delete ${pk.name}`, size: 'sm', onClick: () => deletePasskey(pk) })))))
+            iconButton({ icon: 'action.delete', label: `Remove ${pk.name}`, size: 'sm', onClick: () => deletePasskey(pk) })))))
         : emptyState('profile.passkeys'),
       h('div', { class: 'passkeys__add' }, name.el, add))
   }
@@ -242,10 +242,10 @@ export default function render(ctx) {
   let wantOff = [...(n.off || [])]
   let saving = Promise.resolve()
   const notifyCard = n.receives ? h('section', { class: 'card', 'aria-labelledby': 'pf-notify' },
-    h('h2', { id: 'pf-notify', class: 'card__title' }, 'E-mail notifications'),
+    h('h2', { id: 'pf-notify', class: 'card__title' }, 'Email notifications'),
     n.configured
       ? h('p', { class: 'muted' }, `Sent to ${me.email}. ${fieldHelp('profile.notifications')}`)
-      : banner('info', 'E-mail is not set up on this server', 'Your choices are kept and apply once an admin sets up e-mail (RH_SMTP_HOST).'),
+      : banner('info', 'Email is not set up on this server', 'Your choices are kept and apply once an admin sets up email (RH_SMTP_HOST).'),
     h('div', { class: 'notify-list' }, (n.categories || []).map(cat => toggle({
       label: NOTIFY_LABELS[cat] || cat,
       checked: !(n.off || []).includes(cat),

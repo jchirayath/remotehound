@@ -58,7 +58,7 @@ func startIntegrity(st *store.FileStore, aud *audit.Log, verified store.MACResul
 	// The checksum is keyed with the session key, so after RH_SECRET_KEY is
 	// rotated it cannot match. The mismatch is still reported: the fingerprint
 	// that would say "the key changed" lives in the same file an intruder
-	// could edit, so it only adds a hint (key_changed) to the e-mail.
+	// could edit, so it only adds a hint (key_changed) to the email.
 	when := ""
 	switch {
 	case verified == store.MACMismatch:

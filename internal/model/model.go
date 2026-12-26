@@ -733,7 +733,7 @@ type KnockCredential struct {
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	LastAddr    string     `json:"last_addr,omitempty"`
 	// KnownAddrs: addresses it knocked from, oldest first, at most
-	// MaxSeenAddrs. Only a knock from a new address is e-mailed.
+	// MaxSeenAddrs. Only a knock from a new address is emailed.
 	KnownAddrs []string `json:"known_addrs,omitempty"`
 	// Auto: made at enrollment for the device's own watchdog (ADR-0006
 	// auto-knock); replaced on the next enrollment, never shown as a command.

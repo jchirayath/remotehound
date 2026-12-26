@@ -45,7 +45,7 @@ func (s *Server) createProvisioning(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Label = strings.TrimSpace(in.Label)
 	var v validate.Collector
-	// The label reaches e-mails and device pages: the strict name rule (64).
+	// The label reaches emails and device pages: the strict name rule (64).
 	v.Name("/label", in.Label)
 	v.ID("/group_id", in.GroupID, "grp")
 	if in.OS == "" {

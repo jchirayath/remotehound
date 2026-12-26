@@ -33,7 +33,7 @@ test('@feature:passkeys register a passkey, then confirm with it to delete a dev
   await expect(card.getByText('No passkeys yet')).toBeVisible()
   await card.getByRole('textbox', { name: 'Name for a new passkey' }).fill('E2E virtual key')
   await card.getByRole('button', { name: 'Add a passkey' }).click()
-  await expect(page.getByText('Passkey added')).toBeVisible()
+  await expect(page.getByText('Passkey added', { exact: true })).toBeVisible()
   await expect(card.getByText('E2E virtual key')).toBeVisible()
   const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId })
   expect(credentials).toHaveLength(1)
@@ -61,11 +61,11 @@ test('@feature:passkeys register a passkey, then confirm with it to delete a dev
   expect(oks).toHaveLength(1)
   expect(oks[0].attrs.action).toBe('device.delete')
 
-  // Clean up: delete the passkey (still within the 5-minute confirmation, so no second prompt).
+  // Clean up: remove the passkey (still within the 5-minute confirmation, so no second prompt).
   await open(page, '/profile')
-  await card.getByRole('button', { name: 'Delete E2E virtual key' }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete passkey' }).click()
-  await expect(page.getByText('Passkey deleted')).toBeVisible()
+  await card.getByRole('button', { name: 'Remove E2E virtual key' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove passkey' }).click()
+  await expect(page.getByText('Passkey removed', { exact: true })).toBeVisible()
   await expect(card.getByText('No passkeys yet')).toBeVisible()
   expect((await api(request, ADMIN, 'GET', '/api/v1/me')).body.data.stepup.passkeys).toBe(0)
   expect(await auditFor(request, 'passkey.delete', `passkey:${pk.id}`)).toHaveLength(1)

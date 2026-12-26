@@ -43,7 +43,7 @@ export function provisioningForm(o) {
     .catch((err) => f.group_id.setError(optionsUnavailable('Groups', err, 'the default group will be used')))
   const msg = h('div', { class: 'form__msg' })
   const form = h('form', { class: 'form', novalidate: true },
-    h('h2', { id: 'enroll-h', class: 'card__title' }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, '1'), 'Create a provisioning code'),
+    h('h2', { id: 'enroll-h', class: 'card__title' }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, '1'), 'Add a provisioning code'),
     h('p', { class: 'muted' }, 'A reusable code for build scripts that enroll machines without anyone watching, such as a VM rebuilt from a template. Admins only.'),
     secretWarning(),
     msg,
@@ -51,7 +51,7 @@ export function provisioningForm(o) {
     f.replace.el,
     h('div', { class: 'form__actions' },
       button({ label: 'Back', icon: 'action.back', variant: 'ghost', onClick: o.onBack }),
-      button({ label: 'Create provisioning code', icon: 'domain.nav.enroll', variant: 'primary', type: 'submit', size: 'lg' })))
+      button({ label: 'Add provisioning code', icon: 'domain.nav.enroll', variant: 'primary', type: 'submit', size: 'lg' })))
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     replace(msg)

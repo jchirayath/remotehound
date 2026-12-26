@@ -6,7 +6,7 @@
 // Contract:
 //   - Signal is the one way to raise one: one audit record (integrity.<name>),
 //     one log line and one metric. internal/notify turns the record into an
-//     instant e-mail that admins cannot opt out of.
+//     instant email that admins cannot opt out of.
 //   - The detectors live with what they watch (internal/device, internal/api,
 //     internal/auth, internal/app); this package holds what they share: the
 //     names, the signal, and the start fingerprint (Fingerprint, Compare).

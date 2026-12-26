@@ -254,8 +254,8 @@ const ProxySubjectProvider = "proxy-sub"
 //  4. the bootstrap admin (verified email) while no admin exists;
 //  5. just-in-time creation when roles_map grants a role for the identity's groups.
 //
-// Steps 4 and 5 never create a second user with an e-mail another user already
-// has (EMAIL_IN_USE): e-mails pre-authorize, match and attribute people, and an
+// Steps 4 and 5 never create a second user with an email another user already
+// has (EMAIL_IN_USE): emails pre-authorize, match and attribute people, and an
 // IdP can supply any preferred_username.
 //
 // Otherwise access is denied (no silent self-registration). A role granted by
@@ -339,13 +339,13 @@ func (a *Authenticator) Resolve(ctx context.Context, id Identity, linkTo string,
 				return apierr.Forbidden("Your account is not authorized for RemoteHound. Ask an admin to add " + who + ".")
 			}
 			if id.Email != "" && !id.EmailVerified && !plainEmail(id.Email) {
-				return apierr.Forbidden("Your " + id.Provider + " account did not send a usable e-mail address. Ask an admin to add you.")
+				return apierr.Forbidden("Your " + id.Provider + " account did not send a usable email address. Ask an admin to add you.")
 			}
 			if id.Email != "" {
 				for _, c := range s.Users {
 					if strings.EqualFold(c.Email, id.Email) {
 						return apierr.New(http.StatusForbidden, apierr.CodeEmailInUse,
-							"Another RemoteHound user already has the e-mail "+id.Email+", and this "+id.Provider+
+							"Another RemoteHound user already has the email "+id.Email+", and this "+id.Provider+
 								" account is not linked to it. Sign in as that user and link it from your profile, or ask an admin.")
 					}
 				}
@@ -490,7 +490,7 @@ func personName(name string) string {
 	return truncateStr(n, 128)
 }
 
-// plainEmail reports whether an e-mail the provider did not verify may be
+// plainEmail reports whether an email the provider did not verify may be
 // stored on a new user: a plain ASCII address, so invisible characters,
 // spaces or look-alike letters cannot make it pass for another user's.
 func plainEmail(e string) bool {

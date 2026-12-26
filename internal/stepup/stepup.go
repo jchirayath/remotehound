@@ -155,7 +155,7 @@ var Actions = []Action{
 	{ActRecordingDownload, "Download a session recording"},
 	{ActSettingsSecurity, "Change the public URL, sign-in roles, session lifetimes, recording, recording or audit retention, RDP certificate checking, signed client updates, the step-up policy, or turn terminal access on"},
 	{ActPasskeyRegister, "Add a passkey when you already have one"},
-	{ActPasskeyDelete, "Delete a passkey"},
+	{ActPasskeyDelete, "Remove a passkey"},
 	{ActTaskRun, "Run, schedule, retry or resume a device task (read-only tasks excepted)"},
 	{ActTaskScript, "Add or change a custom script"},
 	{ActChannelCreate, "Add a notification channel"},

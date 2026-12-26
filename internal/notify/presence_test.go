@@ -21,7 +21,7 @@ func presenceEvents() []audit.Event {
 	}
 }
 
-// Online and offline e-mails: their own icon, badge and token color, the
+// Online and offline emails: their own icon, badge and token color, the
 // device, when it went offline, and a button to the device page.
 func TestPresenceEMails(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
@@ -35,7 +35,7 @@ func TestPresenceEMails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.msgs) != 2 || cats[0] != CatDeviceStatus || cats[1] != CatDeviceStatus {
-		t.Fatalf("e-mails %d, categories %v", len(m.msgs), cats)
+		t.Fatalf("emails %d, categories %v", len(m.msgs), cats)
 	}
 	for i, w := range []struct{ kind, title, fact string }{
 		{kindOffline, "🔴 [RemoteHound] Device went offline: Ada laptop (device:dev_ada)", "Offline since: 2026-12-01 12:00 UTC"},
@@ -46,11 +46,11 @@ func TestPresenceEMails(t *testing.T) {
 			t.Errorf("subject %d: %q", i, got.subject)
 		}
 		if !strings.Contains(got.html, k.label) || !strings.Contains(got.html, "background:"+k.strong) {
-			t.Errorf("e-mail %d lacks its badge or color", i)
+			t.Errorf("email %d lacks its badge or color", i)
 		}
 		if !strings.Contains(got.body, w.fact) || !strings.Contains(got.body, "https://rh.example.com/devices/dev_ada") ||
 			!strings.Contains(got.html, `href="https://rh.example.com/devices/dev_ada"`) {
-			t.Errorf("e-mail %d lacks its facts or button:\n%s", i, got.body)
+			t.Errorf("email %d lacks its facts or button:\n%s", i, got.body)
 		}
 	}
 	if kinds[kindOnline].token != "status.success" || kinds[kindOffline].token != "status.danger" {
@@ -99,7 +99,7 @@ func TestPresenceRespectsTheOptOut(t *testing.T) {
 	}
 	_ = n.SendQueued(context.Background())
 	if len(m.msgs) != 0 {
-		t.Fatalf("opted-out admin got %d e-mails", len(m.msgs))
+		t.Fatalf("opted-out admin got %d emails", len(m.msgs))
 	}
 }
 
@@ -125,16 +125,16 @@ func TestPresenceHasItsOwnBudget(t *testing.T) {
 		}
 	}
 	if status != statusPerHour || joined != 1 {
-		t.Fatalf("offline e-mails %d (want %d), new-device e-mails %d (want 1)", status, statusPerHour, joined)
+		t.Fatalf("offline emails %d (want %d), new-device emails %d (want 1)", status, statusPerHour, joined)
 	}
-	// The shared budget is untouched by device_status: 19 more instant e-mails fit.
+	// The shared budget is untouched by device_status: 19 more instant emails fit.
 	for i := 0; i < instantPerHour-1; i++ {
 		n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_" + string(rune('a'+i))})
 	}
 	n.OnAudit(audit.Event{Event: "device.create", Outcome: audit.Success, Resource: "device:dev_over"}) // the 21st: folded
 	_ = n.SendQueued(context.Background())
 	if got := len(m.msgs); got != statusPerHour+instantPerHour {
-		t.Fatalf("e-mails = %d, want %d", got, statusPerHour+instantPerHour)
+		t.Fatalf("emails = %d, want %d", got, statusPerHour+instantPerHour)
 	}
 	_ = n.Digest(context.Background())
 	if last := m.msgs[len(m.msgs)-1]; !strings.Contains(last.body, "device_status 5") || !strings.Contains(last.body, "devices 1") {
@@ -149,7 +149,7 @@ func TestPresenceHasItsOwnBudget(t *testing.T) {
 	}
 }
 
-// "Device at risk" e-mails (ADR-0015) have their own hourly budget too: a
+// "Device at risk" emails (ADR-0015) have their own hourly budget too: a
 // fleet-wide false positive putting many devices at risk folds into the
 // digest and leaves the shared budget alone, so a new device still mails.
 func TestPostureHasItsOwnBudget(t *testing.T) {
@@ -173,7 +173,7 @@ func TestPostureHasItsOwnBudget(t *testing.T) {
 		}
 	}
 	if risk != posturePerHour || created != instantPerHour {
-		t.Fatalf("at-risk e-mails %d (want %d), device-created e-mails %d (want %d)", risk, posturePerHour, created, instantPerHour)
+		t.Fatalf("at-risk emails %d (want %d), device-created emails %d (want %d)", risk, posturePerHour, created, instantPerHour)
 	}
 	_ = n.Digest(context.Background())
 	if last := m.msgs[len(m.msgs)-1]; !strings.Contains(last.body, "posture 3") {

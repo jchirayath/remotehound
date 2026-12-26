@@ -515,9 +515,9 @@ func TestOIDCProviderMixUpRefused(t *testing.T) {
 	}
 }
 
-// (3) Same-user linking: a second provider identity with the same e-mail
-// never attaches itself to an existing user by e-mail. The rules
-// (auth.Authenticator.Resolve): an e-mail binds a first sign-in only to a
+// (3) Same-user linking: a second provider identity with the same email
+// never attaches itself to an existing user by email. The rules
+// (auth.Authenticator.Resolve): an email binds a first sign-in only to a
 // pre-authorized user who has never signed in, and only when the provider
 // says the address is verified; anything else needs an explicit link
 // started by the signed-in user.
@@ -530,13 +530,13 @@ func TestOIDCSameEmailDoesNotLinkSilently(t *testing.T) {
 	}
 	adaMe, _ := e.me(c)
 
-	// B with ada's verified e-mail, no role mapping: denied, nothing linked.
+	// B with ada's verified email, no role mapping: denied, nothing linked.
 	e.b.setUser(idpUser{Sub: "ada-b", Email: "ada@example.com", Name: "Ada?", Verified: true, Groups: []string{"staff"}})
 	x := e.newBrowser()
 	before := e.countAuth("auth.login", audit.Denied)
 	resp := e.signIn(x, "google", e.b)
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("same e-mail via B: %d", resp.StatusCode)
+		t.Fatalf("same email via B: %d", resp.StatusCode)
 	}
 	if e.countAuth("auth.login", audit.Denied) != before+1 || e.lastAuth("auth.login").Attrs["email"] != "ada@example.com" {
 		t.Fatalf("denied sign-in not audited: %+v", e.lastAuth("auth.login"))
@@ -552,13 +552,13 @@ func TestOIDCSameEmailDoesNotLinkSilently(t *testing.T) {
 	before = e.countAuth("auth.login", audit.Denied)
 	e.refused(x, e.signIn(x, "google", e.b), http.StatusForbidden, "auth.login", audit.Denied, "google", "email_in_use", before)
 	if _, ok := e.me(x); ok || e.userCount() != 1 {
-		t.Fatalf("same e-mail via B signed in or created a user (users %d)", e.userCount())
+		t.Fatalf("same email via B signed in or created a user (users %d)", e.userCount())
 	}
 	if me, _ := e.me(c); len(me.Identities) != 1 {
 		t.Fatalf("B was attached to ada: %+v", me.Identities)
 	}
 
-	// A pre-authorized user (never signed in) is bound only by a VERIFIED e-mail.
+	// A pre-authorized user (never signed in) is bound only by a VERIFIED email.
 	if err := e.app.Store.Update(func(st *model.State) error {
 		now := time.Now().UTC()
 		st.Settings.RolesMap = map[string]string{}
@@ -571,17 +571,17 @@ func TestOIDCSameEmailDoesNotLinkSilently(t *testing.T) {
 	e.b.setUser(idpUser{Sub: "bob-b", Email: "bob@example.com", Name: "Bob", Verified: false})
 	before = e.countAuth("auth.login", audit.Denied)
 	if resp := e.signIn(x, "google", e.b); resp.StatusCode != http.StatusForbidden || e.countAuth("auth.login", audit.Denied) != before+1 {
-		t.Fatalf("unverified e-mail bound a pre-authorized user: %d", resp.StatusCode)
+		t.Fatalf("unverified email bound a pre-authorized user: %d", resp.StatusCode)
 	}
 	e.b.setUser(idpUser{Sub: "bob-b", Email: "bob@example.com", Name: "Bob", Verified: true})
 	bob := e.newBrowser()
 	if resp := e.signIn(bob, "google", e.b); resp.StatusCode != http.StatusFound {
-		t.Fatalf("verified e-mail did not bind the pre-authorized user: %d", resp.StatusCode)
+		t.Fatalf("verified email did not bind the pre-authorized user: %d", resp.StatusCode)
 	}
 	if me, ok := e.me(bob); !ok || me.ID != "usr_bob" {
 		t.Fatalf("bob: %+v", me)
 	}
-	// Bob has signed in now: another provider with his verified e-mail does
+	// Bob has signed in now: another provider with his verified email does
 	// not bind any more (it would be a silent link).
 	e.a.setUser(idpUser{Sub: "bob-a", Email: "bob@example.com", Name: "Bob", Verified: true})
 	before = e.countAuth("auth.login", audit.Denied)

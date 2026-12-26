@@ -160,7 +160,7 @@ func TestChannelsGetTheSameEventsAndCap(t *testing.T) {
 		{ID: "sec", Kind: model.ChannelWebhook, Format: model.FormatSlack, URL: "https://hooks.slack.com/s", Categories: []string{CatSecurity}},
 	})
 	if !n.Configured() || n.EmailConfigured() {
-		t.Fatal("channels alone should configure notifications, not e-mail")
+		t.Fatal("channels alone should configure notifications, not email")
 	}
 	for i := 0; i < instantPerHour+3; i++ {
 		n.OnAudit(audit.Event{Event: "enrollment.redeem", Outcome: audit.Success, Resource: "device:dev_" + strconv.Itoa(i)})

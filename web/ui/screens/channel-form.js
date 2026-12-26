@@ -17,7 +17,7 @@ export function channelsCard({ writable, signal }) {
   const list = h('div', null, skeleton('rows', 2))
   const sec = h('section', { class: 'card settings__section', 'aria-labelledby': 's-channels' },
     h('div', { class: 'settings__intro' }, h('h2', { id: 's-channels', class: 'card__title' }, 'Push and chat notifications'),
-      h('p', { class: 'muted' }, 'Send the same notifications as the e-mails (same events, same limits) to ntfy or to a Slack, Teams or Discord channel.')),
+      h('p', { class: 'muted' }, 'Send the same notifications as the emails (same events, same limits) to ntfy or to a Slack, Teams or Discord channel.')),
     h('div', { class: 'settings__fields' }, list,
       writable ? h('div', { class: 'btn-row' }, button({ label: 'Add channel', icon: 'action.add', onClick: () => openChannelForm({ onSaved: load }) })) : null))
 
@@ -34,7 +34,7 @@ export function channelsCard({ writable, signal }) {
         c.last_test_at ? badge(c.last_test_ok ? 'Test delivered' : 'Test failed', c.last_test_ok ? 'success' : 'danger') : null,
         writable ? h('span', { class: 'btn-row btn-row--tight' },
           button({ label: 'Test', size: 'sm', variant: 'ghost', busyLabel: 'Sending…', onClick: () => test(c) }),
-          iconButton({ icon: 'action.delete', label: `Remove ${c.label}`, size: 'sm', onClick: () => remove(c) })) : null))))
+          iconButton({ icon: 'action.delete', label: `Delete ${c.label}`, size: 'sm', onClick: () => remove(c) })) : null))))
     } catch (err) {
       if (err?.name !== 'AbortError') replace(list, errorState(err, load))
     }
@@ -46,8 +46,8 @@ export function channelsCard({ writable, signal }) {
   }
 
   async function remove(c) {
-    if (!await confirmDialog({ title: `Remove ${c.label}?`, body: 'It stops receiving notifications at once. Its URL is deleted from the server.', confirmLabel: 'Remove channel', tone: 'danger' })) return
-    try { await api.del(`/api/v1/notifications/channels/${encodeURIComponent(c.id)}`); toast(`${c.label} removed`, { tone: 'success' }); load() } catch (err) { toastError(err) }
+    if (!await confirmDialog({ title: `Delete ${c.label}?`, body: 'It stops receiving notifications at once. Its URL is deleted from the server.', confirmLabel: 'Delete channel', tone: 'danger' })) return
+    try { await api.del(`/api/v1/notifications/channels/${encodeURIComponent(c.id)}`); toast(`${c.label} deleted`, { tone: 'success' }); load() } catch (err) { toastError(err) }
   }
 
   load()
@@ -73,7 +73,7 @@ export function openChannelForm({ onSaved }) {
   const save = button({ label: 'Add channel', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'ch-form')
   const d = drawer({ title: 'Add a notification channel', content: form,
-    footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+    actions: { primary: save } })
   f.label.input.focus()
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()

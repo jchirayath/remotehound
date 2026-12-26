@@ -2,7 +2,7 @@
 // @feature:tasks
 // Reference scripts (lib/reference-scripts.js): each is valid POSIX sh, fits the server's limits
 // (name 80, description 500, body 64 KiB, UTF-8 without NUL), carries the header the console
-// shows, and is wired into the New script form and its help.
+// shows, and is wired into the Add script form and its help.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -41,7 +41,7 @@ test('@feature:tasks reference scripts parse as POSIX sh', () => {
   }
 })
 
-test('@feature:tasks reference scripts are offered in the New script form, with help and docs', () => {
+test('@feature:tasks reference scripts are offered in the Add script form, with help and docs', () => {
   const form = readFileSync(join(ui, 'screens', 'task-run.js'), 'utf8')
   assert.match(form, /from '\.\.\/lib\/reference-scripts\.js'/)
   assert.match(form, /id: 'tasks\.script_reference'/)

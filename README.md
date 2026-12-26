@@ -91,7 +91,7 @@ behind your own authenticating proxy. Roles: admin, operator, viewer.
 
 ### 📜 Every action on the record
 Hash-chained audit log, structured redacted logs with live tail, a timeline of when each device was
-connected, e-mail alerts, Prometheus metrics, and self-healing jobs on both server and devices.
+connected, email alerts, Prometheus metrics, and self-healing jobs on both server and devices.
 
 </td>
 </tr>
@@ -189,7 +189,7 @@ provider (the installer tells you the redirect URI and where to click).
 curl -fsSL https://raw.githubusercontent.com/jchirayath/remotehound/main/deploy/install.sh | sh
 ```
 
-It checks Docker (and offers to install it), asks for your domain, your e-mail and the provider's client
+It checks Docker (and offers to install it), asks for your domain, your email and the provider's client
 ID and secret, generates every other secret, writes a ready bundle to `./remotehound` and starts it. Open
 `https://<your domain>`, sign in, and follow the checklist on the Overview to enroll your first machine.
 

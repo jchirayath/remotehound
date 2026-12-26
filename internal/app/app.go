@@ -265,7 +265,7 @@ func New(cfg *config.Config) (*App, error) {
 	gate.Geo = gs
 	fw.Geo, fw.GeoDisabled = gs, cfg.GeoDisable // the helper's country sets (ADR-0014)
 	gate.Refresh()
-	nt.Locate = func(addr string) string { // locations in e-mails only when IP location is on
+	nt.Locate = func(addr string) string { // locations in emails only when IP location is on
 		on := false
 		st.View(func(x *model.State) { on = x.Settings.GeoEnabled })
 		if !on {
@@ -274,7 +274,7 @@ func New(cfg *config.Config) (*App, error) {
 		return gs.Describe(addr)
 	}
 	aud.Subscribe(nt.OnAudit)
-	// After the notifier subscribed, so these reach e-mail (ADR-0018).
+	// After the notifier subscribed, so these reach email (ADR-0018).
 	if err := startIntegrity(st, aud, verified, configMAC(sessions), version+" ("+Commit+")",
 		map[string][]byte{"guacamole key (resolved)": sec.GuacJSONKey.Bytes(), "proxy secret (resolved)": sec.ProxySecret.Bytes()}); err != nil {
 		return nil, fmt.Errorf("integrity: %w", err)
@@ -464,7 +464,7 @@ func Healthcheck(addr string) error {
 
 // geoDeviceLocation logs a device whose tunnel login came from a listed
 // country (it got in through an exemption, or the rule only monitors):
-// geo.device_location, no e-mail — travel is not an incident (ADR-0014).
+// geo.device_location, no email — travel is not an incident (ADR-0014).
 func geoDeviceLocation(st store.Store, gate *geoblock.Gate, deviceID string) {
 	var country, addr, exempt, mode string
 	st.View(func(x *model.State) {

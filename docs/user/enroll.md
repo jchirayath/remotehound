@@ -9,7 +9,7 @@ Enrollment adds a machine to RemoteHound with one short command typed on that ma
 3. Optionally pick the **Machine type** (macOS, Linux or Windows). A machine reporting a different OS is refused and the code stays usable, so a command pasted on the wrong machine cannot enroll it.
 4. Pick the **Connection type**: **Install: stays connected** (the default) or **One-time: nothing installed** (see [No script: type an ssh command](#no-script-type-an-ssh-command)). Admins also see **Provisioning: reusable, for build scripts** (see [Provisioning codes](#provisioning-codes-for-build-scripts)).
 5. Choose how long the **Code valid for** (15 minutes by default).
-6. Select **Create code**.
+6. Select **Add code**.
 
 The six-character code is shown once. It works for one device only and expires at the time shown.
 
@@ -72,7 +72,7 @@ The block never shows the enrollment code or any key.
 | **… SSH port … refused the connection** | RemoteHound's SSH service is not listening there. | Check the service is running and the SSH host and port in **Settings**. |
 | **could not reach the server's SSH port … (timed out or blocked)** | A firewall on the machine's network blocks outgoing connections to the SSH port. | Try another network, or ask that network's admin to allow it. |
 | **… host key mismatch** | The server answered with a different key than the one the machine pinned. | Do not work around it: something may be intercepting the connection, or the server's key changed. |
-| **the server refused to forward port …** | The machine offered a service the device is not allowed to forward. | Add or remove that service on the device page; the tunnel then connects by itself. |
+| **the server refused to forward port …** | The machine offered a service the device is not allowed to forward. | Add or delete that service on the device page; the tunnel then connects by itself. |
 | **the server refused this device's key** | The device was deleted or disabled. | Create a new code and run the command again. |
 | **connected, but Screen Sharing and Remote Login are both off** (Mac) | The tunnel works, but nothing on the Mac can be reached. | Turn on **Screen Sharing** in System Settings > General > Sharing (System Preferences > Sharing on older Macs). No need to run the command again. |
 
@@ -120,19 +120,19 @@ Keep the Enroll page open. It shows **Waiting for the device…** and checks eve
 A **provisioning code** is a reusable enrollment code for build scripts that rebuild machines without anyone watching — an Azure Virtual Desktop session host redeployed with `az vm run-command`, or a Linux server made with a CustomScript extension. Only admins can create, see and revoke them, and creating or revoking one asks for your passkey when [step-up confirmation](/docs/passkeys) is on.
 
 1. Under **Connection type**, pick **Provisioning: reusable, for build scripts**.
-2. Give it a **Label** (it is shown on every device it enrolls and in the new-device e-mail), pick the **Group** and the **Machine type** (macOS, Linux or Windows — required).
+2. Give it a **Label** (it is shown on every device it enrolls and in the new-device email), pick the **Group** and the **Machine type** (macOS, Linux or Windows — required).
 3. Choose **Enrollments allowed** (1–100, default 10) and **Valid for** (up to 365 days, default 90).
 4. Choose **Device tasks allowed**: **Off** or **Catalog** (built-in tasks only). This becomes the device's console limit: each device still decides for itself whether to run tasks (`--tasks=` / `RH_TASKS` in the build script), and a reusable code can never allow custom scripts.
 5. Optionally turn on **Replace the old entry of a rebuilt machine**.
-6. Select **Create provisioning code**.
+6. Select **Add provisioning code**.
 
 **The code is shown once.** It starts with `rhp_` and is 36 characters long, so it cannot be guessed the way a short code could. **Treat it like a password**: copy it straight into your secret manager (for example Azure Key Vault), give it to the build script in the environment variable `RH_PROVISION_CODE`, and never put it in a script, a repository, a ticket or a log. If it may have leaked, **revoke** it in the list below: it stops working at once, and machines it already enrolled stay.
 
 The page shows two commands. Build scripts should use the **build-script** one: it reads the code from `RH_PROVISION_CODE` and sends it in a header, so the code is not in the address (which ends up in proxy logs and shell history) or in the process list. The other one, with the code in the address, is for trying the code once by hand. On Windows, do not pass the code to the machine as a run-command parameter, not even a protected one: Windows writes it to an event log that signed-in users can read. The guide shows two ways that avoid this. See [Unattended enrollment from a build script](/docs/provisioning) for complete PowerShell and Linux examples.
 
-**Replace.** A rebuilt machine enrolls as a new device. With **Replace** on, that enrollment deletes the machine's older entries — but only entries that are **offline**, **active** (not disabled), in the **same group**, report the **same hostname and operating system**, and were enrolled with **this provisioning code or one you have since revoked**. An online device, a disabled one, another group's, one a person enrolled with a one-time code, or one another (unrevoked) provisioning code enrolled is never deleted. When you replace a code, revoke the old one so the new one takes over its machines. Each deletion is audited (`device.delete` by the system, reason *replaced by …*) and listed in the new-device e-mail. The first time you switch a machine from a one-time code to a provisioning code, delete its old entry by hand once.
+**Replace.** A rebuilt machine enrolls as a new device. With **Replace** on, that enrollment deletes the machine's older entries — but only entries that are **offline**, **active** (not disabled), in the **same group**, report the **same hostname and operating system**, and were enrolled with **this provisioning code or one you have since revoked**. An online device, a disabled one, another group's, one a person enrolled with a one-time code, or one another (unrevoked) provisioning code enrolled is never deleted. When you replace a code, revoke the old one so the new one takes over its machines. Each deletion is audited (`device.delete` by the system, reason *replaced by …*) and listed in the new-device email. The first time you switch a machine from a one-time code to a provisioning code, delete its old entry by hand once.
 
-**Watching the codes.** The **Provisioning codes** list shows each code's uses left, when and from which address it was last used, when it expires and its options. Every enrollment with a provisioning code is e-mailed to admins (category *New devices*) with the code's label, and the device page shows **Enrolled with provisioning code "…"**. A machine you did not expect, or a last-used address you do not recognize, may mean the code leaked: disable the device and revoke the code.
+**Watching the codes.** The **Provisioning codes** list shows each code's uses left, when and from which address it was last used, when it expires and its options. Every enrollment with a provisioning code is emailed to admins (category *New devices*) with the code's label, and the device page shows **Enrolled with provisioning code "…"**. A machine you did not expect, or a last-used address you do not recognize, may mean the code leaked: disable the device and revoke the code.
 
 ## Managing codes
 

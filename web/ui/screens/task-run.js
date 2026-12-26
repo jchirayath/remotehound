@@ -13,7 +13,7 @@
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { can, groups } from '../lib/session.js'
-import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, relTime, deviceLink, confirmDialog, optionsUnavailable } from '../lib/ui.js'
+import { drawer, field, checkList, button, segmented, toast, toastError, applyFieldErrors, formError, banner, badge, skeleton, describeError, kv, deviceLink, confirmDialog, optionsUnavailable, exactTime } from '../lib/ui.js'
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
 import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
@@ -48,7 +48,7 @@ export function openRunDialog(o = {}) {
   const submit = button({ label: 'Run task', icon: 'domain.action.run', variant: 'primary', type: 'submit' })
   submit.setAttribute('form', 'task-run-form')
   const d = drawer({ title: 'Run a task', size: 'lg', content: form,
-    footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), submit) })
+    actions: { primary: submit } })
 
   // A picker list that fails leaves the dialog usable (empty list) but says so, with the request ID.
   const failed = []
@@ -334,10 +334,10 @@ export function openScriptForm(o = {}) {
   const form = h('form', { class: 'form', novalidate: true, id: 'task-script-form' }, msg,
     banner('warning', 'Runs as root', 'A script runs as root on every device at level custom that you send it to. Its SHA-256 is checked on the device before it runs.'),
     reference?.el, f.name?.el, f.description?.el, f.body.el, size)
-  const save = button({ label: isNew ? 'Save script' : 'Save new version', icon: 'action.save', variant: 'primary', type: 'submit' })
+  const save = button({ label: isNew ? 'Add script' : 'Add version', icon: 'action.save', variant: 'primary', type: 'submit' })
   save.setAttribute('form', 'task-script-form')
-  const d = drawer({ title: isNew ? 'New script' : `New version of ${s.name}`, size: 'lg', content: form,
-    footer: h('div', { class: 'btn-row' }, button({ label: 'Cancel', variant: 'ghost', onClick: () => d.close() }), save) })
+  const d = drawer({ title: isNew ? 'Add a script' : `Add a version of ${s.name}`, size: 'lg', content: form,
+    actions: { primary: save } })
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     replace(msg)
@@ -391,10 +391,10 @@ export function openRunOutput(runId, o = {}) {
           r.schedule_name ? ['Schedule', r.schedule_name] : null,
           params ? ['Settings', h('span', { class: 'mono wrap' }, params)] : null,
           ['Exit code', r.exit_code === null || r.exit_code === undefined ? null : h('span', { class: 'mono' }, String(r.exit_code))],
-          ['Created', relTime(r.created_at)],
-          ['Finished', r.finished_at ? relTime(r.finished_at) : null],
+          ['Created', exactTime(r.created_at)],
+          ['Finished', r.finished_at ? exactTime(r.finished_at) : null],
           ['Took', took !== null ? durationMs(took) : null],
-          ['Deadline', r.deadline ? relTime(r.deadline) : null],
+          ['Deadline', r.deadline ? exactTime(r.deadline) : null],
         ]),
         h('h3', { class: 'card__title' }, 'Output'),
         r.output

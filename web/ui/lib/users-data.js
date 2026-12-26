@@ -12,12 +12,12 @@ export function ownedSummary(owns) {
 }
 
 /**
- * The note for things recorded under an e-mail another user also has: they are
+ * The note for things recorded under an email another user also has: they are
  * neither counted nor deleted with this user, so the admin reviews them by hand.
  * @param {{shared_email?:number}|null|undefined} owns
  */
 export function sharedEmailNote(owns) {
   const n = owns?.shared_email || 0
   if (!n) return ''
-  return `${n} more ${n === 1 ? 'was' : 'were'} made under an e-mail another user also has, so ${n === 1 ? 'it is' : 'they are'} kept. Review them on Notifications and Firewall.`
+  return `${n} more ${n === 1 ? 'was' : 'were'} made under an email another user also has, so ${n === 1 ? 'it is' : 'they are'} kept. Review them on Notifications and Firewall.`
 }

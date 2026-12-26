@@ -8,7 +8,7 @@ import { test, expect, open, a11y } from '../fixtures.mjs'
 async function createCode(page, os) {
   await open(page, '/enroll')
   await page.getByLabel('Machine type').selectOption(os)
-  await page.getByRole('button', { name: 'Create code' }).click()
+  await page.getByRole('button', { name: 'Add code' }).click()
   await expect(page.getByRole('heading', { name: /type this on the device/i })).toBeVisible()
   return (await page.getByRole('img', { name: /Enrollment code/ }).getAttribute('aria-label')).replace(/^Enrollment code /, '').replace(/ /g, '')
 }

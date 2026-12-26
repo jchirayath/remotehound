@@ -38,7 +38,7 @@ export const PROV_ENV = 'RH_PROVISION_CODE'
 export function validateProvision(f) {
   const e = {}
   const label = String(f.label || '').trim()
-  if (!label) e.label = 'Give it a name you will recognize in e-mails and on devices.'
+  if (!label) e.label = 'Give it a name you will recognize in emails and on devices.'
   else if (label.length > 64) e.label = 'Use at most 64 characters.'
   if (!PROV_OS.some(o => o.value === f.os)) e.os = 'Choose the machine type: Linux, Windows or macOS.'
   const n = Number(f.max_uses)

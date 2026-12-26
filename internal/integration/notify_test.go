@@ -1,4 +1,4 @@
-// E-mail notifications end to end in-process (ADR-0008): the real app and
+// Email notifications end to end in-process (ADR-0008): the real app and
 // audit trail, with a capturing mailer in place of SMTP.
 //
 // @kind:integration
@@ -65,7 +65,7 @@ func TestNewDeviceNotifiesAdmins(t *testing.T) {
 	got := m.all()
 	if len(got) != 1 || got[0].to != me.Data.Email || !strings.Contains(got[0].subject, "New device joined: shared-box") ||
 		!strings.Contains(got[0].body, "group Ops") {
-		t.Fatalf("e-mails: %+v", got)
+		t.Fatalf("emails: %+v", got)
 	}
 
 	// Opting out of "devices" stops them; unknown categories are refused.
@@ -74,7 +74,7 @@ func TestNewDeviceNotifiesAdmins(t *testing.T) {
 	enrollOnlineAs(t, h, grp.Data.ID, "second-box", "linux", "ssh", 22)
 	_ = h.app.Notifier.SendQueued(context.Background())
 	if n := len(m.all()); n != 1 {
-		t.Fatalf("opted-out admin got %d e-mails", n)
+		t.Fatalf("opted-out admin got %d emails", n)
 	}
 	if !auditHas(t, h, "user.notifications", "success") {
 		t.Fatal("opt-out not audited")
@@ -94,8 +94,8 @@ func TestNotificationTestAndDeniedPaths(t *testing.T) {
 		t.Fatalf("status: %+v", st.Data)
 	}
 	h.do("POST", "/api/v1/notifications/test", nil, 200, nil)
-	if got := m.all(); len(got) != 1 || !strings.Contains(got[0].subject, "Test e-mail") {
-		t.Fatalf("test e-mail: %+v", got)
+	if got := m.all(); len(got) != 1 || !strings.Contains(got[0].subject, "Test email") {
+		t.Fatalf("test email: %+v", got)
 	}
 	var op struct{ Data struct{ ID string } }
 	h.do("POST", "/api/v1/users", map[string]any{"email": "op2@example.com", "role": "operator"}, 201, &op)

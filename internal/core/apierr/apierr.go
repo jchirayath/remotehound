@@ -56,8 +56,8 @@ const (
 	CodeGroupNotFound     = "GROUP_NOT_FOUND"
 	CodeUserNotFound      = "USER_NOT_FOUND"
 	CodeUserExists        = "USER_EXISTS"
-	// CodeEmailInUse: a sign-in would create a user with an e-mail another
-	// user already has (e-mails identify people for linking and revoking).
+	// CodeEmailInUse: a sign-in would create a user with an email another
+	// user already has (emails identify people for linking and revoking).
 	CodeEmailInUse       = "EMAIL_IN_USE"
 	CodeLastAdmin        = "LAST_ADMIN"
 	CodeSessionNotFound  = "SESSION_NOT_FOUND"

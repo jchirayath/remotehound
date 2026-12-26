@@ -1,7 +1,7 @@
-// Package notify sends e-mail notifications to admins (ADR-0008): one e-mail
+// Package notify sends email notifications to admins (ADR-0008): one email
 // per event for new devices and firewall changes, and a rate-limited security
 // digest (refused knocks, wrong enrollment codes, failed sign-ins, blocked
-// traffic) so a flood or DDoS never becomes an e-mail flood.
+// traffic) so a flood or DDoS never becomes an email flood.
 //
 // Events arrive through the audit log's subscriber (every state change is
 // already audited), plus counters the firewall keeps for traffic that is
@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-// Mailer sends one e-mail to one recipient: a plain-text body and, when
+// Mailer sends one email to one recipient: a plain-text body and, when
 // htmlBody is set, an HTML alternative.
 type Mailer interface {
 	Send(ctx context.Context, to, subject, body, htmlBody string) error

@@ -39,7 +39,7 @@ These actions ask for confirmation:
 - Adding a push or chat notification channel; creating an enrollment code.
 - Moving saved logins to a machine that was enrolled again.
 - Adding or changing a device's service (port, shared login or options); changing a device's RDP certificate checking or pinned fingerprint.
-- Adding a passkey when you already have one; deleting a passkey (one made for an old address can be deleted without confirming).
+- Adding a passkey when you already have one; removing a passkey (one made for an old address can be removed without confirming).
 
 ## Who is asked
 
@@ -56,12 +56,12 @@ Before switching to **Required**, Settings lists the admins who have no passkey 
 ## Manage your passkeys
 
 - **Rename**: the pencil button next to a passkey.
-- **Delete**: the bin button. Deleting asks you to confirm with a passkey (any of yours, including the one you are deleting).
-- **Other address**: a passkey made when the server had another public URL. It cannot be used here; delete it and add a new one.
+- **Remove**: the bin button. Removing asks you to confirm with a passkey (any of yours, including the one you are removing).
+- **Other address**: a passkey made when the server had another public URL. It cannot be used here; remove it and add a new one.
 
 ## If you lose your passkey
 
-- **You have another passkey**: use it, then delete the lost one on your Profile.
+- **You have another passkey**: use it, then remove the lost one on your Profile.
 - **You have none left**: ask another admin to open **Users**, edit you, and select **Remove passkeys**. Then add a new one on your Profile.
 - **You are the only admin and cannot confirm**: whoever runs the server sets `RH_STEPUP_RECOVERY` to a new random value and restarts RemoteHound. Step-up is then off for that start, for at most one hour, and every action it lets through is recorded in the audit log. Fix things (add a new passkey, or change the policy), then remove the variable. The same value never works twice. See the [runbook](https://github.com/jchirayath/remotehound/blob/main/docs/RUNBOOK.md#passkey-step-up-recovery).
 
