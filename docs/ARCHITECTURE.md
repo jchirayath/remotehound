@@ -267,8 +267,9 @@ the newest or the oldest lines disagrees with the ends. A prune writes its new s
 `history_start_next` before its rename and makes it `history_start` after; either is accepted, and the next
 start completes a prune a crash interrupted; a prune first makes final a pending start the file already
 begins at, so it never overwrites it. `history_start_known` tells "never pruned" from "never recorded" (a
-state from before the start was recorded, or from an older version): an unrecorded start is taken from the
-first line once, when that line checks out. Retention checks every line it drops (MAC and chain from the
+state from before the start was recorded, or from an older version): a start recorded without the marker
+is known and kept (the marker is added); only when none of `history_start`, `history_start_next` and the
+marker is there is the start taken from the first line, once, when that line checks out. Retention checks every line it drops (MAC and chain from the
 start) and writes an anchor only after the last line this process wrote; otherwise it changes nothing and
 fails (`ErrHistoryBroken`), and the integrity check reports the file. Checks go on past every problem, and
 a finding is reported again when its problems change: each bad line counts by its number and content (so
@@ -277,8 +278,12 @@ problem with the end, so records appended after a report do not repeat it. A fil
 checks out (the key was rotated), or one that is gone, starts a new chain from reset ends (`history_head`,
 `history_start`, `history_start_next` all empty); an unverifiable one is first moved aside as
 `history.jsonl.unverified-<time>`. The reset ends are written at `SetMAC` (after `VerifyMAC`); a start that
-stopped before that is recognized at the next one (the newest moved-aside file holds the head the state
-records) and the move is reported again. Retention deletes such files after the session retention. Open verifies the whole file against the head
+stopped before that is recognized at the next one (the newest moved-aside file, named with its time,
+holds the head the state records and none of its lines checks out under the current key, so a copy of
+the live history never counts) and the move is reported again, with every problem the check found. Past
+an unreadable line the next readable line is bound into the finding, so removing lines after the damage
+is reported again; an unreadable *last* line has no next line yet, so the first append after it causes one
+extra report. Retention deletes such files after the session retention. Open verifies the whole file against the head
 before appending anything (lines after the head are a crash between the two writes and are accepted);
 the `state-integrity` job verifies it every minute against what this process wrote. A failure is
 `integrity.state_changed` (`when` `history_stopped` / `history_running`). Readers skip any line whose MAC

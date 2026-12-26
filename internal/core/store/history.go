@@ -367,14 +367,19 @@ const maxProblems = 20
 // change with records appended later), the message is for people.
 func (c *HistoryCheck) problem(key []byte, format string, a ...any) {
 	c.Count++
+	c.bind(key)
+	if len(c.Problems) < maxProblems {
+		c.Problems = append(c.Problems, fmt.Sprintf(format, a...))
+	}
+}
+
+// bind adds key to the digest (problem does, for each problem).
+func (c *HistoryCheck) bind(key []byte) {
 	h := sha256.New()
 	h.Write(c.run[:])
 	h.Write(key)
 	h.Write([]byte{0})
 	h.Sum(c.run[:0])
-	if len(c.Problems) < maxProblems {
-		c.Problems = append(c.Problems, fmt.Sprintf(format, a...))
-	}
 }
 
 // lineKey identifies a problem with line i: its kind, number and content.
@@ -455,6 +460,13 @@ func (s *HistorySnapshot) Verify(a HistoryAnchors, exact bool) HistoryCheck {
 			first = raw.Prev
 		} else if known && raw.Prev != prev {
 			c.problem(lineKey("chain", i, line), "line %d (%s): chain broken (a record before it was removed, added or moved)", i, raw.ID)
+		} else if !known {
+			// The chain cannot be followed across an unreadable line: what
+			// comes next is bound into the finding, so removing lines after
+			// the damage changes it (appends at the end do not). An
+			// unreadable last line has no next line yet: the first append
+			// after it changes the finding once.
+			c.bind(fmt.Appendf(nil, "gap after line %d %s %s", i-1, raw.Prev, raw.MAC))
 		}
 		if raw.MAC == head {
 			seen = true
@@ -785,7 +797,7 @@ func (h *History) Prune(cutoffs map[string]time.Time, starts []string, commit fu
 func (h *History) moveAside(now time.Time) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	name := HistoryFile + unverifiedInfix + now.UTC().Format("20060102T150405Z")
+	name := HistoryFile + unverifiedInfix + now.UTC().Format(unverifiedLayout)
 	if err := os.Rename(h.path, filepath.Join(filepath.Dir(h.path), name)); err != nil {
 		return "", err
 	}
@@ -796,22 +808,33 @@ func (h *History) moveAside(now time.Time) (string, error) {
 // unverifiedInfix names a history moved aside: history.jsonl.unverified-<time>.
 const unverifiedInfix = ".unverified-"
 
+// unverifiedLayout is the time in that name (UTC).
+const unverifiedLayout = "20060102T150405Z"
+
 // movedAsideFor returns the newest moved-aside history when it is the file
 // the anchors describe (a.Head is one of its lines' MACs, or with no head its
 // first previous MAC is a.Start or a.StartNext), else "". That is a start
 // that moved the history aside and stopped before state.json recorded the
-// reset ends. Its lines are read as written: they need not check out.
+// reset ends. Only a file moveAside could have made counts: its name carries
+// the time, and none of its lines checks out under this key (moveAside runs
+// only on such files), so a copy of the current history never matches.
 func (h *History) movedAsideFor(a HistoryAnchors) string {
 	if a.empty() {
 		return ""
 	}
 	dir := filepath.Dir(h.path)
 	all, _ := filepath.Glob(filepath.Join(dir, HistoryFile+unverifiedInfix+"*"))
-	if len(all) == 0 {
+	var named []string
+	for _, p := range all {
+		if _, err := time.Parse(unverifiedLayout, strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix)); err == nil {
+			named = append(named, p)
+		}
+	}
+	if len(named) == 0 {
 		return ""
 	}
-	p := slices.Max(all) // the time in the name sorts
-	f, err := os.Open(p) // #nosec G304 -- data dir
+	p := slices.Max(named) // the time in the name sorts
+	f, err := os.Open(p)   // #nosec G304 -- data dir
 	if err != nil {
 		return ""
 	}
@@ -820,19 +843,24 @@ func (h *History) movedAsideFor(a HistoryAnchors) string {
 	if err != nil {
 		return ""
 	}
-	match := false
+	match, authentic := false, false
 	snap := &HistorySnapshot{h: h, f: f, size: fi.Size()}
-	_ = snap.lines(func(i int, line []byte) bool {
-		var r HistoryRecord
-		_ = json.Unmarshal(line, &r)
-		if a.Head == "" {
-			match = i == 1 && (r.Prev == a.Start || a.StartNext != "" && r.Prev == a.StartNext)
+	err = snap.lines(func(i int, line []byte) bool {
+		if _, ok := h.parse(line); ok {
+			authentic = true
 			return false
 		}
-		match = r.MAC == a.Head || i == 1 && r.Prev == a.Head
-		return !match
+		var r HistoryRecord
+		_ = json.Unmarshal(line, &r)
+		switch {
+		case a.Head == "":
+			match = match || i == 1 && (r.Prev == a.Start || a.StartNext != "" && r.Prev == a.StartNext)
+		default:
+			match = match || r.MAC == a.Head || i == 1 && r.Prev == a.Head
+		}
+		return true
 	})
-	if !match {
+	if err != nil || authentic || !match {
 		return ""
 	}
 	return filepath.Base(p)

@@ -104,7 +104,9 @@ func (fs *FileStore) anchors() HistoryAnchors {
 }
 
 func stateAnchors(s *model.State) HistoryAnchors {
-	return HistoryAnchors{Head: s.HistoryHead, Start: s.HistoryStart, StartNext: s.HistoryStartNext, StartKnown: s.HistoryStartKnown}
+	// A recorded start is known whether or not the marker is there.
+	known := s.HistoryStartKnown || s.HistoryStart != "" || s.HistoryStartNext != ""
+	return HistoryAnchors{Head: s.HistoryHead, Start: s.HistoryStart, StartNext: s.HistoryStartNext, StartKnown: known}
 }
 
 // HistoryChanged checks history.jsonl against what this process wrote (the
@@ -163,7 +165,7 @@ func (fs *FileStore) PruneHistory(cutoffs map[string]time.Time) (int, error) {
 func (fs *FileStore) pruneUnverified(cutoff time.Time) {
 	old, _ := filepath.Glob(filepath.Join(fs.dir, HistoryFile+unverifiedInfix+"*"))
 	for _, p := range old {
-		at, err := time.Parse("20060102T150405Z", strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix))
+		at, err := time.Parse(unverifiedLayout, strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix))
 		if err == nil && at.Before(cutoff) {
 			_ = os.Remove(p)
 		}
@@ -260,14 +262,16 @@ func (fs *FileStore) checkHistory() error {
 		// recorded the new chain's ends (they are written at SetMAC, after
 		// VerifyMAC has seen the file as it was). Reported again, as that
 		// start's report may not have gone out; then checked from the reset.
+		// What the check found against the old ends stays in the report: it
+		// may be more than the crash.
 		fs.histMoved, reset = fs.hist.movedAsideFor(a), true
 		snap, err := fs.hist.Snapshot()
 		if err != nil {
 			return err
 		}
-		c = snap.Verify(HistoryAnchors{StartKnown: true}, false)
+		fresh := snap.Verify(HistoryAnchors{StartKnown: true}, false)
 		snap.Close()
-		fs.histErr = errors.Join(fmt.Errorf("the history was moved aside to %s before the last stop, and state.json did not record it", fs.histMoved), c.Err())
+		fs.histErr = errors.Join(fmt.Errorf("the history was moved aside to %s before the last stop, and state.json did not record it", fs.histMoved), c.Err(), fresh.Err())
 		logx.L().Warn("Found a history moved aside by a start that stopped before recording it", logx.Event("store.history_moved"),
 			slog.String("app.file", fs.histMoved))
 	case c.Lines == 0 && !a.empty():
@@ -286,6 +290,10 @@ func (fs *FileStore) checkHistory() error {
 		// Never recorded (a state from before it was, or from an older
 		// version): the first line's start is adopted, once.
 		fs.state.HistoryStart, fs.state.HistoryStartNext, fs.state.HistoryStartKnown = first, "", true
+		fs.moved = true
+	case !fs.state.HistoryStartKnown && a.StartKnown:
+		// A start recorded without the marker: kept as it is, marked.
+		fs.state.HistoryStartKnown = true
 		fs.moved = true
 	}
 	return nil
