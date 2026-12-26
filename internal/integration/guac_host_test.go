@@ -4,9 +4,12 @@ package integration
 // @feature:sessions
 
 import (
+	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -274,6 +277,26 @@ func TestGuacamoleHandoffDeniedPaths(t *testing.T) {
 	if st, _, _ = ob.get(tokenPath, nav...); st != http.StatusForbidden || ob.cookies["rh_guac"] != "" {
 		t.Fatalf("token of a signed-out session: %d", st)
 	}
+	// A refused arrival spends the token too: first as another page's image,
+	// then as a navigation in the right browser, it signs nobody in.
+	b = newGuacBrowser(t, h)
+	_, hdr = consoleGet(t, h, "/guacamole/")
+	_, hdr, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	_, hdr = consoleGet(t, h, toConsoleHop(t, hdr.Get("Location")))
+	tokenPath = onGuacHost(t, hdr.Get("Location"))
+	hop = map[string]string{}
+	for k, v := range b.cookies {
+		hop[k] = v
+	}
+	if st, _, _ = b.get(tokenPath, "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "image"); st != http.StatusForbidden {
+		t.Fatalf("token as an image: %d", st)
+	}
+	for k, v := range hop {
+		b.cookies[k] = v
+	}
+	if st, _, _ = b.get(tokenPath, nav...); st != http.StatusForbidden || b.cookies["rh_guac"] != "" {
+		t.Fatalf("token after a refused arrival: %d", st)
+	}
 	// Not a top-level navigation (an image or script on another page).
 	if st, _, _ = newGuacBrowser(t, h).get(guac.HandoffPath+"?token=x", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "image"); st != http.StatusForbidden {
 		t.Fatalf("subresource redemption: %d", st)
@@ -338,6 +361,21 @@ func TestGuacamoleHostIsolation(t *testing.T) {
 	}
 	if st, hdr, _ := b.get("/guacamole/"); st != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), guac.ConsolePath) {
 		t.Fatalf("page after console sign-out: %d", st)
+	}
+
+	// Ending the user's access (an IdP role-mapping change calls this) also
+	// revokes the sign-in itself, not only through the generation.
+	who := h.asGen(u.Data.ID, 1)
+	b = newGuacBrowser(t, h)
+	guacHandoff(t, who, b, "/guacamole/")
+	h.app.API.EndUserAccess(t.Context(), u.Data.ID, "role_mapping")
+	if b.cookies["rh_guac"] == "" {
+		t.Fatal("no sign-in cookie")
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(&http.Cookie{Name: "rh_guac", Value: b.cookies["rh_guac"]})
+	if h.app.API.GuacHost.Grant(req) != nil {
+		t.Fatal("EndUserAccess left the Guacamole host sign-in")
 	}
 
 	// An admin changing the user's access (a role change, then disabling)
@@ -533,5 +571,109 @@ func TestGuacamoleHostSignInLimits(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if fg.wasRevoked(tok) || len(expiredReasons(h)) != before {
 		t.Fatal("the cap ended a Guacamole session")
+	}
+}
+
+// openHostTunnel opens a remote desktop (a WebSocket tunnel with tok) through b
+// on the Guacamole host; it stays open until the connection is closed.
+func openHostTunnel(t *testing.T, b *guacBrowser, tok string) net.Conn {
+	t.Helper()
+	u, _ := url.Parse(b.h.srv.URL)
+	c, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ck []string
+	for k, v := range b.cookies {
+		ck = append(ck, k+"="+v)
+	}
+	fmt.Fprintf(c, "GET /guacamole/websocket-tunnel?token=%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nOrigin: http://%s\r\nCookie: %s\r\n\r\n",
+		tok, guacHostName, base64.StdEncoding.EncodeToString([]byte("the sample nonce")), guacHostName, strings.Join(ck, "; "))
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil || !strings.Contains(line, " 101 ") {
+		t.Fatalf("tunnel: %q %v", line, err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// Behind a sign-in proxy, the Guacamole sessions opened through a sign-in on
+// the Guacamole host stay under the idle and absolute limits in Settings
+// after the 1 h cap drops that sign-in (and after it is forgotten): the
+// expiry job times them on their binding, from its first handoff.
+func TestGuacamoleHostBindingOutlivesTheCap(t *testing.T) {
+	h, fg := startGuacHost(t)
+	gh := h.app.API.GuacHost
+	adminID := myID(h)
+	o := guac.Owner{UserID: adminID, SID: "proxy:" + adminID + ":0"}
+	base := time.Now()
+	at := func(d time.Duration) {
+		f := func() time.Time { return base.Add(d) }
+		gh.Now, h.app.API.Now = f, f
+	}
+	t.Cleanup(func() { gh.Now, h.app.API.Now = nil, nil })
+	expire := func() {
+		t.Helper()
+		if err := h.app.API.ExpireGuacSessions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for i := 0; i < 300 && !ok(); i++ {
+			expire()
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !ok() {
+			t.Fatal(what)
+		}
+	}
+
+	// Absolute, with the desktop open throughout.
+	setSessionLimits(t, h, 30, 3)
+	at(0)
+	b := plantSignIn(t, h, o)
+	tok := guacLogin(t, h, b)
+	tunnel := openHostTunnel(t, b, tok)
+	time.Sleep(50 * time.Millisecond)
+	at(61 * time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("past the cap: %d", st)
+	}
+	expire()
+	at(2*time.Hour + time.Minute) // the capped sign-in is forgotten now
+	expire()
+	time.Sleep(50 * time.Millisecond)
+	if fg.wasRevoked(tok) {
+		t.Fatal("an open desktop within the limits was ended")
+	}
+	at(3*time.Hour + time.Minute)
+	waitFor("open desktop past the absolute limit not ended", func() bool { return fg.wasRevoked(tok) })
+	if !slices.Contains(expiredReasons(h), "absolute_timeout") {
+		t.Fatalf("reasons %v", expiredReasons(h))
+	}
+	tunnel.Close()
+
+	// Idle: open past the cap and until the sign-in is forgotten, then
+	// closed; unused since, it ends at the idle limit.
+	setSessionLimits(t, h, 30, 12)
+	at(0)
+	b = plantSignIn(t, h, o)
+	tok = guacLogin(t, h, b)
+	tunnel = openHostTunnel(t, b, tok)
+	time.Sleep(50 * time.Millisecond)
+	at(61 * time.Minute)
+	expire()
+	at(2*time.Hour + time.Minute)
+	expire()
+	time.Sleep(50 * time.Millisecond)
+	if fg.wasRevoked(tok) {
+		t.Fatal("an open desktop was ended as idle")
+	}
+	tunnel.Close()
+	waitFor("closed desktop past the idle limit not ended", func() bool { return fg.wasRevoked(tok) })
+	if !slices.Contains(expiredReasons(h), "idle_timeout") {
+		t.Fatalf("reasons %v", expiredReasons(h))
 	}
 }

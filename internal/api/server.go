@@ -327,7 +327,7 @@ func (s *Server) Routes() http.Handler {
 	// routes or cookie.
 	var guacHost http.Handler
 	if guacElsewhere {
-		guacHost = s.guacHostRoutes(public, login)
+		guacHost = s.guacHostRoutes()
 	}
 	if s.WebProxy == nil && guacHost == nil {
 		return console

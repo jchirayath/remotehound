@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +32,7 @@ func browserOf(rec *httptest.ResponseRecorder, r *http.Request) {
 func startHop(t *testing.T, h *Host, tag string) (code string, hop *httptest.ResponseRecorder) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	code = h.Start(rec, "/guacamole/?data=X", tag)
+	code = h.Start(rec, "/guacamole/?data=X", tag, "203.0.113.1")
 	if code == "" || len(rec.Result().Cookies()) != 1 {
 		t.Fatalf("start: %q %v", code, rec.Result().Cookies())
 	}
@@ -203,10 +206,119 @@ func TestHostSignInsAreCappedPerUser(t *testing.T) {
 	if !h.Capped(g) {
 		t.Fatal("not capped")
 	}
-	if e := h.Sweep(func(*HostGrant) string { return "" }); len(e) != 1 || e[0].Reason != ReasonCapped {
+	// Kept (no longer signing in) so the next handoff inherits its binding,
+	// forgotten after another MaxHostSignIn.
+	if e := h.Sweep(func(*HostGrant) string { return "" }); len(e) != 0 {
+		t.Fatalf("capped sign-in forgotten at once: %+v", e)
+	}
+	// The replacement in the same browser, same console session, inherits
+	// the binding and its start; another console session does not.
+	again := httptest.NewRequest("GET", "/", nil)
+	again.AddCookie(rec.Result().Cookies()[0])
+	rec2 := httptest.NewRecorder()
+	g2 := h.SignIn(rec2, again, o)
+	if g2.BindID() != g.BindID() || !g2.Start().Equal(g.Start()) || h.Capped(g2) {
+		t.Fatalf("replacement: bind %q/%q start %v/%v", g2.BindID(), g.BindID(), g2.Start(), g.Start())
+	}
+	other := httptest.NewRequest("GET", "/", nil)
+	other.AddCookie(rec2.Result().Cookies()[0])
+	if g3 := h.SignIn(httptest.NewRecorder(), other, Owner{UserID: "usr_a", SID: "s2"}); g3.BindID() == g.BindID() {
+		t.Fatal("another console session inherited the binding")
+	}
+	h.Now = func() time.Time { return now }
+	g = h.SignIn(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), Owner{UserID: "usr_c", SID: "c"})
+	h.Now = func() time.Time { return now.Add(2*MaxHostSignIn + time.Second) }
+	if e := h.Sweep(func(x *HostGrant) string { return "" }); len(e) == 0 || e[len(e)-1].Reason != ReasonCapped {
 		t.Fatalf("cap sweep: %+v", e)
 	}
 	if MaxHostSignIn > time.Hour {
 		t.Fatalf("MaxHostSignIn %v", MaxHostSignIn)
+	}
+}
+
+// One client cannot fill the handoff table for others: past
+// maxHopsPerClient its own oldest is dropped, and a full table drops its
+// oldest instead of refusing.
+func TestHostHandoffTableIsFairAndNeverRefuses(t *testing.T) {
+	h := testHost("guac.example.net")
+	o := Owner{UserID: "usr_a", SID: "s"}
+	now := time.Now()
+	var codes []string
+	for i := 0; i < maxHopsPerClient+1; i++ {
+		h.Now = func() time.Time { return now.Add(time.Duration(i) * time.Millisecond) }
+		code := h.Start(httptest.NewRecorder(), "/guacamole/", "", "203.0.113.7")
+		if code == "" {
+			t.Fatal("refused")
+		}
+		codes = append(codes, code)
+	}
+	if _, r := h.Mint(codes[0], o); r != ReasonBadLink {
+		t.Fatalf("the client's oldest handoff was kept: %q", r)
+	}
+	for _, c := range codes[1:] {
+		if _, r := h.Mint(c, o); r != "" {
+			t.Fatalf("a newer handoff was dropped: %q", r)
+		}
+	}
+	// Full of other clients' handoffs: a new one is still taken.
+	h.Now = func() time.Time { return now }
+	first := h.Start(httptest.NewRecorder(), "/guacamole/", "", "client-0")
+	for i := 1; i < maxHops; i++ {
+		h.Start(httptest.NewRecorder(), "/guacamole/", "", "client-"+strconv.Itoa(i))
+	}
+	h.Now = func() time.Time { return now.Add(time.Second) }
+	code := h.Start(httptest.NewRecorder(), "/guacamole/", "", "late")
+	if code == "" || len(h.hops) != maxHops {
+		t.Fatalf("full table: %q, %d waiting", code, len(h.hops))
+	}
+	if _, r := h.Mint(code, o); r != "" {
+		t.Fatalf("the new handoff: %q", r)
+	}
+	if _, r := h.Mint(first, o); r != ReasonBadLink && r != "" {
+		t.Fatalf("first: %q", r)
+	}
+}
+
+// Many arrivals at once with the same code or token: exactly one wins
+// (run with -race).
+func TestHostHandoffConcurrentUseIsSingle(t *testing.T) {
+	h := testHost("guac.example.net")
+	o := Owner{UserID: "usr_a", SID: "sid-a"}
+	const n = 32
+	for round := 0; round < 5; round++ {
+		code, hop := startHop(t, h, "")
+		var wg sync.WaitGroup
+		var minted atomic.Int32
+		toks := make(chan string, n)
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if tok, r := h.Mint(code, o); r == "" {
+					minted.Add(1)
+					toks <- tok
+				}
+			}()
+		}
+		wg.Wait()
+		close(toks)
+		if minted.Load() != 1 {
+			t.Fatalf("one code minted %d tokens", minted.Load())
+		}
+		tok := <-toks
+		var won atomic.Int32
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, _, r := h.Redeem(httptest.NewRecorder(), redeemReq(tok, hop)); r == "" {
+					won.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if won.Load() != 1 {
+			t.Fatalf("one token signed in %d times", won.Load())
+		}
 	}
 }

@@ -103,10 +103,13 @@ func (s *Server) guacHandoffDenied(w http.ResponseWriter, r *http.Request, reaso
 // guacHostRoutes is everything the Guacamole host serves: Guacamole's own
 // paths behind a sign-in of that host, the handoff, and 404 for the rest.
 // The console's routes, cookie and API are not reachable on it.
-func (s *Server) guacHostRoutes(public, login *limiter) http.Handler {
+// The handoff has limiters of its own (per client address, not shared with
+// sign-in): starting one, and redeeming one.
+func (s *Server) guacHostRoutes() http.Handler {
+	starts, redeems := newLimiter(60, 20), newLimiter(60, 20)
 	mux := http.NewServeMux()
-	mux.Handle("GET "+guac.HandoffPath, s.limit(public, http.HandlerFunc(s.guacHostRedeem)))
-	mux.Handle(s.GuacPath+"/", s.guacHostSession(login, s.guacGate(s.GuacProxy)))
+	mux.Handle("GET "+guac.HandoffPath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.guacHostRedeem(w, r, redeems) }))
+	mux.Handle(s.GuacPath+"/", s.guacHostSession(starts, s.guacGate(s.GuacProxy)))
 	mux.Handle("/", http.HandlerFunc(s.notFound))
 	return s.observe(guacHostHeaders(s.geoGate(mux)))
 }
@@ -149,10 +152,10 @@ func (s *Server) guacHostSession(login *limiter, next http.Handler) http.Handler
 				s.GuacHost.ClearCookie(w)
 				g = nil
 			} else if s.GuacHost.Capped(g) {
-				// Only old: dropped, its desktops kept; a page load hands off
-				// again through the console.
-				s.GuacHost.End(g)
-				s.GuacHost.ClearCookie(w)
+				// Only old: no longer a sign-in, its desktops kept (timed on
+				// their binding by the expiry job); a page load hands off
+				// again through the console, and the new sign-in inherits the
+				// binding. Kept until then, so the cookie stays.
 				logx.L().InfoContext(r.Context(), "Guacamole host sign-in ended", logx.Event("guacamole.host_signin_ended"),
 					slog.String("app.reason", guac.ReasonCapped))
 				g = nil
@@ -182,7 +185,10 @@ func (s *Server) guacHostSession(login *limiter, next http.Handler) http.Handler
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			defer g.TunnelOpened()() // an open desktop is not idle
 		}
-		sess := &auth.Session{UserID: g.Owner.UserID, Gen: g.Owner.Gen, SID: guacSID(g), IssuedAt: g.Owner.IssuedAt, LastSeen: now}
+		// Behind a sign-in proxy the binding's start stands in for the issue
+		// time, so the expiry job applies Settings' absolute and idle limits
+		// to its Guacamole sessions even after the sign-in itself is gone.
+		sess := &auth.Session{UserID: g.Owner.UserID, Gen: g.Owner.Gen, SID: guacSID(g), IssuedAt: bindStart(g), LastSeen: now}
 		if s.GuacSessions != nil {
 			s.GuacSessions.Seen(sess.SID, now) // the idle clock of its Guacamole sessions, as on the console
 		}
@@ -223,7 +229,7 @@ func (s *Server) guacHostStart(w http.ResponseWriter, r *http.Request, login *li
 		s.fail(w, r, apierr.BadRequest(apierr.CodeValidation, "This address is too long to open a remote session from."))
 		return
 	}
-	code := s.GuacHost.Start(w, next, tag)
+	code := s.GuacHost.Start(w, next, tag, ids.ClientKey(ip))
 	if code == "" {
 		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "Too many remote sessions are being opened at once. Try again in a moment."))
 		return
@@ -234,13 +240,21 @@ func (s *Server) guacHostStart(w http.ResponseWriter, r *http.Request, login *li
 
 // guacHostRedeem finishes a handoff on the Guacamole host (guac.Host step 3)
 // and audits it, once, either way.
-func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request) {
+func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request, redeems *limiter) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !topLevel(r) {
-		s.guacHandoffDenied(w, r, "not_navigation", "")
+	// Spent on arrival, whatever follows: a refused request (another page's
+	// image, a rate-limited one) never leaves the token usable.
+	o, next, reason := s.GuacHost.Redeem(w, r)
+	ip := clientIP(r, s.TrustedProxies)
+	if !redeems.allowIn(ids.ClientKey(ip), ids.ClientNetKey(ip)) {
+		w.Header().Set("Retry-After", "30")
+		s.fail(w, r, apierr.New(http.StatusTooManyRequests, apierr.CodeRateLimited, "Too many requests. Wait a moment and try again."))
 		return
 	}
-	o, next, reason := s.GuacHost.Redeem(w, r)
+	if !topLevel(r) {
+		s.guacHandoffDenied(w, r, "not_navigation", o.UserID)
+		return
+	}
 	if reason != "" {
 		s.guacHandoffDenied(w, r, reason, o.UserID)
 		return
@@ -269,9 +283,19 @@ func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request) {
 // ending one browser's sign-in ends only that browser's desktops.
 func guacSID(g *guac.HostGrant) string {
 	if g.Owner.IssuedAt.IsZero() {
-		return g.Owner.SID + "#" + g.ID()
+		return g.Owner.SID + "#" + g.BindID()
 	}
 	return g.Owner.SID
+}
+
+// bindStart is when the absolute limit of a sign-in and its Guacamole
+// sessions runs from: the console sign-in, or behind a sign-in proxy (which
+// RemoteHound does not time) the binding's first handoff.
+func bindStart(g *guac.HostGrant) time.Time {
+	if g.Owner.IssuedAt.IsZero() {
+		return g.Start()
+	}
+	return g.Owner.IssuedAt
 }
 
 // grantLive is guacHostLive for a sign-in: the absolute limit runs from the
@@ -279,11 +303,7 @@ func guacSID(g *guac.HostGrant) string {
 // time) from this sign-in's handoff; idle from its last request unless a
 // tunnel of it is open.
 func (s *Server) grantLive(g *guac.HostGrant, now time.Time) (*authz.Actor, string) {
-	start := g.Owner.IssuedAt
-	if start.IsZero() {
-		start = g.Created()
-	}
-	return s.guacHostLive(g.Owner, start, g.LastUsed(), g.InUse(), now)
+	return s.guacHostLive(g.Owner, bindStart(g), g.LastUsed(), g.InUse(), now)
 }
 
 // endGuacHostGrant ends a sign-in whose console session no longer holds, and

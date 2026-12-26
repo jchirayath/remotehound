@@ -77,10 +77,14 @@ const (
 	// TagParam marks a console redirect with a hash of its session ID, so a
 	// browser signed in on the Guacamole host as another console session
 	// (another user since) hands off again.
-	TagParam       = "rh_s"
-	maxHops        = 10000
-	maxSignIns     = 10000
-	maxHostPerUser = 16 // sign-ins per person; a 17th ends their oldest
+	TagParam = "rh_s"
+	maxHops  = 10000
+	// maxHopsPerClient bounds one client's waiting handoffs (a few tabs at
+	// once); more drop that client's oldest, so nobody fills the table for
+	// others, and a full table drops its oldest instead of refusing.
+	maxHopsPerClient = 4
+	maxSignIns       = 10000
+	maxHostPerUser   = 16 // sign-ins per person; a 17th ends their oldest
 )
 
 // HostGrant is one browser's sign-in on the Guacamole host.
@@ -91,13 +95,24 @@ type HostGrant struct {
 	lastUsed atomic.Int64 // unix nanoseconds
 	open     atomic.Int32 // WebSocket tunnels open through this sign-in
 	key      string       // hash of the cookie
+	// bind and start name and time the binding of the Guacamole sessions
+	// opened through this sign-in: its own at the first handoff, inherited by
+	// the sign-in that replaces it in the same browser for the same console
+	// session (after the cap), so those sessions keep one identity and one
+	// absolute clock however often the browser hands off again.
+	bind  string
+	start time.Time
 }
+
+// BindID names the binding of this sign-in's Guacamole sessions (a prefix of
+// the first sign-in's cookie hash; never a cookie).
+func (g *HostGrant) BindID() string { return g.bind }
+
+// Start is when the binding began: the first handoff of the chain.
+func (g *HostGrant) Start() time.Time { return g.start }
 
 // Created is when the sign-in was made (the handoff).
 func (g *HostGrant) Created() time.Time { return g.created }
-
-// ID tells sign-ins apart (a prefix of the cookie's hash; never the cookie).
-func (g *HostGrant) ID() string { return g.key[:16] }
 
 // TunnelOpened counts an open WebSocket tunnel as use until closed is called:
 // an open remote desktop is not idle, as in Sessions.
@@ -120,6 +135,7 @@ type hop struct {
 	browser string // hash of the hop cookie's nonce
 	tag     string // TagParam of the console redirect that sent the browser ("" = none)
 	owner   Owner  // set by Mint
+	client  string // who started it (ids.ClientKey: an IPv4 address or IPv6 /64)
 	expires time.Time
 }
 
@@ -215,25 +231,51 @@ func (h *Host) cookie(name, value string, maxAge int) *http.Cookie {
 
 // Start begins a handoff for this browser toward next (a path and query on
 // the Guacamole host): it sets the hop cookie and returns the code for the
-// console ("" when too many handoffs are waiting). tag is the TagParam the
-// console's redirect carried: then only that console session can confirm it.
-func (h *Host) Start(w http.ResponseWriter, next, tag string) string {
+// console. tag is the TagParam the console's redirect carried: then only
+// that console session can confirm it. client is who asks (ids.ClientKey):
+// past maxHopsPerClient its own oldest handoff is dropped, and a full table
+// drops the oldest of all, so a flood from many addresses delays real
+// handoffs by at most that turnover, never refuses them outright.
+func (h *Host) Start(w http.ResponseWriter, next, tag, client string) string {
 	now := h.now()
 	nonce, code := ids.Hex(32), ids.Hex(32)
-	x := &hop{next: next, browser: hashHex(nonce), tag: tag, expires: now.Add(HandoffTTL)}
+	x := &hop{next: next, browser: hashHex(nonce), tag: tag, client: client, expires: now.Add(HandoffTTL)}
 	h.mu.Lock()
 	if h.hops == nil {
 		h.hops = map[string]*hop{}
 	}
 	pruneHops(h.hops, now)
+	mine := 0
+	for _, y := range h.hops {
+		if y.client == client {
+			mine++
+		}
+	}
+	for ; mine >= maxHopsPerClient; mine-- {
+		dropOldest(h.hops, func(y *hop) bool { return y.client == client })
+	}
 	if len(h.hops) >= maxHops {
-		h.mu.Unlock()
-		return ""
+		dropOldest(h.hops, func(*hop) bool { return true })
 	}
 	h.hops[hashHex(code)] = x
 	h.mu.Unlock()
 	http.SetCookie(w, h.cookie(h.hopCookie(x.browser), nonce, int(2*HandoffTTL/time.Second)))
 	return code
+}
+
+// dropOldest removes the entry of m that expires first among those which
+// selects.
+func dropOldest(m map[string]*hop, which func(*hop) bool) {
+	key := ""
+	var at time.Time
+	for k, y := range m {
+		if which(y) && (key == "" || y.expires.Before(at)) {
+			key, at = k, y.expires
+		}
+	}
+	if key != "" {
+		delete(m, key)
+	}
 }
 
 func pruneHops(m map[string]*hop, now time.Time) {
@@ -272,8 +314,7 @@ func (h *Host) Mint(code string, o Owner) (string, string) {
 	}
 	pruneHops(h.minted, now)
 	if len(h.minted) >= maxHops {
-		h.mu.Unlock()
-		return "", ReasonBadLink
+		dropOldest(h.minted, func(*hop) bool { return true })
 	}
 	n := ids.Hex(16)
 	m := *x
@@ -332,23 +373,31 @@ func (h *Host) Redeem(w http.ResponseWriter, r *http.Request) (o Owner, next, re
 }
 
 // SignIn sets the sign-in cookie for o, replacing this browser's earlier
-// sign-in (r's cookie); nil when the table is full of other people's.
+// sign-in (r's cookie, capped or not); nil when the table is full of other
+// people's. A replaced sign-in of the same user and console session hands
+// its binding (BindID, Start) on.
 func (h *Host) SignIn(w http.ResponseWriter, r *http.Request, o Owner) *HostGrant {
 	now := h.now()
 	cookie := ids.Hex(32)
-	g := &HostGrant{Owner: o, created: now, expires: now.Add(MaxHostSignIn), key: hashHex(cookie)}
+	key := hashHex(cookie)
+	g := &HostGrant{Owner: o, created: now, expires: now.Add(MaxHostSignIn), key: key, bind: key[:16], start: now}
 	g.Touch(now)
 	h.mu.Lock()
 	if h.signIns == nil {
 		h.signIns = map[string]*HostGrant{}
 	}
 	if c, err := r.Cookie(h.CookieName()); err == nil {
-		delete(h.signIns, hashHex(c.Value))
+		if old := h.signIns[hashHex(c.Value)]; old != nil {
+			if old.Owner.UserID == o.UserID && old.Owner.SID == o.SID && old.Owner.Gen == o.Gen {
+				g.bind, g.start = old.bind, old.start
+			}
+			delete(h.signIns, old.key)
+		}
 	}
 	var oldest *HostGrant
 	mine := 0
 	for k, x := range h.signIns {
-		if now.After(x.expires) {
+		if h.forgotten(x, now) {
 			delete(h.signIns, k)
 			continue
 		}
@@ -384,8 +433,17 @@ func (h *Host) Grant(r *http.Request) *HostGrant {
 	return h.signIns[hashHex(c.Value)]
 }
 
-// Capped reports a sign-in past MaxHostSignIn.
+// Capped reports a sign-in past MaxHostSignIn: it no longer signs anything
+// in, but is kept (until forgotten) so the next handoff in that browser
+// inherits its binding.
 func (h *Host) Capped(g *HostGrant) bool { return h.now().After(g.expires) }
+
+// forgotten: a capped sign-in no handoff replaced within another
+// MaxHostSignIn. Its Guacamole sessions stay timed by Sessions.Expire on
+// their own binding.
+func (h *Host) forgotten(g *HostGrant, now time.Time) bool {
+	return now.After(g.expires.Add(MaxHostSignIn))
+}
 
 // Clock is the host's time (tests move it).
 func (h *Host) Clock() time.Time { return h.now() }
@@ -447,7 +505,7 @@ func (h *Host) Sweep(dead func(g *HostGrant) string) []EndedGrant {
 	var out []EndedGrant
 	for _, g := range gs {
 		reason := dead(g)
-		if reason == "" && now.After(g.expires) {
+		if reason == "" && h.forgotten(g, now) {
 			reason = ReasonCapped
 		}
 		if reason != "" {

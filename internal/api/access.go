@@ -74,6 +74,7 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 		revoked = s.GuacSessions.Revoke(ctx, userID)
 	}
 	web := s.revokeWeb(userID, "access_changed")
+	s.GuacHost.RevokeUser(userID)                                 // nil host: none; as at Sign out, not left to the generation bump alone
 	jump, termErr := s.closeTerminalFor(userID, "access_changed") // the window closes too: open it again with a passkey
 	if shareErr != nil {
 		unshared = []string{} // the store kept them

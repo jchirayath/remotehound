@@ -20,13 +20,16 @@ that reach; the question was how to sign the browser in there without sharing th
    `Cross-Origin-Resource-Policy: same-origin`, COOP, nosniff and `no-referrer`.
 4. **Handoff** (`internal/guac/host.go`), the same shape as ADR-0021 5a for web pages:
    1. The Guacamole host, asked for a page by a browser it has no sign-in for (or one tagged by another console
-      session), stores where it was going under a one-time code (60 s, in memory) and sets a per-handoff hop cookie
+      session), stores where it was going under a one-time code (60 s, in memory; at most 4 waiting per client
+      address or IPv6 /64, and 10,000 in all, the oldest dropped rather than a refusal; its own per-address
+      limiter) and sets a per-handoff hop cookie
       (`__Host-rh_guac_hop_<hash>`, a nonce); 303 to the console's `GET /auth/guacamole?c=`.
    2. The console spends the code. The browser's own console session is the one signed in; if the redirect was
       tagged, only that same console session may confirm it. It mints a token: sealed with the secrets module
       (AES-256-GCM, AAD `guacamole-handoff:<host>`), fields audience, console session ID, expiry (60 s) and a nonce
       recorded in memory; 303 to `https://<host>/__remotehound/guacamole?token=`.
-   3. The Guacamole host opens the token, spends its nonce (single use; a token from before a restart is unknown),
+   3. The Guacamole host opens the token and spends its nonce on arrival, before any other check (single use,
+      also under concurrency; a token from before a restart is unknown),
       checks audience, expiry, session ID and the hop cookie (the browser that started step 1), then the console
       session's liveness, and sets the sign-in cookie `__Host-rh_guac` (random handle to an in-memory sign-in;
       HttpOnly, Secure, SameSite=Lax, at most 1 h). One `session.guacamole_handoff` audit record either way.
@@ -39,8 +42,12 @@ that reach; the question was how to sign the browser in there without sharing th
    counting as use). A failed re-check, at a request or in the expiry job's sweep, ends the sign-in **and the
    Guacamole sessions opened through it** (`session.guacamole_expired`, attr via guacamole_host); behind a proxy
    those are bound to the console session and this sign-in, so one browser's end does not close another's
-   desktops. Past its 1 h cap a sign-in whose console session still holds is only dropped: its desktops keep
-   running and the next page load hands off again through the console, silently. The request then carries that
+   desktops. Past its 1 h cap a sign-in whose console session still holds stops signing anything in: its desktops
+   keep running and the next page load hands off again through the console, silently; the new sign-in in that
+   browser, for the same console session, inherits the binding (its ID and first-handoff time). The binding's
+   start is what `guac.Sessions` holds as the issue time of those Guacamole sessions, so the expiry job applies
+   the absolute limit from it and the idle limit from their last use (an open tunnel counts as use) even after
+   every sign-in of the binding is gone (replaced, evicted, or forgotten an hour after its cap). The request then carries that
    session as its actor, so
    `guacGate`, `guac.Sessions`, the expiry job and revocation work unchanged. Non-navigation requests must be
    same-origin (`svcproxy.SameOrigin`): the cookie is Lax and a sibling name's page could otherwise post with it.
