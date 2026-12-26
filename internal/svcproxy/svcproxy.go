@@ -24,8 +24,11 @@
 // No page may install a service worker on its host (a request with
 // Service-Worker: script is refused): one would keep answering for the page
 // after access ended, where the proxy no longer sees the requests. When a
-// sign-in or public link has ended, the host's answers carry
-// Clear-Site-Data: "storage", which also unregisters any service worker.
+// sign-in or public link has ended, the host's answers to a browser that
+// still presents its cookie carry Clear-Site-Data: "storage", which also
+// unregisters any service worker. Every proxied answer has Vary:
+// Service-Worker, so the HTTP cache cannot hand a plain fetch's copy of a
+// script to a service worker request.
 package svcproxy
 
 import (
@@ -337,7 +340,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g := p.grantOf(r, label)
 	if g == nil {
-		clearSite(w) // ended (revoked, signed out, expired) or never signed in here
+		// A cookie the proxy no longer knows is a sign-in that ended (revoked,
+		// signed out, End). A request without one may only have had it held
+		// back (SameSite, from another site) while the browser is still signed
+		// in, so it never wipes anything.
+		if c, err := r.Cookie(p.cookieName()); err == nil && c.Value != "" {
+			clearSite(w)
+		}
 		p.signedOut(w, r, "no_sign_in")
 		return
 	}
@@ -871,6 +880,9 @@ func cleanResponse(h http.Header, cookieName string) {
 		}
 	}
 	h.Set("X-Robots-Tag", "noindex, nofollow")
+	// A script the browser cached from a plain fetch must not answer a later
+	// service worker request (refused by the proxy) from the HTTP cache.
+	h.Add("Vary", "Service-Worker")
 }
 
 // rewriteLocation points a redirect at the device's own address for the

@@ -426,3 +426,49 @@ func TestPublicServiceWorkerRefusedAndClearedOnEnd(t *testing.T) {
 		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
 	}
 }
+
+func TestPublicVaryServiceWorker(t *testing.T) {
+	p, _, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		io.WriteString(w, "ok")
+	}))
+	ck := visit(t, p, key)
+	w := do(p, "GET", pubURL("/sw.js"), map[string]string{"Cookie": ck})
+	if w.Code != 200 || !varies(w.Header(), "Service-Worker") || !varies(w.Header(), "Accept-Encoding") {
+		t.Fatalf("%d Vary %q", w.Code, w.Header().Values("Vary"))
+	}
+}
+
+// A wrong key for a live link (any page can make a browser send one, with
+// an image for example) must not wipe a visitor's storage, and nobody
+// without the key may tell a live link from an ended one.
+func TestPublicClearSiteDataOnlyWhenTheLinkEnded(t *testing.T) {
+	p, h, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	ck := visit(t, p, key)
+	wrong := "__Host-rh_pub=" + strings.Repeat("0", 64)
+	unknown := do(p, "GET", "https://zzzzzzzzzzzz.rh-services.net/", nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"wrong cookie": do(p, "GET", pubURL("/"), map[string]string{"Cookie": wrong}),
+		"wrong key":    do(p, "GET", pubURL(SharePath+"?k="+strings.Repeat("a", 64)), nil),
+		"no key":       do(p, "GET", pubURL("/"), nil),
+	} {
+		if w.Header().Get("Clear-Site-Data") != "" {
+			t.Errorf("%s on a live link: Clear-Site-Data %q", name, w.Header().Get("Clear-Site-Data"))
+		}
+		if w.Code != unknown.Code || w.Body.String() != unknown.Body.String() || w.Header().Get("Clear-Site-Data") != unknown.Header().Get("Clear-Site-Data") {
+			t.Errorf("%s: distinguishable from an unknown host: %d %v", name, w.Code, w.Header())
+		}
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != 200 {
+		t.Fatalf("live: %d", w.Code)
+	}
+	h.pmu.Lock()
+	h.plive = "revoked"
+	h.pmu.Unlock()
+	if w := do(p, "GET", pubURL("/"), nil); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("ended, no cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("ended, visitor's cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}

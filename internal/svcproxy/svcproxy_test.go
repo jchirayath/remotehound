@@ -805,3 +805,49 @@ func TestLocationToTheDeviceItselfRewritten(t *testing.T) {
 		t.Fatalf("external redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// Every proxied answer varies on Service-Worker, so a plain fetch of a
+// script the browser cached cannot answer a later service worker request
+// without asking the proxy; the device's own Vary is kept.
+func TestVaryServiceWorker(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Cache-Control", "max-age=3600")
+		io.WriteString(w, "self.addEventListener('fetch', e => {})")
+	}))
+	ck := signIn(t, p, h)
+	w := do(p, "GET", "https://"+label+".rh-services.net/sw.js", map[string]string{"Cookie": ck})
+	if w.Code != 200 || !varies(w.Header(), "Service-Worker") || !varies(w.Header(), "Accept-Encoding") {
+		t.Fatalf("%d Vary %q", w.Code, w.Header().Values("Vary"))
+	}
+}
+
+func varies(h http.Header, name string) bool {
+	for _, v := range h.Values("Vary") {
+		for _, f := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(f), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A request that merely lacks the cookie (a cross-site subresource in a
+// browser without Sec-Fetch headers, where SameSite holds the cookie back)
+// must not wipe the storage of a browser that is still signed in.
+func TestClearSiteDataOnlyWithAnEndedCookie(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	page := "https://" + label + ".rh-services.net/"
+	ck := signIn(t, p, h)
+	if w := do(p, "GET", page, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("no cookie, signed in elsewhere in this browser: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 {
+		t.Fatalf("still signed in: %d", w.Code)
+	}
+	p.RevokeUser(owner.UserID, "signed_out")
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("ended cookie: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}

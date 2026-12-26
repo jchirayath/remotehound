@@ -258,18 +258,25 @@ func (p *Proxy) sweepPublic(now time.Time) []Ended {
 // servePublic serves one request on a public link's host.
 func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string) {
 	ph := p.publicHooks()
-	gone := func() {
+	// gone answers like a host that does not exist. ended: the link has
+	// really ended (or there is none); only then, and only to a browser
+	// holding the link's cookie, is it told to drop what the page stored.
+	// A wrong key for a live link (any page can make a browser send one)
+	// wipes nothing, and without the cookie nobody can tell the two apart.
+	gone := func(ended bool) {
 		countPublic("unknown")
-		clearSite(w) // a link that ended (or none): drop what its page stored, service workers too
+		if c, err := r.Cookie(p.publicCookie()); ended && err == nil && c.Value != "" {
+			clearSite(w)
+		}
 		p.publicPage(w, http.StatusNotFound, "This link has ended", "This shared page is no longer available. Ask the person who shared it for a new link.")
 	}
 	if ph == nil {
-		gone()
+		gone(true)
 		return
 	}
 	pt, ok := ph.PublicResolve(label)
 	if !ok {
-		gone()
+		gone(true)
 		return
 	}
 	now := p.now()
@@ -281,7 +288,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		if !p.EndPublic(pt.LinkID, reason) {
 			ph.PublicEnded(pt.LinkID, reason, 0, 0) // nothing served yet: still record the end
 		}
-		gone()
+		gone(true)
 		return
 	}
 	// The key first: in the link (the banner), the banner's form (Continue)
@@ -306,7 +313,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		}
 	}
 	if !keyMatches(key, pt.KeyHash) {
-		gone()
+		gone(false)
 		return
 	}
 	if !p.allow(label, p.Hooks.ClientIP(r), now) {
