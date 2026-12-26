@@ -25,5 +25,6 @@ The diagram at the bottom of the screen shows the path: **Browser → RemoteHoun
 - **guacd.reachable fails**: the guacd container is not running or not on the internal network. Check `docker compose ps`.
 - **proxy.websocket fails**: a reverse proxy in front of RemoteHound blocks WebSocket upgrades. Allow them for `/guacamole/`.
 - **json_auth.clock warns**: enable time synchronization (NTP) on the host.
+- **Sessions open on another address**: your administrator gave Guacamole a host name of its own (`RH_GUAC_HOST`), which keeps it apart from the console. The first session in a browser passes through the console once to sign you in there. If it answers "started in another browser", select **Connect** again in this browser. If the session tab cannot reach that address at all, its DNS record or certificate is missing.
 
 Checks also run automatically every 30 seconds to drive the Guacamole status on the [Overview](/docs/overview).

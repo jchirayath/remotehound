@@ -54,6 +54,7 @@ type Server struct {
 	GuacProxy         http.Handler    // <GuacPath>/*
 	GuacPath          string          // e.g. /guacamole
 	GuacSessions      *guac.Sessions  // binds Guacamole tokens and connect blobs to users (nil: no binding)
+	GuacHost          *guac.Host      // Guacamole on its own host name (RH_GUAC_HOST; nil: on the console's host)
 	WebProxy          *svcproxy.Proxy // web pages on devices (ADR-0020 §2; nil: RH_SERVICE_DOMAIN unset)
 	OnLogLevel        func(level string)
 	Services          *services.Sources      // the Services screen's report builder
@@ -305,7 +306,13 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("/api/", http.HandlerFunc(s.notFound))
 
 	// Guacamole (authenticated: our session is checked before Guacamole's token).
-	if s.GuacProxy != nil {
+	// With its own host (RH_GUAC_HOST) the console only sends page loads there,
+	// and confirms whose browser it is for the handoff.
+	guacElsewhere := s.GuacProxy != nil && s.GuacHost != nil
+	mux.Handle("GET "+guac.ConsolePath, s.limit(connect, http.HandlerFunc(s.guacHandoff))) // 404 without RH_GUAC_HOST
+	if guacElsewhere {
+		mux.Handle(s.GuacPath+"/", http.HandlerFunc(s.guacToHost))
+	} else if s.GuacProxy != nil {
 		mux.Handle(s.GuacPath+"/", s.requireGuacSession(s.guacGate(s.GuacProxy)))
 	}
 	if s.Docs != nil {
@@ -315,19 +322,32 @@ func (s *Server) Routes() http.Handler {
 		mux.Handle("/", s.Static)
 	}
 	mux.HandleFunc("GET /internal/tls-ask", s.TLSAsk) // 404 unless web pages are on
-	console := s.observe(securityHeaders(s.geoGate(s.authenticate(mux))))
-	if s.WebProxy == nil {
+	console := s.observe(securityHeaders(s.geoGate(s.authenticate(mux)), !guacElsewhere))
+	// Guacamole's own host: its paths and the handoff, never the console's
+	// routes or cookie.
+	var guacHost http.Handler
+	if guacElsewhere {
+		guacHost = s.guacHostRoutes()
+	}
+	if s.WebProxy == nil && guacHost == nil {
 		return console
 	}
 	// Web pages on devices (ADR-0020 §2): every host under the service
 	// domain goes to the proxy, never to the console's routes, cookies or
 	// security headers (the page brings its own). Country rules apply.
-	web := s.observe(s.geoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Pattern = "WEB"
-		s.WebProxy.ServeHTTP(w, r)
-	})))
+	var web http.Handler
+	if s.WebProxy != nil {
+		web = s.observe(s.geoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Pattern = "WEB"
+			s.WebProxy.ServeHTTP(w, r)
+		})))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.WebProxy.Handles(r.Host) {
+		if guacHost != nil && s.GuacHost.Handles(r.Host) {
+			guacHost.ServeHTTP(w, r)
+			return
+		}
+		if web != nil && s.WebProxy.Handles(r.Host) {
 			web.ServeHTTP(w, r)
 			return
 		}

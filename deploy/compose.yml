@@ -2,6 +2,7 @@
 # Vector log collection). One command:   docker compose up -d
 #
 #   browser ──https──► caddy ──► remotehound ──(/guacamole proxy)──► guacamole ──► guacd
+#   (with RH_GUAC_HOST, that proxy answers on Guacamole's own host name instead)
 #   device  ──ssh -R──────────► remotehound:2222        guacd ──► remotehound tunnel ports
 #
 # Only 80/443 (caddy) and the SSH tunnel port are published. guacamole and
@@ -145,6 +146,7 @@ services:
     environment:
       RH_DOMAIN: ${RH_DOMAIN:?set RH_DOMAIN in .env, e.g. rh.example.com}
       RH_SERVICE_DOMAIN: ${RH_SERVICE_DOMAIN:-}
+      RH_GUAC_HOST: ${RH_GUAC_HOST:-}   # read only by the optional Guacamole host block (Caddyfile, ADR-0022)
     ports:
       - "80:80"
       - "443:443"

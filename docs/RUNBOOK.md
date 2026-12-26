@@ -184,6 +184,32 @@ They go to every admin and to the channels that take every category, and cannot 
 | Audit log was edited | A crash or a full disk can leave the last line cut short: check the disk and the error the e-mail names. Otherwise never. | Keep a copy of `audit.jsonl`; compare it with your backups; steps 1–3. |
 | Restarted with changes / without a record of earlier starts | You deployed, changed `.env`, or upgraded to the first version with these checks. | Someone changed the server: steps 1–3. |
 
+## Guacamole on its own host (optional, ADR-0022)
+
+Serves Guacamole's web app on a host name of its own, so a script flaw in it cannot act as the signed-in user in
+the console (THREAT_MODEL R3, E13). Off unless `RH_GUAC_HOST` is set.
+
+1. Pick the name. Strongest: a separate registrable domain (`guac-rh.net` for `rh.example.com`); a sibling
+   (`guac.example.com`) works and still keeps the console's cookie and API answers out of reach. Not the console's
+   own name on another port, not under `RH_SERVICE_DOMAIN`.
+2. DNS: an A/AAAA (or CNAME) record for the name pointing at this server.
+3. `.env`: `RH_GUAC_HOST=guac.example.com`.
+4. `deploy/Caddyfile`: uncomment the `{$RH_GUAC_HOST}` block (compose passes the variable to Caddy). Behind your own
+   proxy instead: route the name to remotehound:8080 with the Host header kept, WebSockets allowed and no read
+   timeout, and mask `?data=`, `?token=` and `?c=` in its logs, in request URIs **and in response `Location`
+   headers** (the bundled `rh_log_filter` does both). Do not put the name behind a sign-in proxy.
+5. `docker compose up -d`. The start log has `guacamole.own_host`.
+6. Check: Connect to a device. The session tab ends up on `https://guac.example.com/guacamole/…`; Audit shows one
+   `session.guacamole_handoff` success. `https://guac.example.com/` answers 404, and so does
+   `https://<console>/guacamole/api/…`.
+
+Sessions already open keep running; their next page load moves to the new host. **Roll back:** remove
+`RH_GUAC_HOST` (and comment the Caddy block again), `docker compose up -d`: Guacamole is back on the console's
+`/guacamole`.
+
+A `session.guacamole_handoff` denied with reason `wrong_browser` or `wrong_session` means a sign-in link reached
+another browser or another console session: usually two tabs racing, worth a look if it repeats for one person.
+
 ## Web pages on devices (ADR-0020)
 
 Off until `RH_SERVICE_DOMAIN` is set. To turn it on:

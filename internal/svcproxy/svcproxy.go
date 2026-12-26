@@ -386,6 +386,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.proxy.ServeHTTP(w, r)
 }
 
+// SameOrigin is sameOrigin for another host of RemoteHound's own (the
+// Guacamole host, RH_GUAC_HOST), whose sign-in cookie is SameSite=Lax too.
+func SameOrigin(r *http.Request) bool { return sameOrigin(r) }
+
 // sameOrigin refuses requests another page started. Every service host is
 // under one service domain, so to the browser they are the same site and a
 // SameSite=Lax cookie rides along on requests between them: without this, a

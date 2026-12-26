@@ -275,3 +275,23 @@ func TestServiceDomainMustBeAnotherSite(t *testing.T) {
 		}
 	}
 }
+
+func TestGuacHostIsOptionalAndSeparate(t *testing.T) {
+	m := base()
+	c, err := Load(env(m))
+	if err != nil || c.GuacHost != "" {
+		t.Fatalf("unset: %v %q", err, c.GuacHost)
+	}
+	m["RH_GUAC_HOST"] = " Guac.Example.NET. "
+	if c, err = Load(env(m)); err != nil || c.GuacHost != "guac.example.net" {
+		t.Fatalf("separate host refused: %v %q", err, c.GuacHost)
+	}
+	m["RH_SERVICE_DOMAIN"] = "rh-services.net"
+	for _, h := range []string{c.PublicURL.Hostname(), c.PublicURL.Hostname() + ":8443", "https://guac.example.net", "guac.example.net/x",
+		"10.0.0.1", "guac", "guac.example.net:0", "x.rh-services.net", "rh-services.net"} {
+		m["RH_GUAC_HOST"] = h
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "RH_GUAC_HOST") {
+			t.Errorf("%q accepted: %v", h, err)
+		}
+	}
+}
