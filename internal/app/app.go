@@ -331,6 +331,13 @@ func New(cfg *config.Config) (*App, error) {
 		devs.WebDomain = cfg.ServiceDomain
 		devs.EndWeb = srv.WebProxy.EndSession
 	}
+	if cfg.GuacHost != "" {
+		// Guacamole on its own host name: sign-ins there by a one-time
+		// handoff from the console, sealed with the master key.
+		srv.GuacHost = &guac.Host{Name: cfg.GuacHost, Insecure: cfg.Development() && cfg.PublicURL.Scheme == "http", Seal: sec,
+			ConsoleURL: func() string { return publicURL().(string) }}
+		logx.L().Info("Guacamole served on its own host", logx.Event("guacamole.own_host"), slog.String("server.address", cfg.GuacHost))
+	}
 	authn.OnAccessChange = srv.EndUserAccess // IdP role-mapping changes end live sessions too
 	a.API = srv
 	a.Handler = srv.Routes()

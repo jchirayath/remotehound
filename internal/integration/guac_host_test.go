@@ -1,0 +1,378 @@
+package integration
+
+// @kind:integration
+// @feature:sessions
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/guac"
+)
+
+const guacHostName = "guac.test"
+
+// guacBrowser is a browser on the Guacamole host (RH_GUAC_HOST): its own
+// cookies, no redirects followed.
+type guacBrowser struct {
+	t       *testing.T
+	h       *harness
+	cookies map[string]string
+}
+
+func newGuacBrowser(t *testing.T, h *harness) *guacBrowser {
+	return &guacBrowser{t: t, h: h, cookies: map[string]string{}}
+}
+
+func (b *guacBrowser) do(method, path string, body io.Reader, hdr ...string) (int, http.Header, string) {
+	b.t.Helper()
+	req, _ := http.NewRequest(method, b.h.srv.URL+path, body)
+	req.Host = guacHostName
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	for k, v := range b.cookies {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := c.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	for _, ck := range res.Cookies() {
+		if ck.MaxAge < 0 {
+			delete(b.cookies, ck.Name)
+		} else {
+			b.cookies[ck.Name] = ck.Value
+		}
+	}
+	return res.StatusCode, res.Header, string(out)
+}
+
+func (b *guacBrowser) get(path string, hdr ...string) (int, http.Header, string) {
+	b.t.Helper()
+	return b.do("GET", path, nil, hdr...)
+}
+
+// consoleGet is a request on the console as h, no redirects followed.
+func consoleGet(t *testing.T, h *harness, path string) (int, http.Header) {
+	t.Helper()
+	req, _ := http.NewRequest("GET", h.srv.URL+path, nil)
+	c := *h.client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode, res.Header
+}
+
+// onGuacHost is where a console redirect sends the browser, as a path on the
+// Guacamole host.
+func onGuacHost(t *testing.T, loc string) string {
+	t.Helper()
+	u, err := url.Parse(loc)
+	if err != nil || u.Host != guacHostName {
+		t.Fatalf("not sent to the Guacamole host: %q", loc)
+	}
+	return u.RequestURI()
+}
+
+// toConsoleHop follows the Guacamole host's redirect to the console and
+// returns the console's path for it.
+func toConsoleHop(t *testing.T, loc string) string {
+	t.Helper()
+	u, err := url.Parse(loc)
+	if err != nil || u.Path != guac.ConsolePath || u.Query().Get("c") == "" {
+		t.Fatalf("not sent to the console's handoff: %q", loc)
+	}
+	return u.RequestURI()
+}
+
+// guacHandoff opens path (a console URL of Guacamole's, as Connect returns)
+// as h in browser b, all the way to the page on the Guacamole host, and
+// returns the hops: the token URL on the Guacamole host and where it leads.
+func guacHandoff(t *testing.T, h *harness, b *guacBrowser, path string) (tokenPath, next string) {
+	t.Helper()
+	st, hdr := consoleGet(t, h, path)
+	if st != http.StatusFound {
+		t.Fatalf("console %s: %d", path, st)
+	}
+	onHost := onGuacHost(t, hdr.Get("Location"))
+	if !strings.Contains(onHost, guac.TagParam+"=") {
+		t.Fatalf("console redirect carries no session tag: %q", onHost)
+	}
+	st, hdr, _ = b.get(onHost, "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
+	if st != http.StatusSeeOther {
+		t.Fatalf("guac host without sign-in: %d", st)
+	}
+	st, hdr = consoleGet(t, h, toConsoleHop(t, hdr.Get("Location")))
+	if st != http.StatusSeeOther {
+		t.Fatalf("console hop: %d", st)
+	}
+	tokenPath = onGuacHost(t, hdr.Get("Location"))
+	if !strings.HasPrefix(tokenPath, guac.HandoffPath+"?token=") {
+		t.Fatalf("console hop led to %q", tokenPath)
+	}
+	st, hdr, _ = b.get(tokenPath, "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
+	if st != http.StatusSeeOther || b.cookies["rh_guac"] == "" {
+		t.Fatalf("redeem: %d %v", st, b.cookies)
+	}
+	return tokenPath, hdr.Get("Location")
+}
+
+func startGuacHost(t *testing.T) (*harness, *fakeGuac) {
+	fg := newFakeGuac(t)
+	return startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole", "RH_GUAC_HOST": guacHostName}), fg
+}
+
+const guacAPI = "/guacamole/api/session/data/json/self/effectivePermissions"
+
+// RH_GUAC_HOST: Guacamole is served on its own host only, after a one-time
+// handoff from the console; the console serves none of it.
+func TestGuacamoleOnItsOwnHost(t *testing.T) {
+	h, fg := startGuacHost(t)
+	blob := sealFor(t, h, "dev@localhost")
+	link := guac.ConnectURL("/guacamole", "x", blob)
+	link = link[:strings.Index(link, "#")] // the browser keeps the fragment; the server never sees it
+
+	// The console: page loads go to the Guacamole host, everything else is
+	// gone (404), and its strict CSP covers the path now.
+	if st, hdr := consoleGet(t, h, link); st != http.StatusFound || !strings.Contains(hdr.Get("Location"), "data="+url.QueryEscape(blob)) ||
+		!strings.Contains(hdr.Get("Content-Security-Policy"), "script-src 'self';") {
+		t.Fatalf("console page load: %d %v", st, hdr)
+	}
+	if c, _ := guacDo(t, h, "POST", "/guacamole/api/tokens", url.Values{"data": {blob}}); c != http.StatusNotFound {
+		t.Fatalf("console still proxies Guacamole's API: %d", c)
+	}
+	if c, _ := guacDo(t, h, "GET", "/guacamole/websocket-tunnel?token=x", nil); c != http.StatusNotFound {
+		t.Fatalf("console still proxies the tunnel: %d", c)
+	}
+	if fg.seen() != "" || fg.count() != 0 {
+		t.Fatal("Guacamole reached through the console")
+	}
+
+	before := auditCountOutcome(h, "session.guacamole_handoff", "success")
+	b := newGuacBrowser(t, h)
+	_, next := guacHandoff(t, h, b, link)
+	if next != "/guacamole/?data="+url.QueryEscape(blob) {
+		t.Fatalf("handoff leads to %q", next)
+	}
+	if n := auditCountOutcome(h, "session.guacamole_handoff", "success"); n != before+1 {
+		t.Fatalf("handoff audited %d times", n-before)
+	}
+	// Signed in there: the page, the blob login and the token work as on the
+	// console before; frames only by Guacamole itself.
+	if st, hdr, _ := b.get(next); st != 200 || !strings.Contains(hdr.Get("Content-Security-Policy"), "frame-ancestors 'self'") ||
+		hdr.Get("Cross-Origin-Resource-Policy") != "same-origin" {
+		t.Fatalf("page on the Guacamole host: %d %v", st, hdr)
+	}
+	st, _, body := b.do("POST", "/guacamole/api/tokens", strings.NewReader(url.Values{"data": {blob}}.Encode()),
+		"Content-Type", "application/x-www-form-urlencoded", "Origin", "http://"+guacHostName)
+	if st != 200 || !strings.Contains(body, "GUACTOKEN1") {
+		t.Fatalf("blob login on the Guacamole host: %d %s", st, body)
+	}
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", "GUACTOKEN1"); st != 200 {
+		t.Fatalf("token on the Guacamole host: %d", st)
+	}
+	// Another page posting with the sign-in cookie (a sibling site) is refused.
+	if st, _, _ := b.do("POST", "/guacamole/api/tokens", strings.NewReader("data=x"),
+		"Content-Type", "application/x-www-form-urlencoded", "Origin", "https://evil.example"); st != http.StatusForbidden {
+		t.Fatalf("cross-origin post: %d", st)
+	}
+	// A later Connect from the same console session goes straight through.
+	st, hdr := consoleGet(t, h, "/guacamole/")
+	if st != http.StatusFound {
+		t.Fatalf("second page load: %d", st)
+	}
+	if st, _, _ := b.get(onGuacHost(t, hdr.Get("Location"))); st != 200 {
+		t.Fatalf("signed-in page load: %d", st)
+	}
+}
+
+// The handoff token is good once, briefly, only in the browser that started
+// it and only for the console session that sent it.
+func TestGuacamoleHandoffDeniedPaths(t *testing.T) {
+	h, _ := startGuacHost(t)
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator"}, 201, &u)
+	op := h.as(u.Data.ID)
+	nav := []string{"Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"}
+
+	// Single use: replayed in the same browser (hop cookie put back) or another.
+	b := newGuacBrowser(t, h)
+	st, hdr := consoleGet(t, h, "/guacamole/")
+	_, hdr, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	hop := map[string]string{}
+	for k, v := range b.cookies {
+		hop[k] = v
+	}
+	_, hdr = consoleGet(t, h, toConsoleHop(t, hdr.Get("Location")))
+	tokenPath := onGuacHost(t, hdr.Get("Location"))
+	if st, _, _ = b.get(tokenPath, nav...); st != http.StatusSeeOther {
+		t.Fatalf("first redemption: %d", st)
+	}
+	for k, v := range hop {
+		b.cookies[k] = v
+	}
+	delete(b.cookies, "rh_guac")
+	if st, _, _ = b.get(tokenPath, nav...); st != http.StatusForbidden || b.cookies["rh_guac"] != "" {
+		t.Fatalf("replayed token: %d", st)
+	}
+
+	// Wrong browser: a token sent to someone else signs nobody in (login CSRF).
+	b = newGuacBrowser(t, h)
+	_, hdr = consoleGet(t, h, "/guacamole/")
+	_, hdr, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	_, hdr = consoleGet(t, h, toConsoleHop(t, hdr.Get("Location")))
+	thief := newGuacBrowser(t, h)
+	if st, _, _ = thief.get(onGuacHost(t, hdr.Get("Location")), nav...); st != http.StatusForbidden || thief.cookies["rh_guac"] != "" {
+		t.Fatalf("token in another browser: %d", st)
+	}
+
+	// Wrong session: a handoff the console sent for h, confirmed by op's
+	// console session, is refused there.
+	b = newGuacBrowser(t, h)
+	_, hdr = consoleGet(t, h, "/guacamole/")
+	_, hdr, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	if st, _ = consoleGet(t, op, toConsoleHop(t, hdr.Get("Location"))); st != http.StatusForbidden {
+		t.Fatalf("another console session confirmed the handoff: %d", st)
+	}
+
+	// Expired: the token after its 60 s.
+	b = newGuacBrowser(t, h)
+	_, hdr = consoleGet(t, h, "/guacamole/")
+	_, hdr, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	_, hdr = consoleGet(t, h, toConsoleHop(t, hdr.Get("Location")))
+	gh := h.app.API.GuacHost
+	gh.Now = func() time.Time { return time.Now().Add(guac.HandoffTTL + time.Second) }
+	st, _, _ = b.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	gh.Now = nil
+	if st != http.StatusForbidden || b.cookies["rh_guac"] != "" {
+		t.Fatalf("expired token: %d", st)
+	}
+
+	// Revoked before redemption: the console session signed out in between.
+	ob := newGuacBrowser(t, h)
+	_, hdr = consoleGet(t, op, "/guacamole/")
+	_, hdr, _ = ob.get(onGuacHost(t, hdr.Get("Location")), nav...)
+	_, hdr = consoleGet(t, op, toConsoleHop(t, hdr.Get("Location")))
+	tokenPath = onGuacHost(t, hdr.Get("Location"))
+	signOut(t, op)
+	if st, _, _ = ob.get(tokenPath, nav...); st != http.StatusForbidden || ob.cookies["rh_guac"] != "" {
+		t.Fatalf("token of a signed-out session: %d", st)
+	}
+	// Not a top-level navigation (an image or script on another page).
+	if st, _, _ = newGuacBrowser(t, h).get(guac.HandoffPath+"?token=x", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "image"); st != http.StatusForbidden {
+		t.Fatalf("subresource redemption: %d", st)
+	}
+	if n := auditCountOutcome(h, "session.guacamole_handoff", "denied"); n < 6 {
+		t.Fatalf("refused handoffs audited %d times", n)
+	}
+}
+
+func signOut(t *testing.T, h *harness) {
+	t.Helper()
+	h.do("POST", "/auth/logout", nil, http.StatusNoContent, nil)
+}
+
+// The Guacamole host never takes the console's cookie, serves nothing but
+// Guacamole, and loses access the moment the console session ends.
+func TestGuacamoleHostIsolation(t *testing.T) {
+	h, fg := startGuacHost(t)
+	var u struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator"}, 201, &u)
+	op := h.as(u.Data.ID)
+
+	// The console's cookie, presented on the Guacamole host, is no sign-in.
+	srvURL, _ := url.Parse(h.srv.URL)
+	consoleCookies := newGuacBrowser(t, h)
+	for _, c := range h.client.Jar.Cookies(srvURL) {
+		consoleCookies.cookies[c.Name] = c.Value
+	}
+	if len(consoleCookies.cookies) == 0 {
+		t.Fatal("no console cookie to try")
+	}
+	if st, _, _ := consoleCookies.get(guacAPI, "Guacamole-Token", "x"); st != http.StatusUnauthorized {
+		t.Fatalf("console cookie on the Guacamole host's API: %d", st)
+	}
+	if st, hdr, _ := consoleCookies.get("/guacamole/"); st != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), guac.ConsolePath) {
+		t.Fatalf("console cookie on a Guacamole page: %d %v", st, hdr)
+	}
+	if fg.seen() != "" {
+		t.Fatal("a request reached Guacamole on the console's cookie")
+	}
+
+	// Nothing but Guacamole (and the handoff) on that host.
+	for _, p := range []string{"/", "/api/v1/me", "/auth/login", "/auth/guacamole?c=x", "/healthz", "/e/abcdef", "/ui/app.js", "/docs/devices", "/guacamolex"} {
+		st, hdr, _ := consoleCookies.get(p)
+		if st != http.StatusNotFound || hdr.Get("X-Frame-Options") != "DENY" || !strings.Contains(hdr.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+			t.Errorf("%s on the Guacamole host: %d %v", p, st, hdr)
+		}
+	}
+
+	// Revocation: Sign out on the console ends the sign-in there at once.
+	b := newGuacBrowser(t, h)
+	_, next := guacHandoff(t, op, b, "/guacamole/")
+	if st, _, _ := b.get(next); st != 200 {
+		t.Fatalf("signed in: %d", st)
+	}
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", "x"); st == http.StatusUnauthorized {
+		t.Fatal("API refused while signed in")
+	}
+	signOut(t, op)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", "x"); st != http.StatusUnauthorized {
+		t.Fatalf("API after console sign-out: %d", st)
+	}
+	if st, hdr, _ := b.get("/guacamole/"); st != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), guac.ConsolePath) {
+		t.Fatalf("page after console sign-out: %d", st)
+	}
+
+	// An admin changing the user's access (a role change, then disabling)
+	// does the same: checked on the request, nothing has to be revoked here.
+	for i, change := range []map[string]any{{"role": "viewer"}, {"disabled": true}} {
+		who := h.asGen(u.Data.ID, 1+i) // each change bumped the generation
+		b = newGuacBrowser(t, h)
+		guacHandoff(t, who, b, "/guacamole/")
+		if st, _, _ := b.get(guacAPI, "Guacamole-Token", "x"); st == http.StatusUnauthorized {
+			t.Fatal("API refused while signed in")
+		}
+		var cur struct{ Data struct{ ETag string } }
+		h.do("GET", "/api/v1/users/"+u.Data.ID, nil, 200, &cur)
+		h.do("PATCH", "/api/v1/users/"+u.Data.ID, change, 200, nil, "If-Match", cur.Data.ETag)
+		if st, _, _ := b.get(guacAPI, "Guacamole-Token", "x"); st != http.StatusUnauthorized {
+			t.Fatalf("API after %v: %d", change, st)
+		}
+	}
+}
+
+// Without RH_GUAC_HOST nothing changes: Guacamole stays on the console's
+// host and no other host name is answered for it.
+func TestGuacamoleWithoutOwnHostIsUnchanged(t *testing.T) {
+	fg := newFakeGuac(t)
+	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
+	if h.app.API.GuacHost != nil {
+		t.Fatal("a Guacamole host without RH_GUAC_HOST")
+	}
+	if c, tok := redeem(t, h, sealFor(t, h, "dev@localhost")); c != 200 || tok == "" {
+		t.Fatalf("console proxy: %d", c)
+	}
+	if st, hdr := consoleGet(t, h, "/guacamole/"); st != 200 || !strings.Contains(hdr.Get("Content-Security-Policy"), "frame-ancestors 'self'") {
+		t.Fatalf("console page: %d %v", st, hdr)
+	}
+	// Any Host header is the console, as before (the console cookie is not
+	// sent to another name by a browser in any case).
+	if st, _, _ := newGuacBrowser(t, h).get(guac.HandoffPath + "?token=x"); st == http.StatusSeeOther || st == http.StatusForbidden {
+		t.Fatalf("handoff answered without RH_GUAC_HOST: %d", st)
+	}
+	if st, _ := consoleGet(t, h, guac.ConsolePath+"?c=x"); st != http.StatusNotFound {
+		t.Fatalf("console hop without RH_GUAC_HOST: %d", st)
+	}
+}

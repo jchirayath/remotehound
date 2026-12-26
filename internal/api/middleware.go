@@ -211,15 +211,17 @@ var guacPrefix = "/guacamole/"
 
 // securityHeaders applies BRW-1 headers. /guacamole/* gets a relaxed CSP set
 // by the proxy because the Guacamole client needs inline styles and eval-free
-// but dynamic scripts of its own.
-func securityHeaders(next http.Handler) http.Handler {
+// but dynamic scripts of its own, only while guacHere: with Guacamole on its
+// own host (RH_GUAC_HOST) the console serves none of it, so the strict policy
+// covers that path too.
+func securityHeaders(next http.Handler, guacHere bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-		if !strings.HasPrefix(r.URL.Path, guacPrefix) {
+		if !guacHere || !strings.HasPrefix(r.URL.Path, guacPrefix) {
 			h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 			h.Set("X-Frame-Options", "DENY")
 		}

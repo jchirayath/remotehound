@@ -274,6 +274,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		revoked = s.GuacSessions.Revoke(r.Context(), a.UserID)
 	}
 	web := s.revokeWeb(a.UserID, "signed_out")
+	s.GuacHost.RevokeUser(a.UserID) // nil host: none; the generation bump above ends them anyway
 	jump, termErr := s.closeTerminalFor(a.UserID, "signed_out")
 	attrs := map[string]any{"guacamole_sessions": revoked, "web_sign_ins": web, "terminal_logins": jump}
 	if err := errors.Join(bumpErr, termErr); err != nil {

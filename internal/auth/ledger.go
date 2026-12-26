@@ -182,6 +182,15 @@ func ledgerVerdict(s *model.State, sess *Session, now time.Time) (refuse, forged
 	return true, true
 }
 
+// SignInHeld reports whether the sign-in ledger still vouches for a console
+// session (ADR-0018): what Authenticate checks of a cookie, for a session
+// known by its parts (a sign-in on the Guacamole host keeps them). Read under
+// the store's read lock. A proxy sign-in (no issue time) is always held.
+func SignInHeld(s *model.State, userID, sid string, issuedAt, now time.Time) bool {
+	refuse, _ := ledgerVerdict(s, &Session{UserID: userID, SID: sid, IssuedAt: issuedAt}, now)
+	return !refuse
+}
+
 // forgedSeen keeps each forged session's signal to one (a browser retries
 // every request with the same cookie). Bounded: cleared when full.
 var forgedSeen = struct {

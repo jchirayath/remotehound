@@ -47,7 +47,9 @@ export function invalidateGroups() { groupsPromise = null }
 
 /**
  * Guacamole runs on our origin and keeps its auth token in localStorage. Sign out removes it so the
- * next person at this browser cannot pick it up (the server has revoked it as well).
+ * next person at this browser cannot pick it up (the server has revoked it as well). With RH_GUAC_HOST
+ * (ADR-0022) Guacamole's storage is on its own host, out of reach here: there the server's revocation
+ * is what ends it.
  * @param {Array<Storage|undefined>} [stores] defaults to localStorage and sessionStorage
  * @returns {number} keys removed
  */

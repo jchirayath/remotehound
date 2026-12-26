@@ -4,7 +4,8 @@
 # only transport-level headers are added here.
 #
 # Logs never carry credentials: the Guacamole connect blob (?data=), its
-# session token (?token=, also a device web page's one-time link), a public
+# session token (?token=, also a device web page's one-time link and the
+# Guacamole host's sign-in handoff, whose console hop is ?c=), a public
 # link's key (?k=, ADR-0020 §5) and enrollment codes (/e/<code>, one-time or
 # provisioning, and the X-RemoteHound-Code header a build script may send
 # instead, ADR-0011) are live secrets for their lifetime, so they are masked in
@@ -55,6 +56,37 @@
 		import rh_log_filter
 	}
 }
+
+# Optional (ADR-0022): Guacamole's web app on a host name of its own, so a
+# script flaw in it cannot act as the signed-in user in the console. To turn it
+# on: point DNS for the name at this server, set RH_GUAC_HOST in the bundle's
+# environment file (compose passes it to Caddy too), uncomment the block below
+# and run `docker compose up -d`. RemoteHound then answers only Guacamole's
+# paths and its one-time handoff on that name (404 for the rest) and sends
+# /guacamole page loads on RH_DOMAIN there. Left commented, nothing changes:
+# Guacamole stays at {$RH_DOMAIN}/guacamole. Use the same value in both places;
+# a name RemoteHound does not know is answered as the console. Do not also put
+# the name behind a sign-in proxy (forward_auth): the handoff from the console
+# is the sign-in.
+#
+# {$RH_GUAC_HOST} {
+# 	encode zstd gzip
+# 	header {
+# 		Strict-Transport-Security "max-age=31536000"
+# 		-Server
+# 	}
+# 	reverse_proxy remotehound:8080 {
+# 		transport http {
+# 			read_timeout 0
+# 			write_timeout 0
+# 		}
+# 		flush_interval -1
+# 	}
+# 	log {
+# 		output stdout
+# 		import rh_log_filter
+# 	}
+# }
 
 # Web pages on devices (ADR-0020): every service host under RH_SERVICE_DOMAIN,
 # a domain separate from RH_DOMAIN with wildcard DNS (*.<domain>) to this

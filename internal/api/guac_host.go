@@ -1,0 +1,298 @@
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jchirayath/remotehound/internal/auth"
+	"github.com/jchirayath/remotehound/internal/core/apierr"
+	"github.com/jchirayath/remotehound/internal/core/audit"
+	"github.com/jchirayath/remotehound/internal/core/authz"
+	"github.com/jchirayath/remotehound/internal/core/ids"
+	"github.com/jchirayath/remotehound/internal/core/logx"
+	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/svcproxy"
+)
+
+// Guacamole on its own host name (RH_GUAC_HOST; guac.Host has the handoff).
+// Without the key none of this is routed and Guacamole stays on the
+// console's own host, gated by requireGuacSession, as before.
+
+// guacNavigation: a request that loads a Guacamole page (what a link, a
+// redirect or a reload sends), not one of its API calls or tunnels.
+func guacNavigation(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.Contains(r.URL.Path, "/api/") &&
+		!strings.Contains(r.URL.Path, "tunnel") && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+// guacToHost serves the console's GuacPath when Guacamole has its own host:
+// a page load goes there (path and query kept, the browser keeps the
+// fragment), tagged with this console session; nothing of Guacamole is
+// served on the console's origin any more.
+func (s *Server) guacToHost(w http.ResponseWriter, r *http.Request) {
+	if !guacNavigation(r) {
+		s.notFound(w, r)
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	sess := sessionFrom(r.Context())
+	if a.Anonymous() || sess == nil {
+		// Path only, as before: ?data= must not reach access logs inside rd=.
+		http.Redirect(w, r, "/auth/login?rd="+urlEscape(r.URL.EscapedPath()), http.StatusFound)
+		return
+	}
+	q := r.URL.Query()
+	q.Set(guac.TagParam, guac.Tag(sess.SID))
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, s.GuacHost.URL()+r.URL.EscapedPath()+"?"+q.Encode(), http.StatusFound)
+}
+
+// guacHandoff is the console's hop (GET guac.ConsolePath?c=): the browser's
+// console session is who gets signed in on the Guacamole host.
+func (s *Server) guacHandoff(w http.ResponseWriter, r *http.Request) {
+	if s.GuacHost == nil || s.GuacProxy == nil {
+		s.notFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !topLevel(r) {
+		s.guacHandoffDenied(w, r, "not_navigation", "")
+		return
+	}
+	a := authz.ActorFrom(r.Context())
+	sess := sessionFrom(r.Context())
+	if a.Anonymous() || sess == nil {
+		// The code waits 60 s at most; after sign-in the session page
+		// starts a fresh handoff.
+		http.Redirect(w, r, "/auth/login?rd="+urlEscape(s.GuacPath+"/"), http.StatusFound)
+		return
+	}
+	tok, reason := s.GuacHost.Mint(r.URL.Query().Get("c"), guac.Owner{UserID: a.UserID, SID: sess.SID, Gen: sess.Gen, IssuedAt: sess.IssuedAt})
+	if reason != "" {
+		s.guacHandoffDenied(w, r, reason, a.UserID)
+		return
+	}
+	http.Redirect(w, r, s.GuacHost.URL()+guac.HandoffPath+"?"+url.Values{"token": {tok}}.Encode(), http.StatusSeeOther)
+}
+
+// topLevel: where the browser says what a request is (Sec-Fetch-*), only a
+// top-level navigation; no image, script or frame on another page.
+func topLevel(r *http.Request) bool {
+	m := r.Header.Get("Sec-Fetch-Mode")
+	return m == "" || (m == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document")
+}
+
+func (s *Server) guacHandoffDenied(w http.ResponseWriter, r *http.Request, reason, owner string) {
+	attrs := map[string]any{"reason": reason, "host": s.GuacHost.Name}
+	if owner != "" {
+		attrs["owner"] = owner
+	}
+	s.Audit.Record(r.Context(), "session.guacamole_handoff", audit.Denied, "", attrs)
+	msg := "This sign-in link for remote sessions is invalid, expired or already used. Go back to RemoteHound and select Connect again."
+	if reason == guac.ReasonWrongBrowser {
+		msg = "This sign-in link for remote sessions was started in another browser. Go back to RemoteHound in this browser and select Connect again."
+	}
+	s.fail(w, r, apierr.Forbidden(msg))
+}
+
+// guacHostRoutes is everything the Guacamole host serves: Guacamole's own
+// paths behind a sign-in of that host, the handoff, and 404 for the rest.
+// The console's routes, cookie and API are not reachable on it.
+func (s *Server) guacHostRoutes(public, login *limiter) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET "+guac.HandoffPath, s.limit(public, http.HandlerFunc(s.guacHostRedeem)))
+	mux.Handle(s.GuacPath+"/", s.guacHostSession(login, s.guacGate(s.GuacProxy)))
+	mux.Handle("/", http.HandlerFunc(s.notFound))
+	return s.observe(guacHostHeaders(s.geoGate(mux)))
+}
+
+// guacHostHeaders: Guacamole's own pages bring the CSP the proxy sets
+// (frame-ancestors 'self', X-Frame-Options SAMEORIGIN: only Guacamole frames
+// itself); everything else on the host gets the strictest policy. No page on
+// another origin may embed or read the host's resources.
+func guacHostHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		if !strings.HasPrefix(r.URL.Path, guacPrefix) {
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			h.Set("X-Frame-Options", "DENY")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// guacHostSession gates Guacamole's paths on its host: the browser's sign-in
+// there must belong to a console session that is still live, checked on
+// every request. A page load without one (or tagged by another console
+// session) starts a handoff; anything else is refused.
+func (s *Server) guacHostSession(login *limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		g := s.GuacHost.Grant(r)
+		var actor *authz.Actor
+		if g != nil {
+			var reason string
+			if actor, reason = s.guacHostLive(g.Owner, g.LastUsed(), now); reason != "" {
+				s.GuacHost.End(g)
+				s.GuacHost.ClearCookie(w)
+				logx.L().InfoContext(r.Context(), "Guacamole host sign-in ended", logx.Event("guacamole.host_signin_ended"),
+					slog.String("app.reason", reason))
+				g = nil
+			}
+		}
+		tag := r.URL.Query().Get(guac.TagParam)
+		if guacNavigation(r) && (g == nil || (tag != "" && !guac.TagMatches(tag, g.Owner.SID))) {
+			s.guacHostStart(w, r, login)
+			return
+		}
+		if g == nil {
+			s.fail(w, r, apierr.Unauthenticated())
+			return
+		}
+		if !svcproxy.SameOrigin(r) {
+			// The sign-in cookie is SameSite=Lax: a sibling name's page could
+			// otherwise post to Guacamole, or open a tunnel, with it.
+			s.fail(w, r, apierr.Forbidden("This request came from another page. Open the session from RemoteHound."))
+			return
+		}
+		if tag != "" {
+			q := r.URL.Query()
+			q.Del(guac.TagParam)
+			r.URL.RawQuery = q.Encode()
+		}
+		g.Touch(now)
+		sess := &auth.Session{UserID: g.Owner.UserID, Gen: g.Owner.Gen, SID: g.Owner.SID, IssuedAt: g.Owner.IssuedAt, LastSeen: now}
+		if s.GuacSessions != nil {
+			s.GuacSessions.Seen(sess.SID, now) // the idle clock of its Guacamole sessions, as on the console
+		}
+		ctx := authz.WithActor(r.Context(), actor)
+		ctx = context.WithValue(ctx, ctxSession{}, sess)
+		logx.UpdateScope(ctx, func(sc *logx.Scope) { sc.UserID, sc.UserRoles = actor.UserID, actor.Role })
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// guacHostStart sends a browser with no sign-in on the Guacamole host to the
+// console to get one (guac.Host step 1).
+func (s *Server) guacHostStart(w http.ResponseWriter, r *http.Request, login *limiter) {
+	ip := clientIP(r, s.TrustedProxies)
+	if !login.allowIn(ids.ClientKey(ip), ids.ClientNetKey(ip)) {
+		w.Header().Set("Retry-After", "30")
+		s.fail(w, r, apierr.New(http.StatusTooManyRequests, apierr.CodeRateLimited, "Too many requests. Wait a moment and try again."))
+		return
+	}
+	console := ""
+	if s.GuacHost.ConsoleURL != nil {
+		console = strings.TrimSuffix(s.GuacHost.ConsoleURL(), "/")
+	}
+	if console == "" {
+		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "This server has no public URL, so remote sessions cannot sign in."))
+		return
+	}
+	q := r.URL.Query()
+	tag := q.Get(guac.TagParam)
+	q.Del(guac.TagParam) // after the handoff the sign-in is that session's: no second round
+	next := r.URL.EscapedPath()
+	if len(q) > 0 {
+		next += "?" + q.Encode()
+	}
+	if len(next) > 8192 || len(tag) > 64 {
+		// Kept in memory until the console answers: bounded (a connect link
+		// is well under 4 KiB).
+		s.fail(w, r, apierr.BadRequest(apierr.CodeValidation, "This address is too long to open a remote session from."))
+		return
+	}
+	code := s.GuacHost.Start(w, next, tag)
+	if code == "" {
+		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "Too many remote sessions are being opened at once. Try again in a moment."))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, console+guac.ConsolePath+"?"+url.Values{"c": {code}}.Encode(), http.StatusSeeOther)
+}
+
+// guacHostRedeem finishes a handoff on the Guacamole host (guac.Host step 3)
+// and audits it, once, either way.
+func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !topLevel(r) {
+		s.guacHandoffDenied(w, r, "not_navigation", "")
+		return
+	}
+	o, next, reason := s.GuacHost.Redeem(w, r)
+	if reason != "" {
+		s.guacHandoffDenied(w, r, reason, o.UserID)
+		return
+	}
+	now := time.Now()
+	actor, reason := s.guacHostLive(o, now, now)
+	if reason != "" {
+		s.guacHandoffDenied(w, r, reason, o.UserID)
+		return
+	}
+	if !strings.HasPrefix(next, guacPrefix) || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
+		next = guacPrefix
+	}
+	if s.GuacHost.SignIn(w, r, o) == nil {
+		s.fail(w, r, apierr.New(http.StatusServiceUnavailable, apierr.CodeUnavailable, "Too many people are signed in to remote sessions. Try again later."))
+		return
+	}
+	ctx := authz.WithActor(r.Context(), actor)
+	s.Audit.Record(ctx, "session.guacamole_handoff", audit.Success, "user:"+o.UserID, map[string]any{"host": s.GuacHost.Name})
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// guacHostLive is the per-request check of a Guacamole host sign-in: the
+// console session it came from must still be one the console would accept
+// (user present and enabled, same session generation — Sign out and every
+// access change bump it —, held by the sign-in ledger, within the idle and
+// absolute limits). It returns the user as an actor, or why not.
+func (s *Server) guacHostLive(o guac.Owner, lastUsed, now time.Time) (*authz.Actor, string) {
+	var actor *authz.Actor
+	reason := ""
+	s.Store.View(func(st *model.State) {
+		u, ok := st.Users[o.UserID]
+		switch {
+		case !ok:
+			reason = "user_deleted"
+		case u.Disabled:
+			reason = "user_disabled"
+		case u.SessionGen != o.Gen:
+			reason = "sessions_ended"
+		case !auth.SignInHeld(st, o.UserID, o.SID, o.IssuedAt, now):
+			reason = "session_ended"
+		case !o.IssuedAt.IsZero() && st.Settings.SessionAbsoluteHours > 0 &&
+			now.Sub(o.IssuedAt) > time.Duration(st.Settings.SessionAbsoluteHours)*time.Hour:
+			reason = "absolute_timeout"
+		case !o.IssuedAt.IsZero() && st.Settings.SessionIdleMinutes > 0 &&
+			now.Sub(lastUsed) > time.Duration(st.Settings.SessionIdleMinutes)*time.Minute:
+			reason = "idle_timeout"
+		default:
+			actor = authz.ActorOf(u)
+		}
+	})
+	return actor, reason
+}
+
+// sweepGuacHost frees the Guacamole host's ended sign-ins (each request
+// checks its own anyway); run with the session expiry job.
+func (s *Server) sweepGuacHost() {
+	if s.GuacHost == nil {
+		return
+	}
+	now := time.Now()
+	s.GuacHost.Sweep(func(o guac.Owner, lastUsed time.Time) string {
+		_, reason := s.guacHostLive(o, lastUsed, now)
+		return reason
+	})
+}

@@ -137,6 +137,17 @@ paths:
     post: { tags: [auth], security: [], summary: Same, for Apple's response_mode=form_post, responses: { "302": { description: redirect to UI } } }
   /auth/logout:
     post: { tags: [auth], summary: End session, responses: { "204": { description: logged out } } }
+  /auth/guacamole:
+    get:
+      tags: [auth]
+      summary: "Only with RH_GUAC_HOST (Guacamole on its own host, ADR-0022): the console's hop of the sign-in handoff. The Guacamole host sends a browser it has no sign-in for here, top level, with a one-time code (60 s); the browser's console session is then sent back with a one-time, single-use token (60 s) that signs it in on the Guacamole host only in the browser that started it, and only if the console sent that browser for this same session."
+      parameters:
+        - { name: c, in: query, required: true, schema: { type: string } }
+      responses:
+        "302": { description: "not signed in: to /auth/login (then the session page starts again)" }
+        "303": { description: "to https://<RH_GUAC_HOST>/__remotehound/guacamole?token=…" }
+        "403": { description: "AUTH_FORBIDDEN: expired, already used, confirmed by another console session, or not a top-level navigation (audited as session.guacamole_handoff)" }
+        "404": { description: "RH_GUAC_HOST is not set" }
 
   /api/v1/me:
     get:

@@ -90,6 +90,7 @@ var Keys = []Key{
 	{Name: "RH_SECRET_KEY_FILE", Help: "File holding RH_SECRET_KEY."},
 	{Name: "RH_GUAC_URL", Default: "http://guacamole:8080/guacamole", Help: "Internal URL of the Guacamole web app."},
 	{Name: "RH_SERVICE_DOMAIN", Default: "", Help: "Domain for web pages on devices (ADR-0020), e.g. rh-services.net: each approved http/https service gets <random>.<domain>. Must be a separate registrable domain from RH_PUBLIC_URL's host, with wildcard DNS to this server and on-demand TLS in Caddy. Empty: web services stay hidden."},
+	{Name: "RH_GUAC_HOST", Default: "", Help: "Optional: a host name of its own for Guacamole's web app, e.g. guac.example.com (https, port 443, like RH_PUBLIC_URL). Set, Guacamole's pages are served only there, signed in by a one-time handoff from the console, so a script flaw in Guacamole cannot act as the console user; the console's own /guacamole path then only redirects. Needs DNS and a TLS site for the name (see deploy/Caddyfile). A separate registrable domain (guac-rh.net for rh.example.com) is strongest; a sibling name works too. Empty: Guacamole stays on the console's own host, as before."},
 	{Name: "RH_GUAC_PUBLIC_PATH", Default: "/guacamole", Help: "Path under RH_PUBLIC_URL where RemoteHound proxies Guacamole. Must equal the path of RH_GUAC_URL."},
 	{Name: "RH_GUAC_JSON_SECRET", Secret: true, Help: "32 hex chars: the JSON_SECRET_KEY given to the guacamole container. Or RH_GUAC_JSON_SECRET_FILE."},
 	{Name: "RH_GUAC_JSON_SECRET_FILE", Help: "File holding RH_GUAC_JSON_SECRET."},
@@ -209,6 +210,7 @@ type Config struct {
 	GuacURL             *url.URL
 	GuacPublicPath      string
 	ServiceDomain       string // RH_SERVICE_DOMAIN, lower case ("" = web services off)
+	GuacHost            string // RH_GUAC_HOST, lower case host[:port] ("" = Guacamole on the console's host)
 	GuacJSONSecret      string
 	GuacJSONSecretFile  string
 	GuacdAddr           string
@@ -233,6 +235,31 @@ func Lookup(name string) (string, bool) { return os.LookupEnv(name) }
 
 // Development reports whether the process runs in development mode.
 func (c *Config) Development() bool { return c.Env == "development" }
+
+// guacHostProblem says what is wrong with RH_GUAC_HOST ("" = nothing): a host
+// name (an optional :port for development), never the console's own name nor
+// one the web-pages proxy (RH_SERVICE_DOMAIN) would answer for.
+func guacHostProblem(host, console, serviceDomain string) string {
+	name := host
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		name = h
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "the port must be a number from 1 to 65535"
+		}
+	}
+	if !validate.HostnameOK(name) || !strings.Contains(name, ".") || strings.Contains(name, "..") || net.ParseIP(name) != nil {
+		return "must be a host name such as guac.example.com (no scheme, path or IP address)"
+	}
+	if strings.EqualFold(name, console) {
+		// Cookies ignore the port: another port on the console's name is not
+		// a separate origin for them.
+		return "must be another host name than RH_PUBLIC_URL's (another port is not enough): the point is a separate origin for Guacamole"
+	}
+	if serviceDomain != "" && (name == serviceDomain || strings.HasSuffix(name, "."+serviceDomain)) {
+		return "must not be under RH_SERVICE_DOMAIN (those names belong to device web pages)"
+	}
+	return ""
+}
 
 // Load reads and validates the environment. lookup is os.LookupEnv in
 // production and a map in tests.
@@ -299,6 +326,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		SecretKeyFile:       get("RH_SECRET_KEY_FILE"),
 		GuacPublicPath:      strings.TrimRight(get("RH_GUAC_PUBLIC_PATH"), "/"),
 		ServiceDomain:       strings.TrimSuffix(strings.ToLower(get("RH_SERVICE_DOMAIN")), "."),
+		GuacHost:            strings.TrimSuffix(strings.ToLower(strings.TrimSpace(get("RH_GUAC_HOST"))), "."),
 		GuacJSONSecret:      get("RH_GUAC_JSON_SECRET"),
 		GuacJSONSecretFile:  get("RH_GUAC_JSON_SECRET_FILE"),
 		GuacdAddr:           get("RH_GUACD_ADDR"),
@@ -361,6 +389,11 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if c.ServiceDomain != "" && c.PublicURL != nil && !validate.ServiceDomainSeparate(c.ServiceDomain, c.PublicURL.Hostname()) {
 		bad("RH_SERVICE_DOMAIN", "must be a host name on a separate registrable domain from RH_PUBLIC_URL (e.g. rh-services.net for rh.example.com), never the console's host, a domain under it or its parent")
+	}
+	if c.GuacHost != "" && c.PublicURL != nil {
+		if msg := guacHostProblem(c.GuacHost, c.PublicURL.Hostname(), c.ServiceDomain); msg != "" {
+			bad("RH_GUAC_HOST", msg)
+		}
 	}
 	if u, err := parseHTTPURL(get("RH_GUAC_URL"), true); err != nil {
 		bad("RH_GUAC_URL", err.Error())

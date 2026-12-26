@@ -54,6 +54,9 @@ Status: v0.1 design + foundation. Built to the
 publishes their ports. The only published ports are 443 (caddy) and the SSH tunnel port (2222 by
 default). RemoteHound is the single front door — every browser request to Guacamole passes through
 RemoteHound's session check first (defense in depth on top of Guacamole's own token).
+With the optional `RH_GUAC_HOST` ([ADR-0022](adr/0022-guacamole-own-host.md)) that proxy answers on a host name of
+its own instead of the console's: the console only redirects page loads there, and the Guacamole host signs the
+browser in by a one-time handoff from the console and re-checks the console session on every request.
 
 ## 3. Key decisions (ADRs in `docs/adr/`)
 
@@ -142,6 +145,9 @@ RemoteHound's session check first (defense in depth on top of Guacamole's own to
     at a time): web-page links bound to the console session, https certificates remembered on first use, downloadable
     SSH certificates for terminal access, SFTP for certificate sign-in sessions, and `remotehound-services` on
     Windows (`remotehound-services.ps1`, Windows client 8; not yet tried on a real Windows machine).
+24. **Guacamole on a host name of its own** ([ADR-0022](adr/0022-guacamole-own-host.md); optional, `RH_GUAC_HOST`):
+    Guacamole's web app off the console's origin, so a script flaw in it cannot act as the console user. Signed in
+    there by a sealed, single-use, 60 s handoff bound to the browser and the console session; host-only cookie.
 
 ## 4. Components inside the binary
 
