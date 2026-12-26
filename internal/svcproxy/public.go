@@ -260,6 +260,7 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 	ph := p.publicHooks()
 	gone := func() {
 		countPublic("unknown")
+		clearSite(w) // a link that ended (or none): drop what its page stored, service workers too
 		p.publicPage(w, http.StatusNotFound, "This link has ended", "This shared page is no longer available. Ask the person who shared it for a new link.")
 	}
 	if ph == nil {
@@ -328,6 +329,10 @@ func (p *Proxy) servePublic(w http.ResponseWriter, r *http.Request, label string
 		return
 	}
 	g := p.publicGrant(pt, label, now)
+	if serviceWorker(r) {
+		p.refuseServiceWorker(w, g)
+		return
+	}
 	select {
 	case g.slots <- struct{}{}:
 	default:

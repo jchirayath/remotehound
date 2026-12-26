@@ -387,3 +387,42 @@ func TestPublicRateTableBounds(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestPublicServiceWorkerRefusedAndClearedOnEnd(t *testing.T) {
+	var reached int
+	var mu sync.Mutex
+	p, h, key := setupPublic(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reached++
+		mu.Unlock()
+		if r.URL.Path == "/go" {
+			http.Redirect(w, r, "http://127.0.0.1:8123/there", http.StatusFound)
+			return
+		}
+		io.WriteString(w, "ok")
+	}))
+	ck := visit(t, p, key)
+	if w := do(p, "GET", pubURL("/sw.js"), map[string]string{"Cookie": ck, "Service-Worker": "script", "Sec-Fetch-Site": "same-origin"}); w.Code != http.StatusForbidden {
+		t.Fatalf("service worker on a public link: %d", w.Code)
+	}
+	mu.Lock()
+	n := reached
+	mu.Unlock()
+	if n != 0 {
+		t.Fatal("a service worker script request reached the device")
+	}
+	if w := do(p, "GET", pubURL("/go"), map[string]string{"Cookie": ck}); w.Code != 302 || w.Header().Get("Location") != pubURL("/there") {
+		t.Fatalf("local redirect on a public link: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// Revoked: the link's host tells the browser to drop its storage.
+	p.EndPublic("pub_1", "revoked")
+	h.pmu.Lock()
+	h.plive = "revoked"
+	h.pmu.Unlock()
+	if w := do(p, "GET", pubURL("/"), map[string]string{"Cookie": ck}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+}

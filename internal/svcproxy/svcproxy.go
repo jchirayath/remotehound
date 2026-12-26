@@ -15,8 +15,17 @@
 // Toward the browser the proxy removes Strict-Transport-Security (a device
 // must not pin the whole service domain), Set-Cookie with a Domain attribute
 // (a service must not set cookies for another) or with the proxy's own
-// cookie name, and Alt-Svc; it adds X-Robots-Tag: noindex. Bodies are
-// streamed, never rewritten. WebSockets pass through.
+// cookie name, and Alt-Svc; it adds X-Robots-Tag: noindex. A Location that
+// points at the device's own address for the service (localhost, 127.0.0.1,
+// [::1] or its target, on the target's port) is pointed at the service's
+// host instead. Bodies are streamed, never rewritten. WebSockets pass
+// through.
+//
+// No page may install a service worker on its host (a request with
+// Service-Worker: script is refused): one would keep answering for the page
+// after access ended, where the proxy no longer sees the requests. When a
+// sign-in or public link has ended, the host's answers carry
+// Clear-Site-Data: "storage", which also unregisters any service worker.
 package svcproxy
 
 import (
@@ -177,7 +186,8 @@ type grant struct {
 	connMu    sync.Mutex
 	conns     map[net.Conn]struct{}
 	ended     atomic.Bool
-	publicID  string // a public link's proxy (public.go): its link ID
+	swLogged  atomic.Bool // a refused service worker was logged for this sign-in or link
+	publicID  string      // a public link's proxy (public.go): its link ID
 	// ADR-0021 5b: the changed certificate last shown on the warning page,
 	// and the one the person chose to continue with.
 	certPending atomic.Pointer[CertChangedError]
@@ -327,13 +337,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g := p.grantOf(r, label)
 	if g == nil {
+		clearSite(w) // ended (revoked, signed out, expired) or never signed in here
 		p.signedOut(w, r, "no_sign_in")
 		return
 	}
 	now := p.now()
 	if reason := p.check(g, t, now); reason != "" {
 		p.end(g, reason)
+		clearSite(w)
 		p.signedOut(w, r, reason)
+		return
+	}
+	if serviceWorker(r) {
+		p.refuseServiceWorker(w, g)
 		return
 	}
 	select {
@@ -716,10 +732,16 @@ func (p *Proxy) newGrantWith(o Owner, t Target, label string, expires, now time.
 				pr.Out.Header.Set("X-Forwarded-Proto", "https")
 			}
 		},
-		Transport:      tr,
-		FlushInterval:  -1,
-		ErrorLog:       slog.NewLogLogger(logx.L().Handler(), slog.LevelDebug),
-		ModifyResponse: func(res *http.Response) error { cleanResponse(res.Header, cookieName); return nil },
+		Transport:     tr,
+		FlushInterval: -1,
+		ErrorLog:      slog.NewLogLogger(logx.L().Handler(), slog.LevelDebug),
+		ModifyResponse: func(res *http.Response) error {
+			cleanResponse(res.Header, cookieName)
+			if loc := res.Header.Get("Location"); loc != "" {
+				res.Header.Set("Location", rewriteLocation(loc, t, p.URL(label)))
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			var ce *CertChangedError
 			if errors.As(err, &ce) {
@@ -850,6 +872,93 @@ func cleanResponse(h http.Header, cookieName string) {
 	}
 	h.Set("X-Robots-Tag", "noindex, nofollow")
 }
+
+// rewriteLocation points a redirect at the device's own address for the
+// service (localhost, 127.0.0.1, [::1] or the target host as the device
+// reported it, on the target's port; http or https, with or without a
+// scheme) at origin, the service's host, keeping path, query and fragment
+// as they were. A page that builds absolute redirects from its own address
+// would otherwise send the browser to the person's own machine. Any other
+// host or port, a relative Location and anything unparsable are left alone.
+func rewriteLocation(loc string, t Target, origin string) string {
+	scheme, rest := "", ""
+	if strings.HasPrefix(loc, "//") { // network-path reference: the device's own scheme
+		scheme, rest = t.Kind, loc[2:]
+	} else {
+		s, r, ok := strings.Cut(loc, "://")
+		if !ok {
+			return loc
+		}
+		scheme, rest = strings.ToLower(s), r
+	}
+	if scheme != "http" && scheme != "https" {
+		return loc
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, tail := rest[:end], rest[end:]
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		authority = authority[i+1:] // user info in a redirect is dropped with the host
+	}
+	host, port := authority, ""
+	if h, pt, err := net.SplitHostPort(authority); err == nil {
+		host, port = h, pt
+	} else if strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]") {
+		host = authority[1 : len(authority)-1]
+	} else if strings.Contains(authority, ":") {
+		return loc
+	}
+	n := 80
+	if scheme == "https" {
+		n = 443
+	}
+	if port != "" {
+		v, err := strconv.Atoi(port)
+		if err != nil || v < 1 || v > 65535 {
+			return loc
+		}
+		n = v
+	}
+	if n != t.TargetPort {
+		return loc
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	own := strings.TrimSuffix(strings.ToLower(strings.Trim(t.TargetHost, "[]")), ".")
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" && (own == "" || host != own) {
+		return loc
+	}
+	return origin + tail
+}
+
+// serviceWorker reports whether r is a browser fetching a service worker's
+// script (to register or update it).
+func serviceWorker(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Service-Worker")), "script")
+}
+
+// refuseServiceWorker answers a service worker's script with 403: nothing
+// reaches the device. Counted every time, logged once per sign-in or link
+// (a page may try at every load).
+func (p *Proxy) refuseServiceWorker(w http.ResponseWriter, g *grant) {
+	if g.publicID != "" {
+		countPublic("service_worker")
+	} else {
+		metrics.Default.Inc("remotehound_webproxy_requests_total", "Requests to device web pages (ADR-0020).", "outcome", "service_worker")
+	}
+	if g.swLogged.CompareAndSwap(false, true) {
+		logx.L().Info("Device web page tried to install a service worker; refused", logx.Event("webproxy.service_worker_denied"),
+			slog.String("app.device.id", g.target.DeviceID), slog.String("app.service", g.target.ServiceID), slog.String("app.link.id", g.publicID))
+	}
+	p.pageWith(w, http.StatusForbidden, "Not allowed", "Pages opened through RemoteHound cannot install a service worker.", g.publicID == "")
+}
+
+// clearSite tells the browser to drop everything the page's host stored:
+// local storage, IndexedDB, caches and service worker registrations. It is
+// scoped to the origin (this host), unlike "cookies", which would reach every
+// host under the service domain.
+func clearSite(w http.ResponseWriter) { w.Header().Set("Clear-Site-Data", `"storage"`) }
 
 // hasDomainAttr catches a Domain attribute the parser might not report
 // (an empty or odd value still scopes the cookie in some browsers).

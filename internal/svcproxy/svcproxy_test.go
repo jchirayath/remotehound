@@ -681,3 +681,127 @@ func TestWayBackForAnotherService(t *testing.T) {
 		t.Fatalf("audited: %v", h.denied)
 	}
 }
+
+// A device page may not install a service worker on its host: one would
+// keep answering for the page (from its cache, or by script) after the
+// sign-in ended, where the proxy no longer sees the requests.
+func TestServiceWorkerScriptsRefused(t *testing.T) {
+	var reached atomic.Int32
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		io.WriteString(w, "self.addEventListener('fetch', e => {})")
+	}))
+	ck := signIn(t, p, h)
+	sw := "https://" + label + ".rh-services.net/sw.js"
+	for _, v := range []string{"script", "Script"} {
+		w := do(p, "GET", sw, map[string]string{"Cookie": ck, "Service-Worker": v, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "serviceworker"})
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "addEventListener") {
+			t.Fatalf("Service-Worker: %s: %d %s", v, w.Code, w.Body)
+		}
+	}
+	if reached.Load() != 0 {
+		t.Fatal("a service worker script request reached the device")
+	}
+	// The same script fetched as a plain script still loads.
+	if w := do(p, "GET", sw, map[string]string{"Cookie": ck, "Sec-Fetch-Site": "same-origin"}); w.Code != 200 || reached.Load() != 1 {
+		t.Fatalf("plain script: %d", w.Code)
+	}
+	// Not a sign-in check: someone signed out is told so, as before.
+	if w := do(p, "GET", sw, map[string]string{"Service-Worker": "script"}); w.Code != http.StatusForbidden || reached.Load() != 1 {
+		t.Fatalf("signed out: %d", w.Code)
+	}
+}
+
+// When a sign-in ends, the next answer on the page's host tells the browser
+// to drop the host's storage, which unregisters any service worker there.
+func TestClearSiteDataWhenAccessEnds(t *testing.T) {
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	page := "https://" + label + ".rh-services.net/"
+	ck := signIn(t, p, h)
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("live: %d %v", w.Code, w.Header())
+	}
+	// Revoked (sign out, access change): the grant is gone.
+	p.RevokeUser(owner.UserID, "signed_out")
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after revoke: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	// Ended by the per-request check.
+	ck = signIn(t, p, h)
+	h.set(func(h *fakeHooks) { h.live = "no_access" })
+	if w := do(p, "GET", page, map[string]string{"Cookie": ck}); w.Code != 403 || w.Header().Get("Clear-Site-Data") != `"storage"` {
+		t.Fatalf("after access ended: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	h.set(func(h *fakeHooks) { h.live = "" })
+	// A spent link does not wipe a page someone may still be signed in to.
+	link, _ := p.Mint(owner, h.target, label)
+	do(p, "GET", link, nil)
+	if w := do(p, "GET", link, nil); w.Code != 403 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("spent link: %d %q", w.Code, w.Header().Get("Clear-Site-Data"))
+	}
+	// The device cannot send one itself (it would apply to the whole site).
+	p2, h2, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+	}))
+	ck = signIn(t, p2, h2)
+	if w := do(p2, "GET", page, map[string]string{"Cookie": ck}); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
+		t.Fatalf("device's own Clear-Site-Data passed: %v", w.Header())
+	}
+}
+
+func TestLocationToTheDeviceItselfRewritten(t *testing.T) {
+	const origin = "https://" + label + ".rh-services.net"
+	for _, tc := range []struct {
+		kind, host string
+		port       int
+		loc, want  string
+	}{
+		{"http", "localhost", 8123, "http://localhost:8123/a/b?c=1&d=%2F#frag", origin + "/a/b?c=1&d=%2F#frag"},
+		{"http", "localhost", 8123, "http://127.0.0.1:8123/x", origin + "/x"},
+		{"http", "localhost", 8123, "http://[::1]:8123/x?y", origin + "/x?y"},
+		{"http", "localhost", 8123, "http://LocalHost:8123", origin},
+		{"http", "localhost", 8123, "https://localhost:8123/tls", origin + "/tls"},
+		{"http", "localhost", 8123, "//localhost:8123/net-path", origin + "/net-path"},
+		{"http", "localhost", 8123, "http://user:pw@localhost:8123/u", origin + "/u"},
+		{"http", "printer.lan", 8123, "http://printer.lan:8123/p", origin + "/p"},
+		{"http", "printer.lan", 8123, "http://PRINTER.lan:8123/p", origin + "/p"},
+		{"http", "192.168.1.20", 80, "http://192.168.1.20/p", origin + "/p"},
+		{"http", "192.168.1.20", 80, "http://192.168.1.20:80/p", origin + "/p"},
+		{"https", "nas.lan", 443, "https://nas.lan/login", origin + "/login"},
+		{"https", "localhost", 5001, "https://localhost:5001/", origin + "/"},
+		{"http", "::1", 8123, "http://[::1]:8123/v6", origin + "/v6"},
+		// Untouched: another host, another port, relative, junk.
+		{"http", "localhost", 8123, "https://example.com/x", "https://example.com/x"},
+		{"http", "localhost", 8123, "https://localhost.example.com:8123/x", "https://localhost.example.com:8123/x"},
+		{"http", "localhost", 8123, "http://localhost:9999/x", "http://localhost:9999/x"},
+		{"http", "localhost", 8123, "http://localhost/x", "http://localhost/x"},
+		{"http", "localhost", 8123, "https://localhost/x", "https://localhost/x"},
+		{"http", "printer.lan", 8123, "http://other.lan:8123/x", "http://other.lan:8123/x"},
+		{"http", "localhost", 8123, "/relative?q=1", "/relative?q=1"},
+		{"http", "localhost", 8123, "relative", "relative"},
+		{"http", "localhost", 8123, "ftp://localhost:8123/x", "ftp://localhost:8123/x"},
+		{"http", "localhost", 8123, "http://localhost:8123x/", "http://localhost:8123x/"},
+	} {
+		tg := Target{Kind: tc.kind, TargetHost: tc.host, TargetPort: tc.port}
+		if got := rewriteLocation(tc.loc, tg, origin); got != tc.want {
+			t.Errorf("%s %s:%d %q -> %q, want %q", tc.kind, tc.host, tc.port, tc.loc, got, tc.want)
+		}
+	}
+	// Through the proxy, signed in.
+	p, h, _ := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			http.Redirect(w, r, "http://localhost:8123/home?x=1#top", http.StatusFound)
+		default:
+			http.Redirect(w, r, "https://idp.example.com/authorize?redirect_uri=http://localhost:8123/cb", http.StatusFound)
+		}
+	}))
+	ck := signIn(t, p, h)
+	if w := do(p, "GET", origin+"/login", map[string]string{"Cookie": ck}); w.Code != 302 || w.Header().Get("Location") != origin+"/home?x=1#top" {
+		t.Fatalf("local redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := do(p, "GET", origin+"/sso", map[string]string{"Cookie": ck}); w.Code != 302 ||
+		w.Header().Get("Location") != "https://idp.example.com/authorize?redirect_uri=http://localhost:8123/cb" {
+		t.Fatalf("external redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
