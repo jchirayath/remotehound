@@ -65,6 +65,7 @@ const (
 	ActOpeningClose        = "firewall.opening_close"
 	ActDeviceDelete        = "device.delete"
 	ActDeviceDisable       = "device.disable"
+	ActDeviceEnable        = "device.enable"              // re-enabling a disabled device lets its key back in
 	ActUserRole            = "user.role"                  // changing a role, or creating an admin
 	ActUserDelete          = "user.delete"                //
 	ActUserPasskeysReset   = "user.passkeys_reset"        // an admin removing someone's passkeys
@@ -147,6 +148,7 @@ var Actions = []Action{
 	{ActOpeningClose, "Close a knock opening"},
 	{ActDeviceDelete, "Delete a device"},
 	{ActDeviceDisable, "Disable a device"},
+	{ActDeviceEnable, "Enable a disabled device again"},
 	{ActUserRole, "Change a user's role, or add an admin"},
 	{ActUserDelete, "Delete a user"},
 	{ActUserPasskeysReset, "Remove another user's passkeys"},

@@ -1986,7 +1986,9 @@ func (s *Service) CreateSet(ctx context.Context, a *authz.Actor, name string, de
 
 // DeleteSet removes a saved set (schedules naming it then resolve to nothing).
 // Like the list, a set exists for a only when a is an admin or can see one of
-// its devices (404 otherwise); deleting it takes tasks.run on one of them.
+// its devices (404 otherwise); deleting it takes tasks.run on every one of its
+// devices (403 otherwise: a set naming a device you may not run tasks on is
+// not yours to remove).
 func (s *Service) DeleteSet(ctx context.Context, a *authz.Actor, id string) error {
 	err := s.Store.Update(func(st *model.State) error {
 		set, ok := st.TaskSets[id]
@@ -1994,19 +1996,18 @@ func (s *Service) DeleteSet(ctx context.Context, a *authz.Actor, id string) erro
 			return apierr.NotFound(apierr.CodeTaskNotFound, "No saved set with that ID.")
 		}
 		if !a.IsAdmin() {
-			seen, run := false, false
+			var groups []string
 			for _, did := range set.DeviceIDs {
 				if d, ok := st.Devices[did]; ok {
-					r := authz.Resource{GroupID: d.GroupID}
-					seen = seen || authz.Can(a, authz.TasksRead, r)
-					run = run || authz.Can(a, authz.TasksRun, r)
+					groups = append(groups, d.GroupID)
 				}
 			}
+			seen, deletable := setAccess(groups, func(action string, r authz.Resource) bool { return authz.Can(a, action, r) })
 			if !seen {
 				return apierr.NotFound(apierr.CodeTaskNotFound, "No saved set with that ID.")
 			}
-			if !run {
-				return apierr.Forbidden("Your role cannot change this set. Ask an admin.")
+			if !deletable {
+				return apierr.Forbidden("Deleting a saved set takes permission to run tasks on every device in it. Ask an admin.")
 			}
 		}
 		delete(st.TaskSets, id)
@@ -2016,6 +2017,19 @@ func (s *Service) DeleteSet(ctx context.Context, a *authz.Actor, id string) erro
 		s.Audit.Record(ctx, "task.set_delete", audit.Success, "task_set:"+id, nil)
 	}
 	return err
+}
+
+// setAccess decides DeleteSet over the groups of a set's devices that still
+// exist: seen when can(tasks.read) on one of them, deletable when it is seen
+// and can(tasks.run) on every one of them.
+func setAccess(groups []string, can func(action string, r authz.Resource) bool) (seen, deletable bool) {
+	all := true
+	for _, g := range groups {
+		r := authz.Resource{GroupID: g}
+		seen = seen || can(authz.TasksRead, r)
+		all = all && can(authz.TasksRun, r)
+	}
+	return seen, seen && all
 }
 
 var _ tunnel.Tasks = (*Service)(nil)

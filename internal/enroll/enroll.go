@@ -254,8 +254,9 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 	return res, nil
 }
 
-// List returns enrollments visible to the actor, newest first.
-func (s *Service) List(a *authz.Actor, state string, pageSize int, token string) ([]View, string) {
+// List returns enrollments visible to the actor, newest first
+// (BAD_PAGE_TOKEN for an unknown token).
+func (s *Service) List(a *authz.Actor, state string, pageSize int, token string) ([]View, string, error) {
 	now := time.Now().UTC()
 	var all []*model.Enrollment
 	present := map[string]*model.Device{} // devices that still exist, for DeviceDeleted
@@ -279,13 +280,16 @@ func (s *Service) List(a *authz.Actor, state string, pageSize int, token string)
 		}
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.After(all[j].CreatedAt) })
-	page, next := store.PageOf(all, func(e *model.Enrollment) string { return e.ID }, pageSize, token)
+	page, next, err := store.PageOf(all, func(e *model.Enrollment) string { return e.ID }, pageSize, token)
+	if err != nil {
+		return nil, "", err
+	}
 	out := make([]View, len(page))
 	for i, e := range page {
 		out[i] = toView(e, now, a.UserID, present)
 		out[i].CreatedByName = names[out[i].CreatedBy]
 	}
-	return out, next
+	return out, next, nil
 }
 
 // Get returns one enrollment the actor may see.
@@ -304,6 +308,11 @@ func (s *Service) Get(a *authz.Actor, id string) (View, error) {
 	return *out, nil
 }
 
+// canSee: e is in the actor's list (its group's, or one they created).
+func canSee(a *authz.Actor, e *model.Enrollment) bool {
+	return authz.SeesGroup(a, e.GroupID) || e.CreatedBy == a.UserID
+}
+
 // canDelete: the actor may revoke or remove e.
 func canDelete(a *authz.Actor, e *model.Enrollment) bool {
 	return authz.Can(a, authz.EnrollmentDelete, authz.Resource{GroupID: e.GroupID}) || e.CreatedBy == a.UserID
@@ -315,8 +324,11 @@ func (s *Service) Revoke(ctx context.Context, a *authz.Actor, id string) error {
 	var state string
 	err := s.Store.Update(func(x *model.State) error {
 		e, ok := x.Enrollments[id]
-		if !ok || !canDelete(a, e) {
+		if !ok || !canSee(a, e) {
 			return apierr.NotFound(apierr.CodeNotFound, "No enrollment code with that ID.")
+		}
+		if !canDelete(a, e) { // visible, so 403, not 404
+			return apierr.Forbidden(apierr.ForbiddenDetail)
 		}
 		state = e.State(time.Now().UTC())
 		delete(x.Enrollments, id)
@@ -355,7 +367,7 @@ func (s *Service) Update(ctx context.Context, a *authz.Actor, id string, name, g
 	var out View
 	err := s.Store.Update(func(x *model.State) error {
 		e, ok := x.Enrollments[id]
-		if !ok || !(authz.SeesGroup(a, e.GroupID) || e.CreatedBy == a.UserID) {
+		if !ok || !canSee(a, e) {
 			return apierr.NotFound(apierr.CodeNotFound, "No enrollment code with that ID.")
 		}
 		if !canDelete(a, e) {

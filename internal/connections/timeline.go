@@ -109,14 +109,18 @@ func (r *Recorder) Timelines(devs []Device, span time.Duration) []Timeline {
 }
 
 // Connections returns a page of the device's connections, newest first, and
-// the total. The caller has checked that the actor may read the device.
-func (r *Recorder) Connections(deviceID string, pageSize int, token string) ([]Connection, string, int) {
+// the total (BAD_PAGE_TOKEN for an unknown token). The caller has checked that
+// the actor may read the device.
+func (r *Recorder) Connections(deviceID string, pageSize int, token string) ([]Connection, string, int, error) {
 	h := r.view(deviceID)
 	newest := make([]record, 0, len(h.Conns))
 	for _, c := range slices.Backward(h.Conns) {
 		newest = append(newest, c)
 	}
-	page, next := store.PageOf(newest, func(c record) string { return c.ID }, pageSize, token)
+	page, next, err := store.PageOf(newest, func(c record) string { return c.ID }, pageSize, token)
+	if err != nil {
+		return nil, "", 0, err
+	}
 	out := make([]Connection, len(page))
 	for i, c := range page {
 		out[i] = Connection{ID: c.ID, StartedAt: c.Start, Reason: c.Reason, ClientAddress: c.Addr, ClientVersion: c.Version}
@@ -124,7 +128,7 @@ func (r *Recorder) Connections(deviceID string, pageSize int, token string) ([]C
 			out[i].EndedAt = &c.End
 		}
 	}
-	return out, next, len(newest)
+	return out, next, len(newest), nil
 }
 
 type interval struct{ start, end time.Time }

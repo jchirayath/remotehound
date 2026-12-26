@@ -4,7 +4,7 @@
  *
  * Data: session.me (identities[], providers[]) refreshed from GET /api/v1/me; PUT /api/v1/me/preferences;
  * linking is a full navigation to /auth/link/{provider}; DELETE /api/v1/me/identities/{provider}
- * (409 LAST_ADMIN when it is your last method); GET/PUT/DELETE /api/v1/me/credentials[/{device_id}/{service}].
+ * (409 LAST_IDENTITY when it is your only method); GET/PUT/DELETE /api/v1/me/credentials[/{device_id}/{service}].
  * Passkeys (ADR-0009): GET /api/v1/me/passkeys; add = passkeys.register() in lib/api.js; PATCH (rename)
  * and DELETE /api/v1/me/passkeys/{id} (deleting asks for step-up, handled by lib/api.js).
  * Terminal access (ADR-0020 §4, admins): profile-terminal.js.
@@ -14,7 +14,7 @@ import { icon } from '../lib/icons.js'
 import { api, passkeys } from '../lib/api.js'
 import { passkeyFailure, passkeyKind } from '../lib/stepup-data.js'
 import { session, can } from '../lib/session.js'
-import { fieldHelp } from '../lib/help.js'
+import { fieldHelp, errorHelp } from '../lib/help.js'
 import { setTheme, currentTheme, MODES } from '../lib/theme.js'
 import { page, segmented, grid, button, iconButton, linkButton, badge, relTime, confirmDialog, toast, toastError, skeleton, errorState, emptyState, banner, deviceLink, toggle, field, drawer, formError, kv, applyFieldErrors } from '../lib/ui.js'
 import { serviceLabel, deviceLabels } from '../lib/format.js'
@@ -84,8 +84,8 @@ export default function render(ctx) {
       Object.assign(me, { identities: r.data.identities || [], providers: r.data.providers || [] })
       paintMethods()
     } catch (err) {
-      // 409 LAST_ADMIN here means "this is your last sign-in method": show the server's message.
-      if (err.status === 409) toast('This sign-in method cannot be removed', { tone: 'warning', detail: err.detail || fieldHelp('profile.last_method'), requestId: err.requestId })
+      // 409 LAST_IDENTITY: this is your only sign-in method. Show the server's message.
+      if (err.code === 'LAST_IDENTITY') toast(errorHelp('LAST_IDENTITY')?.title || 'This is your only way to sign in', { tone: 'warning', detail: err.detail || fieldHelp('profile.last_method'), requestId: err.requestId })
       else toastError(err)
     }
   }

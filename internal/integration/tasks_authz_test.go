@@ -250,7 +250,9 @@ func TestTaskFetchedRunWithoutResultEndsInterrupted(t *testing.T) {
 
 // Saved sets are group-scoped like everything else in tasks: another group's
 // set is 404 (and stays), a viewer cannot create or delete one, and an
-// operator cannot save or delete one at all (tasks.run is admin-only).
+// operator cannot save or delete one at all (deleting takes tasks.run on
+// every device in the set; tasks.run is admin-only). A set they can see is
+// 403, never 404.
 func TestTaskSetsAreGroupScoped(t *testing.T) {
 	h := start(t)
 	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
@@ -264,7 +266,8 @@ func TestTaskSetsAreGroupScoped(t *testing.T) {
 	setOperatorsRun(t, h, true)
 
 	type setRec struct{ Data struct{ ID string } }
-	var labSet, opsSet, other setRec
+	var labSet, opsSet, other, mixed setRec
+	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "mixed", "device_ids": []string{ada.id, box.id}}, 201, &mixed)
 	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "lab", "device_ids": []string{box.id}}, 201, &labSet)
 	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "ops", "device_ids": []string{ada.id}}, 201, &opsSet)
 	h.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "other", "device_ids": []string{ada.id}}, 201, &other)
@@ -278,7 +281,7 @@ func TestTaskSetsAreGroupScoped(t *testing.T) {
 		return out
 	}
 
-	if got := ids(op); strings.Contains(strings.Join(got, ","), labSet.Data.ID) || len(got) != 2 {
+	if got := ids(op); strings.Contains(strings.Join(got, ","), labSet.Data.ID) || len(got) != 3 {
 		t.Fatalf("operator lists %v", got)
 	}
 	op.do("DELETE", "/api/v1/tasks/sets/"+labSet.Data.ID, nil, 404, nil)
@@ -294,6 +297,15 @@ func TestTaskSetsAreGroupScoped(t *testing.T) {
 
 	viewer.do("POST", "/api/v1/tasks/sets", map[string]any{"name": "x", "device_ids": []string{ada.id}}, 403, nil)
 	viewer.do("DELETE", "/api/v1/tasks/sets/"+opsSet.Data.ID, nil, 403, nil)
+	// A set across two groups is visible through the one device they see, and
+	// refused with 403 because they may not run tasks on all of it; it stays.
+	if st, b := op.call("DELETE", "/api/v1/tasks/sets/"+mixed.Data.ID, nil); st != 403 || code(b) != "AUTH_FORBIDDEN" {
+		t.Fatalf("operator deletes a set spanning another group: %d %v", st, b)
+	}
+	if got := ids(h); !strings.Contains(strings.Join(got, ","), mixed.Data.ID) {
+		t.Fatalf("refused delete removed the set: %v", got)
+	}
+	h.do("DELETE", "/api/v1/tasks/sets/"+mixed.Data.ID, nil, 204, nil)
 
 	h.do("DELETE", "/api/v1/tasks/sets/"+opsSet.Data.ID, nil, 204, nil)
 	h.do("DELETE", "/api/v1/tasks/sets/"+labSet.Data.ID, nil, 204, nil)

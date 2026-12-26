@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/metrics"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -424,14 +425,15 @@ func migrate(s *model.State) error {
 // ---- pagination helper shared by list endpoints (API-7) --------------------
 
 // Page applies cursor pagination over a sorted slice of IDs. The token is the
-// last ID of the previous page.
-func Page(ids []string, pageSize int, token string) (page []string, next string) {
+// last ID of the previous page; a token that names no item (removed, filtered
+// out, or aged out since) is a 400 BAD_PAGE_TOKEN, and the client loads the
+// list again from the first page.
+func Page(ids []string, pageSize int, token string) (page []string, next string, err error) {
 	return PageOf(ids, func(id string) string { return id }, pageSize, token)
 }
 
-// PageOf is Page over sorted items, id giving each item's ID. An unknown
-// token starts at the first item, as in Page.
-func PageOf[T any](items []T, id func(T) string, pageSize int, token string) (page []T, next string) {
+// PageOf is Page over sorted items, id giving each item's ID.
+func PageOf[T any](items []T, id func(T) string, pageSize int, token string) (page []T, next string, err error) {
 	if pageSize <= 0 {
 		pageSize = 50
 	}
@@ -440,18 +442,22 @@ func PageOf[T any](items []T, id func(T) string, pageSize int, token string) (pa
 	}
 	start := 0
 	if token != "" {
+		start = -1
 		for i, it := range items {
 			if id(it) == token {
 				start = i + 1
 				break
 			}
 		}
+		if start < 0 {
+			return nil, "", apierr.BadPageToken()
+		}
 	}
 	end := start + pageSize
 	if end >= len(items) {
-		return items[start:], ""
+		return items[start:], "", nil
 	}
-	return items[start:end], id(items[end-1])
+	return items[start:end], id(items[end-1]), nil
 }
 
 // Contains reports whether q (lower-cased) appears in any field (filter helper).

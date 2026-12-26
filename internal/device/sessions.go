@@ -110,11 +110,13 @@ func toSessionView(a *authz.Actor, ss *model.Session, st *model.State, now time.
 }
 
 // ListSessions returns the sessions the actor may see: their own, those shared
-// with them, and (admins) every session's metadata.
-func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, string, int) {
+// with them, and (admins) every session's metadata (BAD_PAGE_TOKEN for an
+// unknown token).
+func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, string, int, error) {
 	now := time.Now().UTC()
 	var out []SessionView
 	var next string
+	var err error
 	total := 0
 	s.Store.View(func(st *model.State) {
 		var all []*model.Session // the live state's: sorted and paged inside View
@@ -140,14 +142,16 @@ func (s *Service) ListSessions(a *authz.Actor, f SessionFilter) ([]SessionView, 
 		}
 		sort.Slice(all, func(i, j int) bool { return all[i].StartedAt.After(all[j].StartedAt) })
 		var page []*model.Session
-		page, next = store.PageOf(all, func(ss *model.Session) string { return ss.ID }, f.PageSize, f.PageToken)
+		if page, next, err = store.PageOf(all, func(ss *model.Session) string { return ss.ID }, f.PageSize, f.PageToken); err != nil {
+			return
+		}
 		out = make([]SessionView, len(page))
 		for i, ss := range page {
 			out[i] = toSessionView(a, ss, st, now) // only the page's views are built
 		}
 		total = len(all)
 	})
-	return out, next, total
+	return out, next, total, err
 }
 
 func (s *Service) sessionNotFound() error {

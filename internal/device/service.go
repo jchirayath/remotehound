@@ -742,8 +742,9 @@ type Filter struct {
 	PageToken string
 }
 
-// List returns the devices the actor may see, filtered, sorted and paged.
-func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
+// List returns the devices the actor may see, filtered, sorted and paged
+// (BAD_PAGE_TOKEN for a token that is no longer in the filtered list).
+func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int, error) {
 	var all []View
 	s.Store.View(func(st *model.State) {
 		byGroup := map[string][]*model.Device{}
@@ -791,10 +792,13 @@ func (s *Service) List(a *authz.Actor, f Filter) ([]View, string, int) {
 		all = kept
 	}
 	sortViews(all, f.OrderBy)
-	page, next := store.PageOf(all, func(v View) string { return v.ID }, f.PageSize, f.PageToken)
+	page, next, err := store.PageOf(all, func(v View) string { return v.ID }, f.PageSize, f.PageToken)
+	if err != nil {
+		return nil, "", 0, err
+	}
 	out := make([]View, len(page))
 	copy(out, page)
-	return out, next, len(all)
+	return out, next, len(all), nil
 }
 
 func sortViews(v []View, orderBy string) {
@@ -849,13 +853,27 @@ func deref(t *time.Time) time.Time {
 // cannot be probed (SEC-7).
 func (s *Service) Load(a *authz.Actor, action, id string) (*model.Device, error) {
 	d := s.Device(id)
-	if d == nil || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
-		return nil, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
-	}
-	if !authz.Can(a, action, authz.Resource{GroupID: d.GroupID}) {
-		return nil, apierr.Forbidden("Your role cannot do that on this device.")
+	if err := Gate(a, action, d); err != nil {
+		return nil, err
 	}
 	return d, nil
+}
+
+// ErrNotFound is the 404 for a device that does not exist or that the actor
+// cannot see (another group's): the two are never told apart.
+func ErrNotFound() error {
+	return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+}
+
+// Gate is authz.Check for device d (nil: none): 404 when the actor cannot
+// see it, 403 AUTH_FORBIDDEN when they can see it but may not do action.
+// Every device mutation uses it, so a viewer looking at the device is told
+// "not allowed", never "not found".
+func Gate(a *authz.Actor, action string, d *model.Device) error {
+	if d == nil {
+		return ErrNotFound()
+	}
+	return authz.Check(a, authz.DeviceRead, action, authz.Resource{GroupID: d.GroupID}, ErrNotFound())
 }
 
 // ---- mutations ------------------------------------------------------------------
@@ -873,9 +891,9 @@ type Patch struct {
 func (s *Service) Update(ctx context.Context, a *authz.Actor, id, etag string, p Patch) (View, error) {
 	var out *model.Device
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceUpdate, d); err != nil {
+			return err
 		}
 		if etag != d.ETag() {
 			return apierr.Precondition()
@@ -999,9 +1017,9 @@ func (s *Service) UpsertService(ctx context.Context, a *authz.Actor, id, kind st
 	}
 	var out *model.Device
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceUpdate, d); err != nil {
+			return err
 		}
 		for _, o := range d.Services {
 			if o.Kind != kind && o.RemotePort == in.RemotePort {
@@ -1098,9 +1116,9 @@ func (s *Service) SetRDPCertificate(ctx context.Context, a *authz.Actor, id, mod
 func (s *Service) DeleteService(ctx context.Context, a *authz.Actor, id, kind string) (View, error) {
 	var out *model.Device
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceUpdate, d); err != nil {
+			return err
 		}
 		// The certificate override and pin live on the service: removing it
 		// (and adding it again) would reset them, so whoever may not change
@@ -1133,9 +1151,9 @@ func (s *Service) DeleteService(ctx context.Context, a *authz.Actor, id, kind st
 func (s *Service) SetStatus(ctx context.Context, a *authz.Actor, id, status string) (View, error) {
 	var out *model.Device
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceUpdate, d); err != nil {
+			return err
 		}
 		d.Status = status
 		d.Touch(time.Now().UTC())
@@ -1156,9 +1174,9 @@ func (s *Service) SetStatus(ctx context.Context, a *authz.Actor, id, status stri
 // Delete removes the device, revokes its key and closes its tunnel.
 func (s *Service) Delete(ctx context.Context, a *authz.Actor, id string) error {
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceDelete, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceDelete, d); err != nil {
+			return err
 		}
 		RemoveFromState(st, id)
 		return nil

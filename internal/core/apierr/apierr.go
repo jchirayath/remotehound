@@ -94,7 +94,16 @@ const (
 	CodeTaskNotFound      = "TASK_NOT_FOUND"      // schedule, run, script or saved set (ADR-0007)
 	CodeTaskRunState      = "TASK_RUN_STATE"      // cancel / retry / delete not possible in this state
 	CodeClientUpdateState = "CLIENT_UPDATE_STATE" // signed client updates: no key, a version that is already there, too many
+	// CodeBadPageToken: a list's page_token names no item of that list (it
+	// was removed, filtered out, or aged out): load the list from page 1.
+	CodeBadPageToken = "BAD_PAGE_TOKEN"
+	// CodeLastIdentity: unlinking the only sign-in method a user has.
+	CodeLastIdentity = "LAST_IDENTITY"
 )
+
+// ForbiddenDetail is the 403 detail for a resource the actor can see but may
+// not change (authz.Check).
+const ForbiddenDetail = "You can see this, but your role cannot change it."
 
 // FieldError points at one invalid input field (JSON Pointer).
 type FieldError struct {
@@ -163,6 +172,11 @@ func Validation(fields []FieldError) *Error {
 	e := New(http.StatusBadRequest, CodeValidation, "Some fields need attention.")
 	e.Fields = fields
 	return e
+}
+
+// BadPageToken: the page_token is unknown or expired (API-7).
+func BadPageToken() *Error {
+	return BadRequest(CodeBadPageToken, "This list changed since its last page was loaded. Load it again from the first page.")
 }
 func Precondition() *Error {
 	return New(http.StatusPreconditionFailed, CodePrecondition, "Someone else changed this since you loaded it. Reload and try again.")

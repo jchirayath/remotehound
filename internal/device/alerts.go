@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/model"
@@ -42,9 +41,9 @@ func (s *Service) SetAlerts(ctx context.Context, a *authz.Actor, id string, p Al
 	var out *model.Device
 	var fields []string
 	err := s.Store.Update(func(st *model.State) error {
-		d, ok := st.Devices[id]
-		if !ok || !authz.Can(a, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}) {
-			return apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
+		d := st.Devices[id]
+		if err := Gate(a, authz.DeviceUpdate, d); err != nil {
+			return err
 		}
 		if p.NotifyOnline != nil && *p.NotifyOnline != d.NotifyOnline {
 			d.NotifyOnline = *p.NotifyOnline

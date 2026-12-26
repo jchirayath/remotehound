@@ -68,8 +68,12 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, token := pageParams(r)
-	out, next, total := s.Devices.ListSessions(authz.ActorFrom(r.Context()), device.SessionFilter{
+	out, next, total, err := s.Devices.ListSessions(authz.ActorFrom(r.Context()), device.SessionFilter{
 		DeviceID: qparam(r, "device_id"), Active: boolParam(r, "active"), Scope: scope, PageSize: size, PageToken: token})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, nonNil(out), &meta{NextPageToken: next, Total: total})
 }
 
@@ -327,7 +331,11 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, token := pageParams(r)
-	evs, next := s.Audit.List(audit.Query{Event: qparam(r, "event"), Outcome: qparam(r, "outcome"), Limit: size, Before: token})
+	evs, next, err := s.Audit.Page(audit.Query{Event: qparam(r, "event"), Outcome: qparam(r, "outcome"), Limit: size, Before: token})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if evs == nil {
 		evs = []audit.Event{}
 	}

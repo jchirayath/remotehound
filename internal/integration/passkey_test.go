@@ -237,9 +237,8 @@ func TestPasskeyRegisterThenStepUpToDeleteADevice(t *testing.T) {
 	}
 	// Five minutes later it asks again.
 	h.app.API.StepUp.Now = func() time.Time { return time.Now().Add(6 * time.Minute) }
-	st, body := h.call("POST", "/api/v1/devices/"+d2+"/enable", nil) // not dangerous
-	if st != 200 {
-		t.Fatalf("enable: %d %v", st, body)
+	if _, _, action := askStepUp(t, h, "POST", "/api/v1/devices/"+d2+"/enable"); action != "device.enable" { // enabling it again is dangerous too
+		t.Fatalf("enable asks for %q", action)
 	}
 	askStepUp(t, h, "DELETE", "/api/v1/devices/"+d2)
 }
@@ -405,7 +404,8 @@ func TestStepUpPolicies(t *testing.T) {
 	id, ch, _ = askStepUp(t, operator, "POST", "/api/v1/devices/"+devID+"/disable")
 	confirm(t, operator, b, id, ch)
 	operator.do("POST", "/api/v1/devices/"+devID+"/disable", nil, 200, nil)
-	// Non-dangerous actions are never gated.
+	// Enabling it again is dangerous too (device.enable); the confirmation
+	// above still covers it (one confirmation, 5 minutes).
 	operator.do("POST", "/api/v1/devices/"+devID+"/enable", nil, 200, nil)
 }
 

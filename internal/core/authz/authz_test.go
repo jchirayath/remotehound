@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
@@ -156,5 +157,44 @@ func TestActorOf(t *testing.T) {
 	}
 	if g := ActorOf(&model.User{}).GroupIDs; g == nil || len(g) != 0 {
 		t.Fatalf("no groups: %#v", g)
+	}
+}
+
+// Check answers 404 (the caller's notFound) for what the actor cannot see,
+// 403 AUTH_FORBIDDEN for what they can see but may not change, nil otherwise.
+func TestCheckSeparatesHiddenFromForbidden(t *testing.T) {
+	notFound := apierr.NotFound(apierr.CodeDeviceNotFound, "no")
+	viewer := &Actor{UserID: "u1", Role: model.RoleViewer, GroupIDs: []string{"grp_a"}}
+	operator := &Actor{UserID: "u2", Role: model.RoleOperator, GroupIDs: []string{"grp_a"}}
+	admin := &Actor{UserID: "u3", Role: model.RoleAdmin}
+	own, other := Resource{GroupID: "grp_a"}, Resource{GroupID: "grp_b"}
+	cases := []struct {
+		name   string
+		a      *Actor
+		action string
+		r      Resource
+		status int // 0 = allowed
+	}{
+		{"viewer, own group, update", viewer, DeviceUpdate, own, 403},
+		{"viewer, other group, update", viewer, DeviceUpdate, other, 404},
+		{"operator, own group, update", operator, DeviceUpdate, own, 0},
+		{"operator, own group, delete", operator, DeviceDelete, own, 403},
+		{"operator, other group, delete", operator, DeviceDelete, other, 404},
+		{"admin, any group, delete", admin, DeviceDelete, other, 0},
+		{"anonymous", nil, DeviceUpdate, own, 404},
+	}
+	for _, c := range cases {
+		err := Check(c.a, DeviceRead, c.action, c.r, notFound)
+		got := 0
+		if err != nil {
+			e := apierr.As(err)
+			got = e.Status
+			if got == 403 && e.Code != apierr.CodeForbidden {
+				t.Errorf("%s: code %s", c.name, e.Code)
+			}
+		}
+		if got != c.status {
+			t.Errorf("%s: %d, want %d (%v)", c.name, got, c.status, err)
+		}
 	}
 }

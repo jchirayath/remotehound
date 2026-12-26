@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/authz"
 	"github.com/jchirayath/remotehound/internal/core/ids"
 	"github.com/jchirayath/remotehound/internal/core/logx"
@@ -322,8 +323,16 @@ type Query struct {
 	Visible func(Event) bool
 }
 
-// List returns newest-first events matching q and the next cursor.
+// List returns newest-first events matching q and the next cursor; an
+// unknown cursor gives no events (Page tells it apart).
 func (l *Log) List(q Query) ([]Event, string) {
+	out, next, _ := l.Page(q)
+	return out, next
+}
+
+// Page is List for the API: a cursor that is not among the recent events (it
+// aged out, or never was one) is a 400 BAD_PAGE_TOKEN.
+func (l *Log) Page(q Query) ([]Event, string, error) {
 	if q.Limit <= 0 || q.Limit > 500 {
 		q.Limit = 50
 	}
@@ -349,11 +358,14 @@ func (l *Log) List(q Query) ([]Event, string) {
 			continue
 		}
 		if len(out) == q.Limit {
-			return out, out[len(out)-1].ID
+			return out, out[len(out)-1].ID, nil
 		}
 		out = append(out, e)
 	}
-	return out, ""
+	if !started {
+		return nil, "", apierr.BadPageToken()
+	}
+	return out, "", nil
 }
 
 // Verify recomputes the chain over the whole file and returns the first problem.

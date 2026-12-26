@@ -40,7 +40,11 @@ func (s *Server) listEnrollments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, token := pageParams(r)
-	items, next := s.Enroll.List(authz.ActorFrom(r.Context()), state, size, token)
+	items, next, err := s.Enroll.List(authz.ActorFrom(r.Context()), state, size, token)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, nonNil(items), &meta{NextPageToken: next, Total: len(items)})
 }
 
@@ -551,7 +555,11 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].Email < all[j].Email })
 	size, token := pageParams(r)
-	page, next := store.PageOf(all, func(u *model.User) string { return u.ID }, size, token)
+	page, next, err := store.PageOf(all, func(u *model.User) string { return u.ID }, size, token)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	out := make([]userView, len(page))
 	for i, u := range page {
 		out[i] = toUserView(u)

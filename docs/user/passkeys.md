@@ -31,7 +31,7 @@ These actions ask for confirmation:
 - Signing in to a machine over SSH with your passkey; changing who may do that on a device.
 - Provisioning codes: creating or revoking one (reusable enrollment for build scripts).
 - Firewall: adding an allowlist entry, changing its address, ports or expiry, deleting one (or a group that has some), creating or deleting a knock command, closing a knock opening.
-- Deleting a device; disabling a device.
+- Deleting a device; disabling a device, and enabling a disabled one again.
 - Changing a user's role, adding an admin, unblocking an admin, changing the email of an admin who has not signed in yet, deleting a user, removing someone's passkeys.
 - Downloading a session recording.
 - Settings: the public URL, sign-in roles, session lifetimes, session recording, how long recordings and audit events are kept, RDP certificate checking, and the step-up policy.

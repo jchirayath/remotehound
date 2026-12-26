@@ -11,7 +11,7 @@ Choose **System**, **Light** or **Dark**. *System* follows your device's setting
 This lists every provider linked to your account, with the email it reported and when you linked it.
 
 - **Link** adds another provider. You are sent to that provider to sign in, then come back here.
-- **Unlink** removes one. You must always keep at least one method; if you try to remove the last one, RemoteHound refuses and says so.
+- **Unlink** removes one. You must always keep at least one method: if you try to remove your only one, RemoteHound refuses with *This is your only way to sign in* (`LAST_IDENTITY`). Link another provider first. A passkey does not count: it confirms actions, it does not sign you in.
 
 If your organization signs you in through its own proxy, there is nothing to link here.
 

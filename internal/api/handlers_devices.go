@@ -34,10 +34,14 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	if status == "pending" {
 		status, pending = "", true // pending = never seen, whatever the stored status
 	}
-	items, next, total := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
+	items, next, total, err := s.Devices.List(authz.ActorFrom(r.Context()), device.Filter{
 		Q: q.Get("q"), Status: status, GroupID: q.Get("group_id"), OS: q.Get("os"), OrderBy: q.Get("order_by"), Health: q.Get("health"), Posture: q.Get("posture"),
 		Online: boolParam(r, "online"), Pending: pending, PageSize: size, PageToken: token,
 	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if items == nil {
 		items = []device.View{}
 	}
@@ -159,13 +163,13 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out, nil)
 }
 
-// deviceGate answers 404 (as the service would) unless the actor may do
-// action on the device, then asks for step-up confirmation (ADR-0009).
+// deviceGate answers as the service would — 404 for a device the actor
+// cannot see, 403 for one they can see but may not do action on (device.Gate)
+// — and only then asks for step-up confirmation (ADR-0009), so nobody is
+// asked for a passkey for an action that would be refused anyway.
 func (s *Server) deviceGate(w http.ResponseWriter, r *http.Request, action, stepAction string) bool {
-	a := authz.ActorFrom(r.Context())
-	d := s.Devices.Device(r.PathValue("id"))
-	if d == nil || !authz.Can(a, action, authz.Resource{GroupID: d.GroupID}) {
-		s.fail(w, r, apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it)."))
+	if err := device.Gate(authz.ActorFrom(r.Context()), action, s.Devices.Device(r.PathValue("id"))); err != nil {
+		s.fail(w, r, err)
 		return false
 	}
 	return s.stepUp(w, r, stepAction)
@@ -508,7 +512,13 @@ func (s *Server) disableDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setStatus(w, r, model.DeviceDisabled)
 }
+
+// enableDevice lets a disabled device's key back in: a dangerous action like
+// disabling it (ADR-0009), under the same step-up policy.
 func (s *Server) enableDevice(w http.ResponseWriter, r *http.Request) {
+	if !s.deviceGate(w, r, authz.DeviceUpdate, stepup.ActDeviceEnable) {
+		return
+	}
 	s.setStatus(w, r, model.DeviceActive)
 }
 

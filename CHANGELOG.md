@@ -32,6 +32,11 @@ Client version 12 for macOS and Linux, signed with the project key (`client-1`),
 - **Request limits in Settings.** The per-address limits on enrollment (30 a minute) and sign-in (20 a minute) were fixed; they are now **Enrollment requests per address** and **Sign-in attempts per address** under Settings → Location and rate limits (5 to 1000).
 
 ### Changed
+- **"Not allowed" instead of "not found" for what you can see.** A change you may not make to something you can see, such as a viewer editing, disabling or enabling a device in their group, or an operator deleting one, now answers 403 `AUTH_FORBIDDEN` instead of 404. Things in groups you are not in still answer *not found*.
+- **Enabling a disabled device asks for your passkey**, like disabling it, under the same step-up policy (step-up action `device.enable`).
+- **Deleting a saved task set takes permission to run tasks on every device in it**, not on one of them.
+- **Unlinking your only sign-in method** answers 409 `LAST_IDENTITY` (*This is your only way to sign in*) instead of `LAST_ADMIN`.
+- **A list's next page after the list changed** answers 400 `BAD_PAGE_TOKEN` instead of starting again at the first page; lists on screen load the first page again and say so.
 - **Knock e-mails only for new addresses.** A knock from an address that a knock or a device came from before is recorded in the audit log and no longer e-mailed, whichever device it is. Until now the same address was mailed again after 6 hours or a restart. Audit records of `firewall.knock_open` carry `known_addr`.
 - **American spelling throughout** the console, messages, e-mails and documentation (*enrollment*, *Organize*, *canceled*). Settings, API fields, statuses and log names are unchanged, so nothing that reads them needs to change. The macOS and Linux install script still uses some older spellings, mostly in comments; they change in client version 13, because version 12 is signed.
 

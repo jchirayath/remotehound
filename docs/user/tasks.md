@@ -93,7 +93,7 @@ Packages already installed are left alone, so the task is safe to repeat and can
 
 1. Open **Tasks** and pick a task on **Software**, **Platform updates** or **Targeted**, or select **Run a task**. From a device's page, use its **Tasks** tab; on **Devices**, tick several devices and select **Run task on …**.
 2. Fill in the task's **settings**. The form checks them; the device checks them again.
-3. Choose the **target**: devices, a saved set, a group or a tag. A group, tag or set is resolved again at every run, so devices added later are included. You can save the chosen devices as a set.
+3. Choose the **target**: devices, a saved set, a group or a tag. A group, tag or set is resolved again at every run, so devices added later are included. You can save the chosen devices as a set. Deleting a saved set takes permission to run tasks on every device in it; someone who sees the set through only some of its devices cannot delete it.
 4. The **preview** lists the devices that would get the task and, for every other device, why not.
 5. Choose **When**:
    - **Now** or **At a time**: once.
