@@ -257,25 +257,14 @@ func (fs *FileStore) checkHistory() error {
 		fs.histMoved, reset = name, true
 		logx.L().Warn("Moved an unverifiable history file aside and started a new one", logx.Event("store.history_moved"),
 			slog.String("app.file", name))
-	case c.Count > 0 && fs.hist.movedAsideFor(a) != "":
-		// The last start moved the history aside and stopped before the state
-		// recorded the new chain's ends (they are written at SetMAC, after
-		// VerifyMAC has seen the file as it was). Reported again, as that
-		// start's report may not have gone out; then checked from the reset.
-		// What the check found against the old ends stays in the report: it
-		// may be more than the crash.
-		fs.histMoved, reset = fs.hist.movedAsideFor(a), true
-		snap, err := fs.hist.Snapshot()
-		if err != nil {
-			return err
-		}
-		fresh := snap.Verify(HistoryAnchors{StartKnown: true}, false)
-		snap.Close()
-		fs.histErr = errors.Join(fmt.Errorf("the history was moved aside to %s before the last stop, and state.json did not record it", fs.histMoved), c.Err(), fresh.Err())
-		logx.L().Warn("Found a history moved aside by a start that stopped before recording it", logx.Event("store.history_moved"),
-			slog.String("app.file", fs.histMoved))
 	case c.Lines == 0 && !a.empty():
-		reset = true // reported: the records are gone, a new chain starts from nothing
+		// Reported: the records are gone, and a new chain starts from nothing.
+		// This is also the start after one that moved the file aside and
+		// stopped before SetMAC recorded the reset ends (they cannot be
+		// written before VerifyMAC has seen state.json as it was): it reports
+		// the problem once more. A moved-aside file is never consulted: its
+		// contents are not authenticated.
+		reset = true
 	case a.StartNext != "" && first == a.StartNext:
 		fs.state.HistoryStart, fs.state.HistoryStartNext = a.StartNext, ""
 		fs.moved = true

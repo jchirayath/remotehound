@@ -277,10 +277,12 @@ editing it again counts), all of them count (not only the 20 listed), and the fi
 problem with the end, so records appended after a report do not repeat it. A file none of whose lines
 checks out (the key was rotated), or one that is gone, starts a new chain from reset ends (`history_head`,
 `history_start`, `history_start_next` all empty); an unverifiable one is first moved aside as
-`history.jsonl.unverified-<time>`. The reset ends are written at `SetMAC` (after `VerifyMAC`); a start that
-stopped before that is recognized at the next one (the newest moved-aside file, named with its time,
-holds the head the state records and none of its lines checks out under the current key, so a copy of
-the live history never counts) and the move is reported again, with every problem the check found. Past
+`history.jsonl.unverified-<time>`. The reset ends are written at `SetMAC` (after `VerifyMAC`); after a start that
+stopped before that, the next one simply finds the history gone against the old ends and reports it once
+more (one extra alert), then resets. A moved-aside file is never read to decide anything: its contents
+are not authenticated, and a forged one could otherwise reset the ends. If records were appended to the
+new file before such a stop, the old ends keep reporting it at each start until an operator moves that
+file aside too. Past
 an unreadable line the next readable line is bound into the finding, so removing lines after the damage
 is reported again; an unreadable *last* line has no next line yet, so the first append after it causes one
 extra report. Retention deletes such files after the session retention. Open verifies the whole file against the head

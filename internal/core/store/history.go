@@ -811,61 +811,6 @@ const unverifiedInfix = ".unverified-"
 // unverifiedLayout is the time in that name (UTC).
 const unverifiedLayout = "20060102T150405Z"
 
-// movedAsideFor returns the newest moved-aside history when it is the file
-// the anchors describe (a.Head is one of its lines' MACs, or with no head its
-// first previous MAC is a.Start or a.StartNext), else "". That is a start
-// that moved the history aside and stopped before state.json recorded the
-// reset ends. Only a file moveAside could have made counts: its name carries
-// the time, and none of its lines checks out under this key (moveAside runs
-// only on such files), so a copy of the current history never matches.
-func (h *History) movedAsideFor(a HistoryAnchors) string {
-	if a.empty() {
-		return ""
-	}
-	dir := filepath.Dir(h.path)
-	all, _ := filepath.Glob(filepath.Join(dir, HistoryFile+unverifiedInfix+"*"))
-	var named []string
-	for _, p := range all {
-		if _, err := time.Parse(unverifiedLayout, strings.TrimPrefix(filepath.Base(p), HistoryFile+unverifiedInfix)); err == nil {
-			named = append(named, p)
-		}
-	}
-	if len(named) == 0 {
-		return ""
-	}
-	p := slices.Max(named) // the time in the name sorts
-	f, err := os.Open(p)   // #nosec G304 -- data dir
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return ""
-	}
-	match, authentic := false, false
-	snap := &HistorySnapshot{h: h, f: f, size: fi.Size()}
-	err = snap.lines(func(i int, line []byte) bool {
-		if _, ok := h.parse(line); ok {
-			authentic = true
-			return false
-		}
-		var r HistoryRecord
-		_ = json.Unmarshal(line, &r)
-		switch {
-		case a.Head == "":
-			match = match || i == 1 && (r.Prev == a.Start || a.StartNext != "" && r.Prev == a.StartNext)
-		default:
-			match = match || r.MAC == a.Head || i == 1 && r.Prev == a.Head
-		}
-		return true
-	})
-	if err != nil || authentic || !match {
-		return ""
-	}
-	return filepath.Base(p)
-}
-
 // ScanSessions calls fn for each ended session in the history, newest first
 // when backward is set, until fn returns false. Lines that fail their MAC are
 // never handed out.

@@ -57,44 +57,6 @@ func TestMissingHistoryResetsTheStart(t *testing.T) {
 	}
 }
 
-// A crash after the start moved an unverifiable history aside but before
-// state.json recorded the reset ends (it is written at SetMAC): the next start
-// recognizes the moved file as the one the state describes, reports the move
-// again and resets the ends, also when records were appended to the new file
-// before the crash.
-func TestMoveAsideCrashIsRecognized(t *testing.T) {
-	dir := t.TempDir()
-	s := keyedStore(t, dir, 3)
-	if _, err := s.PruneHistory(map[string]time.Time{KindSession: h0.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	s2 := reopen(t, dir, "k2") // the key changed: moved aside
-	if m, _ := s2.VerifyHistory(); m == "" {
-		t.Fatal("precondition: moved aside")
-	}
-	r, err := SessionRecord(sess("ses_after", h0.Add(5*time.Hour), true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s2.History().Append(r); err != nil { // as moveEndedSessions would, then the crash
-		t.Fatal(err)
-	}
-	s3 := reopen(t, dir, "k2")
-	m, err := s3.VerifyHistory()
-	if err == nil || m == "" {
-		t.Fatalf("crash after the move not recognized: %q %v", m, err)
-	}
-	if err := s3.SetMAC(keyMAC("state")); err != nil {
-		t.Fatal(err)
-	}
-	if err := s3.HistoryChanged(); err != nil {
-		t.Fatalf("running after the repair: %v", err)
-	}
-	if m, err := reopen(t, dir, "k2").VerifyHistory(); err != nil || m != "" {
-		t.Fatalf("next start: %q %v", m, err)
-	}
-}
-
 // A state that records a head but no start (written before the start was
 // recorded) adopts the first line's previous MAC once, when that line checks
 // out; from then on removing the oldest records shows.
