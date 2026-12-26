@@ -233,9 +233,11 @@ func (s *Server) recordTransfer(r *http.Request, tr guac.Transfer, tok string, c
 	}
 	attrs := map[string]any{"direction": tr.Direction, "file_name": audit.RedactAfter(truncate(tr.Name, 255), fileNameFor), "stream": tr.Index}
 	// Only failures that moved no file data are throttled: a download that
-	// sent bytes (aborted or not) is always recorded; an accepted upload
-	// chunk is not a failure.
-	if failed && !(tr.Direction == guac.Download && cw.n > 0) {
+	// was answered with the file (status < 300) and sent bytes, aborted or
+	// not, is always recorded; an error page's body is not file data; an
+	// accepted upload chunk is not a failure.
+	movedData := tr.Direction == guac.Download && status < 300 && cw.n > 0
+	if failed && !movedData {
 		key := tok + "\x00" + tr.Direction + "\x00" + tr.Tunnel + "\x00" + strconv.Itoa(tr.Index) + "\x00" + tr.Name
 		ok, held := s.xferFailed.Allow(key, now, xferFailedEvery, 4096)
 		if !ok {

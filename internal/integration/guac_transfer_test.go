@@ -281,3 +281,26 @@ func TestGuacamoleRepeatedAbortedDownloadsAreAllAudited(t *testing.T) {
 		}
 	}
 }
+
+// Failing downloads answered with an error page (a body, but no file) are
+// throttled like any failure: one record per stream a minute.
+func TestGuacamoleFailingDownloadsWithABodyAreThrottled(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	for range 10 {
+		if c := send("GET", xferStream+"5/missing.bin?token="+tok, ""); c != 404 {
+			t.Fatalf("missing: %d", c)
+		}
+		if c := send("GET", xferStream+"6/broken.bin?token="+tok, ""); c != 500 {
+			t.Fatalf("broken: %d", c)
+		}
+	}
+	evs := waitTransfers(h, 3)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d, want one per stream", len(evs))
+	}
+	for _, e := range evs {
+		if e.Outcome != audit.Failure || e.Attrs["bytes"] != nil {
+			t.Fatalf("record: %+v", e.Attrs)
+		}
+	}
+}

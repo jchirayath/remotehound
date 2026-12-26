@@ -85,6 +85,12 @@ func newFakeGuac(t *testing.T) *fakeGuac {
 				return
 			}
 			w.WriteHeader(204)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/missing.bin"):
+			w.WriteHeader(404) // Guacamole's error page: a body, but no file
+			io.WriteString(w, "<html>stream not found</html>")
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/broken.bin"):
+			w.WriteHeader(500)
+			io.WriteString(w, "<html>internal error</html>")
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/streams/"):
 			// A download: the stream's bytes (Guacamole sends no length).
 			w.Header().Set("Content-Type", "application/octet-stream")
