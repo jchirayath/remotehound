@@ -186,7 +186,27 @@ func TestHostSignInsAreCappedPerUser(t *testing.T) {
 	if h.Grant(r) != nil {
 		t.Fatal("the oldest sign-in outlived the cap")
 	}
-	if n := h.Sweep(func(Owner, time.Time) string { return "sessions_ended" }); n != maxHostPerUser {
-		t.Fatalf("swept %d", n)
+	if n := h.Sweep(func(*HostGrant) string { return "sessions_ended" }); len(n) != maxHostPerUser {
+		t.Fatalf("swept %d", len(n))
+	}
+	// The cap: a sign-in whose console session holds is dropped after
+	// MaxHostSignIn, as max_lifetime.
+	now := time.Now()
+	h.Now = func() time.Time { return now }
+	rec := httptest.NewRecorder()
+	g := h.SignIn(rec, httptest.NewRequest("GET", "/", nil), o)
+	h.Now = func() time.Time { return now.Add(MaxHostSignIn - time.Minute) }
+	if h.Capped(g) || len(h.Sweep(func(*HostGrant) string { return "" })) != 0 {
+		t.Fatal("capped early")
+	}
+	h.Now = func() time.Time { return now.Add(MaxHostSignIn + time.Second) }
+	if !h.Capped(g) {
+		t.Fatal("not capped")
+	}
+	if e := h.Sweep(func(*HostGrant) string { return "" }); len(e) != 1 || e[0].Reason != ReasonCapped {
+		t.Fatalf("cap sweep: %+v", e)
+	}
+	if MaxHostSignIn > time.Hour {
+		t.Fatalf("MaxHostSignIn %v", MaxHostSignIn)
 	}
 }

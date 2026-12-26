@@ -137,16 +137,24 @@ func guacHostHeaders(next http.Handler) http.Handler {
 // session) starts a handoff; anything else is refused.
 func (s *Server) guacHostSession(login *limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		now := time.Now()
+		now := s.GuacHost.Clock()
 		g := s.GuacHost.Grant(r)
 		var actor *authz.Actor
 		if g != nil {
 			var reason string
-			if actor, reason = s.guacHostLive(g.Owner, g.LastUsed(), now); reason != "" {
+			if actor, reason = s.grantLive(g, now); reason != "" {
+				// The console session no longer holds: the sign-in and the
+				// Guacamole sessions opened through it end, as on revocation.
+				s.endGuacHostGrant(r.Context(), g, reason)
+				s.GuacHost.ClearCookie(w)
+				g = nil
+			} else if s.GuacHost.Capped(g) {
+				// Only old: dropped, its desktops kept; a page load hands off
+				// again through the console.
 				s.GuacHost.End(g)
 				s.GuacHost.ClearCookie(w)
 				logx.L().InfoContext(r.Context(), "Guacamole host sign-in ended", logx.Event("guacamole.host_signin_ended"),
-					slog.String("app.reason", reason))
+					slog.String("app.reason", guac.ReasonCapped))
 				g = nil
 			}
 		}
@@ -171,7 +179,10 @@ func (s *Server) guacHostSession(login *limiter, next http.Handler) http.Handler
 			r.URL.RawQuery = q.Encode()
 		}
 		g.Touch(now)
-		sess := &auth.Session{UserID: g.Owner.UserID, Gen: g.Owner.Gen, SID: g.Owner.SID, IssuedAt: g.Owner.IssuedAt, LastSeen: now}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			defer g.TunnelOpened()() // an open desktop is not idle
+		}
+		sess := &auth.Session{UserID: g.Owner.UserID, Gen: g.Owner.Gen, SID: guacSID(g), IssuedAt: g.Owner.IssuedAt, LastSeen: now}
 		if s.GuacSessions != nil {
 			s.GuacSessions.Seen(sess.SID, now) // the idle clock of its Guacamole sessions, as on the console
 		}
@@ -234,8 +245,8 @@ func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request) {
 		s.guacHandoffDenied(w, r, reason, o.UserID)
 		return
 	}
-	now := time.Now()
-	actor, reason := s.guacHostLive(o, now, now)
+	now := s.GuacHost.Clock()
+	actor, reason := s.guacHostLive(o, now, now, false, now)
 	if reason != "" {
 		s.guacHandoffDenied(w, r, reason, o.UserID)
 		return
@@ -252,12 +263,58 @@ func (s *Server) guacHostRedeem(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
+// guacSID is the session a Guacamole host sign-in binds its Guacamole
+// sessions to: the console session, or behind a sign-in proxy (where every
+// browser of a user shares one) the console session and this sign-in, so
+// ending one browser's sign-in ends only that browser's desktops.
+func guacSID(g *guac.HostGrant) string {
+	if g.Owner.IssuedAt.IsZero() {
+		return g.Owner.SID + "#" + g.ID()
+	}
+	return g.Owner.SID
+}
+
+// grantLive is guacHostLive for a sign-in: the absolute limit runs from the
+// console sign-in, or behind a sign-in proxy (which RemoteHound does not
+// time) from this sign-in's handoff; idle from its last request unless a
+// tunnel of it is open.
+func (s *Server) grantLive(g *guac.HostGrant, now time.Time) (*authz.Actor, string) {
+	start := g.Owner.IssuedAt
+	if start.IsZero() {
+		start = g.Created()
+	}
+	return s.guacHostLive(g.Owner, start, g.LastUsed(), g.InUse(), now)
+}
+
+// endGuacHostGrant ends a sign-in whose console session no longer holds, and
+// the Guacamole sessions opened through it (Guacamole is asked to end them,
+// which closes their tunnels), audited like the expiry job's.
+func (s *Server) endGuacHostGrant(ctx context.Context, g *guac.HostGrant, reason string) {
+	s.GuacHost.End(g)
+	logx.L().InfoContext(ctx, "Guacamole host sign-in ended", logx.Event("guacamole.host_signin_ended"), slog.String("app.reason", reason))
+	if s.GuacSessions == nil {
+		return
+	}
+	sid := guacSID(g)
+	ended := s.GuacSessions.Expire(ctx, func(o guac.Owner, _ time.Time, _ bool) string {
+		if o.UserID == g.Owner.UserID && o.SID == sid {
+			return reason
+		}
+		return ""
+	})
+	for _, e := range ended {
+		s.Audit.Record(ctx, "session.guacamole_expired", audit.Success, "user:"+e.UserID,
+			map[string]any{"reason": e.Reason, "guacamole_sessions": e.Tokens, "via": "guacamole_host"})
+	}
+}
+
 // guacHostLive is the per-request check of a Guacamole host sign-in: the
 // console session it came from must still be one the console would accept
 // (user present and enabled, same session generation — Sign out and every
-// access change bump it —, held by the sign-in ledger, within the idle and
-// absolute limits). It returns the user as an actor, or why not.
-func (s *Server) guacHostLive(o guac.Owner, lastUsed, now time.Time) (*authz.Actor, string) {
+// access change bump it —, held by the sign-in ledger), and within the idle
+// and absolute limits in Settings, the absolute one counted from start and
+// idle from lastUsed unless inUse. It returns the user as an actor, or why not.
+func (s *Server) guacHostLive(o guac.Owner, start, lastUsed time.Time, inUse bool, now time.Time) (*authz.Actor, string) {
 	var actor *authz.Actor
 	reason := ""
 	s.Store.View(func(st *model.State) {
@@ -271,10 +328,10 @@ func (s *Server) guacHostLive(o guac.Owner, lastUsed, now time.Time) (*authz.Act
 			reason = "sessions_ended"
 		case !auth.SignInHeld(st, o.UserID, o.SID, o.IssuedAt, now):
 			reason = "session_ended"
-		case !o.IssuedAt.IsZero() && st.Settings.SessionAbsoluteHours > 0 &&
-			now.Sub(o.IssuedAt) > time.Duration(st.Settings.SessionAbsoluteHours)*time.Hour:
+		case st.Settings.SessionAbsoluteHours > 0 &&
+			now.Sub(start) > time.Duration(st.Settings.SessionAbsoluteHours)*time.Hour:
 			reason = "absolute_timeout"
-		case !o.IssuedAt.IsZero() && st.Settings.SessionIdleMinutes > 0 &&
+		case !inUse && st.Settings.SessionIdleMinutes > 0 &&
 			now.Sub(lastUsed) > time.Duration(st.Settings.SessionIdleMinutes)*time.Minute:
 			reason = "idle_timeout"
 		default:
@@ -284,15 +341,20 @@ func (s *Server) guacHostLive(o guac.Owner, lastUsed, now time.Time) (*authz.Act
 	return actor, reason
 }
 
-// sweepGuacHost frees the Guacamole host's ended sign-ins (each request
-// checks its own anyway); run with the session expiry job.
-func (s *Server) sweepGuacHost() {
+// sweepGuacHost ends the Guacamole host's sign-ins whose console session no
+// longer holds, with their Guacamole sessions (each request checks its own as
+// well), and drops those only past their cap; run with the session expiry job.
+func (s *Server) sweepGuacHost(ctx context.Context) {
 	if s.GuacHost == nil {
 		return
 	}
-	now := time.Now()
-	s.GuacHost.Sweep(func(o guac.Owner, lastUsed time.Time) string {
-		_, reason := s.guacHostLive(o, lastUsed, now)
+	now := s.GuacHost.Clock()
+	for _, e := range s.GuacHost.Sweep(func(g *guac.HostGrant) string {
+		_, reason := s.grantLive(g, now)
 		return reason
-	})
+	}) {
+		if e.Reason != guac.ReasonCapped {
+			s.endGuacHostGrant(ctx, e.Grant, e.Reason)
+		}
+	}
 }

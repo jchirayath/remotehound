@@ -66,8 +66,10 @@ type Sealer interface {
 const (
 	HandoffTTL = 60 * time.Second // each hop: the code and the token
 	// MaxHostSignIn caps one sign-in on the Guacamole host, whatever the
-	// console's limits (behind a sign-in proxy RemoteHound times none).
-	MaxHostSignIn = 12 * time.Hour
+	// console's limits. Past it the sign-in is dropped (not its Guacamole
+	// sessions): the next page load hands off again through the console,
+	// which re-proves the browser's console session.
+	MaxHostSignIn = time.Hour
 	// HandoffPath is the Guacamole host's own route that redeems a token.
 	HandoffPath = "/__remotehound/guacamole"
 	// ConsolePath is the console's route that confirms whose browser it is.
@@ -87,8 +89,25 @@ type HostGrant struct {
 	created  time.Time
 	expires  time.Time
 	lastUsed atomic.Int64 // unix nanoseconds
+	open     atomic.Int32 // WebSocket tunnels open through this sign-in
 	key      string       // hash of the cookie
 }
+
+// Created is when the sign-in was made (the handoff).
+func (g *HostGrant) Created() time.Time { return g.created }
+
+// ID tells sign-ins apart (a prefix of the cookie's hash; never the cookie).
+func (g *HostGrant) ID() string { return g.key[:16] }
+
+// TunnelOpened counts an open WebSocket tunnel as use until closed is called:
+// an open remote desktop is not idle, as in Sessions.
+func (g *HostGrant) TunnelOpened() (closed func()) {
+	g.open.Add(1)
+	return func() { g.open.Add(-1) }
+}
+
+// InUse reports an open tunnel.
+func (g *HostGrant) InUse() bool { return g.open.Load() > 0 }
 
 // LastUsed is the sign-in's last request.
 func (g *HostGrant) LastUsed() time.Time { return time.Unix(0, g.lastUsed.Load()) }
@@ -352,7 +371,9 @@ func (h *Host) SignIn(w http.ResponseWriter, r *http.Request, o Owner) *HostGran
 	return g
 }
 
-// Grant is r's live sign-in, or nil.
+// Grant is r's sign-in, or nil. It may be past its cap (Capped): the caller
+// re-checks the console session first, so a session that ended is still
+// treated as ended, not merely as an old sign-in.
 func (h *Host) Grant(r *http.Request) *HostGrant {
 	c, err := r.Cookie(h.CookieName())
 	if err != nil || c.Value == "" || len(c.Value) > 128 {
@@ -360,13 +381,14 @@ func (h *Host) Grant(r *http.Request) *HostGrant {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	g := h.signIns[hashHex(c.Value)]
-	if g != nil && h.now().After(g.expires) {
-		delete(h.signIns, g.key)
-		return nil
-	}
-	return g
+	return h.signIns[hashHex(c.Value)]
 }
+
+// Capped reports a sign-in past MaxHostSignIn.
+func (h *Host) Capped(g *HostGrant) bool { return h.now().After(g.expires) }
+
+// Clock is the host's time (tests move it).
+func (h *Host) Clock() time.Time { return h.now() }
 
 // End ends one sign-in.
 func (h *Host) End(g *HostGrant) {
@@ -397,11 +419,21 @@ func (h *Host) RevokeUser(userID string) int {
 	return n
 }
 
-// Sweep drops expired handoffs and ends every sign-in that is past its cap or
-// for which dead gives a reason; it returns how many sign-ins it ended.
-func (h *Host) Sweep(dead func(o Owner, lastUsed time.Time) string) int {
+// EndedGrant is a sign-in Sweep ended, and why (ReasonCapped: only its cap).
+type EndedGrant struct {
+	Grant  *HostGrant
+	Reason string
+}
+
+// ReasonCapped: a sign-in older than MaxHostSignIn whose console session
+// still holds.
+const ReasonCapped = "max_lifetime"
+
+// Sweep drops expired handoffs and ends every sign-in for which dead gives a
+// reason, or that is past its cap; it returns those it ended.
+func (h *Host) Sweep(dead func(g *HostGrant) string) []EndedGrant {
 	if h == nil {
-		return 0
+		return nil
 	}
 	now := h.now()
 	h.mu.Lock()
@@ -412,12 +444,16 @@ func (h *Host) Sweep(dead func(o Owner, lastUsed time.Time) string) int {
 		gs = append(gs, g)
 	}
 	h.mu.Unlock()
-	n := 0
+	var out []EndedGrant
 	for _, g := range gs {
-		if now.After(g.expires) || dead(g.Owner, g.LastUsed()) != "" {
+		reason := dead(g)
+		if reason == "" && now.After(g.expires) {
+			reason = ReasonCapped
+		}
+		if reason != "" {
 			h.End(g)
-			n++
+			out = append(out, EndedGrant{Grant: g, Reason: reason})
 		}
 	}
-	return n
+	return out
 }

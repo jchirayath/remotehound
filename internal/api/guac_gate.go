@@ -331,7 +331,7 @@ func (c *countingWriter) Flush() {
 // Behind a sign-in proxy RemoteHound does not time sessions (the proxy
 // does), so only the user checks apply. One audit record per session ended.
 func (s *Server) ExpireGuacSessions(ctx context.Context) error {
-	s.sweepGuacHost()
+	s.sweepGuacHost(ctx)
 	if s.GuacSessions == nil {
 		return nil
 	}

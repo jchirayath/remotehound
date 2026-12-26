@@ -4,14 +4,19 @@ package integration
 // @feature:sessions
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jchirayath/remotehound/internal/guac"
+	"github.com/jchirayath/remotehound/internal/model"
 )
 
 const guacHostName = "guac.test"
@@ -374,5 +379,159 @@ func TestGuacamoleWithoutOwnHostIsUnchanged(t *testing.T) {
 	}
 	if st, _ := consoleGet(t, h, guac.ConsolePath+"?c=x"); st != http.StatusNotFound {
 		t.Fatalf("console hop without RH_GUAC_HOST: %d", st)
+	}
+}
+
+// plantSignIn is a sign-in on the Guacamole host for o, as a handoff makes
+// it (used for proxy sign-ins, which the dev harness cannot hand off).
+func plantSignIn(t *testing.T, h *harness, o guac.Owner) *guacBrowser {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	if h.app.API.GuacHost.SignIn(rec, httptest.NewRequest("GET", "/", nil), o) == nil {
+		t.Fatal("no sign-in")
+	}
+	b := newGuacBrowser(t, h)
+	for _, c := range rec.Result().Cookies() {
+		b.cookies[c.Name] = c.Value
+	}
+	return b
+}
+
+func setSessionLimits(t *testing.T, h *harness, idleMinutes, absoluteHours int) {
+	t.Helper()
+	if err := h.app.Store.Update(func(st *model.State) error {
+		st.Settings.SessionIdleMinutes, st.Settings.SessionAbsoluteHours = idleMinutes, absoluteHours
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// guacLogin redeems a fresh connect blob through b and returns the token.
+func guacLogin(t *testing.T, h *harness, b *guacBrowser) string {
+	t.Helper()
+	st, _, body := b.do("POST", "/guacamole/api/tokens", strings.NewReader(url.Values{"data": {sealFor(t, h, "dev@localhost")}}.Encode()),
+		"Content-Type", "application/x-www-form-urlencoded", "Origin", "http://"+guacHostName)
+	var v struct {
+		AuthToken string `json:"authToken"`
+	}
+	json.Unmarshal([]byte(body), &v) //nolint:errcheck
+	if st != 200 || v.AuthToken == "" {
+		t.Fatalf("Guacamole login on the host: %d %s", st, body)
+	}
+	return v.AuthToken
+}
+
+// expiredReasons lists the reasons of session.guacamole_expired records.
+func expiredReasons(h *harness) []string {
+	var aud struct {
+		Data []struct {
+			Event string
+			Attrs map[string]any
+		}
+	}
+	h.do("GET", "/api/v1/audit?page_size=500&event=session.guacamole_expired", nil, 200, &aud)
+	var out []string
+	for _, e := range aud.Data {
+		if e.Event == "session.guacamole_expired" {
+			out = append(out, fmt.Sprint(e.Attrs["reason"]))
+		}
+	}
+	return out
+}
+
+func (f *fakeGuac) wasRevoked(tok string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.revoked, tok)
+}
+
+// Behind a sign-in proxy RemoteHound does not time the console session, so a
+// sign-in on the Guacamole host gets Settings' idle and absolute limits from
+// its own handoff and requests; a failed re-check ends the Guacamole sessions
+// opened through it. Every sign-in there lasts at most MaxHostSignIn, after
+// which it is only dropped (its desktops stay) and the next page load hands
+// off again.
+func TestGuacamoleHostSignInLimits(t *testing.T) {
+	h, fg := startGuacHost(t)
+	gh := h.app.API.GuacHost
+	adminID := myID(h)
+	proxyOwner := guac.Owner{UserID: adminID, SID: "proxy:" + adminID + ":0"} // as fromProxy makes it: no issue time
+	base := time.Now()
+	at := func(d time.Duration) { gh.Now = func() time.Time { return base.Add(d) } }
+	t.Cleanup(func() { gh.Now = nil })
+
+	// Idle, at the request.
+	setSessionLimits(t, h, 30, 12)
+	at(0)
+	b := plantSignIn(t, h, proxyOwner)
+	tok := guacLogin(t, h, b)
+	at(20 * time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
+		t.Fatalf("in use: %d", st)
+	}
+	at(51 * time.Minute) // 31 min after the last request
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("proxy sign-in past the idle limit: %d", st)
+	}
+	if !fg.waitRevoked(tok) || !slices.Contains(expiredReasons(h), "idle_timeout") {
+		t.Fatalf("idle sign-in's Guacamole session not ended: %v", expiredReasons(h))
+	}
+
+	// Absolute, from the handoff, although used all along.
+	setSessionLimits(t, h, 1440, 1)
+	at(0)
+	b = plantSignIn(t, h, proxyOwner)
+	tok = guacLogin(t, h, b)
+	at(50 * time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
+		t.Fatalf("within the absolute limit: %d", st)
+	}
+	at(61 * time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("proxy sign-in past the absolute limit: %d", st)
+	}
+	if !fg.waitRevoked(tok) || !slices.Contains(expiredReasons(h), "absolute_timeout") {
+		t.Fatalf("Guacamole session past the absolute limit not ended: %v", expiredReasons(h))
+	}
+
+	// The expiry job's sweep does the same for a sign-in nobody uses.
+	setSessionLimits(t, h, 30, 12)
+	at(0)
+	b = plantSignIn(t, h, proxyOwner)
+	tok = guacLogin(t, h, b)
+	at(31 * time.Minute)
+	if err := h.app.API.ExpireGuacSessions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !fg.waitRevoked(tok) {
+		t.Fatal("sweep left an idle sign-in's Guacamole session")
+	}
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("swept sign-in: %d", st)
+	}
+
+	// The cap, in any mode: a sign-in whose console session still holds is
+	// dropped after MaxHostSignIn, its Guacamole session kept, and a page
+	// load hands off again.
+	setSessionLimits(t, h, 1440, 12)
+	at(0)
+	b = plantSignIn(t, h, proxyOwner)
+	tok = guacLogin(t, h, b)
+	before := len(expiredReasons(h))
+	at(guac.MaxHostSignIn - time.Minute)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != 200 {
+		t.Fatalf("before the cap: %d", st)
+	}
+	at(guac.MaxHostSignIn + time.Second)
+	if st, _, _ := b.get(guacAPI, "Guacamole-Token", tok); st != http.StatusUnauthorized {
+		t.Fatalf("past the cap: %d", st)
+	}
+	if st, hdr, _ := b.get("/guacamole/"); st != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), guac.ConsolePath) {
+		t.Fatalf("page load past the cap: %d %v", st, hdr)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if fg.wasRevoked(tok) || len(expiredReasons(h)) != before {
+		t.Fatal("the cap ended a Guacamole session")
 	}
 }

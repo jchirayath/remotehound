@@ -196,7 +196,8 @@ the console (THREAT_MODEL R3, E13). Off unless `RH_GUAC_HOST` is set.
 3. `.env`: `RH_GUAC_HOST=guac.example.com`.
 4. `deploy/Caddyfile`: uncomment the `{$RH_GUAC_HOST}` block (compose passes the variable to Caddy). Behind your own
    proxy instead: route the name to remotehound:8080 with the Host header kept, WebSockets allowed and no read
-   timeout, and mask `?data=`, `?token=` and `?c=` in its logs. Do not put the name behind a sign-in proxy.
+   timeout, and mask `?data=`, `?token=` and `?c=` in its logs, in request URIs **and in response `Location`
+   headers** (the bundled `rh_log_filter` does both). Do not put the name behind a sign-in proxy.
 5. `docker compose up -d`. The start log has `guacamole.own_host`.
 6. Check: Connect to a device. The session tab ends up on `https://guac.example.com/guacamole/…`; Audit shows one
    `session.guacamole_handoff` success. `https://guac.example.com/` answers 404, and so does

@@ -29,12 +29,19 @@ that reach; the question was how to sign the browser in there without sharing th
    3. The Guacamole host opens the token, spends its nonce (single use; a token from before a restart is unknown),
       checks audience, expiry, session ID and the hop cookie (the browser that started step 1), then the console
       session's liveness, and sets the sign-in cookie `__Host-rh_guac` (random handle to an in-memory sign-in;
-      HttpOnly, Secure, SameSite=Lax, at most 12 h). One `session.guacamole_handoff` audit record either way.
+      HttpOnly, Secure, SameSite=Lax, at most 1 h). One `session.guacamole_handoff` audit record either way.
    The browser keeps the URL fragment (`#/client/…`) across every redirect, so the connect link still opens the
    connection.
 5. **Every request on the Guacamole host re-checks the console session** the sign-in came from: user present and
    enabled, same session generation (Sign out and every access change bump it), held by the sign-in ledger
-   (ADR-0018), idle and absolute limits from Settings. The request then carries that session as its actor, so
+   (ADR-0018), idle and absolute limits from Settings (absolute from the console sign-in; behind a sign-in proxy,
+   which RemoteHound does not time, from the sign-in's own handoff; idle from its last request, an open tunnel
+   counting as use). A failed re-check, at a request or in the expiry job's sweep, ends the sign-in **and the
+   Guacamole sessions opened through it** (`session.guacamole_expired`, attr via guacamole_host); behind a proxy
+   those are bound to the console session and this sign-in, so one browser's end does not close another's
+   desktops. Past its 1 h cap a sign-in whose console session still holds is only dropped: its desktops keep
+   running and the next page load hands off again through the console, silently. The request then carries that
+   session as its actor, so
    `guacGate`, `guac.Sessions`, the expiry job and revocation work unchanged. Non-navigation requests must be
    same-origin (`svcproxy.SameOrigin`): the cookie is Lax and a sibling name's page could otherwise post with it.
 6. **SameSite=Lax, not Strict:** the sign-in arrives by a top-level redirect from the console, which may be another
@@ -51,5 +58,10 @@ that reach; the question was how to sign the browser in there without sharing th
 - A restart ends every sign-in on the Guacamole host (as it ends every tunnel); the next page load hands off again.
 - Two more redirects per Connect when the browser has no sign-in there yet; none afterwards.
 - Behind a sign-in proxy (`RH_AUTH_MODE=proxy`) the console's hop is behind the proxy as usual; the Guacamole host
-  must not be (the handoff is its sign-in). RemoteHound does not time proxy sessions, so a sign-in there is bounded
-  by Sign out, access changes and its 12 h cap.
+  must not be (the handoff is its sign-in). Each hourly re-handoff goes through the proxy-gated console, so the
+  proxy's own session ending stops new sign-ins within the hour.
+- A Guacamole tab open more than an hour whose app then makes an HTTP request (a file transfer, a reconnect)
+  gets 401 for it; reloading the tab hands off again. The open desktop's WebSocket is not affected.
+- Redirect `Location` headers carry the connect blob and the handoff values; the bundled Caddy masks them in its
+  logs (`resp_headers>Location` in `rh_log_filter`). The final hop to `/guacamole/?data=` cannot avoid the URL:
+  Guacamole's page reads the blob from it.
