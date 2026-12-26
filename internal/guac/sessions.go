@@ -48,6 +48,7 @@ type Sessions struct {
 	revGen map[string]uint64      // user -> revocations so far (a token answer from before one is discarded)
 	owners map[string]*ownerState // RemoteHound session ID -> what Expire checks
 	signIn uint64                 // sign-ins answered so far
+	ended  []UploadTotals         // uploads closed with their token, until TakeUploadEnds
 }
 
 // Owner is the RemoteHound session a Guacamole token is issued through.
@@ -97,11 +98,18 @@ const (
 	EndWindow   = "window"   // uploadSpan since its first chunk
 	EndIdle     = "idle"     // no chunk for uploadIdle
 	EndEvicted  = "evicted"  // too many open upload streams on the token
+	// EndSessionEnded: its token was forgotten (revoked, expired, pruned, evicted).
+	EndSessionEnded = "session_ended"
 )
+
+// maxEndedUploads bounds the uploads waiting for TakeUploadEnds.
+const maxEndedUploads = 4096
 
 // UploadTotals is what an upload's chunks forwarded so far add up to.
 type UploadTotals struct {
 	Transfer
+	UserID   string   // the token's owner
+	Conns    []string // the token's connections (its device)
 	Started  time.Time
 	last     time.Time
 	Chunks   int
@@ -128,24 +136,13 @@ func (s *Sessions) UploadChunk(token string, t Transfer, n int64, now time.Time,
 	if !ok {
 		return UploadStep{Start: true}
 	}
-	var step UploadStep
+	step := UploadStep{Closed: sweepLocked(ti, now)}
 	key := t.Tunnel + "\x00" + strconv.Itoa(t.Index) + "\x00" + t.Name
-	for k, u := range ti.uploads { // close what has run its course
-		switch {
-		case now.Sub(u.last) >= uploadIdle:
-			u.Reason = EndIdle
-		case now.Sub(u.Started) >= uploadSpan:
-			u.Reason = EndWindow
-		default:
-			continue
-		}
-		step.Closed = append(step.Closed, *u)
-		delete(ti.uploads, k)
-	}
 	u := ti.uploads[key]
 	if !worked {
 		step.Start = true
 		if u != nil {
+			u.Bytes += n // forwarded before the chunk failed or was abandoned
 			u.Reason = EndFailed
 			step.End = u
 			delete(ti.uploads, key)
@@ -167,7 +164,7 @@ func (s *Sessions) UploadChunk(token string, t Transfer, n int64, now time.Time,
 			step.Closed = append(step.Closed, *ti.uploads[oldest])
 			delete(ti.uploads, oldest)
 		}
-		u = &UploadTotals{Transfer: t, Started: now}
+		u = &UploadTotals{Transfer: t, UserID: ti.userID, Conns: ti.conns, Started: now}
 		ti.uploads[key] = u
 		step.Start = true
 	}
@@ -180,6 +177,56 @@ func (s *Sessions) UploadChunk(token string, t Transfer, n int64, now time.Time,
 		delete(ti.uploads, key)
 	}
 	return step
+}
+
+// sweepLocked closes a token's uploads that have run their course: idle for
+// uploadIdle, or uploadSpan since their first chunk.
+func sweepLocked(ti *tokenInfo, now time.Time) []UploadTotals {
+	var out []UploadTotals
+	for k, u := range ti.uploads {
+		switch {
+		case now.Sub(u.last) >= uploadIdle:
+			u.Reason = EndIdle
+		case now.Sub(u.Started) >= uploadSpan:
+			u.Reason = EndWindow
+		default:
+			continue
+		}
+		out = append(out, *u)
+		delete(ti.uploads, k)
+	}
+	return out
+}
+
+// forgetLocked deletes a token; its open uploads wait for TakeUploadEnds,
+// ended with it (EndSessionEnded).
+func (s *Sessions) forgetLocked(token string) {
+	if ti := s.tokens[token]; ti != nil {
+		for _, u := range ti.uploads {
+			if len(s.ended) >= maxEndedUploads {
+				logx.L().Warn("Upload end records dropped", logx.Event("guacamole.upload_ends_dropped"))
+				break
+			}
+			u.Reason = EndSessionEnded
+			s.ended = append(s.ended, *u)
+		}
+	}
+	delete(s.tokens, token)
+}
+
+// TakeUploadEnds returns, once each, the uploads that ended without a chunk
+// to say so: those whose token was forgotten, and those idle or over their
+// span on any token (the session-expiry job and the proxy call it), so each
+// gets its end record without the token being used again.
+func (s *Sessions) TakeUploadEnds(now time.Time) []UploadTotals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.ended
+	s.ended = nil
+	for _, ti := range s.tokens {
+		out = append(out, sweepLocked(ti, now)...)
+	}
+	return out
 }
 
 type blobInfo struct {
@@ -423,7 +470,7 @@ func (s *Sessions) bindLocked(token string, o Owner, now time.Time) {
 			}
 		}
 		if oldest != "" {
-			delete(s.tokens, oldest)
+			s.forgetLocked(oldest)
 			s.revokeTokens(context.Background(), []string{oldest}) // fail closed: forgotten means ended
 		}
 	}
@@ -520,7 +567,7 @@ func (s *Sessions) Expire(ctx context.Context, check func(o Owner, lastSeen time
 			continue
 		}
 		for _, k := range h.toks {
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 		for _, b := range s.blobs {
 			if b.token != "" && slices.Contains(h.toks, b.token) {
@@ -587,7 +634,7 @@ func (s *Sessions) Revoke(ctx context.Context, userID string) int {
 	for k, t := range s.tokens {
 		if t.userID == userID {
 			toks = append(toks, k)
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 	}
 	for _, b := range s.blobs {
@@ -640,7 +687,7 @@ func (s *Sessions) pruneLocked(now time.Time) {
 	}
 	for k, t := range s.tokens {
 		if now.Sub(t.lastUsed) > maxTokenIdle && t.open == 0 {
-			delete(s.tokens, k)
+			s.forgetLocked(k)
 		}
 	}
 }

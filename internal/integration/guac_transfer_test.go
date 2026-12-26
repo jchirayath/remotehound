@@ -133,6 +133,12 @@ func TestGuacamoleFileTransfersAreAudited(t *testing.T) {
 // transferEnv: a signed-in admin with a Guacamole token, and a sender.
 func transferEnv(t *testing.T) (*harness, string, func(method, path, body string) int) {
 	t.Helper()
+	h, tok, send, _ := transferEnvWith(t)
+	return h, tok, send
+}
+
+func transferEnvWith(t *testing.T) (*harness, string, func(method, path, body string) int, *fakeGuac) {
+	t.Helper()
 	fg := newFakeGuac(t)
 	h := startWith(t, map[string]string{"RH_GUAC_URL": fg.srv.URL + "/guacamole"})
 	_, tok := redeem(t, h, sealFor(t, h, "dev@localhost"))
@@ -151,7 +157,7 @@ func transferEnv(t *testing.T) (*harness, string, func(method, path, body string
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	return h, tok, send
+	return h, tok, send, fg
 }
 
 const xferStream = "/guacamole/api/session/tunnels/0f9c1d2e-aaaa-bbbb-cccc-1234567890ab/streams/"
@@ -409,5 +415,89 @@ func TestGuacamoleDownloadAfterAnInformationalAnswer(t *testing.T) {
 	evs := waitTransfers(h, 1)
 	if len(evs) != 1 || evs[0].Outcome != audit.Failure || evs[0].Attrs["status"] != 500 {
 		t.Fatalf("records: %+v", evs)
+	}
+}
+
+// Upload chunks the client abandons after Guacamole read some of their bytes
+// moved data: each is recorded (never throttled), with bytes_sent.
+func TestGuacamoleAbortedUploadChunksAreAllAudited(t *testing.T) {
+	h, tok, _, fg := transferEnvWith(t)
+	for i := range 3 {
+		ctx, cancel := context.WithCancel(context.Background())
+		pr, pw := io.Pipe()
+		req, _ := http.NewRequestWithContext(ctx, "POST", h.srv.URL+xferStream+"8/slowup.bin?token="+tok, pr)
+		req.ContentLength = guac.UploadChunkSize
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if resp, err := h.client.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		_, _ = pw.Write([]byte("DATA"))
+		for j := 0; j < 300; j++ {
+			fg.mu.Lock()
+			n := fg.slowUp
+			fg.mu.Unlock()
+			if n > i {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		pw.CloseWithError(context.Canceled)
+		<-done
+		if evs := waitTransfers(h, i+1); len(evs) != i+1 {
+			t.Fatalf("aborted upload chunk %d not recorded (%d records)", i+1, len(evs))
+		}
+	}
+	for _, e := range transfers(h) {
+		if e.Attrs["aborted"] != true || e.Attrs["bytes_sent"] != int64(4) || e.Outcome != audit.Failure {
+			t.Fatalf("record: %+v", e.Attrs)
+		}
+	}
+}
+
+// An upload whose Guacamole session ends (here: Sign out) is closed with
+// its totals, reason session_ended, the person as actor.
+func TestGuacamoleUploadClosedWhenTheSessionEnds(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("POST", xferStream+"3/big.iso?token="+tok, fullChunk); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	me := myID(h)
+	h.do("POST", "/auth/logout", nil, 204, nil)
+	evs := waitTransfers(h, 2)
+	if len(evs) != 2 {
+		t.Fatalf("records: %d", len(evs))
+	}
+	if e := evs[0]; e.Attrs["part"] != "end" || e.Attrs["reason"] != "session_ended" || e.Attrs["chunks"] != int64(1) ||
+		e.Attrs["bytes"] != int64(guac.UploadChunkSize) || e.UserID != me || e.Attrs["file_name"] != "big.iso" {
+		t.Fatalf("end: %+v %s", e.Attrs, e.UserID)
+	}
+}
+
+// An upload left idle, its token never used again, is closed by the
+// session-expiry job with its totals.
+func TestGuacamoleIdleUploadClosedByTheJob(t *testing.T) {
+	h, tok, send := transferEnv(t)
+	if c := send("POST", xferStream+"3/big.iso?token="+tok, fullChunk); c != 204 {
+		t.Fatalf("chunk: %d", c)
+	}
+	me := myID(h)
+	if err := h.app.API.ExpireGuacSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(transfers(h)); n != 1 {
+		t.Fatalf("an upload still going was closed: %d records", n)
+	}
+	h.app.API.Now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	defer func() { h.app.API.Now = nil }()
+	if err := h.app.API.ExpireGuacSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs := transfers(h)
+	if len(evs) != 2 || evs[0].Attrs["reason"] != "idle" || evs[0].Attrs["bytes"] != int64(guac.UploadChunkSize) || evs[0].UserID != me {
+		t.Fatalf("records: %d %+v", len(evs), evs[0].Attrs)
 	}
 }

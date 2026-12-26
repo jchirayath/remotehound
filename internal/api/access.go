@@ -79,7 +79,7 @@ func (s *Server) EndUserAccess(ctx context.Context, userID, reason string) {
 	}
 	revoked := 0
 	if s.GuacSessions != nil {
-		revoked = s.GuacSessions.Revoke(ctx, userID)
+		revoked = s.guacRevoke(ctx, userID)
 	}
 	web := s.revokeWeb(userID, "access_changed")
 	s.GuacHost.RevokeUser(userID)                                 // nil host: none; as at Sign out, not left to the generation bump alone
@@ -233,7 +233,7 @@ func (s *Server) EndDeviceAccessLost(ctx context.Context, deviceID, oldGroup, re
 	revoked := 0
 	if s.GuacSessions != nil {
 		for _, u := range users {
-			revoked += s.GuacSessions.Revoke(ctx, u)
+			revoked += s.guacRevoke(ctx, u)
 		}
 	}
 	web := 0

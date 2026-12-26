@@ -192,3 +192,58 @@ func TestAmbiguousStreamPath(t *testing.T) {
 		t.Error("PUT on a stream not refused")
 	}
 }
+
+// A chunk that failed after bytes were forwarded adds them to the upload it
+// closes.
+func TestUploadChunkFailedChunkCountsItsBytes(t *testing.T) {
+	s, now := uploadRegistry(t)
+	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
+	s.UploadChunk("tok", f, UploadChunkSize, now, true)
+	u := s.UploadChunk("tok", f, 100, now.Add(time.Second), false)
+	if u.End == nil || u.End.Bytes != UploadChunkSize+100 || u.End.Chunks != 1 {
+		t.Fatalf("closed: %+v", u.End)
+	}
+}
+
+// Uploads still open when their token is forgotten (revoked, expired,
+// pruned, evicted) are handed back as ended; idle and over-span ones are
+// closed by the sweep without any further use of the token.
+func TestUploadEndsWithoutFurtherUse(t *testing.T) {
+	s, now := uploadRegistry(t)
+	f := Transfer{Direction: Upload, Tunnel: "t", Index: 3, Name: "a.bin"}
+	s.UploadChunk("tok", f, UploadChunkSize, now, true)
+	if got := s.TakeUploadEnds(now.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("an upload still going was closed: %+v", got)
+	}
+	got := s.TakeUploadEnds(now.Add(uploadIdle))
+	if len(got) != 1 || got[0].Reason != EndIdle || got[0].UserID != "usr_a" || got[0].Bytes != UploadChunkSize {
+		t.Fatalf("idle: %+v", got)
+	}
+	s.UploadChunk("tok", f, UploadChunkSize, now.Add(3*time.Minute), true)
+	if n := s.Revoke(context.Background(), "usr_a"); n != 1 {
+		t.Fatalf("revoked %d", n)
+	}
+	got = s.TakeUploadEnds(now.Add(3 * time.Minute))
+	if len(got) != 1 || got[0].Reason != EndSessionEnded || got[0].Chunks != 1 || got[0].Name != "a.bin" {
+		t.Fatalf("revoked: %+v", got)
+	}
+	if got := s.TakeUploadEnds(now.Add(4 * time.Minute)); len(got) != 0 {
+		t.Fatalf("handed back twice: %+v", got)
+	}
+
+	// Expire and the idle prune hand back theirs too.
+	s2, now2 := uploadRegistry(t)
+	s2.UploadChunk("tok", f, UploadChunkSize, now2, true)
+	s2.Expire(context.Background(), func(Owner, time.Time, bool) string { return "idle_timeout" })
+	if got := s2.TakeUploadEnds(now2); len(got) != 1 || got[0].Reason != EndSessionEnded {
+		t.Fatalf("expired: %+v", got)
+	}
+	s3, now3 := uploadRegistry(t)
+	s3.UploadChunk("tok", f, UploadChunkSize, now3, true)
+	s3.mu.Lock()
+	s3.pruneLocked(now3.Add(maxTokenIdle + time.Minute))
+	s3.mu.Unlock()
+	if got := s3.TakeUploadEnds(now3); len(got) != 1 || got[0].Reason != EndSessionEnded {
+		t.Fatalf("pruned: %+v", got)
+	}
+}
