@@ -100,7 +100,11 @@ func (fs *FileStore) VerifyHistory() (movedTo string, err error) { return fs.his
 func (fs *FileStore) anchors() HistoryAnchors {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
-	return HistoryAnchors{Head: fs.state.HistoryHead, Start: fs.state.HistoryStart, StartNext: fs.state.HistoryStartNext}
+	return stateAnchors(fs.state)
+}
+
+func stateAnchors(s *model.State) HistoryAnchors {
+	return HistoryAnchors{Head: s.HistoryHead, Start: s.HistoryStart, StartNext: s.HistoryStartNext, StartKnown: s.HistoryStartKnown}
 }
 
 // HistoryChanged checks history.jsonl against what this process wrote (the
@@ -135,11 +139,18 @@ func (fs *FileStore) PruneHistory(cutoffs map[string]time.Time) (int, error) {
 	if a.StartNext != "" {
 		starts = append(starts, a.StartNext)
 	}
-	n, start, err := fs.hist.Prune(cutoffs, starts, func(next string) error {
-		return fs.Update(func(s *model.State) error { s.HistoryStartNext = next; return nil })
+	n, start, err := fs.hist.Prune(cutoffs, starts, func(cur, next string) error {
+		// cur is where the file starts now (a pending start a crash left is
+		// made final here, not overwritten); next is where it will.
+		return fs.Update(func(s *model.State) error {
+			s.HistoryStart, s.HistoryStartNext, s.HistoryStartKnown = cur, next, true
+			return nil
+		})
 	})
-	if err == nil && n > 0 {
-		err = fs.Update(func(s *model.State) error { s.HistoryStart, s.HistoryStartNext = start, ""; return nil })
+	if start != "" { // the file was rewritten (also when only an anchor went)
+		if e := fs.Update(func(s *model.State) error { s.HistoryStart, s.HistoryStartNext = start, ""; return nil }); e != nil {
+			err = e
+		}
 	}
 	if c, ok := cutoffs[KindSession]; ok {
 		fs.pruneUnverified(c)
@@ -228,26 +239,53 @@ func (fs *FileStore) checkHistory() error {
 	if err != nil {
 		return err
 	}
-	a := HistoryAnchors{Head: fs.state.HistoryHead, Start: fs.state.HistoryStart, StartNext: fs.state.HistoryStartNext}
+	a := stateAnchors(fs.state)
 	c := snap.Verify(a, false)
-	first := snap.firstPrev()
+	first, firstOK := snap.first()
 	snap.Close()
 	fs.histErr = c.Err()
 	fs.histReported = c.Digest() // reported at start: the job need not again
+	reset := false
 	switch {
 	case c.Unverifiable():
 		name, err := fs.hist.moveAside(time.Now())
 		if err != nil {
 			return fmt.Errorf("move %s aside: %w", HistoryFile, err)
 		}
-		fs.histMoved = name
-		fs.state.HistoryHead, fs.state.HistoryStart, fs.state.HistoryStartNext = "", "", ""
-		fs.moved = true // written by SetMAC
-		fs.histReported = ""
+		fs.histMoved, reset = name, true
 		logx.L().Warn("Moved an unverifiable history file aside and started a new one", logx.Event("store.history_moved"),
 			slog.String("app.file", name))
+	case c.Count > 0 && fs.hist.movedAsideFor(a) != "":
+		// The last start moved the history aside and stopped before the state
+		// recorded the new chain's ends (they are written at SetMAC, after
+		// VerifyMAC has seen the file as it was). Reported again, as that
+		// start's report may not have gone out; then checked from the reset.
+		fs.histMoved, reset = fs.hist.movedAsideFor(a), true
+		snap, err := fs.hist.Snapshot()
+		if err != nil {
+			return err
+		}
+		c = snap.Verify(HistoryAnchors{StartKnown: true}, false)
+		snap.Close()
+		fs.histErr = errors.Join(fmt.Errorf("the history was moved aside to %s before the last stop, and state.json did not record it", fs.histMoved), c.Err())
+		logx.L().Warn("Found a history moved aside by a start that stopped before recording it", logx.Event("store.history_moved"),
+			slog.String("app.file", fs.histMoved))
+	case c.Lines == 0 && !a.empty():
+		reset = true // reported: the records are gone, a new chain starts from nothing
 	case a.StartNext != "" && first == a.StartNext:
 		fs.state.HistoryStart, fs.state.HistoryStartNext = a.StartNext, ""
+		fs.moved = true
+	}
+	switch {
+	case reset:
+		fs.state.HistoryHead, fs.state.HistoryStart, fs.state.HistoryStartNext = "", "", ""
+		fs.state.HistoryStartKnown = true
+		fs.moved = true // written by SetMAC
+		fs.histReported = ""
+	case !a.StartKnown && (c.Lines == 0 || firstOK):
+		// Never recorded (a state from before it was, or from an older
+		// version): the first line's start is adopted, once.
+		fs.state.HistoryStart, fs.state.HistoryStartNext, fs.state.HistoryStartKnown = first, "", true
 		fs.moved = true
 	}
 	return nil

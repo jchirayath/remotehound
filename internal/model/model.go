@@ -1431,10 +1431,14 @@ type State struct {
 	// HistoryStart: the previous MAC history.jsonl's first line must carry
 	// ("" until retention dropped a line), so removing the oldest records
 	// shows. HistoryStartNext: the start a prune is about to make, written
-	// before its rename and cleared after it.
-	HistoryStart     string   `json:"history_start,omitempty"`
-	HistoryStartNext string   `json:"history_start_next,omitempty"`
-	Settings         Settings `json:"settings"`
+	// before its rename and cleared after it. HistoryStartKnown tells "never
+	// pruned" (known, empty start) from "never recorded" (a state written
+	// before the start was, or by an older version, which drops these): an
+	// unknown start is taken from the first line once, when it checks out.
+	HistoryStart      string   `json:"history_start,omitempty"`
+	HistoryStartNext  string   `json:"history_start_next,omitempty"`
+	HistoryStartKnown bool     `json:"history_start_known,omitempty"`
+	Settings          Settings `json:"settings"`
 	// PublicLinks (ADR-0020 §5), keyed by PublicLink.ID; added like the task
 	// maps (no schema bump). Ended links are kept for the audit trail until
 	// PublicLinkKeep has passed.
