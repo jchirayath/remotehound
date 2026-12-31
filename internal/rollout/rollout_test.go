@@ -708,3 +708,108 @@ func TestPruneKeepsRunningRollouts(t *testing.T) {
 		t.Fatalf("pruned to %d, first %s", len(out), out[0].ID)
 	}
 }
+
+// setOffered replaces the offered signed versions.
+func (f *fixture) setOffered(versions ...int) {
+	f.t.Helper()
+	err := f.cs.Update(func(st *model.State) error {
+		st.Settings.SignedClients = nil
+		for _, v := range versions {
+			st.Settings.SignedClients = append(st.Settings.SignedClients, signedClient(f.t, f.keyID, v))
+		}
+		return nil
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A pause outlives the rollout's end: offered again, it comes back still
+// paused, and only an admin's Resume lets it go on.
+func TestPauseSurvivesEndAndRevival(t *testing.T) {
+	f := newFixture(t, 4, nil)
+	f.tick()
+	f.finish("dev_00", model.RunFailed, "")
+	f.tick()
+	id := f.rollout().ID
+	f.setOffered()
+	f.tick()
+	if ro := findRolloutIn(f, id); ro.Phase != model.RolloutEnded || !ro.Paused || ro.PausedBy != SystemActor {
+		t.Fatalf("ended: %+v", ro)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.setOffered(17)
+	f.tick()
+	ro := findRolloutIn(f, id)
+	if ro.Phase != model.RolloutCanary || !ro.Paused || !strings.Contains(ro.PausedReason, "failed on box-a") {
+		t.Fatalf("revived: %+v", ro)
+	}
+	f.now = f.now.Add(48 * time.Hour)
+	f.tick()
+	f.wantPending(t) // nothing goes out while it is paused
+	if err := f.svc.Resume(context.Background(), admin, id); err != nil {
+		t.Fatal(err)
+	}
+	f.wantPending(t, "dev_00")
+}
+
+// An update that fails after its rollout ended pauses it when it comes back.
+func TestFailureAfterEndPausesOnRevival(t *testing.T) {
+	f := newFixture(t, 3, nil)
+	f.tick()
+	id := f.rollout().ID
+	f.setOffered()
+	f.tick()
+	_ = f.cs.Update(func(st *model.State) error {
+		ro := st.Rollout(id)
+		ro.Devices = append(ro.Devices, model.RolloutDevice{DeviceID: "dev_00", Canary: true, Status: model.RolloutFailed, Reason: "failed", FinishedAt: ptr(f.now)})
+		return nil
+	})
+	f.setOffered(17)
+	f.tick()
+	if ro := findRolloutIn(f, id); ro.Phase != model.RolloutCanary || !ro.Paused || ro.PausedBy != SystemActor {
+		t.Fatalf("revived: %+v", ro)
+	}
+	f.wantPending(t)
+	if ev := f.events1("client_update.rollout_pause"); len(ev) != 1 || ev[0].Attrs["device_id"] != "dev_00" {
+		t.Fatalf("pause events %+v", ev)
+	}
+}
+
+// A rollout that comes back starts over: what finished before it ended does
+// not count, so the canary stage and the full soak run again before a batch.
+func TestRevivalRunsCanaryAndSoakAgain(t *testing.T) {
+	f := newFixture(t, 4, nil)
+	f.tick()
+	f.finish("dev_00", model.RunDone, "17")
+	f.tick()
+	f.now = f.now.Add(25 * time.Hour)
+	f.tick()
+	f.wantPending(t, "dev_01", "dev_02")
+	id := f.rollout().ID
+	f.setOffered()
+	f.tick()
+	f.wantPending(t)
+	f.now = f.now.Add(time.Hour)
+	revived := f.now
+	f.setOffered(17)
+	f.tick()
+	ro := findRolloutIn(f, id)
+	if ro.Phase != model.RolloutSoak || ro.SoakFrom == nil || !ro.SoakFrom.Equal(revived) || ro.Batch != 0 {
+		t.Fatalf("revived: %+v", ro)
+	}
+	for _, e := range ro.Devices {
+		if e.FinishedAt != nil && e.FinishedAt.Before(revived) {
+			t.Fatalf("an entry from before the revival counts: %+v", e)
+		}
+	}
+	f.now = revived.Add(24*time.Hour - time.Minute)
+	f.tick()
+	f.wantPending(t) // the soak runs in full again
+	f.now = revived.Add(24 * time.Hour)
+	f.tick()
+	f.wantPending(t, "dev_01", "dev_02")
+	if ro = findRolloutIn(f, id); ro.Phase != model.RolloutBatches || ro.Batch != 1 {
+		t.Fatalf("after the soak: %+v", ro)
+	}
+}

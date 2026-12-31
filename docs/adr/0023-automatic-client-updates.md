@@ -42,7 +42,10 @@ whatever `Offer` decides for a device (including OS-specific manifests) is what 
 
 A newer version for devices the rollout has (updated or updating) **ends** it: waiting runs are canceled and the new
 version starts again from the canaries. A rollout whose version is no longer offered (deleted, other signer, other
-kinds) ends too. So there is one rollout per OS line and version at a time.
+kinds) ends too. So there is one rollout per OS line and version at a time. An ended rollout whose version is
+offered again comes back **from the start**: only its failed devices are kept, so the canary step and the full soak run
+again. A pause survives the end and the return, and an update that failed after the end pauses it when it returns, so
+only an admin's Resume lets a failed version go on.
 
 ### What stops it
 - A run that ends `failed`, `timed_out`, `interrupted`, `refused` or `expired` (`refused` includes the device's own

@@ -28,6 +28,9 @@ export function deviceState(s) { return DEVICE_STATES[s] || { label: String(s ||
  */
 export function phaseLine(ro) {
   if (!ro) return null
+  if (ro.phase === 'ended') {
+    return { label: 'Ended', tone: 'neutral', detail: ro.end_reason ? `${cap(ro.end_reason)}.` : '' }
+  }
   if (ro.paused) {
     return { label: 'Paused', tone: 'warning', detail: ro.paused_by === 'system' ? `Paused by itself: ${ro.paused_reason}.` : `${cap(ro.paused_reason || 'paused')}.` }
   }
@@ -37,7 +40,6 @@ export function phaseLine(ro) {
     case 'soak': return { label: 'Soaking', tone: 'info', until: ro.soak_until, detail: wait }
     case 'batches': return { label: `Batch ${ro.batch} of ${Math.max(ro.batches || 0, ro.batch || 0)}`, tone: 'info', detail: wait }
     case 'done': return { label: 'Done', tone: 'success', detail: 'Every device that takes it has it.' }
-    case 'ended': return { label: 'Ended', tone: 'neutral', detail: ro.end_reason ? `${cap(ro.end_reason)}.` : '' }
   }
   return { label: String(ro.phase || 'Unknown'), tone: 'neutral', detail: wait }
 }

@@ -37,6 +37,8 @@ test('@feature:settings the status line says where a rollout stands', () => {
   assert.equal(phaseLine({ phase: 'soak', paused: true, paused_by: 'a@example.com', paused_reason: 'paused by a@example.com' }).detail, 'Paused by a@example.com.')
   assert.equal(phaseLine({ phase: 'done' }).tone, 'success')
   assert.equal(phaseLine({ phase: 'ended', end_reason: 'client v18 replaced it' }).detail, 'Client v18 replaced it.')
+  assert.equal(phaseLine({ phase: 'ended', paused: true, paused_by: 'system', paused_reason: 'x' }).label, 'Ended', 'an ended rollout keeps its pause but shows as ended')
+  assert.deepEqual(actionsFor({ phase: 'ended', paused: true }), [])
   assert.equal(countsLine({ done: 2, updating: 1, waiting: 3, skipped: 1 }), '2 updated, 1 updating, 3 waiting, 1 skipped, 0 failed')
 })
 

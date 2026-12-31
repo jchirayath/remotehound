@@ -332,7 +332,9 @@ func decide(st *model.State, now time.Time, online func(string) bool) *plan {
 		if why == "" {
 			continue
 		}
-		ro.Phase, ro.EndedAt, ro.EndReason, ro.Paused, ro.PausedReason, ro.PausedAt, ro.PausedBy = model.RolloutEnded, ptr(now), why, false, "", nil, ""
+		// A pause outlives the end: if this version is offered again the
+		// rollout comes back still paused, and only an admin's Resume clears it.
+		ro.Phase, ro.EndedAt, ro.EndReason = model.RolloutEnded, ptr(now), why
 		stopWaves(st, ro, live[ro.ID], "its automatic client update rollout ended: "+why, p)
 		attrs := map[string]any{"rollout_id": ro.ID, "client_version": ro.Version, "reason": why}
 		if by != "" {
@@ -367,9 +369,21 @@ func decide(st *model.State, now time.Time, online func(string) bool) *plan {
 			p.rollouts = append(p.rollouts, ro)
 		}
 		ro.OS = mergeOS(ro.OS, oses)
+		// A revived rollout starts over: canaries and soak run again, so
+		// nothing finished before it ended counts. Failed entries stay so the
+		// status still says why it paused and Resume retries them.
+		ro.Devices = slices.DeleteFunc(ro.Devices, func(e model.RolloutDevice) bool { return e.Status != model.RolloutFailed })
 		ro.Phase, ro.StartedAt, ro.SoakFrom, ro.Batch, ro.EndedAt, ro.EndReason, ro.DoneAt = model.RolloutCanary, now, nil, 0, nil, "", nil
 		p.events = append(p.events, event{"client_update.rollout_start", "client_rollout:" + ro.ID, audit.Success, map[string]any{
 			"rollout_id": ro.ID, "client_version": v.Version, "manifest": clientupdate.AuditHash(&v), "key_id": v.KeyID, "os": strings.Join(ro.OS, ",")}})
+		// An update that failed after the rollout ended paused nothing then;
+		// it does now.
+		if i := slices.IndexFunc(ro.Devices, func(e model.RolloutDevice) bool { return e.Status == model.RolloutFailed }); i >= 0 && !ro.Paused {
+			e := ro.Devices[i]
+			pauseLocked(ro, fmt.Sprintf("the update to client v%d failed on %s", ro.Version, deviceName(st, e.DeviceID)), now)
+			p.events = append(p.events, event{"client_update.rollout_pause", "client_rollout:" + ro.ID, audit.Success, map[string]any{
+				"rollout_id": ro.ID, "client_version": ro.Version, "by": SystemActor, "reason": ro.PausedReason, "device_id": e.DeviceID, "status": "failed"}})
+		}
 	}
 
 	for _, ro := range p.rollouts {
