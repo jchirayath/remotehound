@@ -11,7 +11,7 @@ Listeners, secrets and the identity provider are configured with environment var
 
 ## Enrollment and connections
 
-- **Enrollment code lifetime**: default validity of new codes, 5 to 1440 minutes.
+- **Enrollment code lifetime**: default validity of new codes, 5 to 10080 minutes (7 days). Anything over 1440 minutes (24 hours) needs **Automatic bans** on; while they are off, new codes last at most 24 hours.
 - **Connect link lifetime**: how long a Connect link stays usable, 15 to 600 seconds.
 - **Default group**: group for devices whose enrollment code names none.
 - **Allow VNC connections**: turn VNC off if you do not need it.

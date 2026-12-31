@@ -22,7 +22,7 @@ import { countdown, toDate } from '../lib/format.js'
 import { baseFromCommand, MSG_DATA, MSG_READY } from '../lib/guide-data.js'
 import { provisioningForm, provisioningCreated, provisioningList } from './provisioning.js'
 
-const TTLS = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '24 hours']]
+const TTLS = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '24 hours'], [4320, '3 days'], [10080, '7 days']] // over 24 h: only with automatic bans on (the server says so)
 const STATE_TONE = { open: 'info', used: 'success', expired: 'neutral' }
 const OS_LABEL = { macos: 'macOS', linux: 'Linux', windows: 'Windows' }
 const GUIDE_PATH = '/ui/guide/device-setup.html'

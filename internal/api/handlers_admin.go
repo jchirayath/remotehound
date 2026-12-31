@@ -18,6 +18,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/core/logx"
 	"github.com/jchirayath/remotehound/internal/core/store"
 	"github.com/jchirayath/remotehound/internal/core/validate"
+	"github.com/jchirayath/remotehound/internal/enroll"
 	"github.com/jchirayath/remotehound/internal/firewall"
 	"github.com/jchirayath/remotehound/internal/geo"
 	"github.com/jchirayath/remotehound/internal/geoblock"
@@ -69,7 +70,7 @@ func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
 	}
 	v.ID("/group_id", in.GroupID, "grp")
 	if in.TTLMinutes != 0 {
-		v.Range("/ttl_minutes", in.TTLMinutes, 5, 1440)
+		v.Range("/ttl_minutes", in.TTLMinutes, 5, enroll.CodeMaxMinutesWithBans) // the bans decide 24 h or 7 d (enroll.MaxCodeMinutes)
 	}
 	v.OneOf("/expected_os", in.ExpectedOS, "", "macos", "linux", "windows")
 	v.OneOf("/mode", in.Mode, "", model.EnrollModePersistent, model.EnrollModeAttended)
@@ -78,7 +79,7 @@ func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := authz.ActorFrom(r.Context())
-	if err := s.Enroll.CheckCreate(a, in.GroupID, in.ExpectedOS, in.Mode); err != nil {
+	if err := s.Enroll.CheckCreate(a, in.GroupID, in.ExpectedOS, in.Mode, in.TTLMinutes); err != nil {
 		s.Audit.Record(r.Context(), "enrollment.create", refusal(err), "", map[string]any{"reason": errCode(err)})
 		s.fail(w, r, err)
 		return
@@ -986,7 +987,7 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 		}
 	}
 	rng("/ssh_public_port", p.SSHPublicPort, 1, 65535)
-	rng("/enrollment_ttl_minutes", p.EnrollmentTTLMinutes, 5, 1440)
+	rng("/enrollment_ttl_minutes", p.EnrollmentTTLMinutes, 5, enroll.CodeMaxMinutesWithBans)
 	rng("/connect_token_ttl_seconds", p.ConnectTokenTTLSeconds, 15, 600)
 	rng("/recording_retention_days", p.RecordingRetentionDays, 1, 3650)
 	rng("/session_idle_minutes", p.SessionIdleMinutes, 5, 1440)
