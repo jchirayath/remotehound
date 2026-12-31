@@ -54,7 +54,9 @@ it when it returns. So only an admin's Resume lets a failed version go on.
   **pause** the rollout: the reason is recorded (`client_update.rollout_pause`, by `system`, with the device, status and
   run) and the admins get an email (category **Device tasks**). Its waves are paused too, so waiting runs wait.
 - An admin can **Pause** at any time and **Resume** a paused rollout; both need `settings.write` and a step-up
-  (`settings.client_updates`). Resume tries the devices whose update failed again first.
+  (`settings.client_updates`). Resume tries the devices whose update failed again first; if one of them is a canary,
+  the rollout goes back to the canary step and the soak starts over once it is done. A failure while an admin has it
+  paused takes the pause over (by `system`, with the failure as the reason, and the email).
 - Turning the setting off cancels waiting runs (updates already on a device finish) and starts nothing; the rollouts
   keep their state and continue when it is on again.
 
