@@ -50,7 +50,7 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'ssh_public_port', label: 'SSH tunnel port', type: 'number', min: 1, max: 65535, mono: true },
   ]],
   ['Enrollment and connections', 'Defaults for new devices and for opening sessions.', [
-    { k: 'enrollment_ttl_minutes', label: 'Enrollment code lifetime', type: 'number', min: 5, max: 1440, suffix: 'minutes' },
+    { k: 'enrollment_ttl_minutes', label: 'Enrollment code lifetime', type: 'number', min: 5, max: 10080, suffix: 'minutes' },
     { k: 'connect_token_ttl_seconds', label: 'Connect link lifetime', type: 'number', min: 15, max: 600, suffix: 'seconds' },
     { k: 'default_group_id', label: 'Default group', type: 'group' },
     { k: 'vnc_enabled', label: 'Allow VNC connections', type: 'checkbox' },

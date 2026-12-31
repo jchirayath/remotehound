@@ -1281,7 +1281,7 @@ components:
             command: { type: string, description: "the ordinary one-liner with the code in the URL (for trying it by hand)" }
     EnrollmentCreate:
       type: object
-      properties: { name: { type: string, maxLength: 64, description: "device name; defaults to the hostname the script reports" }, group_id: { type: string }, ttl_minutes: { type: integer, minimum: 5, maximum: 1440 }, expected_os: { type: string, enum: ["", macos, linux, windows], description: "refuse machines reporting another OS (ENROLL_WRONG_OS); the code stays usable" }, mode: { type: string, enum: ["", persistent, attended], description: "default persistent. attended: no script commands are returned and the scripts refuse the code (ENROLL_WRONG_METHOD); needs a valid ssh_public_host/port (409 SETTINGS_PUBLIC_URL_INVALID otherwise)" } }
+      properties: { name: { type: string, maxLength: 64, description: "device name; defaults to the hostname the script reports" }, group_id: { type: string }, ttl_minutes: { type: integer, minimum: 5, maximum: 10080, description: "over 1440 (24 h) only while automatic bans are on (firewall_auto_ban); otherwise 400 VALIDATION_FAILED" }, expected_os: { type: string, enum: ["", macos, linux, windows], description: "refuse machines reporting another OS (ENROLL_WRONG_OS); the code stays usable" }, mode: { type: string, enum: ["", persistent, attended], description: "default persistent. attended: no script commands are returned and the scripts refuse the code (ENROLL_WRONG_METHOD); needs a valid ssh_public_host/port (409 SETTINGS_PUBLIC_URL_INVALID otherwise)" } }
     EnrollmentCreated:
       allOf:
         - $ref: "#/components/schemas/Enrollment"
@@ -1328,7 +1328,7 @@ components:
         public_url: { type: string, pattern: "^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$", description: "https (http only in development); substituted into the bootstrap scripts, so a strict ASCII allow-list" }
         ssh_public_host: { type: string }
         ssh_public_port: { type: integer }
-        enrollment_ttl_minutes: { type: integer, minimum: 5, maximum: 1440 }
+        enrollment_ttl_minutes: { type: integer, minimum: 5, maximum: 10080, description: "new codes are held to 1440 while firewall_auto_ban is off" }
         connect_token_ttl_seconds: { type: integer, minimum: 15, maximum: 600 }
         recording_enabled: { type: boolean }
         recording_retention_days: { type: integer, minimum: 1, maximum: 3650 }

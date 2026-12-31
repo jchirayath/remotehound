@@ -202,14 +202,52 @@ func (s *Service) createChecks(x *model.State, a *authz.Actor, groupID, expected
 	return groupID, sshCmds, nil
 }
 
+// How long a one-time code may live (THREAT_MODEL S5a): 24 hours, or 7 days
+// while automatic bans are on, which cut off a single guessing address after
+// a few wrong codes. Settings may hold a longer default; Create clamps it.
+const (
+	CodeMaxMinutes         = 24 * 60
+	CodeMaxMinutesWithBans = 7 * 24 * 60
+)
+
+// MaxCodeMinutes is the longest lifetime a new code may have: 7 days only
+// while bans are on AND a firewall helper is there to apply them (the
+// setting alone enforces nothing), otherwise 24 hours.
+func (s *Service) MaxCodeMinutes(st model.Settings) int {
+	if st.FirewallAutoBan && s.Firewall.Configured() {
+		return CodeMaxMinutesWithBans
+	}
+	return CodeMaxMinutes
+}
+
+// ttlCheck refuses an asked-for lifetime (0 = the default) above the limit.
+func (s *Service) ttlCheck(st model.Settings, ttlMinutes int) error {
+	max := s.MaxCodeMinutes(st)
+	if ttlMinutes <= max {
+		return nil
+	}
+	detail := "Codes can last up to 24 hours. Turn on automatic bans in Settings to allow up to 7 days."
+	switch {
+	case max == CodeMaxMinutesWithBans:
+		detail = "Codes can last up to 7 days."
+	case st.FirewallAutoBan:
+		detail = "Codes can last up to 24 hours: automatic bans are on, but no firewall helper is set up to apply them."
+	}
+	return apierr.Validation([]apierr.FieldError{{Pointer: "/ttl_minutes", Code: "RANGE", Detail: detail}})
+}
+
 // CheckCreate makes Create's checks without issuing a code (the HTTP layer
 // asks for step-up confirmation in between, ADR-0009).
-func (s *Service) CheckCreate(a *authz.Actor, groupID, expectedOS, mode string) error {
+func (s *Service) CheckCreate(a *authz.Actor, groupID, expectedOS, mode string, ttlMinutes int) error {
 	if mode == model.EnrollModePersistent {
 		mode = ""
 	}
 	var err error
-	s.Store.View(func(x *model.State) { _, _, err = s.createChecks(x, a, groupID, expectedOS, mode, ids.Code()) })
+	s.Store.View(func(x *model.State) {
+		if err = s.ttlCheck(x.Settings, ttlMinutes); err == nil {
+			_, _, err = s.createChecks(x, a, groupID, expectedOS, mode, ids.Code())
+		}
+	})
 	return err
 }
 
@@ -226,12 +264,15 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 	var sshCmds SSHCommands
 	err := s.Store.Update(func(x *model.State) error {
 		st = x.Settings
+		if err := s.ttlCheck(st, ttlMinutes); err != nil {
+			return err
+		}
 		var err error
 		if groupID, sshCmds, err = s.createChecks(x, a, groupID, expectedOS, mode, code); err != nil {
 			return err
 		}
 		if ttlMinutes == 0 {
-			ttlMinutes = st.EnrollmentTTLMinutes
+			ttlMinutes = min(st.EnrollmentTTLMinutes, s.MaxCodeMinutes(st))
 		}
 		e := &model.Enrollment{Meta: model.Meta{ID: ids.New("enr"), CreatedAt: now, UpdatedAt: now, Version: 1},
 			CodeHash: s.hash(code), CodeHint: code[len(code)-2:], Name: name, GroupID: groupID,
