@@ -709,6 +709,12 @@ paths:
     post: { tags: [settings], summary: "Upload a file made by remotehound client-sign (settings.write, audited client_update.upload). At most 2 MiB; it must be signed with one of the admin's own keys, and a version number is accepted once. At most 20 are kept. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", requestBody: { required: true, content: { application/json: { schema: { type: object, required: [format, manifest, signature_rsa, signature_ssh, script_gz], properties: { format: { type: string, const: "remotehound-client-signed v1" }, manifest: { type: string }, signature_rsa: { type: string, format: byte }, signature_ssh: { type: string }, script_gz: { type: string, format: byte } } } } } }, responses: { "201": { description: "as GET /client-updates" }, "400": { description: "VALIDATION_FAILED: not signed with one of the keys, or damaged" }, "403": { description: AUTH_FORBIDDEN }, "409": { description: "CLIENT_UPDATE_STATE: no own key yet, this version number is already there, or too many versions" }, "429": { description: RATE_LIMITED } } }
   /api/v1/client-updates/versions/{id}:
     delete: { tags: [settings], summary: "Remove an uploaded version (settings.write, audited client_update.delete). Devices that have it keep it. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "204": { description: removed }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND } } }
+  /api/v1/client-updates/rollouts:
+    get: { tags: [settings], summary: "Automatic client updates (ADR-0023, settings.read; rollouts are fleet-wide, so admins only): the settings (auto, offer, soak_hours, batch), the canaries (id, name, os, client_version, missing when deleted), every rollout newest first, and every device client.update can run on (at most 500; total counts all) with its place in a rollout. A rollout is one signed version for one OS line, keyed by its manifest; it goes canary -> soak -> batches -> done, or ended when a newer version replaced it or it is no longer offered.", responses: { "200": { description: "the state", content: { application/json: { schema: { $ref: "#/components/schemas/ClientRolloutStatus" } } } }, "403": { description: AUTH_FORBIDDEN }, "503": { description: UNAVAILABLE } } }
+  /api/v1/client-updates/rollouts/{id}/pause:
+    post: { tags: [settings], summary: "Pause a rollout (settings.write, audited client_update.rollout_pause with by=admin): it starts no more updates, and its waiting runs wait; updates already on a device finish. 404 for an unknown rollout; 409 CLIENT_UPDATE_STATE when it is already paused, done or ended. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "200": { description: "as GET /client-updates/rollouts" }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND }, "409": { description: CLIENT_UPDATE_STATE } } }
+  /api/v1/client-updates/rollouts/{id}/resume:
+    post: { tags: [settings], summary: "Resume a paused rollout, whether the system paused it after a failed update or an admin did (settings.write, audited client_update.rollout_resume with attr retried): devices whose update failed are tried again first. 404 for an unknown rollout; 409 CLIENT_UPDATE_STATE when it is not paused or has ended. Dangerous action (ADR-0009, action settings.client_updates): after every other check, may answer 403 STEPUP_REQUIRED (or STEPUP_NO_PASSKEY).", parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { "200": { description: "as GET /client-updates/rollouts" }, "403": { description: AUTH_FORBIDDEN }, "404": { description: NOT_FOUND }, "409": { description: CLIENT_UPDATE_STATE } } }
   /api/v1/me/notifications:
     put: { tags: [auth], summary: "Choose which notification categories you do NOT get (devices, device_status, firewall, security, accounts, tasks, health, posture). Only admins receive notifications. Audited user.notifications.", requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { off: { type: array, items: { type: string, enum: [devices, device_status, firewall, security, accounts, tasks, health, posture] } } } } } } }, responses: { "200": { description: the updated /me }, "400": { description: VALIDATION_FAILED } } }
   /api/v1/firewall/knocks:
@@ -1363,6 +1369,10 @@ components:
         client_updates_offer: { type: boolean, default: false, description: "ADR-0013: let the task client.update send signed client versions to devices at task level catalog. Changing this and the next two is a dangerous action (settings.security)" }
         client_updates_kinds: { type: string, enum: [releases, urgent, all], default: urgent, description: "which signed versions: releases; releases and urgent fixes; every signed version" }
         client_updates_signer: { type: string, enum: [project, own], default: project, description: "whose versions are sent and whose public keys new devices get. own needs at least one key (PUT /client-updates/keys)" }
+        client_updates_auto: { type: boolean, default: false, description: "ADR-0023: the server starts signed client updates by itself (the task client.update, only at task level catalog): the canaries first, then after the soak the rest a batch at a time. Turning it on needs client_updates_offer and at least one canary. Any failed, timed-out or rolled-back update pauses the rollout until an admin resumes it. Changing this and the next three is a dangerous action (settings.security)" }
+        client_updates_canaries: { type: array, maxItems: 10, default: [], items: { type: string, pattern: "^dev_" }, description: "device IDs that get each new version first; each must exist (400 NOT_FOUND otherwise). Stored sorted without duplicates" }
+        client_updates_soak_hours: { type: integer, minimum: 1, maximum: 168, default: 24, description: "how long every canary stays connected on the new version before the rest get it" }
+        client_updates_batch: { type: integer, minimum: 1, maximum: 50, default: 3, description: "devices updated at a time after the soak; the next batch starts once every device of the previous one finished" }
         health_collect: { type: boolean, description: "keep a daily read-only system.inventory schedule on every device that can run it (ADR-0010; default false). Turning it on creates the schedule and runs it once now; off ends it (pending runs canceled)." }
         posture_collect: { type: boolean, default: false, description: "ADR-0015: keep a read-only security.posture schedule on every device that can run it. Turning it on creates the schedule and runs it once now; off ends it. Changing this and the next two is a dangerous action (settings.security)." }
         posture_interval_hours: { type: integer, enum: [1, 6, 24], default: 6, description: "how often the posture check runs" }
@@ -1418,6 +1428,40 @@ components:
     AuditList: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }, meta: { $ref: "#/components/schemas/Meta" } } }
     FirewallEntry: { type: object, properties: { id: { type: string }, cidr: { type: string, example: "203.0.113.0/24" }, profiles: { type: array, items: { type: string } }, device_id: { type: string }, device_name: { type: string }, group_id: { type: string }, group_name: { type: string }, label: { type: string }, note: { type: string }, expires_at: { type: string, nullable: true }, state: { type: string, enum: [active, expired, inactive] }, created_by: { type: string }, created_at: { type: string }, updated_at: { type: string }, etag: { type: string }, applied: { type: boolean, description: "create/update answers only: false = saved but not yet applied on the host" } } }
     FirewallEntryInput: { type: object, properties: { cidr: { type: string }, profiles: { type: array, items: { type: string }, minItems: 1, maxItems: 16 }, device_id: { type: string, description: "create only" }, group_id: { type: string, description: "create only" }, label: { type: string, maxLength: 80 }, note: { type: string, maxLength: 500 }, expires_at: { type: string, format: date-time }, no_expiry: { type: boolean, description: "PATCH: clear expires_at" } } }
+    ClientRolloutStatus:
+      type: object
+      properties:
+        auto: { type: boolean }
+        offer: { type: boolean }
+        soak_hours: { type: integer }
+        batch: { type: integer }
+        canaries: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, os: { type: string }, client_version: { type: string }, missing: { type: boolean } } } }
+        rollouts:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, description: "rol_ and the first 16 hex digits of the manifest's SHA-256" }
+              version: { type: integer }
+              kind: { type: string, enum: [release, urgent, build] }
+              key_id: { type: string }
+              os: { type: array, items: { type: string } }
+              phase: { type: string, enum: [canary, soak, batches, done, ended] }
+              started_at: { type: string, format: date-time }
+              soak_until: { type: string, format: date-time, nullable: true }
+              batch: { type: integer, description: "batches started" }
+              batches: { type: integer, description: "batch plus the batches still to come (an estimate: devices come and go)" }
+              paused: { type: boolean }
+              paused_reason: { type: string }
+              paused_at: { type: string, format: date-time, nullable: true }
+              paused_by: { type: string, description: "system, or the admin's email" }
+              done_at: { type: string, format: date-time, nullable: true }
+              ended_at: { type: string, format: date-time, nullable: true }
+              end_reason: { type: string }
+              waiting_for: { type: string, description: "what holds it now, e.g. a canary to connect again" }
+              counts: { type: object, properties: { done: { type: integer }, updating: { type: integer }, waiting: { type: integer }, skipped: { type: integer, description: "devices of its systems that are current or cannot take it" }, failed: { type: integer } } }
+        devices: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, os: { type: string }, client_version: { type: string }, rollout_id: { type: string }, canary: { type: boolean }, batch: { type: integer }, state: { type: string, enum: [done, updating, waiting, failed, skipped] }, reason: { type: string }, finished_at: { type: string, format: date-time, nullable: true } } } }
+        total: { type: integer }
     FirewallStatus: { type: object, properties: { configured: { type: boolean }, address: { type: string, description: admins only }, reachable: { type: boolean }, error: { type: string }, mode: { type: string, enum: [monitor, enforce] }, table_current: { type: boolean }, always_allow: { type: array, items: { type: string }, description: admins only }, profiles: { type: array, items: { type: object, properties: { name: { type: string }, ports: { type: array, items: { type: string } }, entries: { type: integer }, temporary: { type: integer }, banned: { type: integer }, banned_packets: { type: integer }, blocked_packets: { type: integer }, blocked_sources: { type: array, items: { type: string }, description: admins only } } } }, checked_at: { type: string, nullable: true }, auto_ban: { type: boolean, description: "Settings: automatic bans on" }, applying: { type: boolean, description: "The helper was applying a change when asked: the sets and counters are its last read from before it (read_at); omitted otherwise" }, read_at: { type: string, format: date-time, description: "When the helper read the live sets and counters (omitted by an older helper)" }, last_push: { type: object, nullable: true, properties: { at: { type: string }, generation: { type: integer }, error: { type: string }, rebuilt: { type: boolean } } } } }
     LogRecord:
       type: object

@@ -24,6 +24,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/posture"
+	"github.com/jchirayath/remotehound/internal/rollout"
 	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
@@ -71,6 +72,10 @@ func (a *App) registerJobs() {
 	a.Jobs.Register(jobs.Job{
 		Name: tasks.SchedulerJob, Description: "Device tasks: starts due schedules, sends waiting runs to online devices (within each task's concurrency), marks runs missed when their window passed, and pauses rollouts over their failure rate.",
 		Interval: 30 * time.Second, Timeout: 25 * time.Second, Quiet: true, Run: a.Tasks.Tick,
+	})
+	a.Jobs.Register(jobs.Job{
+		Name: rollout.JobName, Description: "Automatic client updates (ADR-0023): while Settings turn them on, starts signed client updates on the canary devices, then after the soak time on the rest a batch at a time, and pauses a rollout when an update fails. Does nothing (and writes nothing) while there is nothing to start.",
+		Interval: rollout.Interval, Timeout: 50 * time.Second, Quiet: true, Run: a.Rollouts.Tick,
 	})
 	a.Jobs.Register(jobs.Job{
 		Name: health.JobName, Description: "Device health: keeps the daily health collection schedule in line with Settings, and sends devices that newly turned critical to the health digest (once per device and rule a day).",

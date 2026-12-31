@@ -676,6 +676,9 @@ func scheduleGate(st *model.State, a *authz.Actor, id string, operatorsRun bool)
 	if !CanRun(a, Lookup(sch.Task), operatorsRun) {
 		return nil, apierr.Forbidden("Your role cannot change this task. Ask an admin.")
 	}
+	if sch.System == model.SystemClientUpdate {
+		return nil, apierr.Conflict(apierr.CodeTaskRunState, "This schedule belongs to an automatic client update: pause or resume it in Settings, Client updates.")
+	}
 	if sch.System != "" {
 		return nil, apierr.Conflict(apierr.CodeTaskRunState, "This schedule is kept by Settings (collect device health daily): turn that off there instead.")
 	}
@@ -1162,8 +1165,14 @@ func creatorScope(st *model.State, sch *model.TaskSchedule) ([]string, bool, str
 		if sch.System == model.SystemPosture && sch.Task == PostureTask && st.Settings.PostureCollect {
 			return nil, true, ""
 		}
+		if sch.System == model.SystemClientUpdate && sch.Task == clientUpdateTask && st.Settings.ClientUpdatesAuto && st.Settings.ClientUpdatesOffer {
+			return nil, true, ""
+		}
 		if sch.System == model.SystemPosture {
 			return nil, false, "device posture checks are off (Settings)"
+		}
+		if sch.System == model.SystemClientUpdate {
+			return nil, false, "automatic client updates are off (Settings, Client updates)"
 		}
 		return nil, false, "device health collection is off (Settings)"
 	}
@@ -1210,8 +1219,50 @@ func systemTask(system string) string {
 		return InventoryTask
 	case model.SystemPosture:
 		return PostureTask
+	case model.SystemClientUpdate:
+		return clientUpdateTask
 	}
 	return ""
+}
+
+// RolloutAllows reports whether the run of an automatic client update
+// (ADR-0023) may go to its device now: its rollout runs, the device is at task
+// level catalog (so what it gets is signed: at custom it would get this
+// server's own client, which no rollout sends), and the version the device is
+// offered now is the rollout's.
+func RolloutAllows(st *model.State, sch *model.TaskSchedule, deviceID string) (bool, string) {
+	ro := st.Rollout(sch.Rollout)
+	d := st.Devices[deviceID]
+	switch {
+	case ro == nil:
+		return false, "its automatic client update rollout was removed"
+	case ro.Phase == model.RolloutEnded:
+		return false, "its automatic client update rollout ended: " + ro.EndReason
+	case ro.Paused:
+		return false, "its automatic client update rollout is paused"
+	case d == nil:
+		return false, "the device was deleted"
+	case d.TaskEffective() != model.TaskLevelCatalog:
+		return false, "automatic client updates go only to devices at task level catalog (signed versions only)"
+	}
+	if v, _, why := clientupdate.Offer(&st.Settings, d); v == nil {
+		return false, why
+	} else if v.ManifestSHA256 != ro.ManifestSHA256 {
+		return false, fmt.Sprintf("the device is now offered client v%d, not v%d", v.Version, ro.Version)
+	}
+	return true, ""
+}
+
+// RolloutSchedule is the server's own schedule for one wave of a rollout
+// (ADR-0023): client.update once, now, on these devices, within window. The
+// caller stores it; Tick then makes the runs, and every check of a run made
+// by hand applies to them too (Eligible, the signed offer, RolloutAllows).
+func RolloutSchedule(now time.Time, ro *model.ClientRollout, name string, deviceIDs []string, window time.Duration) *model.TaskSchedule {
+	at := now
+	return &model.TaskSchedule{Meta: model.Meta{ID: ids.New("tsk"), CreatedAt: now, UpdatedAt: now, Version: 1},
+		Name: name, Task: clientUpdateTask, Params: map[string]string{}, Target: model.TaskTarget{DeviceIDs: slices.Sorted(slices.Values(deviceIDs))},
+		When: model.TaskWhen{Kind: "once", At: &at, WindowMinutes: int(window / time.Minute)}, NextRunAt: &at,
+		CreatedBy: "system", System: model.SystemClientUpdate, Rollout: ro.ID}
 }
 
 // runAllowed: the run's schedule may still reach the run's device now.
@@ -1226,6 +1277,9 @@ func runAllowed(st *model.State, r *model.TaskRun) (bool, string) {
 	scope, ok, why := creatorScope(st, sch)
 	if !ok {
 		return false, why
+	}
+	if sch.System == model.SystemClientUpdate {
+		return RolloutAllows(st, sch, r.DeviceID)
 	}
 	if scope == nil {
 		return true, ""

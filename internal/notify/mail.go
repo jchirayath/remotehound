@@ -46,6 +46,7 @@ const (
 	kindAccount      = "account"       // a role changed at sign-in; the daily sign-in digest
 	kindCloned       = "cloned"        // a passkey's signature counter went backwards
 	kindLinkMisuse   = "link_misuse"   // a web-page link used by a browser that is not its owner's
+	kindRollout      = "rollout"       // an automatic client update rollout paused itself (ADR-0023)
 )
 
 var (
@@ -78,6 +79,7 @@ var kinds = map[string]kind{
 	kindAccount:      withLabel(warning, "Account", "👤"),
 	kindCloned:       withLabel(danger, "Passkey warning", "🔑"),
 	kindLinkMisuse:   withLabel(danger, "Link misuse", "🔗"),
+	kindRollout:      withLabel(warning, "Updates paused", "⏸️"),
 }
 
 // Neutral tokens (light, dark): surface.raised, surface.base, text.primary,

@@ -24,6 +24,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/posture"
+	"github.com/jchirayath/remotehound/internal/rollout"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -63,6 +64,7 @@ type Server struct {
 	Notifier          *notify.Notifier       // never nil; Configured() is false without RH_SMTP_HOST
 	StepUp            *stepup.Service        // passkeys and step-up confirmation (ADR-0009); never nil
 	Tasks             *tasks.Service         // device tasks (ADR-0007); nil answers 503
+	Rollouts          *rollout.Service       // automatic client updates (ADR-0023); nil answers 503
 	Health            *health.Service        // device health (ADR-0010); nil answers 503
 	Posture           *posture.Service       // device posture (ADR-0015); nil answers 503
 	History           *connections.Recorder  // connection history (ADR-0016); nil answers 503
@@ -274,6 +276,9 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /api/v1/client-updates/keys", priv(s.putClientUpdateKeys))
 	mux.Handle("POST /api/v1/client-updates/versions", s.requireAuth(s.limit(newLimiter(10, 10), http.HandlerFunc(s.uploadSignedClient))))
 	mux.Handle("DELETE /api/v1/client-updates/versions/{id}", priv(s.deleteSignedClient))
+	mux.Handle("GET /api/v1/client-updates/rollouts", priv(s.getRollouts))
+	mux.Handle("POST /api/v1/client-updates/rollouts/{id}/pause", priv(s.pauseRollout))
+	mux.Handle("POST /api/v1/client-updates/rollouts/{id}/resume", priv(s.resumeRollout))
 	mux.Handle("GET /api/v1/firewall", priv(s.firewallStatus))
 	mux.Handle("POST /api/v1/firewall/sync", s.requireAuth(s.limit(newLimiter(30, 10), http.HandlerFunc(s.firewallSync))))
 	mux.Handle("GET /api/v1/firewall/entries", priv(s.listFirewallEntries))

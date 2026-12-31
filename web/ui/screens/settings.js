@@ -12,7 +12,8 @@
  * member lists admins without a passkey (shown before switching to required) and any recovery.
  * Saving auth-related fields may ask for a passkey; lib/api.js runs that prompt and retries.
  * Notification channels (ntfy, webhooks): channel-form.js. Keys and versions of signed client updates
- * (ADR-0013): client-updates-form.js. Country rules (ADR-0014): the plain fields are below; the state,
+ * (ADR-0013): client-updates-form.js; automatic updates (ADR-0023: client_updates_auto, _soak_hours,
+ * _batch, and client_updates_canaries, an array compared by value) and the rollout status: client-rollout.js. Country rules (ADR-0014): the plain fields are below; the state,
  * country picker (geo_countries, an array: compared by value) and blocked list are geo-rules.js.
  * Terminal access (ADR-0020 §4): terminal_access, a boolean; turning it on may ask for a passkey.
  * Public links (ADR-0020 §5): public_links, a boolean; turning it on may ask for a passkey, off ends every link.
@@ -27,6 +28,7 @@ import { absoluteTime } from '../lib/format.js'
 import { icon } from '../lib/icons.js'
 import { channelsCard } from './channel-form.js'
 import { clientUpdatesCard } from './client-updates-form.js'
+import { clientRolloutPanel } from './client-rollout.js'
 import { geoStatus as geoStatusOf, CREDIT, LICENSE } from '../lib/geo-data.js'
 import { geoRulesPanel } from './geo-rules.js'
 import { POSTURE_INTERVALS, parseIgnore } from '../lib/posture-data.js'
@@ -101,7 +103,10 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'client_updates_offer', label: 'Offer signed client updates', type: 'checkbox' },
     { k: 'client_updates_kinds', label: 'Which versions', type: 'select', options: [{ value: 'releases', label: 'Releases only' }, { value: 'urgent', label: 'Releases and urgent fixes' }, { value: 'all', label: 'Every signed version' }] },
     { k: 'client_updates_signer', label: 'Who signs them', type: 'select', options: [{ value: 'project', label: 'The RemoteHound project' }, { value: 'own', label: 'Me, with my own key' }] },
-  ]],
+    { k: 'client_updates_auto', label: 'Update clients automatically', type: 'checkbox' },
+    { k: 'client_updates_soak_hours', label: 'Canaries run a new version for', type: 'number', min: 1, max: 168, suffix: 'hours' },
+    { k: 'client_updates_batch', label: 'Then update at a time', type: 'number', min: 1, max: 50, suffix: 'devices' },
+  ], (cur, fields, onChange) => clientRolloutPanel({ current: cur, fields, writable, signal: ctx.signal, onChange })],
   ['Device health', 'The daily read-only inventory and when a device needs attention (ADR-0010).', [
     { k: 'health_collect', label: 'Collect device health daily', type: 'checkbox' },
     { k: 'health_offline_warn_days', label: 'Warn when offline for', type: 'number', min: 1, max: 365, suffix: 'days' },

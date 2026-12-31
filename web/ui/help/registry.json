@@ -999,7 +999,11 @@
     "settings.firewall_ban_repeat_minutes": "How long the ban lasts for an address already banned in the last 7 days (60–10080 minutes, default 1440 = 24 hours).",
     "settings.firewall_ban_allowlisted": "Off (default): addresses on the allowlist or opened by a knock are never banned, so your own devices cannot lock themselves out. On: they are banned like any other address.",
     "settings.firewall_ban_ignore_knocks": "On: knock sprays never contribute to a ban. Off (default): an address that sprays junk knocks is banned after 3 failed tunnel logins or wrong codes instead of the full count.",
-    "settings.client_updates_offer": "Devices at task level catalog can then get a new client version with the task Update the RemoteHound client. The device checks the signature itself, so this server cannot send it anything else. Nothing is sent until an admin runs the task.",
+    "settings.client_updates_offer": "Devices at task level catalog can then get a new client version with the task Update the RemoteHound client. The device checks the signature itself, so this server cannot send it anything else. Nothing is sent until an admin runs the task, or until Update clients automatically is on.",
+    "settings.client_updates_auto": "Off by default. On: when a signed version newer than a device's client is offered, the server sends it by itself, only to devices at task level catalog: the canary devices first, then, once every canary stayed connected on it for the soak time, the rest a few at a time. Any update that fails, times out or is rolled back pauses the rollout and emails the admins; only an admin resumes it. Devices that are offline wait. Needs Offer signed client updates and at least one canary.",
+    "settings.client_updates_soak_hours": "How long every canary must run the new version, and be connected at the end, before any other device gets it (1 to 168 hours, default 24).",
+    "settings.client_updates_batch": "How many devices are updated at once after the soak (1 to 50, default 3). The next batch starts only when every device of the previous one finished.",
+    "settings.client_updates_canaries": "Devices that get each new version first, e.g. one Mac and one Linux machine you can reach if something goes wrong. A version is held until a canary on the same kind of system takes it.",
     "settings.client_updates_kinds": "Whoever signs a version marks it as a release, an urgent fix or another build.",
     "settings.client_updates_signer": "Whose versions are sent, and whose keys new devices get when they enroll. Devices that are already enrolled keep their keys: no setting here can change them.",
     "settings.client_update_keys": "A device accepts a version signed with any key it has. Keep at least two: one in use, and a spare in another place.",
@@ -1393,6 +1397,11 @@
     "settings.channels": {
       "title": "No push or chat channels",
       "body": "Add ntfy or a Slack, Teams or Discord webhook to get notifications there as well as by email."
+    },
+    "settings.client_rollouts": {
+      "title": "No automatic rollouts yet",
+      "body": "When Update clients automatically is on and a newer signed version is offered, its rollout shows here: canaries, soak, then batches.",
+      "icon": "domain.action.start"
     },
     "settings.client_versions": {
       "title": "No signed versions",
