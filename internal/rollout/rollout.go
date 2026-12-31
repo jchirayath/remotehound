@@ -371,8 +371,23 @@ func decide(st *model.State, now time.Time, online func(string) bool) *plan {
 		ro.OS = mergeOS(ro.OS, oses)
 		// A revived rollout starts over: canaries and soak run again, so
 		// nothing finished before it ended counts. Failed entries stay so the
-		// status still says why it paused and Resume retries them.
-		ro.Devices = slices.DeleteFunc(ro.Devices, func(e model.RolloutDevice) bool { return e.Status != model.RolloutFailed })
+		// status still says why it paused and Resume retries them; entries
+		// still updating stay so their result is seen (a failure pauses it).
+		// A device that went back to an older client while the rollout was
+		// ended is a failure too (CLIENT_PROTOCOL §12.12).
+		for i := range ro.Devices {
+			e := &ro.Devices[i]
+			d := st.Devices[e.DeviceID]
+			if e.Status != model.RolloutUpdated || d == nil {
+				continue
+			}
+			if have, err := strconv.Atoi(d.ClientVersion); err == nil && have < ro.Version {
+				e.Status, e.Reason = model.RolloutFailed, fmt.Sprintf("back on client v%d after the update (rolled back)", have)
+			}
+		}
+		ro.Devices = slices.DeleteFunc(ro.Devices, func(e model.RolloutDevice) bool {
+			return e.Status != model.RolloutFailed && e.Status != model.RolloutUpdating
+		})
 		ro.Phase, ro.StartedAt, ro.SoakFrom, ro.Batch, ro.EndedAt, ro.EndReason, ro.DoneAt = model.RolloutCanary, now, nil, 0, nil, "", nil
 		p.events = append(p.events, event{"client_update.rollout_start", "client_rollout:" + ro.ID, audit.Success, map[string]any{
 			"rollout_id": ro.ID, "client_version": v.Version, "manifest": clientupdate.AuditHash(&v), "key_id": v.KeyID, "os": strings.Join(ro.OS, ",")}})
@@ -380,9 +395,13 @@ func decide(st *model.State, now time.Time, online func(string) bool) *plan {
 		// it does now.
 		if i := slices.IndexFunc(ro.Devices, func(e model.RolloutDevice) bool { return e.Status == model.RolloutFailed }); i >= 0 && !ro.Paused {
 			e := ro.Devices[i]
-			pauseLocked(ro, fmt.Sprintf("the update to client v%d failed on %s", ro.Version, deviceName(st, e.DeviceID)), now)
+			status := "failed"
+			if strings.Contains(e.Reason, "rolled back") {
+				status = "rolled_back"
+			}
+			pauseLocked(ro, fmt.Sprintf("the update to client v%d %s on %s", ro.Version, strings.ReplaceAll(status, "_", " "), deviceName(st, e.DeviceID)), now)
 			p.events = append(p.events, event{"client_update.rollout_pause", "client_rollout:" + ro.ID, audit.Success, map[string]any{
-				"rollout_id": ro.ID, "client_version": ro.Version, "by": SystemActor, "reason": ro.PausedReason, "device_id": e.DeviceID, "status": "failed"}})
+				"rollout_id": ro.ID, "client_version": ro.Version, "by": SystemActor, "reason": ro.PausedReason, "device_id": e.DeviceID, "status": status}})
 		}
 	}
 
@@ -605,7 +624,9 @@ func advance(st *model.State, ro *model.ClientRollout, want []*model.Device, wav
 		ro.Phase = model.RolloutBatches
 		fallthrough
 	case model.RolloutBatches, model.RolloutDone:
-		if updating(ro.Batch, false) || updating(0, true) {
+		// Any device still updating holds the next batch, also one kept from
+		// before the rollout ended and came back.
+		if slices.ContainsFunc(ro.Devices, func(e model.RolloutDevice) bool { return e.Status == model.RolloutUpdating }) {
 			return
 		}
 		var next []string

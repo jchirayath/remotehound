@@ -813,3 +813,56 @@ func TestRevivalRunsCanaryAndSoakAgain(t *testing.T) {
 		t.Fatalf("after the soak: %+v", ro)
 	}
 }
+
+// An update already on the device when its rollout ended is still watched
+// after the rollout comes back: when it fails, the rollout pauses.
+func TestRunningUpdateAcrossRevivalStillPauses(t *testing.T) {
+	f := newFixture(t, 3, nil)
+	f.tick()
+	run := f.pendingRuns()["dev_00"]
+	_ = f.cs.Update(func(st *model.State) error {
+		st.TaskRuns[run].Status = model.RunRunning // the device fetched it
+		return nil
+	})
+	id := f.rollout().ID
+	f.setOffered()
+	f.tick()
+	f.setOffered(17)
+	f.tick()
+	if ro := findRolloutIn(f, id); ro.Phase != model.RolloutCanary || ro.Paused {
+		t.Fatalf("revived: %+v", ro)
+	}
+	f.finish("dev_00", model.RunFailed, "")
+	f.tick()
+	ro := findRolloutIn(f, id)
+	if !ro.Paused || ro.PausedBy != SystemActor || !strings.Contains(ro.PausedReason, "failed on box-a") {
+		t.Fatalf("not paused: %+v", ro)
+	}
+	f.wantPending(t)
+}
+
+// A device that went back to its old client while the rollout was ended
+// pauses the rollout when it comes back.
+func TestRollbackWhileEndedPausesOnRevival(t *testing.T) {
+	f := newFixture(t, 3, nil)
+	f.tick()
+	f.finish("dev_00", model.RunDone, "17")
+	f.tick()
+	id := f.rollout().ID
+	f.setOffered()
+	f.tick()
+	_ = f.cs.Update(func(st *model.State) error {
+		st.Devices["dev_00"].ClientVersion = "16" // rolled back
+		return nil
+	})
+	f.setOffered(17)
+	f.tick()
+	ro := findRolloutIn(f, id)
+	if ro.Phase != model.RolloutCanary || !ro.Paused || !strings.Contains(ro.PausedReason, "rolled back on box-a") {
+		t.Fatalf("revived: %+v", ro)
+	}
+	if ev := f.events1("client_update.rollout_pause"); len(ev) != 1 || ev[0].Attrs["status"] != "rolled_back" || ev[0].Attrs["device_id"] != "dev_00" {
+		t.Fatalf("pause events %+v", ev)
+	}
+	f.wantPending(t)
+}
