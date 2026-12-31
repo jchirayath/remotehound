@@ -40,7 +40,7 @@ func codeLifetime(t *testing.T, h *harness, body map[string]any) time.Duration {
 }
 
 func TestEnrollCodeOver24HoursNeedsAutoBans(t *testing.T) {
-	h := start(t)
+	h, _ := startWithFirewallBehindProxy(t, nil)
 	setAutoBan(t, h, false, 0)
 
 	// Denied path: bans off, so more than 24 hours is refused and no code is made.
@@ -66,7 +66,7 @@ func TestEnrollCodeOver24HoursNeedsAutoBans(t *testing.T) {
 }
 
 func TestEnrollDefaultLifetimeHeldToLimit(t *testing.T) {
-	h := start(t)
+	h, _ := startWithFirewallBehindProxy(t, nil)
 	// A 7-day default set while bans were on, then bans turned off: new codes last 24 hours.
 	setAutoBan(t, h, false, enroll.CodeMaxMinutesWithBans)
 	if d := codeLifetime(t, h, map[string]any{"name": "pc"}); d > 24*time.Hour {
@@ -96,4 +96,18 @@ func countEnrollments(h *harness) int {
 	n := 0
 	h.app.Store.View(func(s *model.State) { n = len(s.Enrollments) })
 	return n
+}
+
+// Denied path: the setting alone enforces nothing. With bans on but no
+// firewall helper to apply them, codes stay at 24 hours.
+func TestEnrollSevenDaysNeedsAFirewallHelper(t *testing.T) {
+	h := start(t) // no rh-firewall helper
+	setAutoBan(t, h, true, enroll.CodeMaxMinutesWithBans)
+	st, body := h.call("POST", "/api/v1/enrollments", map[string]any{"name": "pc", "ttl_minutes": enroll.CodeMaxMinutesWithBans})
+	if st != 400 || code(body) != "VALIDATION_FAILED" {
+		t.Fatalf("bans on without a helper, 7 days: %d %v", st, body)
+	}
+	if d := codeLifetime(t, h, map[string]any{"name": "pc"}); d > 24*time.Hour {
+		t.Fatalf("default without a helper: lifetime %v, want at most 24 h", d)
+	}
 }

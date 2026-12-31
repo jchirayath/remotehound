@@ -70,7 +70,7 @@ func (s *Server) createEnrollment(w http.ResponseWriter, r *http.Request) {
 	}
 	v.ID("/group_id", in.GroupID, "grp")
 	if in.TTLMinutes != 0 {
-		v.Range("/ttl_minutes", in.TTLMinutes, 5, enroll.CodeMaxMinutesWithBans) // the bans decide 24 h or 7 d (enroll.MaxCodeMinutes)
+		v.Range("/ttl_minutes", in.TTLMinutes, 5, enroll.CodeMaxMinutesWithBans) // the bans decide 24 h or 7 d (Enroll.MaxCodeMinutes)
 	}
 	v.OneOf("/expected_os", in.ExpectedOS, "", "macos", "linux", "windows")
 	v.OneOf("/mode", in.Mode, "", model.EnrollModePersistent, model.EnrollModeAttended)

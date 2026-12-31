@@ -8,7 +8,7 @@ Enrollment adds a machine to RemoteHound with one short command typed on that ma
 2. Pick a **Group**. Only groups that exist can be picked; create one on the [Groups](/docs/groups) screen first if you need it.
 3. Optionally pick the **Machine type** (macOS, Linux or Windows). A machine reporting a different OS is refused and the code stays usable, so a command pasted on the wrong machine cannot enroll it.
 4. Pick the **Connection type**: **Install: stays connected** (the default) or **One-time: nothing installed** (see [No script: type an ssh command](#no-script-type-an-ssh-command)). Admins also see **Provisioning: reusable, for build scripts** (see [Provisioning codes](#provisioning-codes-for-build-scripts)).
-5. Choose how long the **Code valid for** (15 minutes by default, up to 24 hours). **3 days** and **7 days** work only while **Automatic bans** are on in [Settings](/docs/settings): they stop an address after a few wrong codes, which is what makes a short code safe for that long. With bans off, those choices are refused.
+5. Choose how long the **Code valid for** (15 minutes by default, up to 24 hours). **3 days** and **7 days** work only while **Automatic bans** are on in [Settings](/docs/settings) and the server has its firewall helper to apply them: they stop an address after a few wrong codes, which is what makes a short code safe for that long. With bans off, those choices are refused.
 6. Select **Add code**.
 
 The six-character code is shown once. It works for one device only and expires at the time shown.

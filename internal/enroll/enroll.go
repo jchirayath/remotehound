@@ -210,22 +210,28 @@ const (
 	CodeMaxMinutesWithBans = 7 * 24 * 60
 )
 
-// MaxCodeMinutes is the longest lifetime a new code may have under st.
-func MaxCodeMinutes(st model.Settings) int {
-	if st.FirewallAutoBan {
+// MaxCodeMinutes is the longest lifetime a new code may have: 7 days only
+// while bans are on AND a firewall helper is there to apply them (the
+// setting alone enforces nothing), otherwise 24 hours.
+func (s *Service) MaxCodeMinutes(st model.Settings) int {
+	if st.FirewallAutoBan && s.Firewall.Configured() {
 		return CodeMaxMinutesWithBans
 	}
 	return CodeMaxMinutes
 }
 
 // ttlCheck refuses an asked-for lifetime (0 = the default) above the limit.
-func ttlCheck(st model.Settings, ttlMinutes int) error {
-	if ttlMinutes <= MaxCodeMinutes(st) {
+func (s *Service) ttlCheck(st model.Settings, ttlMinutes int) error {
+	max := s.MaxCodeMinutes(st)
+	if ttlMinutes <= max {
 		return nil
 	}
 	detail := "Codes can last up to 24 hours. Turn on automatic bans in Settings to allow up to 7 days."
-	if st.FirewallAutoBan {
+	switch {
+	case max == CodeMaxMinutesWithBans:
 		detail = "Codes can last up to 7 days."
+	case st.FirewallAutoBan:
+		detail = "Codes can last up to 24 hours: automatic bans are on, but no firewall helper is set up to apply them."
 	}
 	return apierr.Validation([]apierr.FieldError{{Pointer: "/ttl_minutes", Code: "RANGE", Detail: detail}})
 }
@@ -238,7 +244,7 @@ func (s *Service) CheckCreate(a *authz.Actor, groupID, expectedOS, mode string, 
 	}
 	var err error
 	s.Store.View(func(x *model.State) {
-		if err = ttlCheck(x.Settings, ttlMinutes); err == nil {
+		if err = s.ttlCheck(x.Settings, ttlMinutes); err == nil {
 			_, _, err = s.createChecks(x, a, groupID, expectedOS, mode, ids.Code())
 		}
 	})
@@ -258,7 +264,7 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 	var sshCmds SSHCommands
 	err := s.Store.Update(func(x *model.State) error {
 		st = x.Settings
-		if err := ttlCheck(st, ttlMinutes); err != nil {
+		if err := s.ttlCheck(st, ttlMinutes); err != nil {
 			return err
 		}
 		var err error
@@ -266,7 +272,7 @@ func (s *Service) Create(ctx context.Context, a *authz.Actor, name, groupID, exp
 			return err
 		}
 		if ttlMinutes == 0 {
-			ttlMinutes = min(st.EnrollmentTTLMinutes, MaxCodeMinutes(st))
+			ttlMinutes = min(st.EnrollmentTTLMinutes, s.MaxCodeMinutes(st))
 		}
 		e := &model.Enrollment{Meta: model.Meta{ID: ids.New("enr"), CreatedAt: now, UpdatedAt: now, Version: 1},
 			CodeHash: s.hash(code), CodeHint: code[len(code)-2:], Name: name, GroupID: groupID,
