@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/geoblock"
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/posture"
+	"github.com/jchirayath/remotehound/internal/rollout"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
@@ -884,6 +886,10 @@ func (s *Server) toSettingsView(st model.Settings) settingsView {
 	st.StepUpPolicy, st.RDPCertMode = st.StepUp(), st.RDPCerts()
 	st.ClientUpdatesKinds, st.ClientUpdatesSigner = st.ClientKinds(), st.ClientSigner()
 	st.ClientUpdateKeys, st.SignedClients = nil, nil
+	st.ClientUpdatesSoakHours, st.ClientUpdatesBatch = st.ClientSoak(), st.ClientBatch()
+	if st.ClientUpdatesCanaries == nil {
+		st.ClientUpdatesCanaries = []string{}
+	}
 	gs := geo.Status{Enabled: st.GeoEnabled, State: "off", Files: []geo.File{}}
 	if s.Geo != nil {
 		gs = s.Geo.Status()
@@ -963,6 +969,11 @@ type settingsPatch struct {
 	ClientUpdatesOffer  *bool   `json:"client_updates_offer"`
 	ClientUpdatesKinds  *string `json:"client_updates_kinds"`
 	ClientUpdatesSigner *string `json:"client_updates_signer"`
+	// Automatic client updates (ADR-0023). The status: handlers_rollouts.go.
+	ClientUpdatesAuto      *bool     `json:"client_updates_auto"`
+	ClientUpdatesCanaries  *[]string `json:"client_updates_canaries"`
+	ClientUpdatesSoakHours *int      `json:"client_updates_soak_hours"`
+	ClientUpdatesBatch     *int      `json:"client_updates_batch"`
 	// Read-only fields the UI may echo back; accepted and ignored.
 	StepUp    *json.RawMessage `json:"step_up"`
 	ID        *string          `json:"id"`
@@ -1096,6 +1107,16 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 		v.Required("/client_updates_signer", *p.ClientUpdatesSigner)
 		v.OneOf("/client_updates_signer", *p.ClientUpdatesSigner, model.ClientSignerProject, model.ClientSignerOwn)
 	}
+	rng("/client_updates_soak_hours", p.ClientUpdatesSoakHours, 1, model.ClientSoakMax)
+	rng("/client_updates_batch", p.ClientUpdatesBatch, 1, model.ClientBatchMax)
+	if p.ClientUpdatesCanaries != nil {
+		if len(*p.ClientUpdatesCanaries) > model.ClientCanariesMax {
+			v.Add("/client_updates_canaries", "TOO_MANY", fmt.Sprintf("Choose at most %d canary devices.", model.ClientCanariesMax))
+		}
+		for i, id := range *p.ClientUpdatesCanaries {
+			v.ID("/client_updates_canaries/"+strconv.Itoa(i), id, "dev")
+		}
+	}
 	return v.Err()
 }
 
@@ -1122,13 +1143,14 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var out model.Settings
 	var changed []string
-	collectWas, updatesWere := false, ""
+	collectWas, updatesWere, autoWas := false, "", ""
+	actor := authz.ActorFrom(r.Context())
 	var postureWas string
 	var geoWas [2]bool
 	var ruleWas string
 	err = s.Store.Update(func(st *model.State) error {
 		x := &st.Settings
-		updatesWere = clientUpdateChoices(x)
+		updatesWere, autoWas = clientUpdateChoices(x), autoUpdateChoices(x)
 		if x.ETag() != etag {
 			return apierr.Precondition()
 		}
@@ -1226,6 +1248,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 				return apierr.Validation([]apierr.FieldError{{Pointer: "/client_updates_signer", Code: "NO_KEYS", Detail: "Add the public keys of your signing keys first."}})
 			}
 			set("client_updates_signer", func() { x.ClientUpdatesSigner = *p.ClientUpdatesSigner })
+		}
+		if err := s.applyAutoUpdates(st, actor, p, set); err != nil {
+			return err
 		}
 		if p.FirewallAutoAllowEnrollment != nil {
 			set("firewall_auto_allow_enrolment", func() { x.FirewallAutoAllowEnrollment = *p.FirewallAutoAllowEnrollment })
@@ -1373,6 +1398,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if is := clientUpdateChoices(&out); is != updatesWere { // these decide what devices trust and get
 		attrs["client_updates_before"], attrs["client_updates_after"] = updatesWere, is
 	}
+	if is := autoUpdateChoices(&out); is != autoWas { // whether the server starts updates by itself
+		attrs["client_updates_auto_before"], attrs["client_updates_auto_after"] = autoWas, is
+	}
 	if is := geoRule(&out); is != ruleWas { // who may reach the server
 		attrs["geo_before"], attrs["geo_after"] = ruleWas, is
 	}
@@ -1427,6 +1455,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			_ = s.Jobs.RunNow(firewall.RulesJobName) // the helper's country sets and limits, now
 		}
 	}
+	if autoUpdateChoices(&out) != autoWas && s.Jobs != nil {
+		_ = s.Jobs.RunNow(rollout.JobName) // start, or stop, automatic updates now
+	}
 	if [2]bool{out.GeoEnabled || out.GeoMode != model.GeoOff, out.GeoCity} != geoWas && s.Jobs != nil {
 		_ = s.Jobs.RunNow(geo.JobName) // fetch (or let go of) the databases now, not in 6 hours
 	}
@@ -1436,6 +1467,56 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 
 func clientUpdateChoices(x *model.Settings) string {
 	return "offer=" + strconv.FormatBool(x.ClientUpdatesOffer) + " kinds=" + x.ClientKinds() + " signer=" + x.ClientSigner()
+}
+
+func autoUpdateChoices(x *model.Settings) string {
+	return "auto=" + strconv.FormatBool(x.ClientUpdatesAuto) + " canaries=" + strings.Join(x.ClientUpdatesCanaries, ",") +
+		" soak_hours=" + strconv.Itoa(x.ClientSoak()) + " batch=" + strconv.Itoa(x.ClientBatch())
+}
+
+// applyAutoUpdates applies the automatic client update fields (ADR-0023):
+// canaries are devices the admin can see (others are "not found"), and the
+// switch goes on only with the offer on and at least one canary.
+func (s *Server) applyAutoUpdates(st *model.State, a *authz.Actor, p settingsPatch, set func(string, func())) error {
+	x := &st.Settings
+	if p.ClientUpdatesCanaries != nil {
+		ids := sortedUnique(*p.ClientUpdatesCanaries)
+		var fe []apierr.FieldError
+		for i, id := range *p.ClientUpdatesCanaries {
+			if d, ok := st.Devices[id]; !ok || !authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
+				fe = append(fe, apierr.FieldError{Pointer: "/client_updates_canaries/" + strconv.Itoa(i), Code: "NOT_FOUND", Detail: "No device with that ID."})
+			}
+		}
+		if len(fe) > 0 {
+			return apierr.Validation(fe)
+		}
+		set("client_updates_canaries", func() { x.ClientUpdatesCanaries = ids })
+	}
+	if p.ClientUpdatesSoakHours != nil {
+		set("client_updates_soak_hours", func() { x.ClientUpdatesSoakHours = *p.ClientUpdatesSoakHours })
+	}
+	if p.ClientUpdatesBatch != nil {
+		set("client_updates_batch", func() { x.ClientUpdatesBatch = *p.ClientUpdatesBatch })
+	}
+	if p.ClientUpdatesAuto != nil {
+		set("client_updates_auto", func() { x.ClientUpdatesAuto = *p.ClientUpdatesAuto })
+	}
+	if !x.ClientUpdatesAuto {
+		return nil
+	}
+	if p.ClientUpdatesAuto != nil && !x.ClientUpdatesOffer {
+		return apierr.Validation([]apierr.FieldError{{Pointer: "/client_updates_auto", Code: "OFFER_OFF", Detail: "Turn on Offer signed client updates first."}})
+	}
+	n := 0
+	for _, id := range x.ClientUpdatesCanaries {
+		if _, ok := st.Devices[id]; ok {
+			n++
+		}
+	}
+	if n == 0 {
+		return apierr.Validation([]apierr.FieldError{{Pointer: "/client_updates_canaries", Code: "REQUIRED", Detail: "Choose at least one canary device: it gets each new version first."}})
+	}
+	return nil
 }
 
 // settingsStepUp applies ADR-0009 to a settings change:
@@ -1503,6 +1584,23 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	if (p.ClientUpdatesOffer != nil && *p.ClientUpdatesOffer != cur.ClientUpdatesOffer) ||
 		(p.ClientUpdatesKinds != nil && *p.ClientUpdatesKinds != cur.ClientKinds()) ||
 		(p.ClientUpdatesSigner != nil && *p.ClientUpdatesSigner != cur.ClientSigner()) {
+		auth = true
+	}
+	// Whether, where first and how fast the server updates clients by itself (ADR-0023).
+	anext := cur
+	if p.ClientUpdatesAuto != nil {
+		anext.ClientUpdatesAuto = *p.ClientUpdatesAuto
+	}
+	if p.ClientUpdatesCanaries != nil {
+		anext.ClientUpdatesCanaries = sortedUnique(*p.ClientUpdatesCanaries)
+	}
+	if p.ClientUpdatesSoakHours != nil {
+		anext.ClientUpdatesSoakHours = *p.ClientUpdatesSoakHours
+	}
+	if p.ClientUpdatesBatch != nil {
+		anext.ClientUpdatesBatch = *p.ClientUpdatesBatch
+	}
+	if autoUpdateChoices(&anext) != autoUpdateChoices(&cur) {
 		auth = true
 	}
 	// Who may reach the server at all (ADR-0014).

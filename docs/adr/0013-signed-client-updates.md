@@ -1,6 +1,7 @@
 # ADR-0013 — Signed client updates: update a `catalog` device without trusting the server
 
-Status: **accepted** (2026-12-03). The maintainer chose to build it, with the choices below made by each server's
+Status: **accepted** (2026-12-03). Its non-goal "updates without an admin starting them" is superseded by
+[ADR-0023](0023-automatic-client-updates.md) (2026-12-31): staged automatic updates, off by default. The maintainer chose to build it, with the choices below made by each server's
 admin. Built so far: packed updates (step 1), the signing command (step 2: key in a file, token, Key Vault) and
 client v7 (step 3, docs/specs/CLIENT_PROTOCOL.md §12.12). No server sends a signed file or gives out keys yet.
 Builds on ADR-0007 (task levels), ADR-0009 (step-up) and ADR-0012 (client v6). Step 4 will change api/openapi.yaml.

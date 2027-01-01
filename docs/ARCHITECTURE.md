@@ -239,6 +239,7 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | `firewall_entries`, `knock_credentials`, `knock_openings`, `firewall_bans` | allowlist entries; knock keys (sealed) with their last and recently known addresses; addresses a knock opened, until they expire; temporary bans | ADR-0006. |
 | `notify_channels` | push/chat channels: kind, categories, URL and token sealed | ADR-0008. |
 | `task_schedules`, `task_runs`, `task_scripts`, `task_sets` | catalog or custom task, targets, schedule; one run per occurrence × device | ADR-0007. |
+| `client_rollouts` (`rol_…`) | one signed client version going out by itself: phase, soak start, batch, pause, and each device it started an update on (wave, state) | ADR-0023. At most 10; each wave is a `task_schedules` entry with `system: client_update`. |
 | `device_health`, `device_posture` | the latest inventory and posture report per device, history, at-risk state | ADR-0010, ADR-0015. |
 | `provisioning_codes` | hashed reusable code, OS, group, maximum uses, expiry, task-level cap | ADR-0011. |
 | `settings` (singleton) | see §8 | ETag-protected; every change is audited. |

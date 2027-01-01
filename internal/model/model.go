@@ -895,6 +895,8 @@ type TaskSchedule struct {
 	// daily system.inventory of ADR-0010). It is allowed while its Setting is
 	// on, whoever created it, and cannot be paused or stopped from Tasks.
 	System string `json:"system,omitempty"`
+	// Rollout is the ClientRollout a SystemClientUpdate schedule belongs to.
+	Rollout string `json:"rollout_id,omitempty"`
 }
 
 // SystemHealth is TaskSchedule.System of the health collection schedule.
@@ -902,6 +904,11 @@ const SystemHealth = "health"
 
 // SystemPosture is TaskSchedule.System of the posture check schedule (ADR-0015).
 const SystemPosture = "posture"
+
+// SystemClientUpdate is TaskSchedule.System of a wave of an automatic client
+// update rollout (ADR-0023): client.update on the devices of one wave, allowed
+// only while the rollout (TaskSchedule.Rollout) runs and sends signed versions.
+const SystemClientUpdate = "client_update"
 
 // TaskEffective is the level the server may send to d: the lower of the
 // level the device reported and the console's cap, and off for devices that
@@ -1240,6 +1247,41 @@ type Settings struct {
 	ClientUpdatesSigner string            `json:"client_updates_signer"`
 	ClientUpdateKeys    []ClientUpdateKey `json:"client_update_keys,omitempty"`
 	SignedClients       []SignedClient    `json:"signed_clients,omitempty"`
+
+	// Automatic client updates (ADR-0023, internal/rollout). Off by default.
+	// While on (and the offer above is on), the server starts client.update
+	// itself: the canary devices first, then, once they stayed healthy for
+	// ClientUpdatesSoakHours, the rest ClientUpdatesBatch at a time. Only
+	// signed versions, only at task level catalog. 0 reads as the default.
+	ClientUpdatesAuto      bool     `json:"client_updates_auto"`
+	ClientUpdatesCanaries  []string `json:"client_updates_canaries"`
+	ClientUpdatesSoakHours int      `json:"client_updates_soak_hours"`
+	ClientUpdatesBatch     int      `json:"client_updates_batch"`
+}
+
+// Bounds of the automatic client update settings (ADR-0023).
+const (
+	ClientSoakDefault = 24
+	ClientSoakMax     = 168
+	ClientBatchMax    = 50
+	ClientBatchDef    = 3
+	ClientCanariesMax = 10
+)
+
+// ClientSoak is ClientUpdatesSoakHours with its default.
+func (s *Settings) ClientSoak() int {
+	if s.ClientUpdatesSoakHours <= 0 {
+		return ClientSoakDefault
+	}
+	return min(s.ClientUpdatesSoakHours, ClientSoakMax)
+}
+
+// ClientBatch is ClientUpdatesBatch with its default.
+func (s *Settings) ClientBatch() int {
+	if s.ClientUpdatesBatch <= 0 {
+		return ClientBatchDef
+	}
+	return min(s.ClientUpdatesBatch, ClientBatchMax)
 }
 
 // Which signed client versions are offered, and whose.
@@ -1357,7 +1399,8 @@ func (s *Settings) FillDefaults() bool {
 	}{{&s.FirewallBanTunnelFailures, 10}, {&s.FirewallBanWrongCodes, 10}, {&s.FirewallBanMinutes, 60}, {&s.FirewallBanRepeatMinutes, 1440},
 		{&s.ConnectionRetentionDays, 90}, {&s.AlertOnlineAfterMinutes, 5}, {&s.AlertOfflineAfterMinutes, 10},
 		{&s.RateLimitPublicPerMinute, 30}, {&s.RateLimitLoginPerMinute, 20},
-		{&s.RateLimitTunnelNewPerMinute, 120}, {&s.RateLimitTunnelConnsPerSource, 64}, {&s.RateLimitKnockPerSecond, 10}} {
+		{&s.RateLimitTunnelNewPerMinute, 120}, {&s.RateLimitTunnelConnsPerSource, 64}, {&s.RateLimitKnockPerSecond, 10},
+		{&s.ClientUpdatesSoakHours, ClientSoakDefault}, {&s.ClientUpdatesBatch, ClientBatchDef}} {
 		if *f.p == 0 {
 			*f.p, changed = f.v, true
 		}
@@ -1370,6 +1413,9 @@ func (s *Settings) FillDefaults() bool {
 	}
 	if s.GeoProfiles == nil {
 		s.GeoProfiles, changed = []string{}, true
+	}
+	if s.ClientUpdatesCanaries == nil {
+		s.ClientUpdatesCanaries, changed = []string{}, true
 	}
 	if s.RateLimitMode == "" {
 		s.RateLimitMode, changed = GeoOff, true
@@ -1496,6 +1542,80 @@ type State struct {
 	// maps (no schema bump). Ended links are kept for the audit trail until
 	// PublicLinkKeep has passed.
 	PublicLinks map[string]*PublicLink `json:"public_links"`
+	// ClientRollouts: automatic client update rollouts (ADR-0023), at most
+	// RolloutsKept, oldest first; added without a schema bump (an older
+	// binary drops them, and it does not start updates by itself).
+	ClientRollouts []*ClientRollout `json:"client_rollouts,omitempty"`
+}
+
+// Phases of a ClientRollout.
+const (
+	RolloutCanary  = "canary"  // the canary devices get the version
+	RolloutSoak    = "soak"    // the canaries run it for the soak time
+	RolloutBatches = "batches" // the rest, a batch at a time
+	RolloutDone    = "done"    // every device that takes it has it
+	RolloutEnded   = "ended"   // a newer version replaced it, or it is no longer offered
+)
+
+// States of a device in a rollout (RolloutDevice.Status).
+const (
+	RolloutUpdating = "updating" // its run is waiting or on the device
+	RolloutUpdated  = "done"
+	RolloutFailed   = "failed"
+	RolloutSkipped  = "skipped" // its run was canceled by someone, or the device skipped it
+)
+
+// RolloutsKept bounds State.ClientRollouts (finished ones are dropped first).
+const RolloutsKept = 10
+
+// ClientRollout is one signed client version going out by itself (ADR-0023),
+// keyed by the version's manifest: one per OS line and version.
+type ClientRollout struct {
+	ID             string    `json:"id"` // rol_ + the first 16 hex digits of the manifest's SHA-256
+	Version        int       `json:"version"`
+	Kind           string    `json:"kind"`
+	ManifestSHA256 string    `json:"manifest_sha256"`
+	SignedClientID string    `json:"signed_client_id"`
+	KeyID          string    `json:"key_id"`
+	OS             []string  `json:"os"` // the systems of the devices it was started for (its line)
+	Phase          string    `json:"phase"`
+	StartedAt      time.Time `json:"started_at"`
+	// SoakFrom: when the last canary finished; the soak ends the soak hours
+	// of Settings later (so a changed setting applies to a running soak).
+	SoakFrom     *time.Time      `json:"soak_from,omitempty"`
+	Batch        int             `json:"batch"` // batches started
+	Paused       bool            `json:"paused"`
+	PausedReason string          `json:"paused_reason,omitempty"`
+	PausedAt     *time.Time      `json:"paused_at,omitempty"`
+	PausedBy     string          `json:"paused_by,omitempty"` // "system" or the admin's email
+	DoneAt       *time.Time      `json:"done_at,omitempty"`
+	EndedAt      *time.Time      `json:"ended_at,omitempty"`
+	EndReason    string          `json:"end_reason,omitempty"`
+	Devices      []RolloutDevice `json:"devices"`
+}
+
+// RolloutDevice is a device the rollout started an update on.
+type RolloutDevice struct {
+	DeviceID   string     `json:"device_id"`
+	Canary     bool       `json:"canary,omitempty"`
+	Batch      int        `json:"batch,omitempty"` // 0: a canary
+	ScheduleID string     `json:"schedule_id,omitempty"`
+	Status     string     `json:"status"`
+	Reason     string     `json:"reason,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// Running reports whether the rollout may start updates now.
+func (r *ClientRollout) Running() bool { return r.Phase != RolloutEnded && !r.Paused }
+
+// Rollout finds a rollout by ID (nil: none).
+func (st *State) Rollout(id string) *ClientRollout {
+	for _, r := range st.ClientRollouts {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
 }
 
 // PublicLink shares one approved web service with anyone who has its

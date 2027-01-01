@@ -42,6 +42,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/presence"
+	"github.com/jchirayath/remotehound/internal/rollout"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -71,6 +72,7 @@ type App struct {
 	Firewall *firewall.Service
 	Notifier *notify.Notifier
 	Tasks    *tasks.Service
+	Rollouts *rollout.Service
 	Health   *health.Service
 	Posture  *posture.Service
 	Presence *presence.Watcher
@@ -225,6 +227,8 @@ func New(cfg *config.Config) (*App, error) {
 	tks := &tasks.Service{Store: st, Audit: aud, Secrets: sec, Blobs: blobs, Tunnel: tun,
 		UpdateScript: enr.UpdateScript, Kick: func() { _ = reg.RunNow(tasks.SchedulerJob) }}
 	tun.SetTasks(tks)
+	// Automatic client updates (ADR-0023): waves of client.update through tks.
+	rol := &rollout.Service{Store: st, Audit: aud, Tunnel: tun, Tasks: tks}
 	devs.OnConnected = func(id string) {
 		tks.Wake()
 		geoDeviceLocation(st, gate, id)
@@ -279,7 +283,7 @@ func New(cfg *config.Config) (*App, error) {
 		map[string][]byte{"guacamole key (resolved)": sec.GuacJSONKey.Bytes(), "proxy secret (resolved)": sec.ProxySecret.Bytes()}); err != nil {
 		return nil, fmt.Errorf("integrity: %w", err)
 	}
-	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Health: hl, Posture: pst, Presence: pres, History: hist}
+	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Rollouts: rol, Health: hl, Posture: pst, Presence: pres, History: hist}
 	a.registerJobs()
 
 	srv := &api.Server{ClientFiles: blobs, Geo: gs, GeoGate: gate, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -309,6 +313,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("RH_STEPUP_RECOVERY: %w", err)
 	}
 	srv.Tasks = tks
+	srv.Rollouts = rol
 	srv.Health = hl
 	srv.Posture = pst
 	srv.History = hist

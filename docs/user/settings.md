@@ -81,11 +81,33 @@ Whether a device runs tasks at all is set on the device itself, never here. See 
 
 New versions of the RemoteHound client for Mac and Linux devices. A device at task level **custom** gets this server's own version, whatever is set here. A device at **catalog** takes only a version that is **signed** with a key it got when it enrolled. The device checks the signature itself, so someone who takes over this server cannot use an update to run their own code on it.
 
-- **Offer signed client updates**: off by default. When it is on, an admin can run **Update the RemoteHound client** on devices at level catalog. Nothing is sent by itself.
+- **Offer signed client updates**: off by default. When it is on, an admin can run **Update the RemoteHound client** on devices at level catalog. Nothing is sent by itself unless **Update clients automatically** is on too.
 - **Which versions**: releases only, releases and urgent fixes (the default), or every signed version.
 - **Who signs them**: the RemoteHound project (the default), or you with your own key.
+- **Update clients automatically**: off by default. See [Automatic updates](#automatic-updates) below.
+- **Canaries run a new version for**: the soak time, 1 to 168 hours (default 24).
+- **Then update at a time**: the batch size, 1 to 50 devices (default 3).
+- **Canary devices**: the devices that get each new version first.
 
 Saving these asks for your passkey if step-up confirmation is on.
+
+### Automatic updates
+
+With **Update clients automatically** on, you no longer start each update yourself. When a signed version newer than a device's client is offered, its **rollout** starts:
+
+1. The **canary devices** get it first. Choose at least one for each kind of system you have (for example one Mac and one Linux machine you can reach if something goes wrong). A version waits until a canary on the same kind of system takes it.
+2. Every canary must then **soak**: run the new version for the soak time and be connected at the end of it. A canary that is offline then holds the rollout until it connects again.
+3. Then the other devices get it, **a batch at a time**. The next batch starts only when every device of the previous one has finished.
+
+It is still only signed versions, still only devices at task level **catalog**, and a device with `remotehound-tasks updates off` still refuses them. Each batch is an ordinary run of **Update the RemoteHound client** under **Tasks**, made by the system.
+
+**If an update fails**, times out, or the device goes back to its old version, the rollout **pauses** by itself, says why, and emails every admin (the **Device tasks** email category). Devices that already have the new version keep it. Find out what went wrong on that device, then select **Resume rollout**: the devices that failed are tried again first. If a canary failed, the canaries get it again and the soak starts over. You can also select **Pause rollout** at any time; updates that are already on a device finish. Both ask for your passkey if step-up confirmation is on.
+
+**Devices that wait or are skipped.** A device that is offline waits for its turn; that is never a failure. Devices that are already current, at task level custom (they would get this server's own client, which is never sent by itself), with updates turned off, with a client too old for signed updates, or on a system the version is not for are **skipped**, and the card says why.
+
+**A newer version** replaces a rollout that is still going: the old one ends, its waiting runs are canceled, and the new version starts again from the canaries.
+
+The **Automatic rollouts** card shows each rollout: its version, where it stands (**Canaries**, **Soaking** until a time, **Batch 2 of 5**, **Paused** and why, or **Done**), how many devices are updated, updating, waiting, skipped and failed, and **Show the devices**.
 
 ### Keys and versions
 

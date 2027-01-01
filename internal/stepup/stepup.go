@@ -99,8 +99,9 @@ const (
 	ActProvisioningRevoke = "provisioning.revoke"
 )
 
-// ActClientUpdates: change the admin's own keys for signed client updates, or
-// add or remove a signed version (ADR-0013).
+// ActClientUpdates: change the admin's own keys for signed client updates,
+// add or remove a signed version (ADR-0013), or pause or resume an automatic
+// rollout (ADR-0023).
 const ActClientUpdates = "settings.client_updates"
 
 // Device posture (ADR-0015). Clearing a quarantine and connecting to a device
@@ -166,7 +167,7 @@ var Actions = []Action{
 	{ActServiceCertificate, "Change how a device's https web page certificate is checked"},
 	{ActProvisioningCreate, "Create a provisioning code (reusable enrollment for build scripts)"},
 	{ActProvisioningRevoke, "Revoke a provisioning code"},
-	{ActClientUpdates, "Change the keys for signed client updates, or add or remove a signed version"},
+	{ActClientUpdates, "Change the keys for signed client updates, add or remove a signed version, or pause or resume an automatic client update rollout"},
 	{ActPasskeyLogin, "Sign in to a machine over SSH with your passkey instead of its password (always confirmed)"},
 	{ActPasskeyLoginPolicy, "Change who may sign in to a device with a passkey"},
 	{ActPostureClear, "Clear a device that is at risk (always confirmed)"},

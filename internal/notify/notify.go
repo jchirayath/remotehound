@@ -380,6 +380,21 @@ func (n *Notifier) OnAudit(e audit.Event) {
 			facts:  facts([]fact{{"Device", "{{DEVICE}}"}}, factOf("Findings", listText(e.Attrs["findings"])), factOf("Marked by", e.UserEmail)),
 			note:   "Open sessions were not ended: the device page lists them, with End. Tasks still run, so you can check and fix the machine. A clean report does not lift this; only Clear does.",
 			action: "Review the device", url: devURL})
+	case "client_update.rollout_pause":
+		// ADR-0023: an automatic client update failed or was rolled back, so
+		// the rollout stopped by itself. An admin's own pause sends nothing.
+		if by, _ := e.Attrs["by"].(string); by != "system" {
+			return
+		}
+		res, devFact := e.Resource, []fact(nil)
+		if dev, _ := e.Attrs["device_id"].(string); dev != "" {
+			res, devFact = "device:"+dev, []fact{{"Device", "{{DEVICE}}"}}
+		}
+		n.queueLocked(res, CatTasks, message{kind: kindRollout, title: fmt.Sprintf("Automatic client updates paused at client v%v", e.Attrs["client_version"]),
+			lead:   "An automatic client update did not succeed, so no further devices get this version until an admin resumes the rollout.",
+			facts:  facts(factOf("Client version", e.Attrs["client_version"]), factOf("Why", e.Attrs["reason"]), devFact, factOf("Run", e.Attrs["run_id"])),
+			note:   "Devices that already have the new version keep it. Find out why on the device first: Resume tries the devices that failed again.",
+			action: "Open Settings, Client updates", url: urlRef("/settings")})
 	case "device.create":
 		n.queueLocked(e.Resource, CatDevices, message{kind: kindDevice, title: "Device created: {{DEVICE}}",
 			lead:  "A device was created by hand.",
