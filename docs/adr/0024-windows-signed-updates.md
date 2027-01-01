@@ -88,7 +88,7 @@ from the new watchdog; else `undo` and put the old files back. `pending` / `undo
   has fixed arguments, the copy is in the protected `previous\`, and whoever settles the update removes the task; an
   update is refused if the task cannot be registered as SYSTEM with that action (a task of that name made by someone
   else is deleted, not updated, and the result read back). Uninstall removes the task only after it stopped every
-  runner, and keeps the install folder while the task exists, because a task that runs a file in a deleted
+  runner, and keeps the install folder while it or the tunnel task may exist (only "not found" counts as gone), because a task that runs a file in a deleted
   `%ProgramData%` folder as SYSTEM would let anyone who creates that path again run code as SYSTEM. Going back is also tried 3 times before it counts as not
   complete, and the guard keeps trying after that. Every file written to `next\` is flushed to the disk before the
   switch renames it over an installed one, so a power loss right after the switch cannot leave an empty script.

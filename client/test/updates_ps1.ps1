@@ -551,7 +551,12 @@ function Register-ScheduledTask($TaskName, $Action, $Trigger, $Settings, $Princi
     if ($script:Tasks.ContainsKey($TaskName) -and -not $Force) { throw 'exists' }
     $script:Tasks[$TaskName] = [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = $script:RegAs }; Actions = @($Action); Forced = [bool]$Force }
 }
-function Get-ScheduledTask($TaskName, $ErrorAction) { if ($script:Tasks.ContainsKey($TaskName)) { return $script:Tasks[$TaskName] }; if ("$ErrorAction" -eq 'Stop') { throw 'none' } }
+function Get-ScheduledTask($TaskName, $ErrorAction) {
+    if ($script:QueryFails) { Write-Error -Category ConnectionError -Message 'the Task Scheduler does not answer' -ErrorAction Stop }
+    if ($script:Tasks.ContainsKey($TaskName)) { return $script:Tasks[$TaskName] }
+    if ("$ErrorAction" -eq 'Stop') { Write-Error -Category ObjectNotFound -Message 'No MSFT_ScheduledTask objects found' -ErrorAction Stop }
+}
+$script:QueryFails = $false
 function Unregister-ScheduledTask($TaskName, [switch]$Confirm) { if (-not $script:Sticky) { [void]$script:Tasks.Remove($TaskName) } }
 $IsWin = $true
 try {
@@ -568,8 +573,13 @@ try {
     $script:RegAs = 'SYSTEM'; $script:Tasks.Clear(); [void](Register-RhGuardReal); $script:Sticky = $true
     Unregister-RhGuardReal
     Check 'guard task: not removed -> .guard stays, so the next run or flush tries again' ($script:Tasks.ContainsKey($GuardTask) -and (Test-Path -LiteralPath $GuardF))
-    $script:Sticky = $false; Unregister-RhGuardReal
+    $script:Sticky = $false; $script:QueryFails = $true; Unregister-RhGuardReal
+    Check 'guard task: the query fails after removing -> .guard stays (only "not found" counts as gone)' (Test-Path -LiteralPath $GuardF)
+    $script:QueryFails = $false; Unregister-RhGuardReal
     Check 'guard task: removed -> .guard goes' (-not $script:Tasks.ContainsKey($GuardTask) -and -not (Test-Path -LiteralPath $GuardF))
+    $script:QueryFails = $true
+    Check 'guard task: a query that fails -> not registered (the update is refused)' (-not (Register-RhGuardReal))
+    $script:QueryFails = $false
 } finally { $IsWin = $false; foreach ($f in 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskSettingsSet', 'New-ScheduledTaskPrincipal', 'Register-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask') { Remove-Item -Path "Function:\$f" -ErrorAction SilentlyContinue } }
 
 # ---- uninstall.ps1: the guard task is removed after the runners are stopped, and the folder kept while it exists ---
@@ -585,9 +595,18 @@ function Invoke-Uninstall([string]$Name, [string]$Mode) {
 $global:Log = New-Object System.Collections.ArrayList
 $global:Guard = $false; $global:Killed = 0
 function Stop-ScheduledTask { }
-function Get-Command { $true }
-function Get-ScheduledTask($TaskName) { if ($TaskName -eq 'RemoteHound Update Guard' -and $global:Guard) { return 'task' } }
-function Unregister-ScheduledTask($TaskName) { [void]$global:Log.Add("unregister $TaskName"); if ($TaskName -eq 'RemoteHound Update Guard' -and $env:TW_MODE -ne 'sticky') { $global:Guard = $false } }
+$global:Tunnel = $true
+function Get-Command { if ($env:TW_MODE -ne 'nocmd') { $true } }
+function Get-ScheduledTask($TaskName) {
+    if ($env:TW_MODE -eq 'query-fails' -and $TaskName -eq 'RemoteHound Update Guard') { Write-Error -Category ConnectionError -Message 'no answer' -ErrorAction Stop }
+    if (($TaskName -eq 'RemoteHound Update Guard' -and $global:Guard) -or ($TaskName -eq 'RemoteHound Tunnel' -and $global:Tunnel)) { return 'task' }
+    Write-Error -Category ObjectNotFound -Message 'No MSFT_ScheduledTask objects found' -ErrorAction Stop
+}
+function Unregister-ScheduledTask($TaskName) {
+    [void]$global:Log.Add("unregister $TaskName")
+    if ($TaskName -eq 'RemoteHound Update Guard' -and $env:TW_MODE -ne 'sticky') { $global:Guard = $false }
+    if ($TaskName -eq 'RemoteHound Tunnel' -and $env:TW_MODE -ne 'tunnel-sticky') { $global:Tunnel = $false }
+}
 function Get-CimInstance { if ($global:Killed -lt 1) { [pscustomobject]@{ ProcessId = 4242; CommandLine = 'powershell -File "' + (Join-Path $PSScriptRoot 'remotehound-tasks.ps1') + '" _exec run_x' } } }
 function Stop-Process { [void]$global:Log.Add('stop'); $global:Killed++; if ($env:TW_MODE -in 'late', 'sticky') { $global:Guard = $true } }
 function Start-Sleep { }
@@ -602,7 +621,15 @@ $u1 = Invoke-Uninstall 'un1' 'late'
 Check 'uninstall: a guard registered by a runner while it is stopped is removed afterwards; the folder is deleted' ($u1.Rc -eq 0 -and $u1.Gone -and $u1.Out.Contains('RemoteHound has been removed')) $u1.Out
 $u2 = Invoke-Uninstall 'un2' 'sticky'
 Check 'uninstall: a guard task that stays -> the folder is kept (it points into it), named, exit 1' ($u2.Rc -eq 1 -and -not $u2.Gone -and $u2.Out.Contains('RemoteHound Update Guard') -and $u2.Out.Contains('so the folder was kept')) $u2.Out
-Check 'uninstall: the guard task is removed only after the runner processes are stopped' ($twUninst.IndexOf('Unregister-ScheduledTask -TaskName $guardTask') -gt $twUninst.IndexOf('& $users | ForEach-Object { Stop-Process'))
+$u3 = Invoke-Uninstall 'un3' 'tunnel-sticky'
+Check 'uninstall: a tunnel task that stays -> the folder is kept too, named, exit 1' ($u3.Rc -eq 1 -and -not $u3.Gone -and $u3.Out.Contains('"RemoteHound Tunnel"') -and $u3.Out.Contains('so the folder was kept')) $u3.Out
+$u4 = Invoke-Uninstall 'un4' 'query-fails'
+Check 'uninstall: a task query that fails counts as there -> the folder is kept, exit 1' ($u4.Rc -eq 1 -and -not $u4.Gone -and $u4.Out.Contains('RemoteHound Update Guard')) $u4.Out
+$u5 = Invoke-Uninstall 'un5' 'nocmd'
+Check 'uninstall: no ScheduledTasks module on an Administrator install counts as there -> the folder is kept, exit 1' ($u5.Rc -eq 1 -and -not $u5.Gone) $u5.Out
+$u6 = Invoke-Uninstall 'un6' 'ok'
+Check 'uninstall: both tasks gone ("not found") -> removed, exit 0' ($u6.Rc -eq 0 -and $u6.Gone) $u6.Out
+Check 'uninstall: the guard task is removed only after the runner processes are stopped' ($twUninst.IndexOf('Unregister-ScheduledTask -TaskName $tn') -gt $twUninst.IndexOf('& $users | ForEach-Object { Stop-Process'))
 Remove-Item Env:\TW_MODE -ErrorAction SilentlyContinue
 
 # ---- the runner: payload, consent, "updates off" ----------------------------------------------------------------

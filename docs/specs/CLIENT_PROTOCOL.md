@@ -1585,9 +1585,11 @@ the lock unless that one is in another task, and the process of a `client.signed
 then removes the guard task and deletes `previous\`, `next\`, `.connected` and `.guard`, writes its files and deletes
 `.installing`; `_stop-update` also removes the guard task, ends a running guard, and removes the task again after it
 stopped the runners (one may have registered it meanwhile). `uninstall.ps1` ends every runner and guard process first,
-then removes the guard task (up to 3 times, ending processes again), and keeps the folder, says so and exits 1 while
-the task is still there: the task runs a file in it as SYSTEM, and once the folder is gone anyone could create that
-path.
+then removes the tunnel and guard tasks (up to 3 times, ending processes again), and keeps the folder, says so and
+exits 1 while either task may still be there: each runs a file in it (as SYSTEM on an Administrator install), and once
+the folder is gone anyone could create that path. Only "not found" counts as gone: a query that fails, or no
+ScheduledTasks module on an Administrator install, counts as there. The runner uses the same rule before it deletes
+`.guard` or registers the guard, and compares the read-back principal by SID (its name is localized).
 
 A future Windows client has to keep `$RhUpdateFiles` and the here-strings it names, the commands `_stop-update` and
 `_guard`, the guard task's name, the folders `next\` and `previous\` and what is in them, and the files `.connected`,

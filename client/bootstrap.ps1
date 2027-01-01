@@ -1421,8 +1421,16 @@ $script = Join-Path $Dir 'tunnel.ps1'
 $runner = Join-Path $Dir 'remotehound-tasks.ps1'
 $services = Join-Path $Dir 'remotehound-services.ps1'
 $guard = Join-Path (Join-Path $Dir 'previous') 'remotehound-tasks.ps1'
-$guardTask = 'RemoteHound Update Guard'   # protocol 12.14: a SYSTEM task that runs $guard
-$hasGuard = { (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) -and (Get-ScheduledTask -TaskName $guardTask -ErrorAction SilentlyContinue) }
+$tasks = @('RemoteHound Tunnel', 'RemoteHound Update Guard')   # both run a file in this folder (as SYSTEM on an Administrator install)
+# Is the task there? Only "not found" says no: a query that fails, or no
+# ScheduledTasks module on an Administrator install, counts as there.
+$taskThere = {
+    param([string]$Name)
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $isAdmin }
+    try { $null = Get-ScheduledTask -TaskName $Name -ErrorAction Stop; return $true }
+    catch { return ($_.CategoryInfo.Category -ne 'ObjectNotFound') }
+}
+$tasksThere = { @($tasks | Where-Object { & $taskThere $_ }) }
 $users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services, the update guard
     try {
         @(Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
@@ -1431,22 +1439,21 @@ $users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services,
 }
 & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
-# The update guard only now: a runner stopped just above may have registered it
-# a moment before. The folder is not deleted while the task exists: it runs a
-# file in it as SYSTEM, and anyone could create that path again once it is gone.
-for ($i = 0; $i -lt 3 -and (& $hasGuard); $i++) {
-    try { Unregister-ScheduledTask -TaskName $guardTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+# The tasks again, and the update guard only now: a runner stopped just above
+# may have registered it a moment before. The folder is not deleted while
+# either task may exist: each runs a file in it, and anyone could create that
+# path again once the folder is gone.
+for ($i = 0; $i -lt 3 -and (& $tasksThere).Count -gt 0; $i++) {
+    foreach ($tn in (& $tasksThere)) { try { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
     & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 1
 }
 Set-Location $env:TEMP
-if (-not (& $hasGuard)) { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
+$stay = @(& $tasksThere)
+if ($stay.Count -eq 0) { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
 # What is still there is named, and then this exits 1 instead of saying RemoteHound was removed (client 9).
 $left = @()
-if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
-    if (Get-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue) { $left += 'the Scheduled Task "RemoteHound Tunnel"' }
-    if (& $hasGuard) { $left += 'the Scheduled Task "RemoteHound Update Guard" (so the folder was kept)' }
-}
+foreach ($tn in $stay) { $left += ('the Scheduled Task "{0}" (or it could not be checked; so the folder was kept)' -f $tn) }
 $alive = @(& $users)
 if ($alive.Count -gt 0) { $left += ('processes still running (ids {0})' -f (($alive | ForEach-Object { $_.ProcessId }) -join ', ')) }
 if (Test-Path -LiteralPath $Dir) { $left += "files in $Dir" }
@@ -3895,22 +3902,32 @@ function Register-RhGuard {
         # (an update would keep its permissions); then a new one is made, and
         # read back: SYSTEM, and exactly this one action.
         try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { }
-        if (Get-ScheduledTask -TaskName $GuardTask -ErrorAction SilentlyContinue) { throw 'a task of that name is there and could not be removed' }
+        if (Test-RhTaskThere $GuardTask) { throw 'a task of that name is there (or it could not be checked) and could not be removed' }
         Write-Atomic $GuardF "1`n"
         $null = Register-ScheduledTask -TaskName $GuardTask -Action $a -Trigger @($boot, $rep) -Settings $s -Principal $p -ErrorAction Stop
         $t = Get-ScheduledTask -TaskName $GuardTask -ErrorAction Stop
         $acts = @($t.Actions)
-        if (@('SYSTEM', 'NT AUTHORITY\SYSTEM', $SidSystem) -notcontains [string]$t.Principal.UserId -or $acts.Count -ne 1 -or
+        $uid = [string]$t.Principal.UserId
+        try { $usid = (New-Object System.Security.Principal.NTAccount($uid)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $usid = $uid }   # the name is localized
+        if (($usid -cne $SidSystem -and @('SYSTEM', 'NT AUTHORITY\SYSTEM', $SidSystem) -notcontains $uid) -or $acts.Count -ne 1 -or
             [string]$acts[0].Execute -cne [string]$a.Execute -or [string]$acts[0].Arguments -cne [string]$a.Arguments) { throw 'the registered task is not the one asked for' }
         return $true
     } catch { Write-TLog 'ERROR' ('client update: the update guard could not be registered: {0}' -f (Clean $_.Exception.Message 200)); return $false }
 }
 # .guard is deleted only once the task is gone, so the next run or flush
 # tries again (Invoke-RhSettle). No output.
+# Is the Scheduled Task there? Only "not found" says no: a query that fails,
+# or no ScheduledTasks module, counts as there (it gates deleting .guard).
+function Test-RhTaskThere([string]$Name) {
+    if (-not $IsWin) { return $false }
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $true }
+    try { $null = Get-ScheduledTask -TaskName $Name -ErrorAction Stop; return $true }
+    catch { return ($_.CategoryInfo.Category -ne 'ObjectNotFound') }
+}
 function Unregister-RhGuard {
     if ($IsWin) {
         try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { }
-        try { if (Get-ScheduledTask -TaskName $GuardTask -ErrorAction Stop) { Write-TLog 'WARN' 'client update: the update guard task could not be removed; tried again later'; return } } catch { }
+        if (Test-RhTaskThere $GuardTask) { Write-TLog 'WARN' 'client update: the update guard task could not be removed (or checked); tried again later'; return }
     }
     Remove-Item -LiteralPath $GuardF -Force -ErrorAction SilentlyContinue
 }
