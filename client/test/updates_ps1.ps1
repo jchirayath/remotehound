@@ -13,7 +13,9 @@ function Check([string]$Name, [bool]$Cond, [string]$Detail = '') {
     if ($Cond) { [Console]::Out.WriteLine("OK $Name") }
     else { [Console]::Out.WriteLine("ERR $Name $Detail"); $script:twFails++ }
 }
-$twText = [IO.File]::ReadAllText($twBootstrap)
+# The tests treat the real bootstrap.ps1 as version 10 (installed) and make
+# versions 11 and 12 from it, whatever its own number is.
+$twText = [regex]::Replace([IO.File]::ReadAllText($twBootstrap), "(?m)^(    \`$ClientVersion = ')[0-9]+(')", '${1}10${2}')
 $twAst = [System.Management.Automation.Language.Parser]::ParseInput($twText, [ref]$null, [ref]$null)
 function Get-EmbeddedFrom($Ast, [string]$Name) {
     $a = @($Ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq $Name })
