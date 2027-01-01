@@ -980,7 +980,7 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 
 ### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6, `client.signed` from v10)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '11'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair, v10 signed client versions with rollback, §12.14, v11 the first version a Windows device can take that way). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '12'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair, v10 signed client versions with rollback, §12.14, v11 the first version a Windows device can take that way, v12 the next one, to try a rollback on a real PC). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
