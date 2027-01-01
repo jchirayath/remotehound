@@ -140,9 +140,9 @@ func TestWindowsScriptVersion(t *testing.T) {
 	}
 	for s, want := range map[string]int{
 		"    $ClientVersion = '12'    # 12: a note\n": 12,
-		"$ClientVersion = '7'\n":                     7,
-		"$ClientVersion = \"7\"\n":                   0,
-		"$x = 1\n":                                   0,
+		"$ClientVersion = '7'\n":                      7,
+		"$ClientVersion = \"7\"\n":                    0,
+		"$x = 1\n":                                    0,
 	} {
 		if got := WindowsScriptVersion(s); got != want {
 			t.Errorf("%q: %d, want %d", s, got, want)
