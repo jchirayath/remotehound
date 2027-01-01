@@ -1607,6 +1607,102 @@ registered; after a restart it puts the old version back or keeps a connected ne
 enrollment alone, retries an undo, and its copy runs only `_guard` on the folder above). Not tested here: the Scheduled
 Task, WMI and ACL calls (stubbed), Windows PowerShell 5.1 and the `RSACryptoServiceProvider` path.
 
+### 12.15 `security.scan`: a security scan at level 1, 2 or 3 (ADR-0025; client v18, Windows v13)
+
+Catalog level; idempotent; recurring; the output is for admins only. Every part has its own time budget inside the
+run's limit, so the report is always printed. A part that fails is named in its coverage line; the run is still `done`.
+It is `failed` only when no report could be made.
+
+**Parameters** (strings; the runner's schema is the authority):
+
+| Name | Values | Default |
+|---|---|---|
+| `level` | `1`, `2`, `3` | `1` |
+| `tools` | a §12.8 set of approved tool IDs: `clamav`, `lynis`, `yara`, `trivy`, `hayabusa` | none: no approved tool is used or installed |
+
+The server always sends `tools` cut to what Settings allows (left out when nothing is left). An ID the runner does not
+know refuses the run. A known tool that does not apply to this OS or level is ignored. Time limits (`timeout_seconds`, and the
+runner's own ceiling for this task): level 1 900 s, level 2 3600 s, level 3 10800 s.
+
+**Report.** Lines in the run's output, each `RH-SCAN-V1 <run-id> <one flat JSON object>`, at most 1024 bytes, printable
+ASCII (a byte outside 0x20–0x7e in a value becomes `?`). Everything else in the output is progress text for people; it
+never contains raw tool or log output. Lines with another run ID are ignored. In this order:
+
+| `t` | Fields | How many |
+|---|---|---|
+| `head` | `v` = 1, `level`, `window_days`, `started_unix`, `baseline` = `new` or `known`, `tools` = `id=version,…` (used in this run) | exactly 1, first |
+| `cover` | `a` area, `s` = `ok`, `partial`, `unavailable` or `skipped`, `r` reason `^[a-z0-9_]{1,40}$` (left out for `ok`) | one per area of the level |
+| `f` | `id` check ID, `sub` subject (at most 200 bytes), and optionally `n` count (1–1000000), `last_unix`, `sev` (only where the table says *tool*) | at most 200 |
+| `end` | `f` = number of `f` lines, `capped` = true when findings were left out, `lynis_index` 0–100, `files` scanned | exactly 1, last |
+
+When there are more than 200 findings, the worst are kept in the order malware, signin, account, persist, config, evt, vuln, harden,
+and `capped` is true. At most 40 each of `vuln.package`, `harden.lynis` and `evt.rule`, the most severe first;
+cutting them also sets `capped`.
+
+**Areas.** Level 1: `signin`, `account`, `persist`, `config`. Level 2 adds `malware`, and `harden` (macOS, Linux). Level 3
+adds `yara`, `vuln` (Linux) and `events` (Windows). Common reasons: `not_allowed` (the tool is not in `tools`), `download_failed`,
+`verify_failed`, `unsupported_arch`, `no_space`, `timeout`, `no_log`, `unreadable`, `not_installed`, `failed`.
+
+**Checks.** Severity is the server's. *tool* = the device sends `sev` (`info`, `low`, `medium`, `high`, `critical`), mapped from the tool.
+
+| ID | Subject | OS | Severity |
+|---|---|---|---|
+| `malware.detected` | `<clamav\|defender>\|<signature name>\|<state>` (names and states as §12.13) | all | critical |
+| `malware.yara` | `<rule name> in <path>` | all | high |
+| `signin.failed_burst` | source address, or `local` (10 or more failures in the window) | all | medium |
+| `signin.success_after_failures` | `<user> from <address>` (success within an hour after 10 or more failures from that address) | all | high |
+| `signin.new_source` | `<user> from <address>` (remote, not seen before) | all | low |
+| `signin.admin_remote` | `<user> from <address>` (root, or the built-in Administrator, signed in remotely) | all | medium |
+| `signin.log_cleared` | log name | all | high |
+| `account.uid0` | user other than root with UID 0 | macOS, Linux | critical |
+| `account.empty_password` | user | Linux, Windows | critical |
+| `account.new_admin` | user | all | high |
+| `account.new_user` | user | all | low |
+| `account.guest_enabled` | `guest` | macOS, Windows | medium |
+| `persist.new_ssh_key` | `<user>: <key type> <SHA256 fingerprint>` | all | high |
+| `persist.new_startup` | path or name (launchd item, login item, Run key, Startup folder) | all | medium |
+| `persist.new_task` | name (cron, systemd timer, scheduled task) | all | medium |
+| `persist.new_service` | name | Linux, Windows | medium |
+| `persist.new_extension` | `<browser>: <extension id>` | all | low |
+| `persist.new_root_cert` | certificate subject CN | all | high |
+| `persist.new_profile` | configuration profile identifier | macOS | medium |
+| `persist.temp_path` | path of a startup item, task or service that runs from a temporary or world-writable folder | all | high |
+| `persist.unsigned_startup` | path of a startup program without a valid signature | macOS, Windows | medium |
+| `persist.wmi_consumer` | WMI event consumer name | Windows | high |
+| `persist.image_hijack` | program with a debugger set (IFEO), or changed Winlogon value | Windows | high |
+| `persist.ld_preload` | `/etc/ld.so.preload` | Linux | high |
+| `config.firewall_off` | `firewall`, or the profile | all | medium |
+| `config.disk_unencrypted` | volume | all | medium |
+| `config.auto_updates_off` | `updates` | all | medium |
+| `config.reboot_required` | `restart` | Linux, Windows | low |
+| `config.av_off` | product | Windows | high |
+| `config.av_exclusion` | the excluded path, extension or process | Windows | medium |
+| `config.gatekeeper_off`, `config.sip_off` | the setting | macOS | high |
+| `config.auto_login` | user | all | medium |
+| `config.ssh_root_login`, `config.ssh_password_login` | value from `sshd -T` | macOS, Linux | medium, low |
+| `config.ssh_empty_passwords` | value | macOS, Linux | critical |
+| `config.sudo_nopasswd` | user or group | macOS, Linux | medium |
+| `config.writable_root_file` | path of a cron, systemd, launchd or sudoers file others can write | macOS, Linux | critical |
+| `config.setuid_unusual` | path | Linux | medium |
+| `config.wide_listener` | `<protocol>/<port> <program>` listening on all addresses | all | low |
+| `config.cleartext_service` | `telnet`, `ftp`, `rsh`, `tftp`, `vnc` without encryption | all | high |
+| `config.docker_exposed` | `<container>: privileged`, `<container>: docker.sock`, or a Docker API on TCP | Linux | high |
+| `config.smb1`, `config.rdp_no_nla`, `config.uac_off`, `config.lsa_unprotected` | the setting | Windows | high, high, high, low |
+| `vuln.package` | `<package> <installed version>: <CVE>` (a fix exists) | Linux | *tool* |
+| `harden.lynis` | `<test ID> <Lynis text>` | macOS, Linux | *tool* (warning → medium, suggestion → info) |
+| `evt.rule` | rule title | Windows | *tool* |
+
+**Baseline.** `<dir>/scan/seen` (root-only; lines `<first seen unix> <kind> <SHA-256 of the item's identity>`; at most 5000, and
+5000 reached is `partial`). First seen 0 = part of the baseline. Items not seen for 90 days are dropped. A `new` check fires while an
+item was first seen in the last 14 days. An unreadable or untrusted file starts a new baseline (`baseline` = `new`). For
+a file-based item the identity includes a hash of its contents, so a changed item is new.
+
+**Approved tools.** ID, version, URL, size and SHA-256 per OS and architecture are constants in the client; no part of them
+comes from the server. HTTPS only, redirects to HTTPS only; size and hash checked before unpacking; unpacked into
+`<dir>/tools/<id>-<version>/` (root-only); the program's own hash recorded there and checked before every start.
+An older version's folder is deleted once the new one works. Tools run at low CPU and disk priority, with a private
+temporary folder, without the environment of any user. RemoteHound removes no file a tool flags.
+
 ## 13. SSH sign-in with certificates (ADR-0012)
 
 Client v6 (`remotehound-login`, written next to `tunnel.sh`) and the server from the same release.
