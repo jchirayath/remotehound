@@ -2,7 +2,10 @@
 // a signature (ADR-0013). The private key is never on a server: `remotehound
 // client-sign` runs on the signer's own computer. One RSA key makes two
 // signatures over the same manifest, because devices have either openssl or an
-// ssh-keygen that can check one.
+// ssh-keygen that can check one. The same file can also hold the Windows client
+// (ADR-0024): a second manifest with its own RSA signature, which .NET checks.
+// The first manifest and its signatures do not change because of it, so devices
+// that know only v1 find theirs as before.
 package clientsign
 
 import (
@@ -33,6 +36,7 @@ const (
 	Namespace = "remotehound-client"
 
 	manifestHead = "remotehound-client-update v1"
+	windowsHead  = "remotehound-client-update-windows v1"
 	fileFormat   = "remotehound-client-signed v1"
 	maxScript    = 1 << 20 // devices stop unpacking here
 	maxKeys      = 4
@@ -60,13 +64,31 @@ type File struct {
 	SignatureRSA []byte `json:"signature_rsa"` // RSA PKCS #1 v1.5 with SHA-256: openssl dgst -sha256 -verify
 	SignatureSSH string `json:"signature_ssh"` // ssh-keygen -Y verify
 	Script       []byte `json:"script_gz"`     // bootstrap.sh as in the repo, gzip
+	// Windows is the Windows client, if the file has it (ADR-0024).
+	Windows *Windows `json:"windows,omitempty"`
+}
+
+// Windows is the Windows client in a signed file: bootstrap.ps1 as in the repo,
+// its manifest (the v1 form with its own first line) and one signature over it,
+// RSA PKCS #1 v1.5 with SHA-256 by a key of the same list.
+type Windows struct {
+	Manifest     string `json:"manifest"`
+	SignatureRSA []byte `json:"signature_rsa"`
+	Script       []byte `json:"script_gz"` // bootstrap.ps1 as in the repo, gzip
 }
 
 var (
-	versionRe  = regexp.MustCompile(`(?m)^RH_CLIENT_VERSION=(.*)$`)
-	numberRe   = regexp.MustCompile(`^([1-9][0-9]{0,5})[ \t]*(?:#.*)?$`)
-	manifestRe = regexp.MustCompile(`^` + manifestHead + `\nversion=([1-9][0-9]{0,5})\nkind=([a-z]+)\nsize=([1-9][0-9]{0,6})\nsha256=([0-9a-f]{64})\n((?:key=[A-Za-z0-9+/]+={0,2}\n){1,4})$`)
+	versionRe   = regexp.MustCompile(`(?m)^RH_CLIENT_VERSION=(.*)$`)
+	numberRe    = regexp.MustCompile(`^([1-9][0-9]{0,5})[ \t]*(?:#.*)?$`)
+	psVersionRe = regexp.MustCompile(`(?m)^[ \t]*\$ClientVersion = '([^'\n]*)'`)
+	psNumberRe  = regexp.MustCompile(`^[1-9][0-9]{0,5}$`)
+	manifestRe  = manifestPattern(manifestHead)
+	windowsRe   = manifestPattern(windowsHead)
 )
+
+func manifestPattern(head string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(head) + `\nversion=([1-9][0-9]{0,5})\nkind=([a-z]+)\nsize=([1-9][0-9]{0,6})\nsha256=([0-9a-f]{64})\n((?:key=[A-Za-z0-9+/]+={0,2}\n){1,4})$`)
+}
 
 // CheckKey accepts RSA keys of 3072 to 4096 bits with the usual exponent.
 func CheckKey(k *rsa.PublicKey) error {
@@ -111,12 +133,14 @@ func Fingerprint(k *rsa.PublicKey) string {
 // text is the exact form that is signed. A key is its SubjectPublicKeyInfo in
 // base64: a device folds it into the PEM file openssl reads, and ssh-keygen -i
 // -m PKCS8 turns that into an OpenSSH key.
-func (m Manifest) text() (string, error) {
+func (m Manifest) text() (string, error) { return m.textWith(manifestHead) }
+
+func (m Manifest) textWith(head string) (string, error) {
 	if len(m.Keys) == 0 || len(m.Keys) > maxKeys {
 		return "", fmt.Errorf("a manifest names 1 to %d keys", maxKeys)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nversion=%d\nkind=%s\nsize=%d\nsha256=%s\n", manifestHead, m.Version, m.Kind, m.Size, m.SHA256)
+	fmt.Fprintf(&b, "%s\nversion=%d\nkind=%s\nsize=%d\nsha256=%s\n", head, m.Version, m.Kind, m.Size, m.SHA256)
 	for i, k := range m.Keys {
 		if err := CheckKey(k); err != nil {
 			return "", err
@@ -133,9 +157,11 @@ func (m Manifest) text() (string, error) {
 	return b.String(), nil
 }
 
-func parseManifest(s string) (Manifest, error) {
+func parseManifest(s string) (Manifest, error) { return parseWith(s, manifestHead, manifestRe) }
+
+func parseWith(s, head string, re *regexp.Regexp) (Manifest, error) {
 	bad := errors.New("the manifest is malformed")
-	g := manifestRe.FindStringSubmatch(s)
+	g := re.FindStringSubmatch(s)
 	if g == nil || !slices.Contains(Kinds, g[2]) {
 		return Manifest{}, bad
 	}
@@ -154,7 +180,7 @@ func parseManifest(s string) (Manifest, error) {
 		}
 		m.Keys = append(m.Keys, k)
 	}
-	if t, err := m.text(); err != nil || t != s { // one way to write each manifest
+	if t, err := m.textWith(head); err != nil || t != s { // one way to write each manifest
 		return Manifest{}, bad
 	}
 	return m, nil
@@ -207,6 +233,78 @@ func Sign(script, kind string, keys []*rsa.PublicKey, key crypto.Signer) (*File,
 	if f.SignatureSSH, err = signSSH(key, pub, []byte(text)); err != nil {
 		return nil, err
 	}
+	if f.Script, err = pack(script); err != nil {
+		return nil, err
+	}
+	if err := f.checkPacked(); err != nil {
+		return nil, err
+	}
+	if _, _, err := f.Verify([]*rsa.PublicKey{pub}); err != nil {
+		return nil, fmt.Errorf("the new signature does not verify: %w", err)
+	}
+	return f, nil
+}
+
+// WindowsScriptVersion is the client version a bootstrap.ps1 installs
+// ($ClientVersion), 0 if it does not set exactly one.
+func WindowsScriptVersion(script string) int {
+	all := psVersionRe.FindAllStringSubmatch(script, 2)
+	if len(all) != 1 || !psNumberRe.MatchString(all[0][1]) {
+		return 0
+	}
+	n, _ := strconv.Atoi(all[0][1])
+	return n
+}
+
+// SignWindows adds the Windows client to f (made by Sign, or read): the same
+// kind and the same keys as f's own manifest, signed with key. It replaces a
+// Windows client f already has. f's own manifest and signatures are not changed.
+func SignWindows(f *File, script string, key crypto.Signer) error {
+	pub, ok := key.Public().(*rsa.PublicKey)
+	if !ok {
+		return errors.New("the signing key must be RSA")
+	}
+	if err := CheckKey(pub); err != nil {
+		return err
+	}
+	m, err := f.Claimed()
+	if err != nil {
+		return err
+	}
+	v := WindowsScriptVersion(script)
+	if v == 0 {
+		return errors.New("the Windows script does not set $ClientVersion exactly once")
+	}
+	if len(script) > maxScript {
+		return fmt.Errorf("the Windows script is %d bytes; devices take at most %d", len(script), maxScript)
+	}
+	for i := 0; i < len(script); i++ { // Windows PowerShell 5.1 reads a file without a byte-order mark as ANSI
+		if c := script[i]; c > 0x7e || (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+			return errors.New("the Windows script is not plain ASCII; devices refuse it")
+		}
+	}
+	sum := sha256.Sum256([]byte(script))
+	text, err := Manifest{Version: v, Kind: m.Kind, Size: len(script), SHA256: hex.EncodeToString(sum[:]), Keys: m.Keys}.textWith(windowsHead)
+	if err != nil {
+		return err
+	}
+	w := &Windows{Manifest: text}
+	if w.SignatureRSA, err = signSHA256(key, []byte(text)); err != nil {
+		return err
+	}
+	if w.Script, err = pack(script); err != nil {
+		return err
+	}
+	old := f.Windows
+	f.Windows = w
+	if _, _, err := f.VerifyWindows([]*rsa.PublicKey{pub}); err != nil {
+		f.Windows = old
+		return fmt.Errorf("the new Windows signature does not verify: %w", err)
+	}
+	return nil
+}
+
+func pack(script string) ([]byte, error) {
 	var z bytes.Buffer
 	w, err := gzip.NewWriterLevel(&z, gzip.BestCompression)
 	if err != nil {
@@ -218,22 +316,33 @@ func Sign(script, kind string, keys []*rsa.PublicKey, key crypto.Signer) (*File,
 	if err := w.Close(); err != nil {
 		return nil, err
 	}
-	f.Script = z.Bytes()
-	if err := f.checkPacked(); err != nil {
-		return nil, err
-	}
-	if _, _, err := f.Verify([]*rsa.PublicKey{pub}); err != nil {
-		return nil, fmt.Errorf("the new signature does not verify: %w", err)
-	}
-	return f, nil
+	return z.Bytes(), nil
 }
 
 // checkPacked: the packed script is not signed itself, and devices refuse a large one.
-func (f *File) checkPacked() error {
-	if n := base64.StdEncoding.EncodedLen(len(f.Script)); n+n/64+1 > maxPacked {
+func (f *File) checkPacked() error { return checkPacked(f.Script) }
+
+func checkPacked(b []byte) error {
+	if n := base64.StdEncoding.EncodedLen(len(b)); n+n/64+1 > maxPacked {
 		return fmt.Errorf("the packed script is %d bytes; devices take at most %d", n+n/64+1, maxPacked)
 	}
 	return nil
+}
+
+// unpack: one gzip member and nothing after it, at most maxScript+1 bytes read.
+func unpack(b []byte) ([]byte, error) {
+	bad := errors.New("the script cannot be unpacked")
+	packed := bytes.NewReader(b)
+	z, err := gzip.NewReader(packed)
+	if err != nil {
+		return nil, bad
+	}
+	z.Multistream(false)
+	script, err := io.ReadAll(io.LimitReader(z, maxScript+1))
+	if err != nil || packed.Len() > 0 {
+		return nil, bad
+	}
+	return script, nil
 }
 
 func signSHA256(key crypto.Signer, msg []byte) ([]byte, error) {
@@ -327,18 +436,9 @@ func (f *File) Verify(trusted []*rsa.PublicKey) (Manifest, string, error) {
 	if err := f.checkPacked(); err != nil {
 		return none, "", err
 	}
-	packed := bytes.NewReader(f.Script)
-	z, err := gzip.NewReader(packed)
+	script, err := unpack(f.Script)
 	if err != nil {
-		return none, "", errors.New("the script cannot be unpacked")
-	}
-	z.Multistream(false)
-	script, err := io.ReadAll(io.LimitReader(z, maxScript+1))
-	if err == nil && packed.Len() > 0 {
-		err = errors.New("something follows the packed script")
-	}
-	if err != nil {
-		return none, "", errors.New("the script cannot be unpacked")
+		return none, "", err
 	}
 	if sum := sha256.Sum256(script); len(script) > maxScript || len(script) != m.Size || hex.EncodeToString(sum[:]) != m.SHA256 {
 		return none, "", errors.New("the script is not the one that was signed")
@@ -347,6 +447,52 @@ func (f *File) Verify(trusted []*rsa.PublicKey) (Manifest, string, error) {
 		return none, "", errors.New("the script's version is not the manifest's")
 	}
 	return m, string(script), nil
+}
+
+// VerifyWindows checks the Windows client as a device does: the signature with
+// one of the trusted keys before anything in the manifest is read, then that
+// the script is the one it names. It does not look at the first manifest.
+func (f *File) VerifyWindows(trusted []*rsa.PublicKey) (Manifest, string, error) {
+	none := Manifest{}
+	if f.Format != fileFormat {
+		return none, "", errors.New("not a signed client file of a format this version knows")
+	}
+	w := f.Windows
+	if w == nil {
+		return none, "", errors.New("the file has no Windows client")
+	}
+	h := sha256.Sum256([]byte(w.Manifest))
+	if !slices.ContainsFunc(trusted, func(k *rsa.PublicKey) bool {
+		return CheckKey(k) == nil && rsa.VerifyPKCS1v15(k, crypto.SHA256, h[:], w.SignatureRSA) == nil
+	}) {
+		return none, "", errors.New("the Windows client is not signed with a trusted key")
+	}
+	m, err := parseWith(w.Manifest, windowsHead, windowsRe)
+	if err != nil {
+		return none, "", err
+	}
+	if err := checkPacked(w.Script); err != nil {
+		return none, "", err
+	}
+	script, err := unpack(w.Script)
+	if err != nil {
+		return none, "", err
+	}
+	if sum := sha256.Sum256(script); len(script) > maxScript || len(script) != m.Size || hex.EncodeToString(sum[:]) != m.SHA256 {
+		return none, "", errors.New("the Windows script is not the one that was signed")
+	}
+	if WindowsScriptVersion(string(script)) != m.Version {
+		return none, "", errors.New("the Windows script's version is not the manifest's")
+	}
+	return m, string(script), nil
+}
+
+// ClaimedWindows is what the Windows manifest says, without checking a signature.
+func (f *File) ClaimedWindows() (Manifest, error) {
+	if f.Windows == nil {
+		return Manifest{}, errors.New("the file has no Windows client")
+	}
+	return parseWith(f.Windows.Manifest, windowsHead, windowsRe)
 }
 
 // Parse reads a signed client file. It checks nothing: call Verify.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,7 +97,7 @@ func TestClientSign(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := clientSign(good, &log, ask); err == nil || !strings.Contains(err.Error(), "signed once") {
+	if err := clientSign(good, &log, ask); err == nil || !strings.Contains(err.Error(), "raise RH_CLIENT_VERSION") {
 		t.Errorf("the same version again: %v", err)
 	}
 	if after, _ := os.ReadFile(out); !bytes.Equal(before, after) {
@@ -148,8 +149,100 @@ func TestClientSign(t *testing.T) {
 		}
 	}
 	put(old)
+	if err := clientVerify([]string{"--trust", pub, out}, &log); err == nil || !strings.Contains(err.Error(), "NO Windows client") {
+		t.Errorf("a file without the Windows client: %v", err)
+	}
+	if err := clientsign.SignWindows(f1, client.BootstrapPS1, signer); err != nil {
+		t.Fatal(err)
+	}
+	withWin, err := f1.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(withWin)
 	if err := clientVerify([]string{"--trust", pub, out}, &log); err == nil || !strings.Contains(err.Error(), "NOT the client") {
 		t.Errorf("another client: %v", err)
+	}
+
+	// The Windows client unchanged since the last file: its signature is kept as it was.
+	log.Reset()
+	if err := clientSign(good, &log, ask); err != nil || !strings.Contains(log.String(), "kept as it is") {
+		t.Fatalf("an unchanged Windows client: %v, %s", err, log.String())
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := clientsign.Parse(b); err != nil || kept.Windows == nil || kept.Windows.Manifest != f1.Windows.Manifest ||
+		!bytes.Equal(kept.Windows.SignatureRSA, f1.Windows.SignatureRSA) {
+		t.Errorf("the Windows part was not kept: %v", err)
+	}
+	// The same Windows number with another script, or other keys: refused. A lower one is signed again.
+	for name, c := range map[string]struct {
+		ps1  string
+		args []string
+		want string
+	}{
+		"another script, same number": {client.BootstrapPS1 + "# changed\n", good, "raise $ClientVersion"},
+		"other keys, same number":     {client.BootstrapPS1, append(args(key, "--trust", pub, "--trust", third), "--change-keys"), "raise $ClientVersion"},
+		"a lower number":              {strings.Replace(client.BootstrapPS1, "$ClientVersion = '", "$ClientVersion = '1' # was '", 1), good, ""},
+	} {
+		g, err := clientsign.Sign(lower, "release", keys, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := clientsign.SignWindows(g, c.ps1, signer); err != nil {
+			t.Fatal(err)
+		}
+		e, err := g.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(e)
+		log.Reset()
+		err = clientSign(c.args, &log, ask)
+		if c.want == "" {
+			if err != nil || strings.Contains(log.String(), "kept as it is") {
+				t.Errorf("%s: %v, %s", name, err, log.String())
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %v, want one about %q", name, err, c.want)
+		}
+		if after, _ := os.ReadFile(out); !bytes.Equal(after, e) {
+			t.Errorf("%s: the signed file changed", name)
+		}
+	}
+	// Only the Windows client changed (a Windows-only release): the macOS/Linux part is kept byte for byte.
+	g, err := clientsign.Sign(client.BootstrapSH, "release", keys, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clientsign.SignWindows(g, strings.Replace(client.BootstrapPS1, "$ClientVersion = '", "$ClientVersion = '1' # was '", 1), signer); err != nil {
+		t.Fatal(err)
+	}
+	e, err := g.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(e)
+	log.Reset()
+	if err := clientSign(good, &log, ask); err != nil || !strings.Contains(log.String(), "Client version "+strconv.Itoa(clientsign.ScriptVersion(client.BootstrapSH))+": unchanged") {
+		t.Fatalf("a Windows-only release: %v, %s", err, log.String())
+	}
+	b, err = os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := clientsign.Parse(b); err != nil || kept.Manifest != g.Manifest || !bytes.Equal(kept.SignatureRSA, g.SignatureRSA) ||
+		kept.SignatureSSH != g.SignatureSSH || kept.Windows == nil || kept.Windows.Manifest == g.Windows.Manifest {
+		t.Errorf("a Windows-only release: the macOS/Linux part was not kept, or the Windows one not signed again: %v", err)
+	}
+	// The same macOS/Linux number with another kind: refused.
+	put(e)
+	if err := clientSign(append(args(key, "--trust", pub, "--trust", spare), "--kind", "urgent"), &log, ask); err == nil || !strings.Contains(err.Error(), "raise RH_CLIENT_VERSION") {
+		t.Errorf("the same number, another kind: %v", err)
 	}
 	put(before)
 

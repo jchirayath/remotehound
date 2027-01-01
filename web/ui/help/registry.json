@@ -476,7 +476,7 @@
         },
         {
           "problem": "A device does not get signed client updates",
-          "fix": "Open **Show the devices** under **Client updates: keys and versions**: each device says why. **Needs a visit** means its client is older than v7, or tasks are off. **No key** and **Other keys** mean it enrolled with other keys than the ones in use now: enroll it again, or send a version signed with a key it trusts."
+          "fix": "Open **Show the devices** under **Client updates: keys and versions**: each device says why. **Needs a visit** means its client is older than v7 (Windows: older than client 10), or tasks are off. **No key** and **Other keys** mean it enrolled with other keys than the ones in use now: enroll it again, or send a version signed with a key it trusts."
         },
         {
           "problem": "I cannot change the public URL",
@@ -754,7 +754,7 @@
       "troubleshooting": [
         {
           "problem": "A device is listed as not eligible",
-          "fix": "Read the reason: tasks off on the device (someone at the device turns them on as root), a per-user or typed install, an old client (run the enroll command again with sudo), Windows (not supported yet), disabled, or paused from the console."
+          "fix": "Read the reason: tasks off on the device (someone at the device turns them on as root), a per-user or typed install, an old client (run the enroll command again with sudo, or in an Administrator PowerShell on Windows), a task Windows does not have, disabled, or paused from the console."
         },
         {
           "problem": "A run stays Waiting",

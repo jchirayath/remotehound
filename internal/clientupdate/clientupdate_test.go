@@ -282,4 +282,156 @@ func TestBuiltIn(t *testing.T) {
 	if err != nil || p.version.Version > cur || (p.version.Version == cur && script != client.BootstrapSH) {
 		t.Fatalf("client/signed/client.json is v%d and client/bootstrap.sh is v%d, and they differ: raise RH_CLIENT_VERSION (%v)", p.version.Version, cur, err)
 	}
+	// The Windows client the same way (ADR-0024); the release gate (ci/signed-client.sh) wants it there.
+	if p.file.Windows == nil {
+		return
+	}
+	wcur := clientsign.WindowsScriptVersion(client.BootstrapPS1)
+	_, wscript, err := p.file.VerifyWindows(p.keys)
+	if err != nil || p.version.Windows == nil || p.version.Windows.Version > wcur || (p.version.Windows.Version == wcur && wscript != client.BootstrapPS1) {
+		t.Fatalf("client/signed/client.json has Windows v%d and client/bootstrap.ps1 is v%d, and they differ: raise $ClientVersion (%v)", p.version.Windows.Version, wcur, err)
+	}
+	if p.version.Windows.Kind == "build" {
+		t.Fatal("client/signed/client.json: its Windows client is signed as kind build, which servers do not offer by default")
+	}
+}
+
+// signedWin is a file with both clients: the macOS and Linux one at version, the Windows one at win.
+func signedWin(t *testing.T, version, win int, kind string, by *rsa.PrivateKey) []byte {
+	t.Helper()
+	k := testKeys()
+	f, err := clientsign.Sign(fmt.Sprintf("#!/bin/sh\nRH_CLIENT_VERSION=%d\n", version), kind, []*rsa.PublicKey{&k[0].PublicKey, &k[1].PublicKey}, by)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clientsign.SignWindows(f, fmt.Sprintf("    $ClientVersion = '%d'\n", win), by); err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// ADR-0024: a Windows device is offered the Windows part, compared with its own
+// version; a Mac or Linux device the first part, as before.
+func TestOfferByOS(t *testing.T) {
+	k := testKeys()
+	a, b := KeyID(&k[0].PublicKey), KeyID(&k[1].PublicKey)
+	win := func(n int, kind, key string) *model.SignedClientWindows {
+		return &model.SignedClientWindows{Version: n, Kind: kind, KeyID: key, ManifestSHA256: fmt.Sprintf("%064d", n)}
+	}
+	base := model.Settings{ClientUpdatesOffer: true, ClientUpdatesSigner: model.ClientSignerOwn, ClientUpdateKeys: own(t, k[0], k[1]),
+		SignedClients: []model.SignedClient{
+			{ID: "sgc_17", Version: 17, Kind: "release", KeyID: a, TrustIDs: []string{a, b}, ManifestSHA256: strings.Repeat("a", 64), Windows: win(11, "release", a)},
+			{ID: "sgc_18", Version: 18, Kind: "release", KeyID: a, TrustIDs: []string{a, b}, ManifestSHA256: strings.Repeat("b", 64)}, // no Windows client
+			{ID: "sgc_19", Version: 19, Kind: "build", KeyID: a, ManifestSHA256: strings.Repeat("c", 64), Windows: win(12, "build", a)},
+			{ID: "sgc_16", Version: 16, Kind: "release", KeyID: b, ManifestSHA256: strings.Repeat("d", 64), Windows: win(10, "release", b)},
+		}}
+	for _, tc := range []struct {
+		name, os, ver, keys string
+		set                 func(*model.Settings)
+		want                int
+		id                  string
+		state               State
+	}{
+		{"windows gets its own version", "windows", "10", a + "," + b, nil, 11, "sgc_17", Ready},
+		{"mac gets the first part", "macos", "16", a + "," + b, nil, 18, "sgc_18", Ready},
+		{"linux, as before", "linux", "7", a, nil, 18, "sgc_18", Ready},
+		{"windows compares with its own version", "windows", "11", a, nil, 0, "", Current},
+		{"windows: a Mac version number does not count", "windows", "17", a, nil, 0, "", Current},
+		{"windows: only what its key signed", "windows", "10", b, nil, 0, "", Current},
+		{"windows: every kind", "windows", "10", a, func(s *model.Settings) { s.ClientUpdatesKinds = model.ClientKindsAll }, 12, "sgc_19", Ready},
+		{"windows before client 10", "windows", "9", a, nil, 0, "", OldClient},
+		{"windows reports nothing", "windows", "10", "", nil, 0, "", OldClient},
+		{"windows turned off", "windows", "10", "off", nil, 0, "", Off},
+		{"windows without a key", "windows", "10", "none", nil, 0, "", NoKey},
+		{"windows, offer off", "windows", "10", a, func(s *model.Settings) { s.ClientUpdatesOffer = false }, 0, "", NotOffered},
+	} {
+		s := base
+		if tc.set != nil {
+			tc.set(&s)
+		}
+		got, state, why := Offer(&s, &model.Device{OS: tc.os, ClientVersion: tc.ver, UpdateKeys: tc.keys})
+		n, id := 0, ""
+		if got != nil {
+			n, id = got.Version, got.ID
+			if (got.OS == "windows") != (tc.os == "windows") || got.Windows != nil {
+				t.Errorf("%s: offered the part for OS %q", tc.name, got.OS)
+			}
+		}
+		if n != tc.want || id != tc.id || state != tc.state || (why == "") != (tc.state == Ready) {
+			t.Errorf("%s: v%d %s %s %q", tc.name, n, id, state, why)
+		}
+		if tc.os == "windows" && state == Off && !strings.Contains(why, "remotehound-tasks.ps1 updates on") {
+			t.Errorf("%s: %q", tc.name, why)
+		}
+	}
+	if w := base.SignedClients[0].ForWindows(); w.ManifestSHA256 != base.SignedClients[0].Windows.ManifestSHA256 || w.Version != 11 || base.SignedClients[0].Version != 17 {
+		t.Errorf("ForWindows changed the version it came from or kept the wrong hash: %+v", w)
+	}
+}
+
+func TestCheckAndLoadWindows(t *testing.T) {
+	k := testKeys()
+	s := model.Settings{ClientUpdatesOffer: true, ClientUpdatesSigner: model.ClientSignerOwn, ClientUpdateKeys: own(t, k[0], k[1])}
+	good := signedWin(t, 17, 11, "release", k[1])
+	v, f, err := Check(good, OwnKeys(&s))
+	if err != nil || v.Version != 17 || v.Windows == nil || v.Windows.Version != 11 || v.Windows.KeyID != KeyID(&k[1].PublicKey) ||
+		len(v.Windows.ManifestSHA256) != 64 || v.Windows.ManifestSHA256 == v.ManifestSHA256 || f.Windows == nil {
+		t.Fatalf("%+v %v", v, err)
+	}
+	// Only the Windows part was signed with an unknown key: the whole file is refused.
+	bad, err := clientsign.Parse(signed(t, 17, "release", k[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clientsign.SignWindows(bad, "    $ClientVersion = '11'\n", k[2]); err != nil {
+		t.Fatal(err)
+	}
+	bb, _ := bad.Encode()
+	if _, _, err := Check(bb, OwnKeys(&s)); err == nil {
+		t.Error("a Windows client signed with an unknown key was accepted")
+	}
+	// A Windows manifest that names other keys than the first one: refused.
+	other, err := clientsign.Parse(signed(t, 17, "release", k[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys3, err := clientsign.Sign("#!/bin/sh\nRH_CLIENT_VERSION=1\n", "release", []*rsa.PublicKey{&k[0].PublicKey}, k[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clientsign.SignWindows(keys3, "    $ClientVersion = '11'\n", k[0]); err != nil {
+		t.Fatal(err)
+	}
+	other.Windows = keys3.Windows
+	ob, _ := other.Encode()
+	if _, _, err := Check(ob, OwnKeys(&s)); err == nil || !strings.Contains(err.Error(), "other keys") {
+		t.Errorf("a Windows client with another key list: %v", err)
+	}
+
+	v.ID = "sgc_1"
+	s.SignedClients = []model.SignedClient{v}
+	store := blobs{BlobNS + "/sgc_1": good}
+	o, state, _ := Offer(&s, &model.Device{OS: "windows", ClientVersion: "10", UpdateKeys: KeyID(&k[1].PublicKey)})
+	if state != Ready || o.OS != "windows" || o.Version != 11 {
+		t.Fatalf("%+v %s", o, state)
+	}
+	lf, err := Load(&s, store, o)
+	if err != nil || lf.Windows == nil || !strings.Contains(lf.Windows.Manifest, "version=11\n") {
+		t.Fatal(err)
+	}
+	if _, err := Load(&s, store, &v); err != nil { // the macOS and Linux part of the same file
+		t.Fatal(err)
+	}
+	// A stored file whose Windows part is not the one that was uploaded.
+	if _, err := Load(&s, blobs{BlobNS + "/sgc_1": signedWin(t, 17, 12, "release", k[1])}, o); err == nil {
+		t.Error("loaded another Windows client")
+	}
+	// A file without a Windows part cannot be loaded as one.
+	if _, err := Load(&s, blobs{BlobNS + "/sgc_1": signed(t, 17, "release", k[1])}, o); err == nil {
+		t.Error("loaded a Windows client from a file without one")
+	}
 }

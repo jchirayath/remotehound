@@ -148,6 +148,10 @@ browser in by a one-time handoff from the console and re-checks the console sess
 24. **Guacamole on a host name of its own** ([ADR-0022](adr/0022-guacamole-own-host.md); optional, `RH_GUAC_HOST`):
     Guacamole's web app off the console's origin, so a script flaw in it cannot act as the console user. Signed in
     there by a sealed, single-use, 60 s handoff bound to the browser and the console session; host-only cookie.
+25. **Signed client updates on Windows** ([ADR-0024](adr/0024-windows-signed-updates.md); Windows client 10): a
+    second manifest for `bootstrap.ps1` in the same signed file, checked with .NET on the device; backup in
+    `previous\` and automatic rollback when the new version does not connect, as on macOS and Linux (ADR-0013).
+    Not yet tried on a real Windows machine.
 
 ## 4. Components inside the binary
 

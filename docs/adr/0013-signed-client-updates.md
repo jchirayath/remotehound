@@ -163,7 +163,7 @@ without them it changes nothing and says so. Signed updates send the same packed
    starting the run by hand.
 
 Windows is not included: it has no remote update today. A second manifest can name its script later, and .NET can
-check the same RSA signature.
+check the same RSA signature. (2026-12-31: done, as a second part of the same file: ADR-0024, Windows client 10.)
 
 ## Alternatives
 - **Allow `client.update` at `catalog` without signing.** One line of code, but it gives a compromised server root on

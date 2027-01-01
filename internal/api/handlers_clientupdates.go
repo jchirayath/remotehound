@@ -42,6 +42,7 @@ type signedClientView struct {
 type updateDeviceView struct {
 	ID            string             `json:"id"`
 	Name          string             `json:"name"`
+	OS            string             `json:"os"`
 	ClientVersion string             `json:"client_version"`
 	TaskLevel     string             `json:"task_level"`
 	State         clientupdate.State `json:"state"`
@@ -54,6 +55,7 @@ type clientUpdatesView struct {
 	Kinds        string                     `json:"kinds"`
 	Signer       string                     `json:"signer"`
 	MinClient    int                        `json:"min_client"`
+	MinWindows   int                        `json:"min_client_windows"`
 	MaxKeys      int                        `json:"max_keys"`
 	ProjectKeys  []model.ClientUpdateKey    `json:"project_keys"`
 	ProjectError string                     `json:"project_error"`
@@ -71,7 +73,7 @@ func (s *Server) clientUpdates(a *authz.Actor) clientUpdatesView {
 		set = st.Settings
 		for _, d := range st.Devices {
 			// The same devices the task can ever run on (tasks.Eligible).
-			if d.Transport != model.TransportScript || d.InstallScope != "system" || (d.OS != "macos" && d.OS != "linux") ||
+			if d.Transport != model.TransportScript || d.InstallScope != "system" || (d.OS != "macos" && d.OS != "linux" && d.OS != "windows") ||
 				!authz.Can(a, authz.DeviceRead, authz.Resource{GroupID: d.GroupID}) {
 				continue
 			}
@@ -87,7 +89,7 @@ func (s *Server) clientUpdates(a *authz.Actor) clientUpdatesView {
 					o, state, why = nil, clientupdate.NotOffered, "at task level custom the device gets this server's own client"
 				}
 			}
-			dv := updateDeviceView{ID: d.ID, Name: d.Name, ClientVersion: d.ClientVersion, TaskLevel: d.TaskEffective(), State: state, Reason: why}
+			dv := updateDeviceView{ID: d.ID, Name: d.Name, OS: d.OS, ClientVersion: d.ClientVersion, TaskLevel: d.TaskEffective(), State: state, Reason: why}
 			if o != nil {
 				dv.OfferVersion = o.Version
 			}
@@ -101,7 +103,7 @@ func (s *Server) clientUpdates(a *authz.Actor) clientUpdatesView {
 	})
 	v.Devices = v.Devices[:min(len(v.Devices), maxUpdateDevices)]
 	v.Offer, v.Kinds, v.Signer, v.ETag = set.ClientUpdatesOffer, set.ClientKinds(), set.ClientSigner(), set.ETag()
-	v.MinClient, v.MaxKeys = clientupdate.MinClient, clientupdate.MaxKeys
+	v.MinClient, v.MinWindows, v.MaxKeys = clientupdate.MinClient, clientupdate.MinWindowsClient, clientupdate.MaxKeys
 	v.OwnKeys = nonNil(set.ClientUpdateKeys)
 	keys, err := clientupdate.ProjectKeys()
 	if v.ProjectKeys = keys; err != nil {

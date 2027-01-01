@@ -28,7 +28,8 @@
 #     bash/openssl
 # (e) adopt mode (install over SSH); update mode (client.update)
 # (f) device tasks (tasks.sh): the remotehound-tasks runner's state machine
-# (f1) signed client versions (updates.sh): what is refused, what is installed, the way back
+# (f1) signed client versions (updates.sh): what is refused, what is installed, the way back;
+#      for Windows (updates_ps1.ps1, under pwsh): the same, with the RSA check done in .NET
 # (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
@@ -178,7 +179,8 @@ if [ -f "$PS" ]; then
     sh -c "! LC_ALL=C grep -n '[^ -~	]' '$PS' | grep -q ."
   check "placeholders: bootstrap.ps1 has each placeholder exactly once" \
     test "$(grep -c '__RH_BASE_URL__' "$PS")" = 1 -a "$(grep -c '__RH_CODE__' "$PS")" = 1 \
-      -a "$(grep -c '__RH_SEEN_IP__' "$PS")" = 1 -a "$(grep -c '__RH_SSH_ADDR__' "$PS")" = 1
+      -a "$(grep -c '__RH_SEEN_IP__' "$PS")" = 1 -a "$(grep -c '__RH_SSH_ADDR__' "$PS")" = 1 \
+      -a "$(grep -c '__RH_UPDATE_KEYS__' "$PS")" = 1
   check "ps1: classifies the same ssh errors as bootstrap.sh" sh -c "
     for p in 'Host key verification failed' 'remote port forwarding failed' 'Connection refused' 'timed out' \
              'Could not resolve hostname' 'Permission denied' 'Unable to negotiate'; do
@@ -215,6 +217,15 @@ if [ -f "$PS" ]; then
       case $l in OK*) spass "ps1 services: ${l#OK }" ;; SKIP*) echo "SKIP @feature:services ps1 services: ${l#SKIP }" ;; *) sfail "ps1 services: $l" ;; esac
     done <"$WORK/psservices.out"
     scheck "ps1 services: test exit status 0" test "$pss_rc" = 0
+    # Windows signed client updates (ADR-0024, protocol 12.14): the update mode of
+    # remotehound-tasks.ps1, tunnel.ps1's updates= and .connected (updates_ps1.ps1).
+    mkdir -p "$WORK/psupdates"
+    "$PWSH" -NoProfile -NonInteractive -File "$HERE/updates_ps1.ps1" "$PS" "$WORK/psupdates" >"$WORK/psupdates.out" 2>&1
+    psu_rc=$?
+    while IFS= read -r l; do
+      case $l in OK*) tpass "ps1 updates: ${l#OK }" ;; SKIP*) echo "SKIP @feature:tasks ps1 updates: ${l#SKIP }" ;; *) tfail "ps1 updates: $l" ;; esac
+    done <"$WORK/psupdates.out"
+    tcheck "ps1 updates: test exit status 0" test "$psu_rc" = 0
   else
     echo "SKIP ps1 parse (pwsh not found)"
   fi

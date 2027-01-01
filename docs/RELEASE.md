@@ -58,16 +58,20 @@ never tag on a partial or re-run-until-green result.
 - The `## [Unreleased]` section of `CHANGELOG.md` becomes `## [X.Y.Z] — <date>`; security
   fixes are disclosed there once users can update (VULN-7).
 - An upgrade from the previous release keeps devices online (RUNBOOK "Upgrade / roll back").
-- If `client/signed/` has public keys, `client/signed/client.json` is the signed `client/bootstrap.sh` of this commit, as
-  kind `release` or `urgent`, and names every key in `client/signed/` (only the signing key may be left out, to replace it)
-  (`sh ci/signed-client.sh`; the release workflow stops without it).
+- If `client/signed/` has public keys, `client/signed/client.json` is the signed `client/bootstrap.sh` **and**
+  `client/bootstrap.ps1` of this commit (ADR-0024), as kind `release` or `urgent`, and names every key in `client/signed/`
+  (only the signing key may be left out, to replace it) (`sh ci/signed-client.sh`; the release workflow stops without it).
+  While a release is not yet signed, `client.json` stays the last signed one: the gate then fails, as it should.
 - If the client version went up, a device with the previous version updated itself with the signed one (task **Update the
-  RemoteHound client**, level `catalog`) on macOS and on Linux. `e2e/azure/run.sh` does not do this yet: do it by hand
-  and name it in the release notes.
+  RemoteHound client**, level `catalog`) on macOS and on Linux. If the Windows client version went up, the same on a
+  Windows 10 or 11 PC at `catalog` (client 10 or later), and once more with a version that cannot connect, which must
+  be replaced by the old one. `e2e/azure/run.sh` does not do this yet: do it by hand and name it in the release notes.
 
-## Signing a client version (ADR-0013)
+## Signing a client version (ADR-0013, ADR-0024)
 
-Devices from client v7 on take a new client version at task level `catalog` if it is signed with a key they trust. A
+One signed file holds both clients: `client/bootstrap.sh` (macOS and Linux, `RH_CLIENT_VERSION`) and
+`client/bootstrap.ps1` (Windows, `$ClientVersion`), each with its own manifest, version number and signature by the same
+key. Devices from client v7 on (Windows from client 10) take a new client version at task level `catalog` if it is signed with a key they trust. A
 server offers the version that is built into it (`client/signed/client.json`), or one its admin signed and uploaded, once
 an admin turns that on in **Settings → Client updates**.
 
@@ -90,18 +94,23 @@ The spare is made directly on the USB stick, so it was never on this computer's 
 of `client-1` too, but not together with the spare. If the key in use is lost or stolen, the spare signs a version that
 drops it and names a new spare. If both are lost, every device needs a visit.
 
-**Each version.** On a clean checkout of the reviewed commit, with `RH_CLIENT_VERSION` raised in `client/bootstrap.sh`:
+**Each version.** On a clean checkout of the reviewed commit, with `RH_CLIENT_VERSION` raised in `client/bootstrap.sh`
+if that changed, and `$ClientVersion` raised in `client/bootstrap.ps1` if that changed:
 
 ```bash
 git status --short                                                   # must print nothing
 git show <reviewed commit>:client/bootstrap.sh | shasum -a 256       # client-sign must show the same sha256
+git show <reviewed commit>:client/bootstrap.ps1 | shasum -a 256      # and this one for the Windows client
 K=~/remotehound-signing
 go run ./cmd/remotehound client-sign --kind release --key $K/client-1 --trust $K/client-1.pub --trust $K/client-2.pub
 go run ./cmd/remotehound client-verify --trust $K/client-1.pub client/signed/client.json
 ```
 
-- It signs the `client/bootstrap.sh` of that checkout, asks for the passphrase and writes `client/signed/client.json`.
-  Compare the sha256 and the keys it shows **before** you type the passphrase.
+- It signs the `client/bootstrap.sh` and `client/bootstrap.ps1` of that checkout, asks for the passphrase and writes
+  `client/signed/client.json`. Compare both sha256 values and the keys it shows **before** you type the passphrase.
+- A client that did not change since the last signed file (the same number, script, kind and keys) is kept as it was
+  signed (`unchanged ... kept as it is`); at least one of the two must be new. The same number with anything else
+  changed is refused: raise the number.
 - `--kind` is `release`, `urgent` (a fix that should not wait for a release) or `build` (anything else).
 - `--trust` names **every** key devices trust after this update. A key you leave out stops working on them.
   If they differ from the last signed version, the command marks them `NEW` and `REMOVED` and wants `--change-keys`.
@@ -113,7 +122,8 @@ go run ./cmd/remotehound client-verify --trust $K/client-1.pub client/signed/cli
 Not tried yet with a physical token or a real vault: do a trial signing with `--out` outside the repository first.
 
 `--key` is then the **public** key, and these may sign without asking you anything. So:
-- `--sha256` is required: the command signs only if this build's `client/bootstrap.sh` is the reviewed one.
+- `--sha256` and `--sha256-windows` are required: the command signs only if this build's `client/bootstrap.sh` and
+  `client/bootstrap.ps1` are the reviewed ones.
 - The first time, and whenever the trusted keys change, it stops and shows their fingerprints. Compare them with your own
   record (`ssh-keygen -l -f client-1.pub`, noted when you made the key), then run it again with `--change-keys`.
 
@@ -126,15 +136,17 @@ ask for). Use a new SSH agent only for this, never your everyday or a forwarded 
 ssh-agent -P "$(realpath <the token's PKCS#11 library>)" bash   # a new shell; the agent ends with it
 K=~/remotehound-signing
 SUM=$(git show <reviewed commit>:client/bootstrap.sh | shasum -a 256 | cut -c1-64)
+WSUM=$(git show <reviewed commit>:client/bootstrap.ps1 | shasum -a 256 | cut -c1-64)
 ssh-add -s "$(realpath <the token's PKCS#11 library>)"          # asks for the PIN
 ssh-add -L                                                      # only the token's keys; save this key's line as $K/client-1.pub
-go run ./cmd/remotehound client-sign --agent "$SSH_AUTH_SOCK" --sha256 "$SUM" --kind release \
+go run ./cmd/remotehound client-sign --agent "$SSH_AUTH_SOCK" --sha256 "$SUM" --sha256-windows "$WSUM" --kind release \
   --key $K/client-1.pub --trust $K/client-1.pub --trust $K/client-2.pub
 exit
 ```
 
-It signs twice, so expect exactly two touches. If it asks for a third, or fails after two, something else used the key:
-stop, and treat the key as misused.
+It signs twice for the macOS/Linux client and once for the Windows client, so expect exactly three touches (two or one
+if a client is kept unchanged, as the command says). If it asks for more, or fails before the count, something else
+used the key: stop, and treat the key as misused.
 
 **Azure Key Vault.** It uses the Azure CLI and whoever is signed in there (`az login`); only a hash is sent. The vault must
 use Azure RBAC. Someone with *Key Vault Crypto Officer* makes the key:
@@ -153,7 +165,8 @@ The signer needs only to read this key and sign with it: a custom role with the 
 ```bash
 K=~/remotehound-signing
 SUM=$(git show <reviewed commit>:client/bootstrap.sh | shasum -a 256 | cut -c1-64)
-go run ./cmd/remotehound client-sign --sha256 "$SUM" --kind release \
+WSUM=$(git show <reviewed commit>:client/bootstrap.ps1 | shasum -a 256 | cut -c1-64)
+go run ./cmd/remotehound client-sign --sha256 "$SUM" --sha256-windows "$WSUM" --kind release \
   --vault-key https://<vault>.vault.azure.net/keys/remotehound-client-1/<version> \
   --key $K/client-1.pub --trust $K/client-1.pub --trust $K/client-2.pub
 ```

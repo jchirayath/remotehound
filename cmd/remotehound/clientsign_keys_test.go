@@ -37,7 +37,8 @@ func signWith(t *testing.T, pub, spare string, more ...string) error {
 	out := filepath.Join(t.TempDir(), "client.json")
 	var log bytes.Buffer
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(client.BootstrapSH)))
-	err := clientSign(append([]string{"--key", pub, "--trust", pub, "--trust", spare, "--kind", "release", "--out", out, "--sha256", sum, "--change-keys"}, more...), &log, noAsk)
+	wsum := fmt.Sprintf("%x", sha256.Sum256([]byte(client.BootstrapPS1)))
+	err := clientSign(append([]string{"--key", pub, "--trust", pub, "--trust", spare, "--kind", "release", "--out", out, "--sha256", sum, "--sha256-windows", wsum, "--change-keys"}, more...), &log, noAsk)
 	if err != nil {
 		if _, e := os.Stat(out); e == nil {
 			t.Error("a file was written")
@@ -91,6 +92,8 @@ func TestClientSignAgent(t *testing.T) {
 	wantErr(t, "first keys not confirmed", signWith(t, pub, spare, "--agent", sock, "--change-keys=false"), "Compare the fingerprints")
 	wantErr(t, "unset agent variable", signWith(t, pub, spare, "--agent", ""), "--agent is empty")
 	wantErr(t, "another sha256", signWith(t, pub, spare, "--agent", sock, "--sha256", strings.Repeat("0", 64)), "not the reviewed one")
+	wantErr(t, "another Windows sha256", signWith(t, pub, spare, "--agent", sock, "--sha256-windows", strings.Repeat("0", 64)), "bootstrap.ps1 is not the reviewed one")
+	wantErr(t, "no Windows sha256", signWith(t, pub, spare, "--agent", sock, "--sha256-windows", ""), "--sha256-windows is empty")
 	wantErr(t, "no agent", signWith(t, pub, spare, "--agent", sock+"x"), "does not answer")
 	wantErr(t, "private key with --agent", signWith(t, key, spare, "--agent", sock), "public key")
 	wantErr(t, "agent and vault", signWith(t, pub, spare, "--agent", sock, "--vault-key", "x"), "not both")
