@@ -669,6 +669,7 @@ function Invoke-RemoteHoundEnrol {
             if (-not (Test-Path -LiteralPath $psHold)) { $psHold = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe' }
             try { [void](Invoke-Native $psHold ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" _stop-update' -f $oldRunner)) } catch { }
         }
+        if ($isAdmin) { try { Unregister-ScheduledTask -TaskName 'RemoteHound Update Guard' -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
         Stop-OldTunnel $dir
         $key = Join-Path $dir 'id_ed25519'
         # Delete-then-create for every file (see Write-TextFile); old logs go too.
@@ -704,7 +705,7 @@ function Invoke-RemoteHoundEnrol {
             # Device tasks (protocol 12.9): the runner, and the level - set with
             # RH_TASKS, else an earlier choice made at this computer stays.
             # An update that was being tried ends here (section 12.14).
-            foreach ($old in @('previous', 'next', '.connected')) {
+            foreach ($old in @('previous', 'next', '.connected', '.guard')) {
                 $oldPath = Join-Path $dir $old
                 if (Test-Path -LiteralPath $oldPath) { Remove-Item -LiteralPath $oldPath -Recurse -Force }
             }
@@ -1412,6 +1413,7 @@ if ($Dir.StartsWith($env:ProgramData, [StringComparison]::OrdinalIgnoreCase) -an
 }
 try { Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue } catch { }
 try { Unregister-ScheduledTask -TaskName 'RemoteHound Tunnel' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+if ($isAdmin) { try { Unregister-ScheduledTask -TaskName 'RemoteHound Update Guard' -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
 if ($isAdmin) {   # a Microsoft Store install that was cut short
     try { Get-ScheduledTask -TaskPath '\' -TaskName 'RemoteHound Store install *' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }
 }
@@ -1419,10 +1421,11 @@ $key = Join-Path $Dir 'id_ed25519'
 $script = Join-Path $Dir 'tunnel.ps1'
 $runner = Join-Path $Dir 'remotehound-tasks.ps1'
 $services = Join-Path $Dir 'remotehound-services.ps1'
-$users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services
+$guard = Join-Path (Join-Path $Dir 'previous') 'remotehound-tasks.ps1'
+$users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services, the update guard
     try {
         @(Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services)) })
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services) -or $_.CommandLine.Contains($guard)) })
     } catch { @() }
 }
 & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -1857,6 +1860,8 @@ $tasksPs1 = @'
 # Used by the enrollment script (as Administrator):
 #   remotehound-tasks.ps1 _stop-update   no signed update may put files over the
 #                                        ones it writes (holds runners for 10 min)
+# Used by the update guard (a Scheduled Task, SYSTEM), from the copy in previous\:
+#   previous\remotehound-tasks.ps1 _guard   finish or undo an update whose runner is gone
 #
 # Every run has a folder tasks\runs\<run-id>\ whose "state" is written before
 # each step, so a crash, power loss or restart is noticed by the next flush:
@@ -1865,6 +1870,12 @@ $tasksPs1 = @'
 # confirms them. Events are logged to tasks\tasks.log.
 $ErrorActionPreference = 'Stop'
 $Dir = $PSScriptRoot
+# The copy in previous\ is the update guard (protocol 12.14): it only runs
+# "_guard", on the install folder above it.
+if ((Split-Path -Leaf $Dir) -ceq 'previous') {
+    if ($MyInvocation.InvocationName -eq '.' -or $args.Count -ne 1 -or [string]$args[0] -cne '_guard') { [Console]::Error.WriteLine('remotehound-tasks: this copy only runs _guard'); exit 2 }
+    $Dir = Split-Path -Parent $Dir
+}
 $Self = Join-Path $Dir 'remotehound-tasks.ps1'
 $Conf = Join-Path $Dir 'device.conf'
 $TConf = Join-Path $Dir 'tasks.conf'
@@ -1905,6 +1916,10 @@ $SuMaxGz = 196608         # the packed script, as sent
 $SuWait = 600             # seconds the new version has to connect
 $SuNameRe = '^[a-z][a-z-]{0,40}\.ps1\z'
 $TunnelTask = 'RemoteHound Tunnel'
+$GuardTask = 'RemoteHound Update Guard'    # at startup and every 15 minutes while an update is not settled
+$GuardPs1 = Join-Path $Prev 'remotehound-tasks.ps1'   # a copy of the runner that started the update
+$GuardF = Join-Path $Dir '.guard'          # the guard task is registered
+$SuRetry = 5                               # seconds between tries to go back, and to take the lock
 
 # ---- the Windows catalog (protocol 12.6, 12.8, 12.9) ------------------------------
 # Bundles and the package allowlist of protocol 12.8 (the keys of ChocoMap:
@@ -3548,7 +3563,9 @@ function Save-RhNext($Ast) {
         $tokens = $null; $errs = $null
         [void][System.Management.Automation.Language.Parser]::ParseInput($s.Value, [ref]$tokens, [ref]$errs)
         if ($errs.Count -gt 0) { Stop-Su ("this computer's PowerShell cannot read the new {0}" -f $files[$v]) }
-        try { [IO.File]::WriteAllText((Join-Path $Next $files[$v]), $s.Value, $Utf8) } catch { Stop-Su "could not write to $Next" }
+        # Flushed to the disk: these are renamed over the installed files, and a
+        # power loss after the rename must not leave an empty script behind.
+        try { Write-RhDurable (Join-Path $Next $files[$v]) ($Utf8.GetBytes($s.Value)) } catch { Stop-Su "could not write to $Next" }
         $out[$files[$v]] = 1
     }
     # The new runner has to start here (it reads its own folder, next\, only).
@@ -3606,6 +3623,8 @@ function Save-RhPrevious([string]$Id, [string]$Old, $M, [string[]]$Names) {
         if (@($lines | Where-Object { $_.StartsWith('RH_CLIENT_VERSION=') }).Count -ne 1) { return $false }
         $conf = (@($lines | ForEach-Object { if ($_.StartsWith('RH_CLIENT_VERSION=')) { 'RH_CLIENT_VERSION=' + $M.Version } else { $_ } }) -join "`n") + "`n"
         Write-RhDurable (Join-Path $Prev 'switch-conf') ($Utf8.GetBytes($conf))
+        # The update guard runs this runner (the old version), not the new one.
+        if (-not (Copy-RhFile $Self $GuardPs1)) { return $false }
         Write-RhDurable (Join-Path $Prev 'pending.tmp') ($Utf8.GetBytes(("{0} {1} {2}`n" -f $Id, $Old, $M.Version)))
         [IO.File]::Move((Join-Path $Prev 'pending.tmp'), (Join-Path $Prev 'pending'))
         return $true
@@ -3741,6 +3760,9 @@ function Invoke-ClientSigned([string]$D, [string]$Id) {
         if (-not (Save-RhPrevious $Id $old $m $names)) { Remove-Item -LiteralPath $Prev -Recurse -Force -ErrorAction SilentlyContinue; Stop-Su 'could not save the installed version (is the disk full?)' }
         if (Test-RhHeld) { Remove-Item -LiteralPath $Prev -Recurse -Force -ErrorAction SilentlyContinue; Stop-Su 'RemoteHound is being installed or removed on this computer' }
         if (Test-RhTunnelStopped) { Remove-Item -LiteralPath $Prev -Recurse -Force -ErrorAction SilentlyContinue; Stop-Su 'the tunnel was stopped on this computer meanwhile' }
+        # Last: the guard that finishes this update if this process does not
+        # (a restart, Windows Update, a crash): Invoke-CmdGuard.
+        if (-not (Register-RhGuard)) { Unregister-RhGuard; Remove-Item -LiteralPath $Prev -Recurse -Force -ErrorAction SilentlyContinue; Stop-Su 'the update guard (a Scheduled Task that puts the old version back after a restart) could not be registered' }
     } catch {
         $why = $_.Exception.Message
         if ($why.StartsWith('RHSU:')) { $why = $why.Substring(5) } else { $why = 'the update could not be checked ({0})' -f (Clean $why 200) }
@@ -3755,13 +3777,13 @@ function Invoke-ClientSigned([string]$D, [string]$Id) {
     Write-TLog 'INFO' ("client update: version {0} -> {1} ({2}), signature good" -f $old, $new, $m.Kind)
     Remove-Item -LiteralPath $ConnF -Force -ErrorAction SilentlyContinue
     if (-not (Switch-RhFiles $names)) {
-        if ((Undo-RhUpdate) -eq 0) { Write-Out "failed: the new files could not be put in place; version $old stays." }
-        else { Write-Out "failed: the new files could not be put in place, and version $old could not be put back completely. Tried again at the next connect." }
+        if ((Invoke-RhUndo) -eq 0) { Unregister-RhGuard; Write-Out "failed: the new files could not be put in place; version $old stays." }
+        else { Write-Out "failed: the new files could not be put in place, and version $old could not be put back completely. The update guard tries again every 15 minutes and at the next start." }
         return 1
     }
     Remove-Item -LiteralPath $Next -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-RhTunnelStopped -Back) {      # turned off while the files were moved
-        [void](Undo-RhUpdate); Write-Out "failed: the tunnel was turned off on this computer meanwhile, so version $old stays and the tunnel is not started."; return 1
+        if ((Invoke-RhUndo) -ne 1) { Unregister-RhGuard }; Write-Out "failed: the tunnel was turned off on this computer meanwhile, so version $old stays and the tunnel is not started."; return 1
     }
     $null = Restart-RhTunnel
     $waited = 0
@@ -3769,6 +3791,7 @@ function Invoke-ClientSigned([string]$D, [string]$Id) {
         if (Test-RhConnected $new) {
             Remove-Item -LiteralPath (Join-Path $Prev 'pending') -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $Prev -Recurse -Force -ErrorAction SilentlyContinue
+            Unregister-RhGuard
             Write-TLog 'INFO' "client update: version $new connected"
             Write-Out "Version $new is installed and connected."
             return 0
@@ -3776,38 +3799,115 @@ function Invoke-ClientSigned([string]$D, [string]$Id) {
         if (-not [IO.File]::Exists((Join-Path $Prev 'pending'))) { break }
         Start-Sleep -Seconds 2; $waited += 2
     }
-    $r = Undo-RhUpdate
+    $r = Invoke-RhUndo
+    if ($r -ne 1) { Unregister-RhGuard }
     if ($r -eq 2) { Write-Out 'failed: RemoteHound was installed again or removed meanwhile.'; return 1 }
     Write-TLog 'WARN' "client update: version $new did not connect; going back to version $old"
     $null = Restart-RhTunnel -Back
     if ($r -eq 0) { Write-Out ("failed: version {0} did not connect within {1} minutes, so version {2} is back." -f $new, [int]($SuWait / 60), $old) }
-    else { Write-Out "failed: version $new did not connect, and version $old could not be put back completely. Tried again at the next connect." }
+    else { Write-Out "failed: version $new did not connect, and version $old could not be put back completely. The update guard tries again every 15 minutes and at the next start." }
     return 1
 }
 # An update whose process is gone (crash, power loss). Called with the lock:
 # the new version is kept if it is the one that connected and going back had
 # not begun, else the old one is put back.
 function Invoke-RhSettle {
-    $sm = Join-Path $Prev 'undo'; if (-not [IO.File]::Exists($sm)) { $sm = Join-Path $Prev 'pending' }
-    if (-not [IO.File]::Exists($sm)) { return }
-    $parts = @((Read-Text $sm) -split ' ')
-    $sid = ''; $sv = ''; $SD = ''
-    if ($parts.Count -eq 3 -and (Test-Value $RunRe $parts[0]) -and (Test-Value '^[1-9][0-9]{0,5}\z' $parts[2])) {
-        $sid = $parts[0]; $sv = $parts[2]; $SD = Join-Path $Runs $sid
-        if ((Test-SameBoot (Read-Text (Join-Path $SD 'boot')) (Get-BootId)) -and (Test-ProcAlive (Read-Text (Join-Path $SD 'pid')))) { return }
-    } else { Write-TLog 'WARN' "client update: $sm cannot be read; going back" }
+    $mk = Get-RhMarker
+    if (-not $mk) {
+        if ([IO.File]::Exists($GuardF) -and -not (Test-Path -LiteralPath $Prev)) { Unregister-RhGuard }   # left over
+        return
+    }
+    if (Test-RhUpdaterAlive $mk) { return }
+    if (-not $mk.Id) { Write-TLog 'WARN' ('client update: {0} cannot be read; going back' -f $mk.File) }
+    $sid = $mk.Id; $sv = $mk.New; $SD = $mk.SD
     $back = $false
-    if ($sm.EndsWith('pending') -and $sv -and (Get-RhInstalled) -ceq $sv -and (Test-RhConnected $sv)) {
+    if (-not $mk.Undo -and $sv -and (Get-RhInstalled) -ceq $sv -and (Test-RhConnected $sv)) {
         Remove-Item -LiteralPath (Join-Path $Prev 'pending') -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $Prev, $Next -Recurse -Force -ErrorAction SilentlyContinue
         $st = 'done'; $sx = '0'; $msg = "The runner was stopped during the update. Version $sv is installed and connected."
     } else {
-        if ((Undo-RhUpdate) -eq 1) { return }
+        if ((Invoke-RhUndo) -eq 1) { return }
         $back = $true; $st = 'failed'; $sx = '1'; $msg = ('failed: the runner was stopped during the update, so version {0} is back.' -f (Get-RhInstalled))
     }
+    Unregister-RhGuard
     Write-TLog 'WARN' "client update: $msg"
     if ($SD -and (Get-RunState $SD) -eq 'running') { Join-Output $SD; Complete-Run $SD $sid $st $sx $msg }
     if ($back) { Restart-RhTunnel -Back }
+}
+# The marker of an update that is not settled: undo (going back has begun)
+# or pending, with the run and the new version if it can be read; else $null.
+function Get-RhMarker {
+    $sm = Join-Path $Prev 'undo'; $undo = $true
+    if (-not [IO.File]::Exists($sm)) { $sm = Join-Path $Prev 'pending'; $undo = $false }
+    if (-not [IO.File]::Exists($sm)) { return $null }
+    $mk = @{ File = $sm; Undo = $undo; Id = ''; New = ''; SD = '' }
+    $parts = @((Read-Text $sm) -split ' ')
+    if ($parts.Count -eq 3 -and (Test-Value $RunRe $parts[0]) -and (Test-Value '^[1-9][0-9]{0,5}\z' $parts[2])) {
+        $mk.Id = $parts[0]; $mk.New = $parts[2]; $mk.SD = Join-Path $Runs $parts[0]
+    }
+    return $mk
+}
+# Is the runner that started the update still there (in this boot)? Then it decides.
+function Test-RhUpdaterAlive($Mk) {
+    if (-not $Mk.SD) { return $false }
+    return ((Test-SameBoot (Read-Text (Join-Path $Mk.SD 'boot')) (Get-BootId)) -and (Test-ProcAlive (Read-Text (Join-Path $Mk.SD 'pid'))))
+}
+# Going back, tried a few times: a file can be held open for a moment (an
+# antivirus scan). 0 done, 1 still not complete, 2 nothing to undo.
+function Invoke-RhUndo {
+    $r = 1
+    for ($i = 0; $i -lt 3; $i++) {
+        $r = Undo-RhUpdate
+        if ($r -ne 1) { return $r }
+        Start-Sleep -Seconds $SuRetry
+    }
+    return $r
+}
+# The update guard: a Scheduled Task (SYSTEM) that runs the copy of the old
+# runner in previous\ at startup (after 2 minutes) and every 15 minutes, until
+# the update is settled. So an update is finished or undone also when the
+# runner that started it is gone (a restart, Windows Update, a crash) and the
+# new version never connects, which would otherwise start no runner. Fixed
+# arguments; the copy is in previous\, with the install folder's protected DACL.
+function Register-RhGuard {
+    if (-not $IsWin) { return $true }
+    try {
+        $a = New-ScheduledTaskAction -Execute (Get-PsExe) -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {0} _guard' -f (Quote $GuardPs1))
+        $boot = New-ScheduledTaskTrigger -AtStartup; $boot.Delay = 'PT2M'
+        $rep = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(15)) -RepetitionInterval (New-TimeSpan -Minutes 15)
+        $s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+        $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $null = Register-ScheduledTask -TaskName $GuardTask -Action $a -Trigger @($boot, $rep) -Settings $s -Principal $p -Force -ErrorAction Stop
+        Write-Atomic $GuardF "1`n"
+        return $true
+    } catch { Write-TLog 'ERROR' ('client update: the update guard could not be registered: {0}' -f (Clean $_.Exception.Message 200)); return $false }
+}
+function Unregister-RhGuard {
+    if ($IsWin) { try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { } }
+    Remove-Item -LiteralPath $GuardF -Force -ErrorAction SilentlyContinue
+}
+# _guard: if the update's runner is gone, give the new version up to 10
+# minutes to connect, then settle it (Invoke-RhSettle): kept if it connected,
+# else the old version is put back. With nothing to settle it removes itself.
+function Invoke-CmdGuard {
+    Assert-Admin '_guard'
+    $mk = Get-RhMarker
+    if (-not $mk) { Unregister-RhGuard; return }
+    if (Test-RhUpdaterAlive $mk) { return }
+    Write-TLog 'INFO' 'client update guard: the update is not settled and its runner is gone'
+    $waited = 0
+    while ($waited -lt $SuWait) {
+        $mk = Get-RhMarker
+        if (-not $mk -or $mk.Undo -or -not $mk.New -or (Test-RhConnected $mk.New)) { break }
+        Start-Sleep -Seconds 5; $waited += 5
+    }
+    for ($i = 0; $i -lt 60 -and -not (Enter-RunLock); $i++) { Start-Sleep -Seconds $SuRetry }
+    if (-not $script:HaveLock) { Write-TLog 'INFO' 'client update guard: another run is in progress; tried again later'; return }
+    try {
+        if (Test-RhHeld) { Write-TLog 'INFO' 'RemoteHound is being installed or removed; not now'; return }
+        Invoke-RhSettle
+    } finally { Exit-RunLock }
+    if (-not (Get-RhMarker)) { Unregister-RhGuard }
 }
 # _stop-update, for the enrollment script: while it writes files, no runner
 # may put an update's files over them or start the tunnel. New runners stay
@@ -3822,7 +3922,7 @@ function Get-RhRunTask([string]$Id) {
 function Stop-RhRunner([string]$P) {       # PID: one of this file's processes; waits until it is gone
     if ($P -notmatch '^[0-9]{1,10}$' -or [int]$P -eq $PID -or -not $IsWin) { return }
     try { $pr = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$P) -ErrorAction Stop } catch { return }
-    if (-not $pr -or -not $pr.CommandLine -or -not $pr.CommandLine.Contains($Self)) { return }
+    if (-not $pr -or -not $pr.CommandLine -or -not ($pr.CommandLine.Contains($Self) -or $pr.CommandLine.IndexOf($GuardPs1, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { return }
     Stop-Process -Id ([int]$P) -Force -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 10 -and (Get-Process -Id ([int]$P) -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 }
@@ -3835,6 +3935,15 @@ function Invoke-CmdStopUpdate {
     if (Test-Value $RunRe $si) {
         $ss = Get-RunState (Join-Path $Runs $si)
         if (($ss -eq 'running' -or $ss -eq 'reboot_pending') -and (Get-RhRunTask $si) -cne 'client.signed') { $slp = '' }
+    }
+    # The update guard goes too: enrollment ends the update (it deletes previous\).
+    Unregister-RhGuard
+    if ($IsWin) {
+        try {
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction Stop |
+                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($GuardPs1, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        } catch { }
     }
     Stop-RhRunner $slp                       # the runner first: it would settle the update
     $sx = ''
@@ -3887,6 +3996,7 @@ function Invoke-Main([string[]]$A) {
             { $_ -in 'enable', 'disable', 'pause', 'resume', 'updates' } { $null = Invoke-CmdSet $verb $arg; return 0 }
             '_exec' { $r = @(Invoke-Exec $arg); return [int]$r[-1] }
             '_stop-update' { $null = Invoke-CmdStopUpdate; return 0 }
+            '_guard' { $null = Invoke-CmdGuard; return 0 }
         }
         [Console]::Error.WriteLine('usage: remotehound-tasks.ps1 status | history | enable catalog | disable | pause | resume | updates on | updates off')
         return 2

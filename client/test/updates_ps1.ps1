@@ -52,7 +52,11 @@ function Restart-RhTunnel([switch]$Back) {
     if (-not $Back -and $script:ConnectT) { [IO.File]::WriteAllText($ConnF, (Get-RhInstalled) + "`n") }
 }
 function Invoke-Reconnect { Say 'test: would reconnect the tunnel' }
-$SuWait = 4
+$SuWait = 4; $SuRetry = 0
+# The update guard's Scheduled Task: registered or not (GuardT), or registering fails (GuardFail).
+$script:GuardT = $false; $script:GuardFail = $false
+function Register-RhGuard { if ($script:GuardFail) { return $false }; $script:GuardT = $true; Write-Atomic $GuardF "1`n"; return $true }
+function Unregister-RhGuard { $script:GuardT = $false; Remove-Item -LiteralPath $GuardF -Force -ErrorAction SilentlyContinue }
 function Read-Out([string]$Id) { return Read-Text (Join-Path (Join-Path $Runs $Id) 'output.log') }
 function Run-State([string]$Id) { return Get-RunState (Join-Path $Runs $Id) }
 
@@ -174,7 +178,8 @@ function New-Update([string]$Id, [int]$V, $Opt = @{}) {
     return @{ D = $D; Script = $script }
 }
 function Reset-Su {
-    foreach ($p in @($Prev, $Next, $T, $ConnF, $Hold)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+    foreach ($p in @($Prev, $Next, $T, $ConnF, $Hold, $GuardF)) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+    $script:GuardT = $false; $script:GuardFail = $false
     Set-Installed; Set-Keys @($pA)
     foreach ($d in @($T, $Runs, $Inbox, $Outbox)) { [void][IO.Directory]::CreateDirectory($d) }
     $script:SepT = $true; $script:StoppedT = $false; $script:DisabledT = $false; $script:ConnectT = $false; $script:IsAdminT = $true
@@ -321,7 +326,16 @@ ${function:Test-RhHeld} = ${function:Test-RhHeldSaved}
 
 # ---- installed, connected ------------------------------------------------------------------------------------
 Reset-Su; $script:ConnectT = $true
+# Every file written for the switch goes through the durable writer (flushed
+# to the disk), so a power loss after the rename never leaves an empty script.
+$script:Durable = New-Object System.Collections.ArrayList
+${function:Write-RhDurableSaved} = ${function:Write-RhDurable}
+function Write-RhDurable([string]$Path, [byte[]]$B) { [void]$script:Durable.Add($Path); Write-RhDurableSaved $Path $B }
 $r = Invoke-Su 'run_su0100' 11
+${function:Write-RhDurable} = ${function:Write-RhDurableSaved}
+$dur = $true
+foreach ($n in 'tunnel.ps1', 'remotehound-tasks.ps1', 'remotehound-services.ps1', 'uninstall.ps1') { if (@($script:Durable) -notcontains (Join-Path $Next $n)) { $dur = $false } }
+Check 'installed: every file in next\ was written durably (flushed) before the switch' $dur (@($script:Durable) -join ' ')
 $newAst = [System.Management.Automation.Language.Parser]::ParseInput($r.Script, [ref]$null, [ref]$null)
 $same = $true
 foreach ($p in @(@('tunnel.ps1', '$tunnelPs1'), @('remotehound-tasks.ps1', '$tasksPs1'), @('remotehound-services.ps1', '$servicesPs1'), @('uninstall.ps1', '$uninstallPs1'))) {
@@ -420,6 +434,96 @@ Reset-Su
 [void][IO.Directory]::CreateDirectory($Prev); [IO.File]::WriteAllText((Join-Path $Prev 'pending'), "garbage`n")
 Invoke-RhSettle
 Check 'a pending marker that cannot be read: goes back (nothing to put back here)' (-not (Test-Path -LiteralPath $Prev))
+
+# ---- the update guard (a Scheduled Task): finishes an update whose runner is gone ----------------------------
+# Registered before the switch, with a copy of the old runner; removed when the update is settled.
+Reset-Su; $script:ConnectT = $true
+${function:Restart-RhTunnelSaved} = ${function:Restart-RhTunnel}
+$script:GuardSeen = ''
+function Restart-RhTunnel([switch]$Back) {
+    if (-not $Back) { $script:GuardSeen = '{0} {1}' -f $script:GuardT, ((Test-Path -LiteralPath $GuardPs1) -and [IO.File]::ReadAllText($GuardPs1) -ceq $twOldFiles['remotehound-tasks.ps1']) }
+    Restart-RhTunnelSaved -Back:$Back
+}
+$r = Invoke-Su 'run_su0400' 11
+Check 'guard: registered before the switch, with a copy of the old runner in previous\' ($script:GuardSeen -ceq 'True True') $script:GuardSeen
+Check 'guard: removed once the new version connected' ($r.Rc -eq 0 -and -not $script:GuardT -and -not (Test-Path -LiteralPath $GuardF)) $r.Out
+Reset-Su; $script:ConnectT = $false
+$r = Invoke-Su 'run_su0401' 11
+Check 'guard: removed once the old version is back' ($r.Rc -eq 1 -and $script:GuardSeen -ceq 'True True' -and -not $script:GuardT) $r.Out
+${function:Restart-RhTunnel} = ${function:Restart-RhTunnelSaved}
+Reset-Su; $script:GuardFail = $true
+$r = Invoke-Su 'run_su0402' 11
+Check 'refused: the guard cannot be registered (nothing changed)' (Test-Refused $r 'the update guard (a Scheduled Task that puts the old version back after a restart) could not be registered') $r.Out
+
+# After a restart (the runner is gone), the new version never connects: the guard puts the old one back.
+Reset-Su
+$before = Get-FileHashes
+$u = New-CutOff 'run_su0403' 11
+[void](Register-RhGuard)
+$t0 = Get-Date
+$r = Invoke-Captured { Invoke-CmdGuard }
+$took = ((Get-Date) - $t0).TotalSeconds
+Check 'guard, never connected: after SuWait, version 10 is back and the tunnel restarted' ((Test-SameHashes $before (Get-FileHashes)) -and -not (Test-Path -LiteralPath $Prev) -and ($script:Restarts -join ',') -ceq 'back' -and $took -ge 4) "took=$took $($r.Out)"
+Check 'guard, never connected: the run is reported failed, and the guard removed itself' ((Get-RunState $u.D) -eq 'failed' -and -not $script:GuardT -and -not (Test-Path -LiteralPath $GuardF))
+Check 'guard, never connected: tasks.log says so' ((Read-Text $TLog) -match 'client update guard: the update is not settled and its runner is gone')
+# The new version connects while the guard waits: kept.
+Reset-Su
+$u = New-CutOff 'run_su0404' 11
+[void](Register-RhGuard)
+[IO.File]::WriteAllText($ConnF, "11`n")
+$t0 = Get-Date
+$r = Invoke-Captured { Invoke-CmdGuard }
+$took = ((Get-Date) - $t0).TotalSeconds
+Check 'guard, connected: version 11 is kept at once, the run is done, the guard removed' ((Get-RhInstalled) -eq '11' -and -not (Test-Path -LiteralPath $Prev) -and (Get-RunState $u.D) -eq 'done' -and -not $script:GuardT -and $script:Restarts.Count -eq 0 -and $took -lt 4) "took=$took"
+# The runner that started it is still waiting: the guard leaves it alone.
+Reset-Su
+$u = New-CutOff 'run_su0405' 11
+[void](Register-RhGuard)
+[IO.File]::WriteAllText((Join-Path $u.D 'pid'), ((Get-ProcStamp (Get-Process -Id $PID)) + "`n"))
+$r = Invoke-Captured { Invoke-CmdGuard }
+Check 'guard: the update runner is alive: nothing done, the guard stays' ((Test-Path -LiteralPath (Join-Path $Prev 'pending')) -and (Get-RunState $u.D) -eq 'running' -and $script:GuardT)
+# RemoteHound is being installed: nothing done.
+Reset-Su
+$u = New-CutOff 'run_su0406' 11
+[void](Register-RhGuard); [IO.File]::WriteAllText($ConnF, "11`n")
+Write-Atomic $Hold ($script:BootT + "`n")
+$r = Invoke-Captured { Invoke-CmdGuard }
+Check 'guard: held by an enrollment: nothing done' ((Test-Path -LiteralPath (Join-Path $Prev 'pending')) -and (Get-RunState $u.D) -eq 'running') (Read-Text $TLog)
+Remove-Item -LiteralPath $Hold -Force
+# Nothing to settle: it removes itself; a flush removes one left over.
+Reset-Su; [void](Register-RhGuard)
+$r = Invoke-Captured { Invoke-CmdGuard }
+Check 'guard: nothing to settle: removes itself' (-not $script:GuardT -and -not (Test-Path -LiteralPath $GuardF))
+Reset-Su; [void](Register-RhGuard)
+Invoke-RhSettle
+Check 'settle (every run and flush): a guard left over without an update is removed' (-not $script:GuardT)
+# Going back is tried again when a file is held for a moment; the guard stays while it is not complete.
+Reset-Su
+$before = Get-FileHashes
+$u = New-CutOff 'run_su0407' 11
+[void](Register-RhGuard)
+${function:Undo-RhUpdateSaved} = ${function:Undo-RhUpdate}
+$script:UndoCalls = 0
+function Undo-RhUpdate { $script:UndoCalls++; if ($script:UndoCalls -lt 3) { return 1 }; return (Undo-RhUpdateSaved) }
+Invoke-RhSettle
+Check 'undo retried: done on the third try, the guard removed' ($script:UndoCalls -eq 3 -and (Test-SameHashes $before (Get-FileHashes)) -and -not $script:GuardT) "calls=$script:UndoCalls"
+Reset-Su
+$u = New-CutOff 'run_su0408' 11
+[void](Register-RhGuard)
+$script:UndoCalls = 0
+function Undo-RhUpdate { $script:UndoCalls++; return 1 }
+$r = Invoke-Captured { Invoke-CmdGuard }
+Check 'undo never completes: tried 3 times, the guard stays for the next try' ($script:UndoCalls -eq 3 -and $script:GuardT -and (Get-RunState $u.D) -eq 'running') "calls=$script:UndoCalls"
+${function:Undo-RhUpdate} = ${function:Undo-RhUpdateSaved}
+# The copy in previous\ runs only _guard, and then on the install folder above it.
+Reset-Su
+[void][IO.Directory]::CreateDirectory($Prev); [IO.File]::WriteAllText($GuardPs1, $twOldFiles['remotehound-tasks.ps1'])
+$gp = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $GuardPs1 status 2>&1; $gr = $LASTEXITCODE
+Check 'guard copy: any other command is refused' ($gr -eq 2 -and ($gp -join ' ') -match 'this copy only runs _guard') ($gp -join ' ')
+$gp = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $GuardPs1 _guard 2>&1; $gr = $LASTEXITCODE
+Check 'guard copy: _guard works on the install folder, not on previous\ (Administrator check names the installed runner)' ($gr -eq 1 -and ($gp -join ' ').Contains($twRunnerPath) -and -not ($gp -join ' ').Contains($GuardPs1)) ($gp -join ' ')
+Check 'bootstrap: the guard task runs the copy with fixed arguments, as SYSTEM, at startup and every 15 minutes' ($twText.Contains("-File {0} _guard' -f (Quote `$GuardPs1)") -and $twText.Contains("`$GuardTask = 'RemoteHound Update Guard'") -and $twText -match "New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest\s+`\`$null = Register-ScheduledTask -TaskName `\`$GuardTask")
+Check 'bootstrap: enrollment, _stop-update and uninstall remove the guard task' (([regex]::Matches($twText, "Unregister-ScheduledTask -TaskName 'RemoteHound Update Guard'")).Count -eq 2 -and $twText.Contains("-TaskName `$GuardTask -Confirm:`$false"))
 
 # ---- the runner: payload, consent, "updates off" ----------------------------------------------------------------
 function Start-TaskProcess([string]$Id) {

@@ -78,6 +78,17 @@ from the new watchdog; else `undo` and put the old files back. `pending` / `undo
   the device then trusts no key.
 - **Plain ASCII.** The signer refuses a `bootstrap.ps1` that is not plain ASCII, and so does the device: Windows
   PowerShell 5.1 reads a script without a byte-order mark as ANSI.
+- **An update guard, because a restart in the wait is common.** macOS/Linux accept a known limit: if the runner is
+  stopped during the 10-minute wait and the new version cannot connect, nothing starts a runner to put the old one
+  back. On Windows a restart in those minutes (Windows Update) is common enough that this is not accepted. Before the
+  switch the runner registers a Scheduled Task, `RemoteHound Update Guard` (SYSTEM, at startup after 2 minutes and
+  every 15 minutes), that runs a copy of the old runner kept in `previous\` with the one command `_guard`: it gives
+  the new version the same 10 minutes to connect and then keeps it or puts the old one back, exactly as `run` and
+  `flush` settle an update. It uses the old runner so a broken new version cannot break its own rollback. The task
+  has fixed arguments, the copy is in the protected `previous\`, and whoever settles the update removes the task; an
+  update is refused if the task cannot be registered. Going back is also tried 3 times before it counts as not
+  complete, and the guard keeps trying after that. Every file written to `next\` is flushed to the disk before the
+  switch renames it over an installed one, so a power loss right after the switch cannot leave an empty script.
 
 ### Consent on the device
 As ADR-0013: `catalog` on a Windows 10 client means "the built-in tasks, and new client versions signed with a key in
@@ -97,6 +108,11 @@ Automatic rollouts (ADR-0023) key a rollout by the offered version's manifest SH
 file gets a rollout of its own (OS `windows`), with the same canaries, soak and batches; a rollout lasts while its
 part is still offered (`rollout.offered` looks at both parts), and removing only the Windows part ends only the
 Windows rollout.
+
+The two parts are also uploaded on their own: a file whose Mac/Linux part is one already on the server, byte for byte
+(`client-sign` keeps an unchanged part as it was signed), is accepted for a new Windows part, and the other way round.
+A number already there with other bytes is refused for either part, and so is a file with nothing new. A Windows
+device is offered the highest Windows version it would take, whatever the Mac/Linux numbers of the files.
 
 ## What this does and does not protect
 The same as ADR-0013, now for Windows `catalog` devices on client 10:

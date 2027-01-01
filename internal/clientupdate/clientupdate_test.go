@@ -348,6 +348,10 @@ func TestOfferByOS(t *testing.T) {
 		{"windows turned off", "windows", "10", "off", nil, 0, "", Off},
 		{"windows without a key", "windows", "10", "none", nil, 0, "", NoKey},
 		{"windows, offer off", "windows", "10", a, func(s *model.Settings) { s.ClientUpdatesOffer = false }, 0, "", NotOffered},
+		{"windows: the highest Windows version, not the first file by Mac/Linux number", "windows", "10", a + "," + b, func(s *model.Settings) {
+			s.SignedClients = append(slices.Clone(s.SignedClients),
+				model.SignedClient{ID: "sgc_17w", Version: 17, Kind: "release", KeyID: a, ManifestSHA256: strings.Repeat("a", 64), Windows: win(13, "release", a)})
+		}, 13, "sgc_17w", Ready},
 	} {
 		s := base
 		if tc.set != nil {

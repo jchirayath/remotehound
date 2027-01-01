@@ -232,6 +232,32 @@ func (s *Server) putClientUpdateKeys(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.clientUpdates(a), nil)
 }
 
+// newPart checks that got brings a client version that is not here yet (ADR-0024):
+// each part, the Mac/Linux one and the Windows one, is compared on its own. A
+// part already here must be the same bytes (client-sign keeps an unchanged part
+// as it was signed); a number is signed once.
+func newPart(have []model.SignedClient, got *model.SignedClient) error {
+	newUnix, newWin := true, got.Windows != nil
+	for _, o := range have {
+		if o.Version == got.Version {
+			if o.ManifestSHA256 != got.ManifestSHA256 {
+				return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("Client v%d is already here, signed differently. A version number is signed once: raise it and sign again.", got.Version))
+			}
+			newUnix = false
+		}
+		if got.Windows != nil && o.Windows != nil && o.Windows.Version == got.Windows.Version {
+			if o.Windows.ManifestSHA256 != got.Windows.ManifestSHA256 {
+				return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("Windows client v%d is already here, signed differently. A version number is signed once: raise it and sign again.", got.Windows.Version))
+			}
+			newWin = false
+		}
+	}
+	if !newUnix && !newWin {
+		return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("Client v%d is already here, and the file has no new Windows client either. Raise a version number and sign again.", got.Version))
+	}
+	return nil
+}
+
 // uploadSignedClient stores a file made by `remotehound client-sign`, if it is
 // signed with one of the admin's own keys.
 func (s *Server) uploadSignedClient(w http.ResponseWriter, r *http.Request) {
@@ -252,8 +278,8 @@ func (s *Server) uploadSignedClient(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return apierr.Validation([]apierr.FieldError{{Pointer: "/", Code: "INVALID", Detail: "The file was not accepted: " + err.Error() + "."}})
 		}
-		if slices.ContainsFunc(x.SignedClients, func(o model.SignedClient) bool { return o.Version == got.Version }) {
-			return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("Client v%d is already here. A version number is signed once: raise it and sign again.", got.Version))
+		if err := newPart(x.SignedClients, &got); err != nil {
+			return err
 		}
 		if len(x.SignedClients) >= clientupdate.MaxVersions {
 			return apierr.Conflict(apierr.CodeClientUpdateState, fmt.Sprintf("At most %d versions are kept. Remove one first.", clientupdate.MaxVersions))

@@ -295,7 +295,11 @@ func Offer(s *model.Settings, d *model.Device) (*model.SignedClient, State, stri
 	case d.UpdateKeys == "none":
 		return nil, NoKey, "the device has no key to check a signed update with (enroll it again)"
 	}
+	// The highest version it would take. Versions are sorted by the Mac/Linux
+	// number, which says nothing about the Windows one (ADR-0024: the two are
+	// released on their own), so every file is looked at.
 	trusts, ids := strings.Split(d.UpdateKeys, ","), KeyIDs(s)
+	var best *model.SignedClient
 	for _, v := range Versions(s) {
 		o := &v
 		if win {
@@ -303,9 +307,12 @@ func Offer(s *model.Settings, d *model.Device) (*model.SignedClient, State, stri
 				continue
 			}
 		}
-		if KindOffered(s, o.Kind) && o.Version > have && slices.Contains(trusts, o.KeyID) && slices.Contains(ids, o.KeyID) {
-			return o, Ready, ""
+		if KindOffered(s, o.Kind) && o.Version > have && slices.Contains(trusts, o.KeyID) && slices.Contains(ids, o.KeyID) && (best == nil || o.Version > best.Version) {
+			best = o
 		}
+	}
+	if best != nil {
+		return best, Ready, ""
 	}
 	if !slices.ContainsFunc(trusts, func(id string) bool { return slices.Contains(ids, id) }) {
 		return nil, OtherKey, "the device trusts none of the signing keys in Settings, Client updates"

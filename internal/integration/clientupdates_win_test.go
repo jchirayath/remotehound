@@ -181,3 +181,68 @@ func TestSignedClientUpdateByOS(t *testing.T) {
 		t.Fatalf("windows v10 after the upload: %.80q", p.ManifestB64)
 	}
 }
+
+// The two clients are released on their own: a file whose Mac/Linux part is
+// one already here, kept byte for byte by client-sign, is taken for its new
+// Windows part (and the other way round); the same number with other bytes is
+// still refused for either part, and so is a file with nothing new. A Windows
+// device is offered the highest Windows version, whatever the Mac/Linux
+// numbers of the files it is in.
+func TestSignedClientPartsReleasedOnTheirOwn(t *testing.T) {
+	h := start(t)
+	grp := newGroup(t, h, "Ops")
+	key, line := signKey(t)
+	id := clientupdate.KeyID(&key.PublicKey)
+	putKeys(t, h, 200, line)
+	patchSettings(t, h, map[string]any{"client_updates_offer": true, "client_updates_signer": "own"}, 200)
+	withWindows := func(f *clientsign.File, win int) json.RawMessage {
+		t.Helper()
+		if err := clientsign.SignWindows(f, fmt.Sprintf("    $ClientVersion = '%d'\nWrite-Host update %d\n", win, win), key); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := f.Encode()
+		return b
+	}
+	b17, f17 := signedBoth(t, 17, 11, key)
+	h.do("POST", "/api/v1/client-updates/versions", b17, 201, nil)
+	b18, f18 := signedClient(t, 18, "release", key)
+	h.do("POST", "/api/v1/client-updates/versions", b18, 201, nil)
+	h.do("POST", "/api/v1/client-updates/versions", b18, 409, nil)                  // nothing new
+	h.do("POST", "/api/v1/client-updates/versions", withWindows(f18, 12), 201, nil) // Windows 12 next to the same Mac/Linux 18
+	other, _ := signedClient(t, 18, "urgent", key)
+	h.do("POST", "/api/v1/client-updates/versions", withWindows(mustParse(t, other), 14), 409, nil) // 18 again, other bytes
+	f17b := mustParse(t, b17)
+	f17b.Windows = nil
+	h.do("POST", "/api/v1/client-updates/versions", withWindows(f17b, 11), 409, nil) // Windows 11 again, other bytes
+	h.do("POST", "/api/v1/client-updates/versions", withWindows(f17b, 13), 201, nil) // a higher Windows client in a file with the lower Mac/Linux one
+	_ = f17
+
+	win := enrollTaskDevice(t, h, grp, "ada-windows", "agent v2 os=windows ver=11 tasks=catalog updates="+id)
+	lin := enrollTaskDevice(t, h, grp, "ada-linux", "agent v2 os=linux ver=17 tasks=catalog updates="+id)
+	var card struct {
+		Data struct {
+			Devices []struct {
+				ID           string
+				State        string
+				OfferVersion int `json:"offer_version"`
+			}
+		}
+	}
+	h.do("GET", "/api/v1/client-updates", nil, 200, &card)
+	got := map[string]int{}
+	for _, d := range card.Data.Devices {
+		got[d.ID] = d.OfferVersion
+	}
+	if got[win.id] != 13 || got[lin.id] != 18 {
+		t.Fatalf("offers: windows %d (want 13), linux %d (want 18)", got[win.id], got[lin.id])
+	}
+}
+
+func mustParse(t *testing.T, b []byte) *clientsign.File {
+	t.Helper()
+	f, err := clientsign.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}

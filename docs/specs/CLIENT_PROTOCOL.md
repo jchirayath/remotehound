@@ -987,8 +987,8 @@ reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS
 
 **Files** (in `%ProgramData%\RemoteHound\`, the SYSTEM + Administrators folder of §3, protected DACL):
 `remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`, from v10
-`RH_UPDATES=on|off`), from v10 `update-keys` and, during a signed update, `next\`, `previous\`, `.connected` and
-`.installing` (§12.14), and,
+`RH_UPDATES=on|off`), from v10 `update-keys` and, during a signed update, `next\`, `previous\`, `.connected`,
+`.installing` and `.guard` (with the Scheduled Task `RemoteHound Update Guard`; §12.14), and,
 once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
 folder) with `runs\<run-id>\`, `inbox\`, `outbox\`, `tasks.log` (rotated at 1 MB) and `lock.run` (the
 current run, for `status`). `uninstall.ps1` also stops a running runner and deletes all of it.
@@ -1534,10 +1534,12 @@ that knows only §12.12 finds its own manifest unchanged.
 
 **Replacing** (as §12.12). `previous\` (protected DACL) gets copies of every file that will be replaced (in
 `files\`), the list of files that are new (`added`), copies of `update-keys` and `device.conf`, the manifest's keys
-(`new-keys`, `switch-keys`) and the new `device.conf` (`switch-conf`: only `RH_CLIENT_VERSION` differs). Each copy
-is flushed to the disk (`FileStream.Flush(true)`) and compared by SHA-256. Then `previous\pending`
+(`new-keys`, `switch-keys`), the new `device.conf` (`switch-conf`: only `RH_CLIENT_VERSION` differs) and a copy of the
+runner doing the update (`previous\remotehound-tasks.ps1`, the update guard below). Each copy, and every file in
+`next\`, is flushed to the disk (`FileStream.Flush(true)`); the copies are compared by SHA-256. Then `previous\pending`
 (`<run-id> <old version> <new version>`) appears. The hold (`.installing`, below) and the Scheduled Task are checked
-again; then `.connected` is deleted and files are only moved (`File.Replace`, or a move where there is none): the
+again, and the update guard is registered (if it cannot be, the update is refused and `previous\` deleted);
+then `.connected` is deleted and files are only moved (`File.Replace`, or a move where there is none): the
 new scripts, `tunnel.ps1` last, then `update-keys` and `device.conf`. If the task was turned off meanwhile
 (`Disabled`), the old files go back and the tunnel is not started (`failed`). Otherwise the Scheduled Task is
 stopped, any `tunnel.ps1` PowerShell and the tunnel's `ssh.exe` (`agent v` with the device key) still running are
@@ -1549,26 +1551,40 @@ ended, and the task is started. The key, `known_hosts`, `ssh_config`, `tasks.con
 run is `done`. Otherwise (or if `previous\pending` disappeared) it renames `pending` to `undo` (final), moves the old
 files back (`tunnel.ps1` first, then `remotehound-tasks.ps1`, then the rest), deletes the files that were new, moves
 `update-keys` back only if it is still the list the update wrote, moves `device.conf` back, and restarts the task,
-unless it was turned off meanwhile. The run is `failed`. The task's time limit is the runner's own (2 × 10 minutes
+unless it was turned off meanwhile. The run is `failed`. Going back is tried 3 times, 5 s apart, before it counts as
+not complete (a file held open for a moment); the guard tries again after that. The task's time limit is the runner's own (2 × 10 minutes
 + 10 minutes), whatever `timeout_seconds` says.
 
 **A runner that was stopped** (crash, power loss): `run` and `flush` settle the update before anything else, with
 the lock: with `pending`, the new version is kept if it is installed and is the one in `.connected`, else the old one
 is put back; with `undo`, or a `pending` that cannot be read, the old one is put back; an update whose process is
-still alive in this boot is left alone. The run, if still `running`, is finished `done` or `failed`. Known limit as
-in §12.12: if the runner is stopped in these minutes **and** the new version cannot connect, nothing starts a runner
-to put the old one back. Enroll again, or move the files back from `previous\files\` as Administrator.
+still alive in this boot is left alone. The run, if still `running`, is finished `done` or `failed`.
+
+**The update guard.** A stopped runner and a new version that cannot connect would otherwise leave nothing to start a
+runner (the watchdog starts one only at `ok` or a `task` line), and on Windows a restart in those minutes is common
+(Windows Update). So before the switch the runner registers the Scheduled Task `RemoteHound Update Guard` (SYSTEM,
+highest, at startup after 2 minutes and every 15 minutes, one instance, 30-minute limit), whose only action is
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File
+"<install folder>\previous\remotehound-tasks.ps1" _guard`: the old runner, from the protected `previous\`. That copy
+runs only `_guard` (any other command exits 2) and works on the install folder above it. `_guard`: with no
+`pending` or `undo` it removes the task and ends; while the runner that started the update is alive in this boot it
+ends; else it waits up to 10 minutes for the new version in `.connected`, takes the lock (up to 5 minutes), and
+settles the update as `run` and `flush` do (not while `.installing` holds). The task is removed (and `.guard`, which
+says it is registered) whenever the update is settled, by whoever settles it; a `run` or `flush` that finds `.guard`
+without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
 
 **Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`: it writes
 `.installing` (the boot ID); while it is there (at most 10 minutes, and not after a restart; a boot ID that cannot be read still holds) `run` and `flush` do
 nothing after taking the lock, and an update that finds it before the switch is refused. It ends the runner holding
 the lock unless that one is in another task, and the process of a `client.signed` run (the lock's, or the one
 `pending` names). A client 9 runner does not know the command (it exits with its usage line). Enrollment
-then deletes `previous\`, `next\` and `.connected`, writes its files and deletes `.installing`. `uninstall.ps1`
-already ends every runner process before it deletes the folder.
+then removes the guard task and deletes `previous\`, `next\`, `.connected` and `.guard`, writes its files and deletes
+`.installing`; `_stop-update` also removes the guard task and ends a running guard. `uninstall.ps1` removes the guard
+task and ends every runner and guard process before it deletes the folder.
 
-A future Windows client has to keep `$RhUpdateFiles` and the here-strings it names, the command `_stop-update`, the
-folders `next\` and `previous\` and what is in them, and the files `.connected` and `.installing`.
+A future Windows client has to keep `$RhUpdateFiles` and the here-strings it names, the commands `_stop-update` and
+`_guard`, the guard task's name, the folders `next\` and `previous\` and what is in them, and the files `.connected`,
+`.installing` and `.guard`; and it must remove the guard task when it settles an update.
 
 **Tests** (`client/test/updates_ps1.ps1`, run by `client/test/run.sh` under pwsh, with keys and signatures made in
 .NET): every refusal above (a bad signature, an unknown key, a changed manifest byte, older and equal versions, the
@@ -1576,7 +1592,10 @@ wrong size and SHA-256, a script or a new runner that does not parse, a runner t
 a key change signed by an untrusted key, the macOS/Linux manifest, malformed manifests, no or unusable
 `update-keys`, a stopped task, the Scheduled Task parent, a coming restart, a pending update, the hold), `updates
 off`, the install, key rotation, the rollback when the new version never connects, the task turned off halfway, a
-switch that fails halfway, and `pending` / `undo` recovery after a cut-off update. Not tested here: the Scheduled
+switch that fails halfway, `pending` / `undo` recovery after a cut-off update, durable `next\` files, and the
+update guard (registered before the switch with the old runner, removed when settled, refusing when it cannot be
+registered; after a restart it puts the old version back or keeps a connected new one, leaves a live runner and an
+enrollment alone, retries an undo, and its copy runs only `_guard` on the folder above). Not tested here: the Scheduled
 Task, WMI and ACL calls (stubbed), Windows PowerShell 5.1 and the `RSACryptoServiceProvider` path.
 
 ## 13. SSH sign-in with certificates (ADR-0012)
