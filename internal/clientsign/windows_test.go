@@ -135,8 +135,8 @@ func TestSignWindowsRefuses(t *testing.T) {
 }
 
 func TestWindowsScriptVersion(t *testing.T) {
-	if v := WindowsScriptVersion(client.BootstrapPS1); v != 10 {
-		t.Errorf("client/bootstrap.ps1 is v%d, want 10 (ADR-0024)", v)
+	if v := WindowsScriptVersion(client.BootstrapPS1); v != 11 {
+		t.Errorf("client/bootstrap.ps1 is v%d, want 11", v)
 	}
 	for s, want := range map[string]int{
 		"    $ClientVersion = '12'    # 12: a note\n": 12,
