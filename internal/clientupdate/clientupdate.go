@@ -28,8 +28,10 @@ import (
 const (
 	// BlobNS is where uploaded files are kept (store.Blobs), by SignedClient.ID.
 	BlobNS = "signed-clients"
-	// MinClient is the first client that checks signed updates.
-	MinClient = 7
+	// MinClient is the first client that checks signed updates, MinWindowsClient
+	// the first Windows client (ADR-0024).
+	MinClient        = 7
+	MinWindowsClient = 10
 	// MaxKeys is how many keys a device holds, MaxVersions how many uploads are kept.
 	MaxKeys     = 4
 	MaxVersions = 20
@@ -111,8 +113,9 @@ func readProject(dir fs.FS) (project, error) {
 	return p, nil
 }
 
-// Check reads a signed file and checks it against keys. The result describes
-// it; the caller sets the ID and who uploaded it.
+// Check reads a signed file and checks it against keys: the macOS and Linux
+// client and, if the file has it, the Windows client, which must name the same
+// keys. The result describes it; the caller sets the ID and who uploaded it.
 func Check(b []byte, keys []*rsa.PublicKey) (model.SignedClient, *clientsign.File, error) {
 	f, err := clientsign.Parse(b)
 	if err != nil {
@@ -132,6 +135,24 @@ func Check(b []byte, keys []*rsa.PublicKey) (model.SignedClient, *clientsign.Fil
 	}
 	for _, k := range m.Keys {
 		v.TrustIDs = append(v.TrustIDs, KeyID(k))
+	}
+	if f.Windows == nil {
+		return v, f, nil
+	}
+	wm, _, err := f.VerifyWindows(keys)
+	if err != nil {
+		return model.SignedClient{}, nil, err
+	}
+	if !slices.EqualFunc(wm.Keys, m.Keys, func(a, b *rsa.PublicKey) bool { return a.Equal(b) }) {
+		return model.SignedClient{}, nil, errors.New("the Windows client names other keys than the macOS and Linux client")
+	}
+	wh := sha256.Sum256([]byte(f.Windows.Manifest))
+	v.Windows = &model.SignedClientWindows{Version: wm.Version, Kind: wm.Kind, Size: wm.Size, ManifestSHA256: hex.EncodeToString(wh[:])}
+	for _, k := range keys {
+		if _, _, err := f.VerifyWindows([]*rsa.PublicKey{k}); err == nil {
+			v.Windows.KeyID = KeyID(k)
+			break
+		}
 	}
 	return v, f, nil
 }
@@ -248,29 +269,56 @@ const (
 )
 
 // Offer is the newest signed version d would accept, or why there is none. It
-// looks only at keys and versions: tasks.Eligible checks everything else.
+// looks only at the device's OS, keys and version: tasks.Eligible checks
+// everything else. A Windows device is offered the Windows part of a file (OS
+// "windows", its own version), compared with its own Windows client version;
+// a macOS or Linux device the first part, as before ADR-0024.
 func Offer(s *model.Settings, d *model.Device) (*model.SignedClient, State, string) {
+	win := d.OS == "windows"
+	need, off := MinClient, "signed updates are turned off on the device (as root: remotehound-tasks updates on)"
+	if win {
+		need, off = MinWindowsClient, "signed updates are turned off on the device (as Administrator: remotehound-tasks.ps1 updates on)"
+	}
 	have, err := strconv.Atoi(d.ClientVersion)
 	switch {
 	case !s.ClientUpdatesOffer:
 		return nil, NotOffered, "signed client updates are not offered (Settings, Client updates)"
-	case err != nil || have < MinClient:
-		return nil, OldClient, fmt.Sprintf("signed updates need client v%d or newer on the device", MinClient)
+	case err != nil || have < need:
+		if win {
+			return nil, OldClient, fmt.Sprintf("signed updates need Windows client v%d or newer on the device (run the enroll command on it again)", need)
+		}
+		return nil, OldClient, fmt.Sprintf("signed updates need client v%d or newer on the device", need)
 	case d.UpdateKeys == "":
 		return nil, OldClient, "the device has not reported which keys it trusts (it does when it connects with device tasks on)"
 	case d.UpdateKeys == "off":
-		return nil, Off, "signed updates are turned off on the device (as root: remotehound-tasks updates on)"
+		return nil, Off, off
 	case d.UpdateKeys == "none":
 		return nil, NoKey, "the device has no key to check a signed update with (enroll it again)"
 	}
+	// The highest version it would take. Versions are sorted by the Mac/Linux
+	// number, which says nothing about the Windows one (ADR-0024: the two are
+	// released on their own), so every file is looked at.
 	trusts, ids := strings.Split(d.UpdateKeys, ","), KeyIDs(s)
+	var best *model.SignedClient
 	for _, v := range Versions(s) {
-		if KindOffered(s, v.Kind) && v.Version > have && slices.Contains(trusts, v.KeyID) && slices.Contains(ids, v.KeyID) {
-			return &v, Ready, ""
+		o := &v
+		if win {
+			if o = v.ForWindows(); o == nil {
+				continue
+			}
 		}
+		if KindOffered(s, o.Kind) && o.Version > have && slices.Contains(trusts, o.KeyID) && slices.Contains(ids, o.KeyID) && (best == nil || o.Version > best.Version) {
+			best = o
+		}
+	}
+	if best != nil {
+		return best, Ready, ""
 	}
 	if !slices.ContainsFunc(trusts, func(id string) bool { return slices.Contains(ids, id) }) {
 		return nil, OtherKey, "the device trusts none of the signing keys in Settings, Client updates"
+	}
+	if win {
+		return nil, Current, fmt.Sprintf("there is no signed Windows version newer than the device's client v%d", have)
 	}
 	return nil, Current, fmt.Sprintf("there is no signed version newer than the device's client v%d", have)
 }
@@ -280,15 +328,28 @@ type Blobs interface {
 	Get(ns, id string) ([]byte, error)
 }
 
+// manifestOf is the hash of the part of c that v names: the Windows one for a
+// Windows version (Offer), else the first.
+func manifestOf(c *model.SignedClient, v *model.SignedClient) string {
+	if v.OS == "windows" {
+		if c.Windows == nil {
+			return ""
+		}
+		return c.Windows.ManifestSHA256
+	}
+	return c.ManifestSHA256
+}
+
 // Load reads v's file and checks it again with the configured keys, so a file
-// damaged on disk is not sent.
+// damaged on disk is not sent. v is a version from Versions or from Offer: for
+// a Windows version the file's Windows part must be the one v names.
 func Load(s *model.Settings, b Blobs, v *model.SignedClient) (*clientsign.File, error) {
 	if v.ID == ProjectID {
 		p, err := builtIn()
 		if err != nil {
 			return nil, err
 		}
-		if p.version == nil || p.version.ManifestSHA256 != v.ManifestSHA256 {
+		if p.version == nil || manifestOf(p.version, v) != v.ManifestSHA256 || v.ManifestSHA256 == "" {
 			return nil, errors.New("this server has no such signed client")
 		}
 		return p.file, nil
@@ -304,7 +365,7 @@ func Load(s *model.Settings, b Blobs, v *model.SignedClient) (*clientsign.File, 
 	if err != nil {
 		return nil, err
 	}
-	if got.ManifestSHA256 != v.ManifestSHA256 {
+	if manifestOf(&got, v) != v.ManifestSHA256 || v.ManifestSHA256 == "" {
 		return nil, errors.New("the stored file is not the one that was uploaded")
 	}
 	return f, nil

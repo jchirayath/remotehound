@@ -79,7 +79,7 @@ Whether a device runs tasks at all is set on the device itself, never here. See 
 
 ## Client updates
 
-New versions of the RemoteHound client for Mac and Linux devices. A device at task level **custom** gets this server's own version, whatever is set here. A device at **catalog** takes only a version that is **signed** with a key it got when it enrolled. The device checks the signature itself, so someone who takes over this server cannot use an update to run their own code on it.
+New versions of the RemoteHound client for Mac, Linux and Windows devices. A device at task level **custom** (Mac and Linux only) gets this server's own version, whatever is set here. A device at **catalog** takes only a version that is **signed** with a key it got when it enrolled. The device checks the signature itself, so someone who takes over this server cannot use an update to run their own code on it.
 
 - **Offer signed client updates**: off by default. When it is on, an admin can run **Update the RemoteHound client** on devices at level catalog. Nothing is sent by itself unless **Update clients automatically** is on too.
 - **Which versions**: releases only, releases and urgent fixes (the default), or every signed version.
@@ -118,7 +118,9 @@ To sign versions yourself:
 1. Make two RSA keys on your own computer: one to use, and a spare that you keep somewhere else. [How to make the keys and sign a version](https://github.com/jchirayath/remotehound/blob/main/docs/RELEASE.md#signing-a-client-version-adr-0013).
 2. Under **Client updates: keys and versions**, select **Add public key** and paste the line from each `.pub` file. Compare the fingerprints with `ssh-keygen -l -f <file>.pub`.
 3. Set **Who signs them** to **Me, with my own key** and save.
-4. For each version, select **Upload signed version** and choose the file that the signing command wrote. The server refuses a file that none of your keys signed, and a version number that is already there.
+4. For each version, select **Upload signed version** and choose the file that the signing command wrote. The server refuses a file that none of your keys signed, a version number that is already there with other contents, and a file with no new client in it. A file that adds only a new Windows client (its Mac and Linux client unchanged from one already here) is accepted, and the other way round. The same client can then be in more than one file: to withdraw a version, remove every file that has it.
+
+One signed file holds both clients: the Mac and Linux one and the Windows one, each with its own version number and signature by the same key. Each device gets only its own. A Windows device takes signed versions from client 10, at level catalog; on the device an Administrator can turn that off with `remotehound-tasks.ps1 updates off`. If a new Windows version does not connect within 10 minutes, the device puts the old one back, as Macs and Linux machines do; on Windows this also happens after a restart in those minutes, through a Scheduled Task named **RemoteHound Update Guard** that is there only until the update is settled. Each Windows device is offered the highest signed Windows version.
 
 RemoteHound never needs a private key. Never put one on this server.
 
@@ -130,7 +132,7 @@ RemoteHound never needs a private key. Never put one on this server.
 |---|---|
 | Update ready | A newer signed version can be sent |
 | Up to date | There is no newer signed version for it |
-| Needs a visit | Its client is older than v7, or tasks are off on it. Enroll it again, or update it at level custom |
+| Needs a visit | Its client is older than v7 (Windows: older than client 10), or tasks are off on it. Enroll it again (on Windows, in an Administrator PowerShell), or update a Mac or Linux device at level custom |
 | No key | It enrolled when there was no key to give it. Enroll it again |
 | Other keys | It trusts none of the keys in use now. Send a version signed with a key it has, or enroll it again |
 | Turned off on the device | Root ran `remotehound-tasks updates off` on it. Only root can turn it on again |

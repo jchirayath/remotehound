@@ -210,11 +210,14 @@ func Candidates(st *model.State) []Candidate {
 	return out
 }
 
-// offered reports whether the settings still send v.
+// offered reports whether the settings still send the version with this
+// manifest: the macOS/Linux part of a signed file or its Windows part (ADR-0024).
 func offered(set *model.Settings, manifest string) bool {
 	for _, v := range clientupdate.Versions(set) {
-		if v.ManifestSHA256 == manifest && clientupdate.KindOffered(set, v.Kind) && slices.Contains(clientupdate.KeyIDs(set), v.KeyID) {
-			return true
+		for _, o := range []*model.SignedClient{&v, v.ForWindows()} {
+			if o != nil && o.ManifestSHA256 == manifest && clientupdate.KindOffered(set, o.Kind) && slices.Contains(clientupdate.KeyIDs(set), o.KeyID) {
+				return true
+			}
 		}
 	}
 	return false

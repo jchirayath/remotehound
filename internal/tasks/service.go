@@ -1628,6 +1628,15 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 				return tunnel.ErrTaskNotFound
 			}
 			p.Task = signedUpdateTask
+			if offered.OS == "windows" { // its own manifest and script (ADR-0024); .NET checks the RSA signature only
+				if signed.Windows == nil {
+					return tunnel.ErrTaskNotFound
+				}
+				p.ManifestB64 = base64.StdEncoding.EncodeToString([]byte(signed.Windows.Manifest))
+				p.SignatureRSAB64 = base64.StdEncoding.EncodeToString(signed.Windows.SignatureRSA)
+				p.ScriptB64 = base64.StdEncoding.EncodeToString(signed.Windows.Script)
+				break
+			}
 			p.ManifestB64 = base64.StdEncoding.EncodeToString([]byte(signed.Manifest))
 			p.SignatureRSAB64 = base64.StdEncoding.EncodeToString(signed.SignatureRSA)
 			p.SignatureSSHB64 = base64.StdEncoding.EncodeToString([]byte(signed.SignatureSSH))

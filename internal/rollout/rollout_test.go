@@ -402,7 +402,7 @@ func TestSkipReasonsAndOfflineDevices(t *testing.T) {
 		add("dev_off", "off", func(d *model.Device) { d.UpdateKeys = "off" })
 		add("dev_old", "old", func(d *model.Device) { d.ClientVersion = "6"; d.UpdateKeys = "" })
 		add("dev_current", "current", func(d *model.Device) { d.ClientVersion = "17" })
-		add("dev_win", "win", func(d *model.Device) { d.OS = "windows" })
+		add("dev_win", "win", func(d *model.Device) { d.OS, d.ClientVersion = "windows", "10" })
 	})
 	f.tun.set("dev_02", false)
 	f.tick()
@@ -415,6 +415,7 @@ func TestSkipReasonsAndOfflineDevices(t *testing.T) {
 	f.state(func(st *model.State) { v = Status(st, admin, f.now, f.tun.Online) })
 	want := map[string]string{
 		"dev_custom": "own client", "dev_off": "turned off on the device", "dev_old": "client v7 or newer", "dev_current": "already current",
+		"dev_win": "no signed Windows version", // ADR-0024: Windows takes signed updates too, but this file has no Windows part
 	}
 	seen := 0
 	for _, d := range v.Devices {
@@ -423,9 +424,6 @@ func TestSkipReasonsAndOfflineDevices(t *testing.T) {
 			if d.State != model.RolloutSkipped || !strings.Contains(d.Reason, w) {
 				t.Errorf("%s: %s %q, want skipped %q", d.ID, d.State, d.Reason, w)
 			}
-		}
-		if d.ID == "dev_win" {
-			t.Error("a device the task does not run on is listed")
 		}
 		if d.ID == "dev_02" && (d.State != "waiting" || !strings.Contains(d.Reason, "connect")) {
 			t.Errorf("offline device: %+v", d)
@@ -865,4 +863,53 @@ func TestRollbackWhileEndedPausesOnRevival(t *testing.T) {
 		t.Fatalf("pause events %+v", ev)
 	}
 	f.wantPending(t)
+}
+
+// A signed file with a Windows part (ADR-0024): Windows devices get a rollout
+// of their own, keyed by the Windows manifest, that lasts as long as the file
+// is offered, and the macOS/Linux rollout never reaches them.
+func TestWindowsPartRollsOutOnItsOwn(t *testing.T) {
+	win := strings.Repeat("w", 60) + "0000"
+	f := newFixture(t, 2, func(st *model.State, keyID string) {
+		st.Settings.SignedClients[0].Windows = &model.SignedClientWindows{Version: 11, Kind: "release", Size: 1, KeyID: keyID, ManifestSHA256: win}
+		d := device("dev_w0", "win-a", keyID)
+		d.OS, d.ClientVersion = "windows", "10"
+		st.Devices["dev_w0"] = d
+		st.Settings.ClientUpdatesCanaries = []string{"dev_00", "dev_w0"}
+	})
+	byOS := func() map[string]model.ClientRollout {
+		out := map[string]model.ClientRollout{}
+		f.state(func(st *model.State) {
+			for _, r := range st.ClientRollouts {
+				out[strings.Join(r.OS, ",")] = *r
+			}
+		})
+		return out
+	}
+	for range 3 {
+		f.tick()
+	}
+	ro := byOS()
+	if len(ro) != 2 || ro["linux"].Version != 17 || ro["windows"].Version != 11 || ro["windows"].ManifestSHA256 != win {
+		t.Fatalf("rollouts %+v", ro)
+	}
+	for _, r := range ro {
+		if r.Phase != model.RolloutCanary {
+			t.Fatalf("%v: phase %s (%s)", r.OS, r.Phase, r.EndReason)
+		}
+	}
+	f.wantPending(t, "dev_00", "dev_w0")
+	f.state(func(st *model.State) {
+		for _, r := range st.TaskRuns {
+			if sch := st.TaskSchedules[r.ScheduleID]; sch != nil && (r.DeviceID == "dev_w0") != (sch.Rollout == ro["windows"].ID) {
+				t.Fatalf("run on %s belongs to rollout %s", r.DeviceID, sch.Rollout)
+			}
+		}
+	})
+	// The Windows part removed: only the Windows rollout ends.
+	_ = f.cs.Update(func(st *model.State) error { st.Settings.SignedClients[0].Windows = nil; return nil })
+	f.tick()
+	if ro = byOS(); ro["windows"].Phase != model.RolloutEnded || ro["linux"].Phase == model.RolloutEnded {
+		t.Fatalf("after removing the Windows part: %+v", ro)
+	}
 }

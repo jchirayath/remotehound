@@ -343,12 +343,12 @@ func Evaluate(in Input) Report {
 				lvl = Warning
 				reason += " It cannot check its security posture until it is updated."
 			}
-			var ft *FixTask
-			if d.OS == "macos" || d.OS == "linux" {
-				ft = fix(d, "client.update", map[string]string{}, &set)
+			ft := fix(d, "client.update", map[string]string{}, &set)
+			how := "Update the client: the Update the RemoteHound client task (needs task level custom, or a signed version from Settings, Client updates), or re-run the enroll command on the machine."
+			if d.OS == "windows" {
+				how = "Update the client: the Update the RemoteHound client task (Windows client 10 or later at level catalog, with a signed version from Settings, Client updates), or re-run the enroll command on the machine."
 			}
-			add(Issue{Rule: RuleClientOld, Level: lvl, Title: "Client update available", Reason: reason,
-				Fix: "Update the client: the Update the RemoteHound client task (needs task level custom, or a signed version from Settings, Client updates), or re-run the enroll command on the machine.", FixTask: ft})
+			add(Issue{Rule: RuleClientOld, Level: lvl, Title: "Client update available", Reason: reason, Fix: how, FixTask: ft})
 		}
 	}
 

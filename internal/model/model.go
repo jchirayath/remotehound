@@ -1318,7 +1318,10 @@ type ClientUpdateKey struct {
 	AddedBy     string    `json:"added_by,omitempty"`
 }
 
-// SignedClient is a signed client version the server can send.
+// SignedClient is a signed client version the server can send. One file holds
+// the macOS and Linux client and, from ADR-0024, may hold the Windows client
+// too: Windows describes that part. clientupdate.Offer gives a Windows device
+// the Windows part as a SignedClient of its own, with OS "windows".
 type SignedClient struct {
 	ID             string    `json:"id"`
 	Version        int       `json:"version"`
@@ -1329,6 +1332,32 @@ type SignedClient struct {
 	ManifestSHA256 string    `json:"manifest_sha256"`
 	UploadedAt     time.Time `json:"uploaded_at,omitzero"`
 	UploadedBy     string    `json:"uploaded_by,omitempty"`
+	// OS is "windows" when this describes the Windows part of the file, "" for
+	// the macOS and Linux part.
+	OS      string               `json:"os,omitempty"`
+	Windows *SignedClientWindows `json:"windows,omitempty"`
+}
+
+// SignedClientWindows is the Windows client in a signed file (ADR-0024). It
+// names the same keys devices trust after it as the file's first manifest.
+type SignedClientWindows struct {
+	Version        int    `json:"version"`
+	Kind           string `json:"kind"`
+	Size           int    `json:"size"`
+	KeyID          string `json:"key_id"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+}
+
+// ForWindows is the Windows part of c as a version of its own, nil if c has none.
+func (c *SignedClient) ForWindows() *SignedClient {
+	if c.Windows == nil {
+		return nil
+	}
+	w := *c
+	w.OS, w.Windows = "windows", nil
+	w.Version, w.Kind, w.Size, w.KeyID, w.ManifestSHA256 = c.Windows.Version, c.Windows.Kind, c.Windows.Size, c.Windows.KeyID, c.Windows.ManifestSHA256
+	w.TrustIDs = slices.Clone(c.TrustIDs)
+	return &w
 }
 
 // HealthDefaults fills the health thresholds that are 0 (an older state).

@@ -87,7 +87,7 @@ func TestCatalogTabsAndWindowsTasks(t *testing.T) {
 			t.Errorf("%s tab %q, want %q", d.Name, d.Tab, want[d.Name])
 		}
 		win := slices.Contains(d.OS, "windows")
-		if wantWin := d.Name == "software.install" || d.Name == "software.update" || d.Name == "system.restart" || d.Name == LogsErrorsTask || d.Name == PostureTask; win != wantWin {
+		if wantWin := d.Name == "software.install" || d.Name == "software.update" || d.Name == "system.restart" || d.Name == LogsErrorsTask || d.Name == PostureTask || d.Name == "client.update"; win != wantWin {
 			t.Errorf("%s windows=%v (CLIENT_PROTOCOL §12.9)", d.Name, win)
 		}
 		for _, p := range d.Params {

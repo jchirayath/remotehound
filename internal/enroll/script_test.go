@@ -74,6 +74,10 @@ func TestFillScriptPlacesDiagnosticsValues(t *testing.T) {
 			}
 		}
 	}
+	// The keys that may sign client versions reach both scripts (Windows from client 10, ADR-0024).
+	if ps := fillScript(client.BootstrapPS1, d.BaseURL, "k7q2mx", "AAAA BBBB", d); !strings.Contains(ps, "$UpdateKeys = 'AAAA BBBB'") || strings.Contains(ps, "__RH_UPDATE_KEYS__") {
+		t.Error("ps1 script lacks the update keys")
+	}
 	// Unknown values become empty literals, which the scripts show as "not known".
 	empty := fillScript(client.BootstrapSH, d.BaseURL, "k7q2mx", "", scriptDiag{BaseURL: d.BaseURL})
 	if !strings.Contains(empty, "RH_SEEN_IP=''") || !strings.Contains(empty, "RH_SSH_ADDR=''") {

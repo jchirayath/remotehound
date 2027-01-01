@@ -4,7 +4,10 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **16** for macOS and Linux, **9** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **16** for macOS and Linux, **10** for Windows.
+Windows 10 adds signed client versions on Windows (ADR-0024): `client.signed` at level `catalog`, `update-keys`,
+`updates=` on the agent line and `.connected`, with backup and automatic rollback (§12.14). macOS and Linux are
+unchanged.
 Version 16 (Windows 9) changes no command, control line or payload. `uninstall.sh|ps1` names any step that did not
 work and exits 1 instead of saying RemoteHound was removed (§8); a stale lock is taken over by exactly one of several
 at once, for the runner (§12.5), `remotehound-login` (§13.1) and `remotehound-services` (§14); and the new key pair
@@ -54,8 +57,8 @@ knock credential, cannot run `system.inventory`, and work as before).
   - `__RH_KNOCK_ID__`, `__RH_KNOCK_SECRET__`, `__RH_KNOCK_BASE__`, `__RH_KNOCK_RANGE__`,
     `__RH_KNOCK_HOST__` → always `''` here: a downloaded script gets its knock credential in the redeem
     answer (§2, §11), never in the script. Only the install script of §10 fills them.
-  - `__RH_UPDATE_KEYS__` (sh only) → the public keys that may sign client versions, 0 to 4, separated by
-    spaces (§12.12). Always `''` in this version.
+  - `__RH_UPDATE_KEYS__` → the public keys that may sign client versions, 0 to 4, separated by
+    spaces (§12.12; in `bootstrap.ps1` from Windows client 10, §12.14). `''` when the server has none.
 - `GET /e` with the code in the `X-RemoteHound-Code` request header answers as `GET /e/{code}` (§1b): for
   build scripts that must not put a reusable code in a URL. One difference: in the **PowerShell** script
   `__RH_CODE__` is `''` when the code is a provisioning code, because Windows writes script text to an
@@ -182,7 +185,7 @@ Linux/macOS also: `remotehound-tasks` (the device task runner, §12),
 Linux/macOS root installs from client v6: `remotehound-login` (§13) and, while passkey sign-in is set up,
 `login.conf` (mode 600). That feature is the only one that also writes outside the directory: one line in
 one account's `~/.ssh/authorized_keys`.
-Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf` and `tasks\` (§12.9).
+Windows, Administrator installs only: `remotehound-tasks.ps1`, `tasks.conf`, `tasks\` (§12.9) and, from client 10, `update-keys` (§12.14).
 
 ## 4. The tunnel connection
 
@@ -569,6 +572,7 @@ have levels `off` and `catalog` only, and the server caps a Windows device's eff
 
 From client v7 `catalog` and `custom` also include `client.signed`: new versions of the client, only if they are
 signed with a key this device trusts (§12.12). `remotehound-tasks updates off` refuses them and keeps the rest.
+Windows from client 10 the same at `catalog` (§12.14; `remotehound-tasks.ps1 updates off`).
 
 Set by root on the device only:
 - at enrollment: add `-s -- --tasks=catalog` (or `--tasks=custom`) to the `sh` that runs the script, as
@@ -584,7 +588,8 @@ Set by root on the device only:
 ### 12.2 The agent line (v2)
 
 The watchdog of this version logs in with `agent v2 …`: the facts of §4 plus `tasks=<level>`
-(`off|catalog|custom`; `off` when paused, not root, or no runner), and from client v7 `updates=` (§12.12). A v1 line still works and means
+(`off|catalog|custom`; `off` when paused, not root, or no runner), and from client v7 `updates=` (§12.12; Windows from
+client 10, §12.14). A v1 line still works and means
 `tasks=off`. Any other `tasks=` value is read as `off`. Typed tunnels keep `hello v1` (no tasks).
 
 ### 12.3 Control line `task <run-id>`
@@ -733,7 +738,7 @@ clients it ships meet every `min_client`.
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarized on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarized on the device, §12.11 |
 | `security.posture` (client v10) | catalog | yes (read-only) | — (none: any parameter is refused) | XProtect version and age, Remediator's last run, Gatekeeper, SIP, FileVault, firewall, §12.13 | ClamAV signatures, `clamd`, detections from clamd's own log and journal, rkhunter, chkrootkit, `/etc/ld.so.preload`, SELinux / AppArmor, firewall, disk encryption, §12.13 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
-| `client.signed` (client v7) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 | same |
+| `client.signed` (client v7; Windows 10) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 (Windows: §12.14) | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
 
 Pre-checks (`skipped`): `os.patch` needs 2 GiB free on `/` and, on a laptop, AC power unless
@@ -973,22 +978,26 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 | `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
 | `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
-### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6)
+### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6, `client.signed` from v10)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '9'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '10'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair, v10 signed client versions with rollback, §12.14). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
 
 **Files** (in `%ProgramData%\RemoteHound\`, the SYSTEM + Administrators folder of §3, protected DACL):
-`remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`) and,
+`remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`, from v10
+`RH_UPDATES=on|off`), from v10 `update-keys` and, during a signed update, `next\`, `previous\`, `.connected`,
+`.installing` and `.guard` (with the Scheduled Task `RemoteHound Update Guard`; §12.14), and,
 once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
 folder) with `runs\<run-id>\`, `inbox\`, `outbox\`, `tasks.log` (rotated at 1 MB) and `lock.run` (the
 current run, for `status`). `uninstall.ps1` also stops a running runner and deletes all of it.
 
 **Consent (§12.1).** Levels `off` (default) and `catalog` only: **Windows has no level `custom`**, so
-custom scripts and `client.update` are never run on Windows (refused as above the level), and anything
-other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administrator on the device:
+custom scripts and `client.update` (the server's unsigned client) are never run on Windows (refused as above the
+level), and anything other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. From v10 `catalog` also takes
+`client.signed`, only for a version signed with a key in `update-keys` (§12.14); `updates off` refuses it. Set by an
+Administrator on the device:
 - at enrollment, through the environment of the PowerShell that runs the one-liner (the script runs under
   `irm | iex`, so it takes no parameters):
   ```powershell
@@ -999,7 +1008,8 @@ other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administ
   Without Administrator rights `catalog` is ignored with a warning (per-user install, level `off`).
 - later, from an Administrator PowerShell:
   `powershell -ExecutionPolicy Bypass -File "%ProgramData%\RemoteHound\remotehound-tasks.ps1" enable catalog`
-  (`enable custom` is refused), `disable`, `pause`, `resume`; `status` and `history` as in §12.5. These
+  (`enable custom` is refused), `disable`, `pause`, `resume`, from v10 `updates on|off`; `status` and `history` as
+  in §12.5. These
   write `tasks.conf` (temp file + `ReplaceFile`) and end the tunnel's `ssh.exe` (the one running
   `agent v…` with the device key), so the watchdog reconnects within seconds with the new level.
   `run` and `flush` also need Administrator or SYSTEM.
@@ -1007,7 +1017,8 @@ other than `RH_TASKS=catalog` in `tasks.conf` reads as `off`. Set by an Administ
 **Agent line (§12.2).** `tunnel.ps1` logs in with
 `agent v2 os=windows ver=<n> host=<COMPUTERNAME> services=<kind:port,…> tasks=<off|catalog>`, reading
 `tasks.conf` before each connect: `catalog` only when it runs as SYSTEM (SID `S-1-5-18`), the runner
-exists and the level is `catalog` and not paused; otherwise `off`.
+exists and the level is `catalog` and not paused; otherwise `off`. From v10, at `catalog` only, it ends with
+`updates=<off|none|id,…>` (§12.14).
 
 **Control lines (§12.3).** `ok <device_id>` → the watchdog starts `remotehound-tasks.ps1 flush`;
 `task run_…` (matched `^task (run_[a-z0-9]{6,40})$`) → `remotehound-tasks.ps1 run <run-id>`; nothing
@@ -1037,7 +1048,8 @@ pruning 30 days / 1 day for `dropped` / 500 folders):
   `C:\Windows\Temp` lets ordinary users pre-create folders that Chocolatey's installer and choco's
   download cache would unpack and run from as SYSTEM.
 - **Per run** `tasks\runs\<run-id>\`: `payload.json` (re-serialized from the parsed answer with
-  `secret_b64` and `script_b64` blanked; the answer itself is only in memory), `params.ok`, `state`
+  `secret_b64`, `script_b64`, `manifest_b64`, `signature_rsa_b64` and `signature_ssh_b64` blanked; the answer itself
+  is only in memory; for `client.signed` the decoded `manifest`, `manifest.rsa` and `script.gz`, §12.14), `params.ok`, `state`
   (temp file + `ReplaceFile`), `output.log`, `exit`, `started`, `finished`, `timeout`, `boot`, `pid`
   (`<pid> <start time ticks>`: a PID that was reused is not the task), `work\` (the task's working
   folder). `restarting` marks a `system.restart` whose `shutdown.exe` succeeded.
@@ -1055,7 +1067,7 @@ pruning 30 days / 1 day for `dropped` / 500 folders):
 **Checks, in order** (§12.5): level `off` or paused → `refused` without fetching; fetch (`not-found` →
 `dropped`; no answer → back to the inbox); not JSON → `refused`; payload `run_id` ≠ requested →
 `dropped`; task not in the Windows catalog → `refused` ("unknown task … on Windows"); `script` /
-`client.update` → `refused` (needs `custom`); consent again; a parameter unknown, not a string, missing
+`client.update` → `refused` (needs `custom`); consent again (for `client.signed` also `updates` on); a parameter unknown, not a string, missing
 or invalid → `refused` (output names it); `deadline_unix` passed → `expired`; pre-checks → `skipped`;
 consent again; run.
 
@@ -1167,8 +1179,13 @@ machine against a stub task login, recovery, the output cap, the timeout killing
 the summary of stubbed events, no matching events, unreadable logs, the cap and the time limit), the
 Chocolatey installer's signature check, the rule for the Chocolatey root's ancestors (against access
 rules shaped as `Get-Acl` returns them), case-sensitive task names, the `agent v2` line and control
-lines, and `RH_TASKS`.
+lines, and `RH_TASKS`. `updates_ps1.ps1` covers §12.14.
 `parse_ps1.ps1` rejects PowerShell 7-only syntax in every embedded script.
+
+**A newer Windows client.** From v10 the server can deliver one as `client.signed` (§12.14) to a device at
+`catalog` whose `update-keys` trusts the signer. A device on v9 or older, at level `off`, with `updates off`, or a
+per-user install still gets a newer version only by running the enrollment command again (as Administrator for a
+system-wide install); that keeps `tasks.conf` and `services.conf` and replaces the rest.
 
 ### 12.10 Catalog groups in the console
 
@@ -1246,6 +1263,8 @@ catalog marks the task `admin_output`: only admins may run it, and the run's out
 those who may read logs (admins); others with access to the run see a notice instead.
 
 ### 12.12 `client.signed`: a signed client version at level `catalog` (ADR-0013; client v7, macOS and Linux)
+
+Windows (client 10) has its own manifest and checks: §12.14. What follows is for `bootstrap.sh`.
 
 The server only delivers the new version. The device installs it if it is signed with a key the device already
 trusts. The server sends the task for the catalog task `client.update` to a device at level `catalog` that reports a
@@ -1434,6 +1453,159 @@ detections. `client/test/tasks_ps1.ps1` runs the Windows query wrapper with a re
 Defender, Security Center, firewall and BitLocker answers. Test-mode overrides (only with `RH_TEST_MODE=1`):
 `RH_TEST_POSTURE_ROOT` (a fake `/`), `RH_TEST_TRUSTED_UID`, `RH_TEST_XPROTECT`, `RH_TEST_SYSTEMCTL`,
 `RH_TEST_GETENFORCE`, `RH_TEST_JOURNALCTL`, `RH_TEST_LOG_SHOW`, `RH_TEST_SOCKETFILTERFW`, `RH_TEST_PROBE_TIMEOUT`.
+
+### 12.14 `client.signed` on Windows: a signed Windows client version (ADR-0024; Windows client 10)
+
+The same contract as §12.12, with what differs on Windows. The device decides: the server only delivers a version,
+and the device installs it only if its manifest is signed with a key the device already trusts. The server sends
+`client.signed` to a Windows device at level `catalog` that reports a version from 10 on, `updates=` with the ID of
+the key the Windows version is signed with, and a Windows version higher than its own, while an admin has turned the
+offer on. macOS and Linux devices get the macOS/Linux version as before; neither ever gets the other's.
+
+**Trusted keys.** `%ProgramData%\RemoteHound\update-keys`: the form of §12.12 (1 to 4 lines, each the base64 of an RSA
+SubjectPublicKeyInfo, 500 to 800 characters). It inherits the folder's protected DACL (SYSTEM + Administrators). A
+file that is missing, has any line of another form, is a link, or is owned by or writable for any other account means
+the device trusts no key. It is written:
+- at an Administrator enrollment, from `$UpdateKeys` (`__RH_UPDATE_KEYS__`) in the script, replacing the keys of an
+  earlier enrollment (no keys in the script removes the file; an unusable list is left out, with a line that says so);
+- by `client.signed`, with the `key=` lines of the manifest that passed the checks;
+- by an Administrator on the device.
+
+Nothing else the server sends changes it, and neither it nor any manifest changes the task level.
+
+**`updates on|off`** (Administrator or SYSTEM): `RH_UPDATES` in `tasks.conf`. Missing (a client 9 `tasks.conf`) is
+`on`, any value other than `on` is `off`; re-enrollment keeps it. The tunnel reconnects, so the server sees it.
+
+**The agent line** ends with `updates=` at level `catalog` only: `off`, `none` (no usable key), or one ID per trusted
+key, as in §12.12. A value that is not one of these is left out.
+
+**The payload** of `task-fetch v1`, next to the fields of §12.4: `manifest_b64`, `signature_rsa_b64` (each at most
+10924 base64 characters) and `script_b64` (the script as gzip, at most 196608 bytes). There is no SSH signature.
+The runner takes each from the answer's text exactly once (base64 characters only), before the text is blanked and
+parsed, and writes them to the run folder as `manifest`, `manifest.rsa` and `script.gz` only once the task is known
+to be `client.signed` and consent passed. A field that is missing, given twice or not base64 → `refused` ("the update
+is incomplete"). The script is `client/bootstrap.ps1` exactly as signed, with no placeholder filled in. The manifest:
+
+```
+remotehound-client-update-windows v1
+version=<1 to 999999, no leading zero: the Windows client version>
+kind=release|urgent|build
+size=<bytes of the script, at most 1048576>
+sha256=<64 hex digits: the script>
+key=<base64 SubjectPublicKeyInfo>          (1 to 4 lines)
+```
+
+It is signed by the same RSA key as the macOS/Linux manifest, PKCS #1 v1.5 with SHA-256 over its bytes, and carried
+in the same signed file as a second part (`windows` in `client/signed/client.json`; ADR-0024), so a server or device
+that knows only §12.12 finds its own manifest unchanged.
+
+**Not started at all** (`refused`, before the signature), because the runner could not go back:
+- An update is still pending or being undone (`previous\pending` or `previous\undo`).
+- The runner is part of the tunnel's Scheduled Task (a `tunnel.ps1` among its parent processes: the WMI start
+  failed and the watchdog started it itself), so stopping the task would end it. A process list that cannot be read
+  counts as part of it.
+- The Scheduled Task `RemoteHound Tunnel` is missing or not `Running`: someone stopped or turned it off, and an update
+  would start it again.
+- A restart is coming: a `system.restart` run of this boot that is still `reboot_pending` (for at most 2 hours; a
+  boot ID that cannot be read on either side counts as this boot).
+
+**Checks, in order.** Each failure ends the run as `refused` with the reason (`refused: <why>. Nothing was changed.`):
+1. Level `catalog`, not paused, `updates` on; read again right before the task starts (§12.5).
+2. The signature, over the manifest's bytes as received, with a key in `update-keys`. The key is parsed on the device
+   (DER: `rsaEncryption` with NULL parameters, a modulus of 3072 to 4096 bits, exponent 65537, nothing after it),
+   because .NET Framework 4.x cannot import a SubjectPublicKeyInfo. The signature must be as long as the modulus.
+   It is checked with .NET's `RSA.VerifyHash(…, SHA256, Pkcs1)` where that exists (PowerShell 7, .NET Framework 4.6
+   and later), else with `RSACryptoServiceProvider` (PROV_RSA_AES) and the SHA-256 OID; the second is tried only
+   if the first could not check at all. A check that says no is final.
+3. Only now is the manifest read: plain ASCII, the first line exactly the header above (another one: "a format this
+   client does not know"), every line in its fixed form and order, 1 to 4 distinct keys, each one a key step 2
+   accepts. The text built again from the values must be the same bytes.
+4. `version` is higher than `RH_CLIENT_VERSION` in `device.conf`.
+5. The script is unpacked (at most 1 MiB is read). Its size and SHA-256 are the manifest's; it is plain ASCII (tab,
+   LF, CR, 0x20–0x7E); its one `$ClientVersion = '<n>'` line names the manifest's version; it contains no
+   `using assembly` or `using module` (case-insensitive, anywhere: Windows PowerShell loads what they name while it
+   parses); the PowerShell parser (`System.Management.Automation.Language.Parser.ParseInput`) reports no error.
+6. **Nothing of the script runs.** Its top-level `$RhUpdateFiles = @{ <here-string variable> = '<file name>'; … }`
+   is read from the syntax tree as constants (`SafeGetValue`: anything that is not a constant is refused). Names
+   match `^[a-z][a-z-]{0,40}\.ps1$`, are distinct, at most 8, and include `tunnel.ps1`, `remotehound-tasks.ps1` and
+   `uninstall.ps1`. Each named variable must be assigned exactly once in the whole script (names compared without
+   case, scope prefixes ignored), at the top level, with a single-quoted here-string, which the parser must accept; its text is written to `next\<file name>` (a new folder with the
+   protected DACL). The new `remotehound-tasks.ps1 status`, run from `next\`, must exit 0 within 60 s.
+
+**Replacing** (as §12.12). `previous\` (protected DACL) gets copies of every file that will be replaced (in
+`files\`), the list of files that are new (`added`), copies of `update-keys` and `device.conf`, the manifest's keys
+(`new-keys`, `switch-keys`), the new `device.conf` (`switch-conf`: only `RH_CLIENT_VERSION` differs) and a copy of the
+runner doing the update (`previous\remotehound-tasks.ps1`, the update guard below). Each copy, and every file in
+`next\`, is flushed to the disk (`FileStream.Flush(true)`); the copies are compared by SHA-256. Then `previous\pending`
+(`<run-id> <old version> <new version>`) appears. The hold (`.installing`, below) and the Scheduled Task are checked
+again, and the update guard is registered (if it cannot be, the update is refused and `previous\` deleted);
+then `.connected` is deleted and files are only moved (`File.Replace`, or a move where there is none): the
+new scripts, `tunnel.ps1` last, then `update-keys` and `device.conf`. If the task was turned off meanwhile
+(`Disabled`), the old files go back and the tunnel is not started (`failed`). Otherwise the Scheduled Task is
+stopped, any `tunnel.ps1` PowerShell and the tunnel's `ssh.exe` (`agent v` with the device key) still running are
+ended, and the task is started. The key, `known_hosts`, `ssh_config`, `tasks.conf`, `knock.conf` and
+`services.conf` are not touched.
+
+**Going back.** At `ok <device_id>` every Windows watchdog from v10 writes its version to `.connected` (temp file
++ `ReplaceFile`). The runner waits up to 10 minutes for the new version in it; then `previous\` is deleted and the
+run is `done`. Otherwise (or if `previous\pending` disappeared) it renames `pending` to `undo` (final), moves the old
+files back (`tunnel.ps1` first, then `remotehound-tasks.ps1`, then the rest), deletes the files that were new, moves
+`update-keys` back only if it is still the list the update wrote, moves `device.conf` back, and restarts the task,
+unless it was turned off meanwhile. The run is `failed`. Going back is tried 3 times, 5 s apart, before it counts as
+not complete (a file held open for a moment); the guard tries again after that. The task's time limit is the runner's own (2 × 10 minutes
++ 10 minutes), whatever `timeout_seconds` says.
+
+**A runner that was stopped** (crash, power loss): `run` and `flush` settle the update before anything else, with
+the lock: with `pending`, the new version is kept if it is installed and is the one in `.connected`, else the old one
+is put back; with `undo`, or a `pending` that cannot be read, the old one is put back; an update whose process is
+still alive in this boot is left alone. The run, if still `running`, is finished `done` or `failed`.
+
+**The update guard.** A stopped runner and a new version that cannot connect would otherwise leave nothing to start a
+runner (the watchdog starts one only at `ok` or a `task` line), and on Windows a restart in those minutes is common
+(Windows Update). So before the switch the runner registers the Scheduled Task `RemoteHound Update Guard` (SYSTEM,
+highest, at startup after 2 minutes and every 15 minutes, one instance, 30-minute limit), whose only action is
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File
+"<install folder>\previous\remotehound-tasks.ps1" _guard`: the old runner, from the protected `previous\`. A task of that
+name that is already there (anyone may create one) is deleted first, not updated, and the new one is read back (SYSTEM,
+exactly that action); otherwise the update is refused. That copy runs only `_guard` (any other command exits 2; the
+folder name is compared without case) and works on the install folder above it. `_guard`: with no
+`pending` or `undo` it removes the task and ends; while the runner that started the update is alive in this boot it
+ends (alive: its PID and start time match; only two readable boot IDs that differ say otherwise); else it waits up to
+10 minutes for the new version in `.connected` (a computer still offline then goes back to the old version, as after
+any failed connect), takes the lock (up to 5 minutes), and
+settles the update as `run` and `flush` do (not while `.installing` holds). The task is removed (and `.guard`, which
+says it is registered, and is deleted only once the task is gone) whenever the update is settled, by whoever settles
+it; a `run` or `flush` that finds `.guard` without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
+
+**Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`: it writes
+`.installing` (the boot ID); while it is there (at most 10 minutes, and not after a restart; a boot ID that cannot be read still holds) `run` and `flush` do
+nothing after taking the lock, and an update that finds it before the switch is refused. It ends the runner holding
+the lock unless that one is in another task, and the process of a `client.signed` run (the lock's, or the one
+`pending` names). A client 9 runner does not know the command (it exits with its usage line). Enrollment
+then removes the guard task and deletes `previous\`, `next\`, `.connected` and `.guard`, writes its files and deletes
+`.installing`; `_stop-update` also removes the guard task, ends a running guard, and removes the task again after it
+stopped the runners (one may have registered it meanwhile). `uninstall.ps1` ends every runner and guard process first,
+then removes the tunnel and guard tasks (up to 3 times, ending processes again), and keeps the folder, says so and
+exits 1 while either task may still be there: each runs a file in it (as SYSTEM on an Administrator install), and once
+the folder is gone anyone could create that path. Only "not found" counts as gone: a query that fails, or no
+ScheduledTasks module on an Administrator install, counts as there. The runner uses the same rule before it deletes
+`.guard` or registers the guard, and compares the read-back principal by SID (its name is localized).
+
+A future Windows client has to keep `$RhUpdateFiles` and the here-strings it names, the commands `_stop-update` and
+`_guard`, the guard task's name, the folders `next\` and `previous\` and what is in them, and the files `.connected`,
+`.installing` and `.guard`; and it must remove the guard task when it settles an update.
+
+**Tests** (`client/test/updates_ps1.ps1`, run by `client/test/run.sh` under pwsh, with keys and signatures made in
+.NET): every refusal above (a bad signature, an unknown key, a changed manifest byte, older and equal versions, the
+wrong size and SHA-256, a script or a new runner that does not parse, a runner that does not start, the file table,
+a key change signed by an untrusted key, the macOS/Linux manifest, malformed manifests, no or unusable
+`update-keys`, a stopped task, the Scheduled Task parent, a coming restart, a pending update, the hold), `updates
+off`, the install, key rotation, the rollback when the new version never connects, the task turned off halfway, a
+switch that fails halfway, `pending` / `undo` recovery after a cut-off update, durable `next\` files, and the
+update guard (registered before the switch with the old runner, removed when settled, refusing when it cannot be
+registered; after a restart it puts the old version back or keeps a connected new one, leaves a live runner and an
+enrollment alone, retries an undo, and its copy runs only `_guard` on the folder above). Not tested here: the Scheduled
+Task, WMI and ACL calls (stubbed), Windows PowerShell 5.1 and the `RSACryptoServiceProvider` path.
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 

@@ -44,7 +44,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
     const versions = v.versions.length
       ? h('ul', { class: 'fw-sources fw-sources--tall' }, v.versions.map(c => h('li', { class: 'fw-sources__row' },
         h('span', { class: 'cell-stack' },
-          h('strong', null, `Client v${c.version}`),
+          h('strong', null, `Client v${c.version}`, c.windows ? ` · Windows client ${c.windows.version}` : ''),
           h('span', { class: 'muted' }, `${KIND_LABELS[c.kind] || c.kind} · ${c.source === 'project' ? 'from the project, built into this server' : `uploaded by ${c.uploaded_by}`} · signed with key `, h('span', { class: 'mono' }, c.key_id)),
           c.reason ? h('span', { class: 'muted' }, `Not sent: ${c.reason}.`) : null),
         badge(c.offered ? 'Offered' : 'Not offered', c.offered ? 'success' : 'neutral'),
@@ -79,7 +79,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
 
   function devices(v) {
     const total = Object.values(v.counts || {}).reduce((a, n) => a + n, 0)
-    if (!total) return h('p', { class: 'muted' }, 'No Mac or Linux device has a system-wide install yet.')
+    if (!total) return h('p', { class: 'muted' }, 'No device has a system-wide install yet.')
     return h('div', null,
       h('p', null, `${plural(total, 'device', 'devices')}: ${stateSummary(v.counts)}.`),
       h('details', { class: 'disclosure' }, h('summary', null, 'Show the devices'),
@@ -89,7 +89,7 @@ export function clientUpdatesCard({ writable, signal, onEtag }) {
           return h('li', { class: 'fw-sources__row' },
             h('span', { class: 'cell-stack' },
               h('a', { href: `/devices/${encodeURIComponent(d.id)}` }, d.name),
-              h('span', { class: 'muted' }, `Client v${d.client_version || '?'} · tasks ${d.task_level}${d.offer_version ? ` · v${d.offer_version} can be sent` : ''}`),
+              h('span', { class: 'muted' }, `${d.os === 'windows' ? 'Windows client ' : 'Client v'}${d.client_version || '?'} · tasks ${d.task_level}${d.offer_version ? ` · ${d.os === 'windows' ? 'Windows client ' : 'v'}${d.offer_version} can be sent` : ''}`),
               d.reason && d.state !== 'current' && (v.offer || d.state !== 'not_offered') ? h('span', { class: 'muted' }, sentence(d.reason)) : null),
             badge(st.label, st.tone))
         }))))
