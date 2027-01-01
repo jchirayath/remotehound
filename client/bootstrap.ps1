@@ -253,6 +253,25 @@ function Invoke-RemoteHoundEnrol {
         } catch { return $false }
     }
 
+    # Test-RhTrustedItem: the strict rule of Test-RhTrustedDirectory for one
+    # file or folder, without what is in it: owned by one of $OwnerSids, no
+    # link, no Allow entry for a SID outside $Sids, and a folder inherits no
+    # entries. Any error, a missing item included, counts as untrusted.
+    function Test-RhTrustedItem([string]$Path, [string[]]$OwnerSids, [string[]]$Sids) {
+        try {
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+            $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+            if ($OwnerSids -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
+            if ($item.PSIsContainer -and -not $acl.AreAccessRulesProtected) { return $false }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                if ($Sids -notcontains $rule.IdentityReference.Value) { return $false }
+            }
+            return $true
+        } catch { return $false }
+    }
+
     # A security descriptor whose DACL is exactly "full control for $Sids",
     # protected from inheritance (folder entries are inherited by its files).
     function New-RhProtectedSecurity([bool]$IsDirectory, [string[]]$Sids) {
@@ -665,6 +684,14 @@ function Invoke-RemoteHoundEnrol {
         # .installing is deleted below (or after 10 minutes, or a restart).
         $oldRunner = Join-Path $dir 'remotehound-tasks.ps1'
         if ($isAdmin -and (Test-Path -LiteralPath $oldRunner)) {
+            # It runs as Administrator. Initialize-RhDirectory checked the whole
+            # folder in stage 2; check the folder and this file again right before
+            # running it, so nothing that changed since then can run.
+            foreach ($p in @($dir, $oldRunner)) {
+                if (-not (Test-RhTrustedItem $p $ownerSids $dirSids)) {
+                    Fail ("{0} changed during the install and can no longer be trusted, so it was not run. Fix: look for who changed it, delete {1} as Administrator, then run the command again with a new code." -f $p, $dir)
+                }
+            }
             $psHold = Join-Path $PSHOME 'powershell.exe'
             if (-not (Test-Path -LiteralPath $psHold)) { $psHold = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe' }
             try { [void](Invoke-Native $psHold ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" _stop-update' -f $oldRunner)) } catch { }

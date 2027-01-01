@@ -1577,7 +1577,9 @@ settles the update as `run` and `flush` do (not while `.installing` holds). The 
 says it is registered, and is deleted only once the task is gone) whenever the update is settled, by whoever settles
 it; a `run` or `flush` that finds `.guard` without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
 
-**Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`: it writes
+**Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`, after checking the folder
+and that file once more (client 13; the whole folder was checked before the key was made): owned by SYSTEM or
+Administrators, no link, no entry for any other account; otherwise the install stops and the file is not run. It writes
 `.installing` (the boot ID); while it is there (at most 10 minutes, and not after a restart; a boot ID that cannot be read still holds) `run` and `flush` do
 nothing after taking the lock, and an update that finds it before the switch is refused. It ends the runner holding
 the lock unless that one is in another task, and the process of a `client.signed` run (the lock's, or the one
