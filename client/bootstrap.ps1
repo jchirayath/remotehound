@@ -1413,7 +1413,6 @@ if ($Dir.StartsWith($env:ProgramData, [StringComparison]::OrdinalIgnoreCase) -an
 }
 try { Stop-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue } catch { }
 try { Unregister-ScheduledTask -TaskName 'RemoteHound Tunnel' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
-if ($isAdmin) { try { Unregister-ScheduledTask -TaskName 'RemoteHound Update Guard' -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
 if ($isAdmin) {   # a Microsoft Store install that was cut short
     try { Get-ScheduledTask -TaskPath '\' -TaskName 'RemoteHound Store install *' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }
 }
@@ -1422,20 +1421,31 @@ $script = Join-Path $Dir 'tunnel.ps1'
 $runner = Join-Path $Dir 'remotehound-tasks.ps1'
 $services = Join-Path $Dir 'remotehound-services.ps1'
 $guard = Join-Path (Join-Path $Dir 'previous') 'remotehound-tasks.ps1'
+$guardTask = 'RemoteHound Update Guard'   # protocol 12.14: a SYSTEM task that runs $guard
+$hasGuard = { (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) -and (Get-ScheduledTask -TaskName $guardTask -ErrorAction SilentlyContinue) }
 $users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services, the update guard
     try {
         @(Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services) -or $_.CommandLine.Contains($guard)) })
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services) -or $_.CommandLine.IndexOf($guard, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
     } catch { @() }
 }
 & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
+# The update guard only now: a runner stopped just above may have registered it
+# a moment before. The folder is not deleted while the task exists: it runs a
+# file in it as SYSTEM, and anyone could create that path again once it is gone.
+for ($i = 0; $i -lt 3 -and (& $hasGuard); $i++) {
+    try { Unregister-ScheduledTask -TaskName $guardTask -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+    & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 1
+}
 Set-Location $env:TEMP
-Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
+if (-not (& $hasGuard)) { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
 # What is still there is named, and then this exits 1 instead of saying RemoteHound was removed (client 9).
 $left = @()
 if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
     if (Get-ScheduledTask -TaskName 'RemoteHound Tunnel' -ErrorAction SilentlyContinue) { $left += 'the Scheduled Task "RemoteHound Tunnel"' }
+    if (& $hasGuard) { $left += 'the Scheduled Task "RemoteHound Update Guard" (so the folder was kept)' }
 }
 $alive = @(& $users)
 if ($alive.Count -gt 0) { $left += ('processes still running (ids {0})' -f (($alive | ForEach-Object { $_.ProcessId }) -join ', ')) }
@@ -1872,7 +1882,7 @@ $ErrorActionPreference = 'Stop'
 $Dir = $PSScriptRoot
 # The copy in previous\ is the update guard (protocol 12.14): it only runs
 # "_guard", on the install folder above it.
-if ((Split-Path -Leaf $Dir) -ceq 'previous') {
+if ((Split-Path -Leaf $Dir) -ieq 'previous') {
     if ($MyInvocation.InvocationName -eq '.' -or $args.Count -ne 1 -or [string]$args[0] -cne '_guard') { [Console]::Error.WriteLine('remotehound-tasks: this copy only runs _guard'); exit 2 }
     $Dir = Split-Path -Parent $Dir
 }
@@ -3850,7 +3860,11 @@ function Get-RhMarker {
 # Is the runner that started the update still there (in this boot)? Then it decides.
 function Test-RhUpdaterAlive($Mk) {
     if (-not $Mk.SD) { return $false }
-    return ((Test-SameBoot (Read-Text (Join-Path $Mk.SD 'boot')) (Get-BootId)) -and (Test-ProcAlive (Read-Text (Join-Path $Mk.SD 'pid'))))
+    if (-not (Test-ProcAlive (Read-Text (Join-Path $Mk.SD 'pid')))) { return $false }   # PID and start time
+    # Only a boot ID read on both sides that differs says it is another process.
+    $rb = Read-Text (Join-Path $Mk.SD 'boot'); $cb = Get-BootId
+    if ((Test-Value '^[0-9]{1,12}\z' $rb) -and (Test-Value '^[0-9]{1,12}\z' $cb)) { return (Test-SameBoot $rb $cb) }
+    return $true
 }
 # Going back, tried a few times: a file can be held open for a moment (an
 # antivirus scan). 0 done, 1 still not complete, 2 nothing to undo.
@@ -3877,13 +3891,27 @@ function Register-RhGuard {
         $rep = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(15)) -RepetitionInterval (New-TimeSpan -Minutes 15)
         $s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
         $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-        $null = Register-ScheduledTask -TaskName $GuardTask -Action $a -Trigger @($boot, $rep) -Settings $s -Principal $p -Force -ErrorAction Stop
+        # A task of that name made by someone else is deleted, not updated
+        # (an update would keep its permissions); then a new one is made, and
+        # read back: SYSTEM, and exactly this one action.
+        try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { }
+        if (Get-ScheduledTask -TaskName $GuardTask -ErrorAction SilentlyContinue) { throw 'a task of that name is there and could not be removed' }
         Write-Atomic $GuardF "1`n"
+        $null = Register-ScheduledTask -TaskName $GuardTask -Action $a -Trigger @($boot, $rep) -Settings $s -Principal $p -ErrorAction Stop
+        $t = Get-ScheduledTask -TaskName $GuardTask -ErrorAction Stop
+        $acts = @($t.Actions)
+        if (@('SYSTEM', 'NT AUTHORITY\SYSTEM', $SidSystem) -notcontains [string]$t.Principal.UserId -or $acts.Count -ne 1 -or
+            [string]$acts[0].Execute -cne [string]$a.Execute -or [string]$acts[0].Arguments -cne [string]$a.Arguments) { throw 'the registered task is not the one asked for' }
         return $true
     } catch { Write-TLog 'ERROR' ('client update: the update guard could not be registered: {0}' -f (Clean $_.Exception.Message 200)); return $false }
 }
+# .guard is deleted only once the task is gone, so the next run or flush
+# tries again (Invoke-RhSettle). No output.
 function Unregister-RhGuard {
-    if ($IsWin) { try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { } }
+    if ($IsWin) {
+        try { Unregister-ScheduledTask -TaskName $GuardTask -Confirm:$false -ErrorAction Stop } catch { }
+        try { if (Get-ScheduledTask -TaskName $GuardTask -ErrorAction Stop) { Write-TLog 'WARN' 'client update: the update guard task could not be removed; tried again later'; return } } catch { }
+    }
     Remove-Item -LiteralPath $GuardF -Force -ErrorAction SilentlyContinue
 }
 # _guard: if the update's runner is gone, give the new version up to 10
@@ -3954,6 +3982,7 @@ function Invoke-CmdStopUpdate {
             if (Test-ProcAlive $stamp) { Stop-RhRunner (@($stamp -split ' ')[0]) }
         }
     }
+    Unregister-RhGuard                       # again: a runner stopped just now may have registered it
 }
 
 function Invoke-Exec([string]$Id) {

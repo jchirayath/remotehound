@@ -1565,13 +1565,17 @@ runner (the watchdog starts one only at `ok` or a `task` line), and on Windows a
 (Windows Update). So before the switch the runner registers the Scheduled Task `RemoteHound Update Guard` (SYSTEM,
 highest, at startup after 2 minutes and every 15 minutes, one instance, 30-minute limit), whose only action is
 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File
-"<install folder>\previous\remotehound-tasks.ps1" _guard`: the old runner, from the protected `previous\`. That copy
-runs only `_guard` (any other command exits 2) and works on the install folder above it. `_guard`: with no
+"<install folder>\previous\remotehound-tasks.ps1" _guard`: the old runner, from the protected `previous\`. A task of that
+name that is already there (anyone may create one) is deleted first, not updated, and the new one is read back (SYSTEM,
+exactly that action); otherwise the update is refused. That copy runs only `_guard` (any other command exits 2; the
+folder name is compared without case) and works on the install folder above it. `_guard`: with no
 `pending` or `undo` it removes the task and ends; while the runner that started the update is alive in this boot it
-ends; else it waits up to 10 minutes for the new version in `.connected`, takes the lock (up to 5 minutes), and
+ends (alive: its PID and start time match; only two readable boot IDs that differ say otherwise); else it waits up to
+10 minutes for the new version in `.connected` (a computer still offline then goes back to the old version, as after
+any failed connect), takes the lock (up to 5 minutes), and
 settles the update as `run` and `flush` do (not while `.installing` holds). The task is removed (and `.guard`, which
-says it is registered) whenever the update is settled, by whoever settles it; a `run` or `flush` that finds `.guard`
-without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
+says it is registered, and is deleted only once the task is gone) whenever the update is settled, by whoever settles
+it; a `run` or `flush` that finds `.guard` without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
 
 **Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`: it writes
 `.installing` (the boot ID); while it is there (at most 10 minutes, and not after a restart; a boot ID that cannot be read still holds) `run` and `flush` do
@@ -1579,8 +1583,11 @@ nothing after taking the lock, and an update that finds it before the switch is 
 the lock unless that one is in another task, and the process of a `client.signed` run (the lock's, or the one
 `pending` names). A client 9 runner does not know the command (it exits with its usage line). Enrollment
 then removes the guard task and deletes `previous\`, `next\`, `.connected` and `.guard`, writes its files and deletes
-`.installing`; `_stop-update` also removes the guard task and ends a running guard. `uninstall.ps1` removes the guard
-task and ends every runner and guard process before it deletes the folder.
+`.installing`; `_stop-update` also removes the guard task, ends a running guard, and removes the task again after it
+stopped the runners (one may have registered it meanwhile). `uninstall.ps1` ends every runner and guard process first,
+then removes the guard task (up to 3 times, ending processes again), and keeps the folder, says so and exits 1 while
+the task is still there: the task runs a file in it as SYSTEM, and once the folder is gone anyone could create that
+path.
 
 A future Windows client has to keep `$RhUpdateFiles` and the here-strings it names, the commands `_stop-update` and
 `_guard`, the guard task's name, the folders `next\` and `previous\` and what is in them, and the files `.connected`,

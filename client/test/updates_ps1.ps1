@@ -55,6 +55,7 @@ function Invoke-Reconnect { Say 'test: would reconnect the tunnel' }
 $SuWait = 4; $SuRetry = 0
 # The update guard's Scheduled Task: registered or not (GuardT), or registering fails (GuardFail).
 $script:GuardT = $false; $script:GuardFail = $false
+${function:Register-RhGuardReal} = ${function:Register-RhGuard}; ${function:Unregister-RhGuardReal} = ${function:Unregister-RhGuard}
 function Register-RhGuard { if ($script:GuardFail) { return $false }; $script:GuardT = $true; Write-Atomic $GuardF "1`n"; return $true }
 function Unregister-RhGuard { $script:GuardT = $false; Remove-Item -LiteralPath $GuardF -Force -ErrorAction SilentlyContinue }
 function Read-Out([string]$Id) { return Read-Text (Join-Path (Join-Path $Runs $Id) 'output.log') }
@@ -522,8 +523,87 @@ $gp = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $GuardPs1 s
 Check 'guard copy: any other command is refused' ($gr -eq 2 -and ($gp -join ' ') -match 'this copy only runs _guard') ($gp -join ' ')
 $gp = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $GuardPs1 _guard 2>&1; $gr = $LASTEXITCODE
 Check 'guard copy: _guard works on the install folder, not on previous\ (Administrator check names the installed runner)' ($gr -eq 1 -and ($gp -join ' ').Contains($twRunnerPath) -and -not ($gp -join ' ').Contains($GuardPs1)) ($gp -join ' ')
-Check 'bootstrap: the guard task runs the copy with fixed arguments, as SYSTEM, at startup and every 15 minutes' ($twText.Contains("-File {0} _guard' -f (Quote `$GuardPs1)") -and $twText.Contains("`$GuardTask = 'RemoteHound Update Guard'") -and $twText -match "New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest\s+`\`$null = Register-ScheduledTask -TaskName `\`$GuardTask")
-Check 'bootstrap: enrollment, _stop-update and uninstall remove the guard task' (([regex]::Matches($twText, "Unregister-ScheduledTask -TaskName 'RemoteHound Update Guard'")).Count -eq 2 -and $twText.Contains("-TaskName `$GuardTask -Confirm:`$false"))
+$prevUpper = Join-Path $twDir 'PREVIOUS'
+if (Test-Path -LiteralPath (Join-Path $prevUpper 'remotehound-tasks.ps1')) {   # a file system that ignores case, as NTFS does
+    $gp = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $prevUpper 'remotehound-tasks.ps1') status 2>&1; $gr = $LASTEXITCODE
+    Check 'guard copy: the folder name is compared without case (PREVIOUS)' ($gr -eq 2 -and ($gp -join ' ') -match 'this copy only runs _guard') ($gp -join ' ')
+} else { [Console]::Out.WriteLine('SKIP guard copy: the folder name is compared without case (this file system is case-sensitive)') }
+
+# The updater counts as alive by its process (PID and start time); only two readable, different boots say otherwise.
+$mkA = @{ SD = (Join-Path $Runs 'run_alive01') }
+[void][IO.Directory]::CreateDirectory($mkA.SD)
+[IO.File]::WriteAllText((Join-Path $mkA.SD 'pid'), ((Get-ProcStamp (Get-Process -Id $PID)) + "`n"))
+[IO.File]::WriteAllText((Join-Path $mkA.SD 'boot'), "$($script:BootT)`n")
+$a1 = Test-RhUpdaterAlive $mkA
+$script:BootT = ''; $a2 = Test-RhUpdaterAlive $mkA
+$script:BootT = '1764409999'; $a3 = Test-RhUpdaterAlive $mkA
+$script:BootT = '1764400000'
+[IO.File]::WriteAllText((Join-Path $mkA.SD 'pid'), "999999 1`n"); $a4 = Test-RhUpdaterAlive $mkA
+Check 'updater alive: same boot yes; boot unreadable still yes; another boot no; a gone process no' ($a1 -and $a2 -and -not $a3 -and -not $a4) "$a1 $a2 $a3 $a4"
+
+# ---- the guard task itself (Windows cmdlets stubbed): made anew, read back, removed for sure -------------------
+$script:Tasks = @{}; $script:Sticky = $false; $script:RegAs = 'SYSTEM'
+function New-ScheduledTaskAction($Execute, $Argument) { [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
+function New-ScheduledTaskTrigger { [pscustomobject]@{ Delay = '' } }
+function New-ScheduledTaskSettingsSet { [pscustomobject]@{} }
+function New-ScheduledTaskPrincipal($UserId) { [pscustomobject]@{ UserId = $UserId } }
+function Register-ScheduledTask($TaskName, $Action, $Trigger, $Settings, $Principal, [switch]$Force) {
+    if ($script:Tasks.ContainsKey($TaskName) -and -not $Force) { throw 'exists' }
+    $script:Tasks[$TaskName] = [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = $script:RegAs }; Actions = @($Action); Forced = [bool]$Force }
+}
+function Get-ScheduledTask($TaskName, $ErrorAction) { if ($script:Tasks.ContainsKey($TaskName)) { return $script:Tasks[$TaskName] }; if ("$ErrorAction" -eq 'Stop') { throw 'none' } }
+function Unregister-ScheduledTask($TaskName, [switch]$Confirm) { if (-not $script:Sticky) { [void]$script:Tasks.Remove($TaskName) } }
+$IsWin = $true
+try {
+    Reset-Su
+    $script:Tasks[$GuardTask] = [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = 'alice' }; Actions = @([pscustomobject]@{ Execute = 'calc.exe'; Arguments = '' }) }
+    $ok = Register-RhGuardReal
+    $gt = $script:Tasks[$GuardTask]
+    Check "guard task: one squatted by a user is deleted and made anew (not updated), as SYSTEM, with the copy's fixed arguments" ($ok -and -not $gt.Forced -and $gt.Principal.UserId -eq 'SYSTEM' -and @($gt.Actions).Count -eq 1 -and
+        $gt.Actions[0].Arguments -ceq ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {0} _guard' -f (Quote $GuardPs1)) -and (Test-Path -LiteralPath $GuardF)) (($gt | ConvertTo-Json -Depth 4 -Compress) + " " + (Read-Text $TLog))
+    $script:Tasks.Clear(); $script:Tasks[$GuardTask] = [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = 'alice' }; Actions = @() }; $script:Sticky = $true
+    Check 'guard task: one that cannot be removed -> not registered (the update is refused)' (-not (Register-RhGuardReal))
+    $script:Sticky = $false; $script:Tasks.Clear(); $script:RegAs = 'alice'
+    Check 'guard task: read back not as SYSTEM -> not registered' (-not (Register-RhGuardReal))
+    $script:RegAs = 'SYSTEM'; $script:Tasks.Clear(); [void](Register-RhGuardReal); $script:Sticky = $true
+    Unregister-RhGuardReal
+    Check 'guard task: not removed -> .guard stays, so the next run or flush tries again' ($script:Tasks.ContainsKey($GuardTask) -and (Test-Path -LiteralPath $GuardF))
+    $script:Sticky = $false; Unregister-RhGuardReal
+    Check 'guard task: removed -> .guard goes' (-not $script:Tasks.ContainsKey($GuardTask) -and -not (Test-Path -LiteralPath $GuardF))
+} finally { $IsWin = $false; foreach ($f in 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskSettingsSet', 'New-ScheduledTaskPrincipal', 'Register-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask') { Remove-Item -Path "Function:\$f" -ErrorAction SilentlyContinue } }
+
+# ---- uninstall.ps1: the guard task is removed after the runners are stopped, and the folder kept while it exists ---
+$twUninst = Get-EmbeddedFrom $twAst '$uninstallPs1'
+$twIsAdminLine = [regex]::Match($twUninst, '(?m)^\$isAdmin = .*$').Value
+function Invoke-Uninstall([string]$Name, [string]$Mode) {
+    $root = Join-Path (Join-Path $twWork $Name) 'RemoteHound'
+    [void][IO.Directory]::CreateDirectory((Join-Path $root 'previous'))
+    [IO.File]::WriteAllText((Join-Path (Join-Path $root 'previous') 'remotehound-tasks.ps1'), '# the guard copy')
+    # Stubs for the Windows cmdlets: a runner that is stopped registers the guard
+    # a moment before it dies ("late"); or the guard cannot be removed ("sticky").
+    $pre = @'
+$global:Log = New-Object System.Collections.ArrayList
+$global:Guard = $false; $global:Killed = 0
+function Stop-ScheduledTask { }
+function Get-Command { $true }
+function Get-ScheduledTask($TaskName) { if ($TaskName -eq 'RemoteHound Update Guard' -and $global:Guard) { return 'task' } }
+function Unregister-ScheduledTask($TaskName) { [void]$global:Log.Add("unregister $TaskName"); if ($TaskName -eq 'RemoteHound Update Guard' -and $env:TW_MODE -ne 'sticky') { $global:Guard = $false } }
+function Get-CimInstance { if ($global:Killed -lt 1) { [pscustomobject]@{ ProcessId = 4242; CommandLine = 'powershell -File "' + (Join-Path $PSScriptRoot 'remotehound-tasks.ps1') + '" _exec run_x' } } }
+function Stop-Process { [void]$global:Log.Add('stop'); $global:Killed++; if ($env:TW_MODE -in 'late', 'sticky') { $global:Guard = $true } }
+function Start-Sleep { }
+'@
+    $body = $twUninst.Replace($twIsAdminLine, '$isAdmin = $true')
+    [IO.File]::WriteAllText((Join-Path $root 'uninstall.ps1'), $pre + "`n" + $body + "`n")
+    $env:TW_MODE = $Mode; $env:ProgramData = $twWork; $env:TEMP = $twWork
+    $out = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $root 'uninstall.ps1') 2>&1
+    return @{ Rc = $LASTEXITCODE; Out = ($out -join ' '); Gone = -not (Test-Path -LiteralPath $root) }
+}
+$u1 = Invoke-Uninstall 'un1' 'late'
+Check 'uninstall: a guard registered by a runner while it is stopped is removed afterwards; the folder is deleted' ($u1.Rc -eq 0 -and $u1.Gone -and $u1.Out.Contains('RemoteHound has been removed')) $u1.Out
+$u2 = Invoke-Uninstall 'un2' 'sticky'
+Check 'uninstall: a guard task that stays -> the folder is kept (it points into it), named, exit 1' ($u2.Rc -eq 1 -and -not $u2.Gone -and $u2.Out.Contains('RemoteHound Update Guard') -and $u2.Out.Contains('so the folder was kept')) $u2.Out
+Check 'uninstall: the guard task is removed only after the runner processes are stopped' ($twUninst.IndexOf('Unregister-ScheduledTask -TaskName $guardTask') -gt $twUninst.IndexOf('& $users | ForEach-Object { Stop-Process'))
+Remove-Item Env:\TW_MODE -ErrorAction SilentlyContinue
 
 # ---- the runner: payload, consent, "updates off" ----------------------------------------------------------------
 function Start-TaskProcess([string]$Id) {
