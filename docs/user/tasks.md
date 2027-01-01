@@ -43,7 +43,7 @@ Devices that can never run tasks: typed connections (an `ssh` command typed by h
 |---|---|---|---|
 | **Install software** (`software.install`) | Software | Installs packages the platform deploys, chosen as bundles plus individual packages (see [Install software](#install-software)). macOS: Homebrew; Linux: apt or dnf; Windows: Chocolatey, and the Microsoft Store for WhatsApp. Safe to repeat. | Bundles; packages (at least one of the two). |
 | **Update software** (`software.update`) | Software | macOS: Homebrew (as the signed-in user) and the App Store tool where present; Linux: apt, dnf, snap and flatpak where present; Windows: every Chocolatey package. Safe to repeat. | — |
-| **OS patches** (`os.patch`) | Platform updates | macOS: `softwareupdate`; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
+| **OS patches** (`os.patch`) | Platform updates | macOS: `softwareupdate`, every update by name except a new major macOS (for example Tahoe on a Sequoia Mac), and no macOS update at all on a Mac that runs OpenCore Legacy Patcher, whose Wi-Fi and graphics patches any macOS update removes. The output says what was skipped and why; install those at the Mac. Client 17 and later; older clients install everything, upgrades included; Linux: `apt-get` or `dnf` upgrades, non-interactive. Safe to repeat. | Restart: never, or if the updates need it. Patch laptops on battery. |
 | **Restart** (`system.restart`) | Platform updates | Restarts after a delay (macOS, Linux and Windows). | Delay in minutes; restart even if someone is logged in. |
 | **Update the client** (`client.update`) | Platform updates | Installs a newer RemoteHound client on the device, keeping its registration. At level custom: this server's current client. At level catalog: the newest signed version, if [Settings, Client updates](/docs/settings) offers them and the device has client v7 or newer (Windows: client 10 or newer; Windows takes only signed versions). If a signed version does not connect within 10 minutes, the device puts the old one back. | — |
 | **Power settings** (`power.set`) | Targeted | macOS: `pmset`; Linux: systemd-logind and GNOME settings where present. Safe to repeat. | Power source (plugged in, battery, both); minutes before sleep, display sleep and disk sleep (0 = never). |
@@ -111,6 +111,12 @@ Lists one-off and recurring schedules with their state, next run and run counts.
 ## History and output
 
 Every run with its status, exit code and how long it took. Filter by device or status; select a run to see its **output** (the last 256 KiB, with secrets such as keys and tokens redacted). **Cancel run** works until the device has fetched it; **Retry** runs a finished, unsuccessful run again on the same device.
+
+The list refreshes every 15 seconds, and an open run's panel every 10 seconds, so a run moves from **Running** to its result without reloading. A device sends a task's output only when the task finishes, so while it runs the status shows how far it is instead:
+
+- **Running for 43 min (limit 3 h)**: the device is connected and working on it.
+- **Device offline: waiting for it to come back**: the device dropped while the task ran (asleep, restarted, network). The result arrives when it reconnects; a task cut off by a restart ends **Interrupted**.
+- **Probably hung**: the task is past its time limit and no result has arrived. The device stops a task at its limit and sends **Timed out**, so this usually means the result is stuck on the device (it is sent when the device reconnects) or the runner stopped. If it stays like this, open a terminal on the device and run `remotehound-tasks status`. After its limit plus 6 hours with no result the run ends **Interrupted**.
 
 Runs and their output are kept for 90 days by default (**Settings → Device tasks**).
 

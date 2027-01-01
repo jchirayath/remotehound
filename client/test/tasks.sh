@@ -57,6 +57,19 @@ EOF
   for c in pmset softwareupdate apt-get shutdown systemctl useradd usermod sysadminctl; do
     cp "$TSTUB/rec" "$TSTUB/$c"
   done
+  # softwareupdate records its arguments; -l prints $TS_SU_LIST (a file) if set.
+  cat >"$TSTUB/softwareupdate" <<'EOF'
+#!/bin/sh
+printf 'softwareupdate %s\n' "$*" >>"$TS_OUT/os.log"
+if [ "${1:-}" = -l ] && [ -n "${TS_SU_LIST:-}" ]; then cat "$TS_SU_LIST"; fi
+exit 0
+EOF
+  cat >"$TSTUB/sw_vers" <<'EOF'
+#!/bin/sh
+[ "${TS_SWVERS:-}" = none ] && exit 1
+[ "${1:-}" = -productVersion ] && { echo "${TS_SWVERS:-15.8.5}"; exit 0; }
+echo "ProductVersion:	${TS_SWVERS:-15.8.5}"
+EOF
   cat >"$TSTUB/chpasswd" <<'EOF'
 #!/bin/sh
 cat >"$TS_OUT/chpasswd.in"; printf 'chpasswd\n' >>"$TS_OUT/os.log"
@@ -471,6 +484,68 @@ tasks_suite() {
   mkpay run_patchb2 os.patch '"allow_battery":"true"'
   trun run run_patchb2
   tcheck "[$s] runner os.patch: allow_battery=true runs anyway, restart=never -> done 0" grep -qx 'result run_patchb2 done 0' "$TO/calls"
+  rm -rf "$TR/power"
+
+  # -- os.patch (macOS, client v17): updates by name, never a newer major macOS -------
+  # A Sequoia Mac offered Tahoe (an upgrade), a Sequoia point release and Safari.
+  printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
+    '* Label: macOS Tahoe 26.7.5-25G450' '	Title: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 17931401KiB, Recommended: YES, Action: restart,' \
+    '* Label: macOS Sequoia 15.8.6-24H400' '	Title: macOS Sequoia 15.8.6, Version: 15.8.6, Size: 3000000KiB, Recommended: YES, Action: restart,' \
+    '* Label: Safari27.3.2-27.3.2' '	Title: Safari, Version: 27.3.2, Size: 200000KiB, Recommended: YES,' >"$TR/su-mixed"
+  printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
+    '* Label: macOS Tahoe 26.7.5-25G450' '	Title: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 17931401KiB, Recommended: YES, Action: restart,' >"$TR/su-major"
+  printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
+    '   * macOS Mojave 10.14.6 Supplemental Update-' '	macOS Mojave 10.14.6 Supplemental Update ( ), 1000K [recommended] [restart]' >"$TR/su-old"
+  TR_OS=macos; export TR_OS
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-mixed"; export TS_SU_LIST
+  mkpay run_patchm1 os.patch '"restart":"if-required"'
+  trun run run_patchm1
+  tcheck "[$s] runner os.patch (macOS): installs the point release and Safari by name, with --restart" \
+    grep -qx 'softwareupdate -i macOS Sequoia 15.8.6-24H400 Safari27.3.2-27.3.2 --restart' "$TO/os.log"
+  tcheck "[$s] runner os.patch (macOS): never installs a newer major macOS, never -ia, says it skipped it" sh -c "
+    ! grep -q '^softwareupdate -i.*Tahoe' '$TO/os.log' && ! grep -q '^softwareupdate -ia' '$TO/os.log' &&
+    grep -q 'Skipped macOS Tahoe 26.7.5' '$TO/result-run_patchm1.out'"
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-major"
+  mkpay run_patchm2 os.patch ''
+  trun run run_patchm2
+  tcheck "[$s] runner os.patch (macOS): only a major upgrade on offer -> nothing installed, done 0" sh -c "
+    grep -qx 'result run_patchm2 done 0' '$TO/calls' && ! grep -q '^softwareupdate -i' '$TO/os.log' &&
+    grep -q 'Skipped macOS Tahoe 26.7.5' '$TO/result-run_patchm2.out' && grep -q 'No updates to install' '$TO/result-run_patchm2.out'"
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-old"; TS_SWVERS=10.14.6; export TS_SWVERS
+  mkpay run_patchm3 os.patch ''
+  trun run run_patchm3
+  tcheck "[$s] runner os.patch (macOS before 10.15, no Label: lines): falls back to softwareupdate -ia" \
+    grep -qx 'softwareupdate -ia' "$TO/os.log"
+  : >"$TO/os.log"; TS_SWVERS=15.8.5
+  mkpay run_patchm4 os.patch ''
+  trun run run_patchm4
+  tcheck "[$s] runner os.patch (macOS 11+, a list with no Label: lines): nothing installed, failed 1 (never -ia)" sh -c "
+    grep -qx 'result run_patchm4 failed 1' '$TO/calls' && ! grep -q '^softwareupdate -i' '$TO/os.log'"
+  # Fail closed: no sw_vers, a macOS title with no Version:, a label that looks like an option.
+  printf '%s\n' 'Software Update found the following new or updated software:' \
+    '* Label: macOS Tahoe 26.1-25B' '	Title: macOS Tahoe 26.1, Size: 1KiB, Recommended: YES,' \
+    '* Label: -ia' '	Title: Safari, Version: 27.3.2, Size: 1KiB,' \
+    '* Label: Install macOS Tahoe-26' '	Title: Install Tahoe, Version: 26.0, Size: 1KiB,' \
+    '* Label: Safari27.3.2-27.3.2' '	Title: Safari, Version: 27.3.2, Size: 1KiB,' >"$TR/su-odd"
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-odd"
+  mkpay run_patchm5 os.patch ''
+  trun run run_patchm5
+  tcheck "[$s] runner os.patch (macOS): a versionless macOS title, a -label and a macOS label are skipped; Safari installs" sh -c "
+    grep -qx 'softwareupdate -i Safari27.3.2-27.3.2' '$TO/os.log' && grep -q 'Skipped -ia' '$TO/result-run_patchm5.out' &&
+    grep -q 'Skipped macOS Tahoe 26.1' '$TO/result-run_patchm5.out' && grep -q 'Skipped Install Tahoe' '$TO/result-run_patchm5.out'"
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-mixed"; TS_SWVERS=none
+  mkpay run_patchm6 os.patch ''
+  trun run run_patchm6
+  tcheck "[$s] runner os.patch (macOS): sw_vers unreadable -> no macOS item installed, only Safari" sh -c "
+    grep -qx 'softwareupdate -i Safari27.3.2-27.3.2' '$TO/os.log' && grep -q 'could not be read' '$TO/result-run_patchm6.out'"
+  : >"$TO/os.log"; TS_SWVERS=15.8.5; mkdir -p "$TR/oclp"; RH_TEST_OCLP_DIR="$TR/oclp"; export RH_TEST_OCLP_DIR
+  mkpay run_patchm7 os.patch '"restart":"if-required"'
+  trun run run_patchm7
+  unset RH_TEST_OCLP_DIR
+  tcheck "[$s] runner os.patch (macOS with OpenCore Legacy Patcher): no macOS update at all, not even a point release" sh -c "
+    grep -qx 'softwareupdate -i Safari27.3.2-27.3.2 --restart' '$TO/os.log' && ! grep -q '^softwareupdate -i.*macOS' '$TO/os.log' &&
+    grep -q 'Skipped macOS Sequoia 15.8.6: this Mac runs OpenCore Legacy Patcher' '$TO/result-run_patchm7.out'"
+  unset TR_OS TS_SU_LIST TS_SWVERS
 
   # -- software.install (protocol 12.8): allowlist IDs, mapped per package manager --------
   # sirun ID [VAR=VALUE...]: the run with the package-manager stubs first on PATH;
@@ -717,7 +792,7 @@ tasks_suite() {
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=16' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=17' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
   mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"

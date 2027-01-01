@@ -122,7 +122,7 @@ var Catalog = []Def{
 	{Name: "software.update", Title: "Update software", Description: "Updates installed software: Homebrew (as the signed-in user) and the App Store CLI on macOS; apt, dnf, snap and flatpak on Linux, where present; every Chocolatey package on Windows.",
 		Tab: "software", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, TimeoutSeconds: 1800, Recurring: true},
 	// ── platform: the operating system and the RemoteHound client ──
-	{Name: "os.patch", Title: "Install OS updates", Description: "Installs operating system updates (softwareupdate on macOS; apt-get or dnf on Linux). Needs 2 GiB free and, on laptops, AC power.",
+	{Name: "os.patch", Title: "Install OS updates", Description: "Installs operating system updates (softwareupdate on macOS; apt-get or dnf on Linux). On macOS it never installs a new major version such as Tahoe on Sequoia, nor any macOS update on a Mac with OpenCore Legacy Patcher (client 17 and later): install those by hand. Needs 2 GiB free and, on laptops, AC power.",
 		Tab: "platform", Level: model.TaskLevelCatalog, OS: unixOS, Idempotent: true, Restarts: true, TimeoutSeconds: 3 * 3600, Recurring: true,
 		Params: []Param{
 			{Name: "restart", Label: "Restart", Type: "enum", Enum: []string{"never", "if-required"}, Default: "never"},
@@ -200,6 +200,16 @@ func Lookup(name string) *Def {
 		}
 	}
 	return nil
+}
+
+// RunTimeout is how long a run of task may take once its device has fetched
+// it, in seconds: the catalog's limit, else 30 minutes (what the device's
+// runner allows every task it has no ceiling for, protocol 12.5).
+func RunTimeout(task string) int {
+	if d := Lookup(task); d != nil && d.TimeoutSeconds > 0 {
+		return d.TimeoutSeconds
+	}
+	return 1800
 }
 
 // HasSecret reports whether the task takes a secret (user.add).

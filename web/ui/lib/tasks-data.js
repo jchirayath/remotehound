@@ -316,6 +316,40 @@ export function runDurationMs(run) {
   return end - start
 }
 
+/**
+ * Live status of an open run, from the server's presence fields (GET /tasks/runs): running for how
+ * long, its device offline, or past its time limit with no result (probably hung). Null once finished.
+ * @param {object} run
+ * @param {number} [now] ms since the epoch
+ * @returns {null | {state:'running'|'waiting'|'offline'|'hung', elapsedMs:number|null, limitMs:number|null, since:string|null, text:string}}
+ */
+export function runLive(run, now = Date.now()) {
+  if (!run || runStatus(run.status).terminal || !RUN_STATUS[run.status]) return null
+  const limitMs = run.timeout_seconds > 0 ? run.timeout_seconds * 1000 : null
+  const start = Date.parse(run.fetched_at || '')
+  const elapsedMs = run.status === 'running' && !Number.isNaN(start) && now >= start ? now - start : null
+  const limit = limitMs ? hm(limitMs) : ''
+  if (run.over_time_limit) {
+    return { state: 'hung', elapsedMs, limitMs, since: null, text: `No result after its ${limit || 'time'} limit: probably hung, or its result is not delivered yet` }
+  }
+  if (run.device_online === false) {
+    const since = run.device_offline_since || null
+    return { state: 'offline', elapsedMs, limitMs, since, text: run.status === 'running' ? 'Device offline: waiting for it to come back to send the result' : 'Device offline: the task starts when it connects' }
+  }
+  if (run.status !== 'running') return { state: 'waiting', elapsedMs: null, limitMs, since: null, text: 'Waiting for the device to start it' }
+  const took = elapsedMs === null ? 'Running' : `Running for ${hm(elapsedMs)}`
+  return { state: 'running', elapsedMs, limitMs, since: null, text: limit ? `${took} (limit ${limit})` : took }
+}
+
+/** 43 min · 3 h · 1 h 5 min (minutes, floor; under a minute "under 1 min"). */
+function hm(ms) {
+  const m = Math.floor(ms / 60000)
+  if (m < 1) return 'under 1 min'
+  const h = Math.floor(m / 60), r = m % 60
+  if (!h) return `${m} min`
+  return r ? `${h} h ${r} min` : `${h} h`
+}
+
 /** Schedule counts → "3 done · 1 failed" (statuses with a count, in RUN_STATUS order). */
 export function countsSummary(counts = {}) {
   const parts = []

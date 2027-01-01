@@ -21,7 +21,7 @@ import { can } from '../lib/session.js'
 import { page, tabs, grid, button, iconButton, badge, relTime, load, filterSelect, filterUnavailable, confirmDialog, toast, toastError, drawer, skeleton, formError, deviceLink, banner } from '../lib/ui.js'
 import { durationMs, osLabel } from '../lib/format.js'
 import { loadCatalog, openRunDialog, openScriptForm, openRunOutput, runActions } from './task-run.js'
-import { runStatus, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery, taskLevel } from '../lib/tasks-data.js'
+import { runStatus, runLive, STATUS_FILTER, tasksForTab, tabFromQuery, whenSummary, targetSummary, countsSummary, runDurationMs, targetsFromQuery, taskLevel } from '../lib/tasks-data.js'
 
 /** The catalog card tabs: intro line and list name. */
 const CARD_TABS = {
@@ -178,7 +178,13 @@ export default function render(ctx) {
       columns: [
         { id: 'device', label: 'Device', value: (r) => r.device_name || r.device_id, render: (r) => deviceLink({ device_id: r.device_id, device_name: r.device_name }) },
         { id: 'task', label: 'Task', className: 'mono', primary: true },
-        { id: 'status', label: 'Status', value: (r) => runStatus(r.status).label, render: (r) => h('span', { class: 'cell-stack' }, badge(runStatus(r.status).label, runStatus(r.status).tone), r.reason ? h('span', { class: 'cell-sub' }, r.reason) : null) },
+        { id: 'status', label: 'Status', value: (r) => runStatus(r.status).label, render: (r) => {
+          const live = runLive(r)
+          return h('span', { class: 'cell-stack' },
+            live?.state === 'hung' ? badge('Probably hung', 'warning') : badge(runStatus(r.status).label, runStatus(r.status).tone),
+            live ? h('span', { class: 'cell-sub' }, live.text, live.since ? [' · since ', relTime(live.since)] : null) : null,
+            r.reason ? h('span', { class: 'cell-sub' }, r.reason) : null)
+        } },
         { id: 'created_at', label: 'Created', render: (r) => relTime(r.created_at) },
         { id: 'finished_at', label: 'Finished', render: (r) => (r.finished_at ? relTime(r.finished_at) : null) },
         { id: 'took', label: 'Took', value: (r) => runDurationMs(r), render: (r) => (runDurationMs(r) !== null ? durationMs(runDurationMs(r)) : null) },

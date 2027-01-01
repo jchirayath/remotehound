@@ -17,7 +17,7 @@ import { drawer, field, checkList, button, segmented, toast, toastError, applyFi
 import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
 import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
-import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, setItems, bundlePackageLabels, listJoin, taskLevel } from '../lib/tasks-data.js'
+import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, runLive, setItems, bundlePackageLabels, listJoin, taskLevel } from '../lib/tasks-data.js'
 
 let catalogCache = null
 /** The catalog, cached for the page's life (it changes only with a server release). */
@@ -374,18 +374,32 @@ export function openScriptForm(o = {}) {
  */
 export function openRunOutput(runId, o = {}) {
   const body = h('div', { class: 'form' }, skeleton('detail', 3))
-  const d = drawer({ title: 'Task run', size: 'lg', content: body })
-  async function paint() {
-    replace(body, skeleton('detail', 3))
+  // While the run is open the panel re-reads it every 10 s (quietly, keeping what it shows if a
+  // read fails) and tells the list when it finishes; closing the panel stops that.
+  let timer = 0, busy = false, wasOpen = false, closed = false
+  const d = drawer({ title: 'Task run', size: 'lg', content: body, onClose: () => { closed = true; clearTimeout(timer) } })
+  const later = () => { if (!closed) timer = setTimeout(function tick() { if (document.hidden) timer = setTimeout(tick, 10000); else paint(true) }, 10000) }
+  async function paint(quiet = false) {
+    if (busy) return
+    busy = true
+    clearTimeout(timer)
+    if (!quiet) replace(body, skeleton('detail', 3))
     try {
       const r = (await api.get(`/api/v1/tasks/runs/${encodeURIComponent(runId)}`)).data
+      if (closed) return
       const st = runStatus(r.status)
+      // Never repaint under someone's keyboard focus (it would be lost): try again later.
+      if (quiet && !st.terminal && body.contains(document.activeElement)) { later(); return }
+      const live = runLive(r)
+      if (wasOpen && st.terminal) o.onChanged?.()
+      wasOpen = !st.terminal
       d.setTitle(`${r.task} on ${r.device_name || r.device_id}`)
       const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${v}`).join(' ')
       const took = runDurationMs(r)
       replace(body,
         kv([
-          ['Status', badge(st.label, st.tone)],
+          ['Status', live?.state === 'hung' ? badge('Probably hung', 'warning') : badge(st.label, st.tone)],
+          live ? ['Progress', h('span', { class: 'cell-stack', role: 'status' }, live.text, live.since ? h('span', { class: 'cell-sub' }, 'Offline since ', exactTime(live.since)) : null)] : null,
           r.reason ? ['Reason', r.reason] : null,
           ['Device', deviceLink({ device_id: r.device_id, device_name: r.device_name })],
           r.schedule_name ? ['Schedule', r.schedule_name] : null,
@@ -402,9 +416,11 @@ export function openRunOutput(runId, o = {}) {
           : h('p', { class: 'muted' }, st.terminal ? 'This run produced no output.' : 'No output yet: the device sends it when the run finishes.'),
         r.output_truncated ? h('p', { class: 'muted' }, 'Only the last 256 KiB of the output were kept.') : null,
         runActions(r, () => { paint(); o.onChanged?.() }))
+      if (!st.terminal) later()
     } catch (err) {
-      replace(body, formError(err))
-    }
+      if (!quiet) replace(body, formError(err))
+      else later()
+    } finally { busy = false }
   }
   paint()
   return d
