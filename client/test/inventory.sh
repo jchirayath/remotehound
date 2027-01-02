@@ -32,7 +32,7 @@ if [ "${TI_MODE:-ok}" = garbage ]; then
 fi
 case "$c $*" in
   "sw_vers ") printf 'ProductName:\tmacOS\nProductVersion:\t14.6.1\nBuildVersion:\t23G93\n' ;;
-  "softwareupdate -l") printf 'Software Update Tool\n\nFinding available software\nSoftware Update found the following new or updated software:\n* Label: macOS Sonoma 14.7-23H124\n\tTitle: macOS Sonoma 14.7, Version: 14.7, Size: 1234K, Recommended: YES, Action: restart,\n* Label: Safari18.0-18.0\n\tTitle: Safari, Version: 18.0, Size: 200K, Recommended: YES,\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: Command Line Tools, Version: 16.0, Size: 700K, Recommended: YES,\n' ;;
+  "softwareupdate -l") printf 'Software Update Tool\n\nFinding available software\nSoftware Update found the following new or updated software:\n* Label: macOS Sequoia 15.0-24A335\n\tTitle: macOS Sequoia 15.0, Version: 15.0, Size: 15000000K, Recommended: YES, Action: restart,\n* Label: macOS Sonoma 14.7-23H124\n\tTitle: macOS Sonoma 14.7, Version: 14.7, Size: 1234K, Recommended: YES, Action: restart,\n* Label: Safari18.0-18.0\n\tTitle: Safari, Version: 18.0, Size: 200K, Recommended: YES,\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: Command Line Tools, Version: 16.0, Size: 700K, Recommended: YES,\n* Label: Command Line Tools (macOS Ventura version 13) for Xcode-15.2\n\tTitle: Command Line Tools for Xcode, Version: 15.2, Size: 700K, Recommended: YES,\n' ;;
   "sysctl -n kern.boottime") printf '{ sec = 946684900, usec = 0 } Sat Jan  1 00:01:40 2000\n' ;;
   "pmset -g batt") printf "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t87%%; charged; 0:00 remaining present: true\n" ;;
   "pmset -g custom") printf 'Battery Power:\n lidwake              1\n sleep                10\n displaysleep         2\nAC Power:\n lidwake              1\n sleep                30\n displaysleep         10\n' ;;
@@ -109,7 +109,7 @@ inventory_suite() {
   TI_OS=macos; ipay run_invmac1; irun run_invmac1
   icheck "[$s] inventory (macOS): done 0, exactly one RH-INVENTORY-V1 line of simple values" ione run_invmac1
   icheck "[$s] inventory (macOS): OS, updates (the macOS update counts as security), disk, boot, uptime" ihas run_invmac1 \
-    '"os_name":"macOS"' '"os_version":"14.6.1"' '"os_build":"23G93"' '"updates_pending":3' '"updates_security":1' \
+    '"os_name":"macOS"' '"os_version":"14.6.1"' '"os_build":"23G93"' '"updates_pending":5' '"updates_security":2' '"updates_major":1' \
     '"disk_total_kb":100000000' '"disk_free_kb":12000000' '"boot_unix":946684900' '"uptime_seconds":3600'
   icheck "[$s] inventory (macOS): battery, sleep on AC and on battery, FileVault, firewall, Remote Login, Screen Sharing" ihas run_invmac1 \
     '"battery_present":true' '"battery_percent":87' '"battery_cycles":1042' '"battery_condition":"Service Recommended"' \

@@ -66,6 +66,16 @@
       "material": "refresh",
       "sf": "arrow.clockwise"
     },
+    "domain.action.mute": {
+      "lucide": "BellOff",
+      "material": "notifications_off",
+      "sf": "bell.slash"
+    },
+    "domain.action.unmute": {
+      "lucide": "Bell",
+      "material": "notifications",
+      "sf": "bell"
+    },
     "action.share": {
       "lucide": "Share2",
       "material": "share",

@@ -135,6 +135,7 @@ func Parse(output []byte, runID string, now time.Time) (*model.Inventory, error)
 	inv.OSBuild = str("os_build", osBuildRe)
 	inv.UpdatesPending = small("updates_pending", 0, 100000)
 	inv.UpdatesSecurity = small("updates_security", 0, 100000)
+	inv.UpdatesMajor = small("updates_major", 0, 100)
 	inv.DiskTotalKB = num("disk_total_kb", 1, 1<<42) // up to 4 PiB
 	inv.DiskFreeKB = num("disk_free_kb", 0, 1<<42)
 	if inv.DiskTotalKB != nil && inv.DiskFreeKB != nil && *inv.DiskFreeKB > *inv.DiskTotalKB {

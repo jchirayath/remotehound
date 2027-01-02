@@ -1001,6 +1001,7 @@ type Inventory struct {
 	OSBuild             string     `json:"os_build,omitempty"`
 	UpdatesPending      *int       `json:"updates_pending,omitempty"`
 	UpdatesSecurity     *int       `json:"updates_security,omitempty"`
+	UpdatesMajor        *int       `json:"updates_major,omitempty"` // macOS: upgrades to a newer major version on offer (client v17)
 	DiskTotalKB         *int64     `json:"disk_total_kb,omitempty"`
 	DiskFreeKB          *int64     `json:"disk_free_kb,omitempty"`
 	UptimeSeconds       *int64     `json:"uptime_seconds,omitempty"`
@@ -1033,6 +1034,16 @@ type DeviceHealth struct {
 	// critical"); Notified: rule -> when it last went to the notifier.
 	Critical []string             `json:"critical,omitempty"`
 	Notified map[string]time.Time `json:"notified,omitempty"`
+	// Muted: rule -> a finding someone chose to stop seeing on this device. It
+	// stays hidden while it is no worse than Level (health.Evaluate).
+	Muted map[string]HealthMute `json:"muted,omitempty"`
+}
+
+// HealthMute is one muted health finding: the level it had, by whom, when.
+type HealthMute struct {
+	Level string    `json:"level"`
+	By    string    `json:"by"`
+	At    time.Time `json:"at"`
 }
 
 // PostureHistoryMax is how many posture reports a device keeps (the latest included).
