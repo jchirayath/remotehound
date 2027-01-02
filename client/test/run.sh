@@ -3,6 +3,8 @@
 #
 #   sh client/test/run.sh            run everything with every shell found
 #   RH_SHELLS="sh dash" sh client/test/run.sh
+#   RH_PART=scan | RH_PART=rest      only the security scan's tests (about half of the time) | all but those.
+#                                    Together they are everything; CI runs them side by side.
 # Copies can run side by side, e.g. one for each shell (RH_SHELLS=sh, RH_SHELLS=bash, ...): each has its own
 # folder and ports. To stop one, kill its PID; a pkill by name stops the others too.
 #
@@ -95,6 +97,7 @@ wait_pid() {
 # SHELLS check the syntax, RUNSHELLS run the scripts. On a Mac dash only checks the syntax (owner's decision, 2026-12-04):
 # macOS 26's /bin/dash itself crashes now and then when it starts a program, so a random check failed. Macs run the
 # client with bash, and CI runs everything with dash on Linux, where it does not crash.
+case ${RH_PART:-} in ''|scan|rest) ;; *) echo "RH_PART: scan, rest or nothing, not '$RH_PART'" >&2; ENDED=1; exit 2 ;; esac
 if [ -n "${RH_SHELLS:-}" ]; then SHELLS=$RH_SHELLS; RUNSHELLS=$SHELLS
 else
   SHELLS=sh; RUNSHELLS=sh
@@ -349,6 +352,7 @@ posture_setup
 scan_setup
 
 for s in $RUNSHELLS; do
+  if [ "${RH_PART:-}" = scan ]; then tasks_suite "$s"; scan_suite "$s"; continue; fi      # (tasks_suite: only its setup)
   T="$WORK/$s home"; D="$T/remotehound"; O="$WORK/$s.out"
   # -- happy path, with a hostile hostname --------------------------------
   EVIL=$(printf 'evil"host\\name$(id)`x`;\nline2\033[31m')
@@ -1067,7 +1071,7 @@ EOF
   # ---------------------------------------------------------------------------
   # (i2) security scan: the security.scan task (scan.sh)
   # ---------------------------------------------------------------------------
-  scan_suite "$s"
+  [ "${RH_PART:-}" = rest ] || scan_suite "$s"
 
   # ---------------------------------------------------------------------------
   # (j) more services: remotehound-services and the watchdog's svc= (services.sh)
@@ -1076,5 +1080,5 @@ EOF
 done
 
 echo
-echo "passed: $PASSES  failed: $FAILS"; ENDED=1
+echo "passed: $PASSES  failed: $FAILS${RH_PART:+  (only the part \"$RH_PART\")}"; ENDED=1
 [ "$FAILS" -eq 0 ]
