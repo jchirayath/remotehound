@@ -495,7 +495,15 @@ tasks_suite() {
   printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
     '* Label: macOS Tahoe 26.7.5-25G450' '	Title: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 17931401KiB, Recommended: YES, Action: restart,' >"$TR/su-major"
   printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
-    '   * macOS Mojave 10.14.6 Supplemental Update-' '	macOS Mojave 10.14.6 Supplemental Update ( ), 1000K [recommended] [restart]' >"$TR/su-old"
+    '   * macOS Mojave 10.14.6 Supplemental Update-' '	macOS Mojave 10.14.6 Supplemental Update ( ), 1000K [recommended] [restart]' \
+    '   * Safari13.1.2MojaveAuto-13.1.2' '	Safari (13.1.2), 68183K [recommended]' \
+    '   * Security Update 2020-004-10.14.6' '	Security Update 2020-004 (10.14.6), 1628186K [recommended] [restart]' \
+    '   * macOS Catalina-10.15.6' '	macOS Catalina (10.15.6), 8248324K [recommended] [restart]' >"$TR/su-old"
+  # Real output (2027-01-01) of a Mac on Tahoe 26.6.2: a Tahoe point release, Safari, and macOS 27 (no name).
+  printf '%s\n' 'Software Update Tool' '' 'Finding available software' 'Software Update found the following new or updated software:' \
+    '* Label: Safari27.3.1TahoeAuto-27.3.1' '	Title: Safari, Version: 27.3.1, Size: 254666KiB, Recommended: YES, ' \
+    '* Label: macOS Tahoe 26.7.5-25G450' '	Title: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 3164810KiB, Recommended: YES, Action: restart, ' \
+    '* Label: macOS 27.3.1-26C91' '	Title: macOS 27.3.1, Version: 27.3.1, Size: 11493406KiB, Recommended: YES, Action: restart,' >"$TR/su-tahoe"
   TR_OS=macos; export TR_OS
   : >"$TO/os.log"; TS_SU_LIST="$TR/su-mixed"; export TS_SU_LIST
   mkpay run_patchm1 os.patch '"restart":"if-required"'
@@ -514,8 +522,16 @@ tasks_suite() {
   : >"$TO/os.log"; TS_SU_LIST="$TR/su-old"; TS_SWVERS=10.14.6; export TS_SWVERS
   mkpay run_patchm3 os.patch ''
   trun run run_patchm3
-  tcheck "[$s] runner os.patch (macOS before 10.15, no Label: lines): falls back to softwareupdate -ia" \
-    grep -qx 'softwareupdate -ia' "$TO/os.log"
+  tcheck "[$s] runner os.patch (macOS 10.14, the old list): installs by name, skips Catalina (10.15 is a major on 10.x), never -ia" sh -c "
+    grep -qx 'softwareupdate -i macOS Mojave 10.14.6 Supplemental Update- Safari13.1.2MojaveAuto-13.1.2 Security Update 2020-004-10.14.6' '$TO/os.log' &&
+    ! grep -q '^softwareupdate -ia' '$TO/os.log' && grep -q 'Skipped macOS Catalina' '$TO/result-run_patchm3.out'"
+  : >"$TO/os.log"; TS_SU_LIST="$TR/su-tahoe"; TS_SWVERS=26.6.2
+  mkpay run_patchm8 os.patch ''
+  trun run run_patchm8
+  tcheck "[$s] runner os.patch (macOS, real Tahoe 26.6.2 list): installs Safari and Tahoe 26.7.5, skips macOS 27" sh -c "
+    grep -qx 'softwareupdate -i Safari27.3.1TahoeAuto-27.3.1 macOS Tahoe 26.7.5-25G450' '$TO/os.log' &&
+    grep -q 'Skipped macOS 27.3.1: a newer major' '$TO/result-run_patchm8.out'"
+  TS_SU_LIST="$TR/su-old"
   : >"$TO/os.log"; TS_SWVERS=15.8.5
   mkpay run_patchm4 os.patch ''
   trun run run_patchm4

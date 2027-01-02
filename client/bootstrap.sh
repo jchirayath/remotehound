@@ -2613,31 +2613,36 @@ restart_in() {   # MINUTES REASON
   return 1
 }
 # mac_patch RESTART: updates by name, no macOS one that could strand the Mac (v17, protocol 12.6).
+# mac_key: a macOS version's major release (26.7.5 -> 26; on 10.x the minor too: 10.14.6 -> 10.14).
+mac_key() {
+  mk=$(printf '%s\n' "$1" | sed -n 's/^[^0-9]*\([0-9][0-9]*\)\(\.[0-9][0-9]*\)\{0,1\}.*/\1\2/p')
+  case $mk in 10.*) echo "$mk" ;; *) echo "${mk%%.*}" ;; esac
+}
+
 mac_patch() {
   mp_rs=$1
-  ver=$(sw_vers -productVersion 2>/dev/null); cur=${ver%%.*}
-  case $cur in ''|*[!0-9]*) cur="" ;; esac
+  ver=$(sw_vers -productVersion 2>/dev/null); cur=$(mac_key "$ver")
   oclp=0; [ -d "$OCLP_DIR" ] && oclp=1
   printf '+ softwareupdate -l\n'
   list=$(softwareupdate -l 2>&1); lrc=$?
   printf '%s\n' "$list"
   [ "$lrc" = 0 ] || return "$lrc"
-  if ! printf '%s\n' "$list" | grep -q '^\* Label: '; then
-    printf '%s\n' "$list" | grep -q '^ *\* ' || { echo "No updates to install."; return 0; }
-    minor=${ver#*.}; minor=${minor%%.*}
-    case $minor in ''|*[!0-9]*) minor=99 ;; esac
-    if [ "$cur" = 10 ] && [ "$minor" -le 14 ] && [ "$oclp" = 0 ]; then
-      if [ "$mp_rs" = if-required ]; then run_cmd softwareupdate -ia --restart; else run_cmd softwareupdate -ia; fi
-      return
-    fi
-    echo "Not installed: this softwareupdate list cannot be read update by update on macOS ${ver:-(unknown version)}."; return 1
-  fi
+  if printf '%s\n' "$list" | grep -q '^\* Label: '; then
+    rows=$(printf '%s\n' "$list" | awk '
+      /^\* Label: /{ l = substr($0, 10); next }
+      l != "" && /Title: / { t = $0; sub(/^[ \t]*Title: /, "", t); v = t; sub(/,.*/, "", t)
+        if (v ~ /Version: /) { sub(/.*Version: /, "", v); sub(/,.*/, "", v) } else v = ""
+        print l "\t" v "\t" t; l = "" }')
+  elif ! printf '%s\n' "$list" | grep -q '^ *\* '; then echo "No updates to install."; return 0
+  elif [ "${cur%%.*}" = 10 ] && [ "${cur#*.}" -le 14 ] 2>/dev/null; then
+    # before 10.15: "   * <label>", then a tab and "<title> (<version>), <size>K [recommended]"
+    rows=$(printf '%s\n' "$list" | awk '
+      /^ *\* /{ l = $0; sub(/^ *\* /, "", l); next }
+      l != "" && /^\t/ { t = $0; sub(/^\t+/, "", t); v = ""
+        if (t ~ /\([0-9][0-9.]*\)/) { v = t; sub(/.*\(/, "", v); sub(/\).*/, "", v) }
+        sub(/ \(.*/, "", t); print l "\t" v "\t" t; l = "" }')
+  else echo "Not installed: this softwareupdate list cannot be read update by update on macOS ${ver:-(unknown version)}."; return 1; fi
   tab=$(printf '\t')
-  rows=$(printf '%s\n' "$list" | awk '
-    /^\* Label: /{ l = substr($0, 10); next }
-    l != "" && /Title: / { t = $0; sub(/^[ \t]*Title: /, "", t); v = t; sub(/,.*/, "", t)
-      if (v ~ /Version: /) { sub(/.*Version: /, "", v); sub(/,.*/, "", v) } else v = ""
-      print l "\t" v "\t" t; l = "" }')
   set --
   oifs=$IFS; IFS='
 '
@@ -2646,13 +2651,13 @@ mac_patch() {
     l=${row%%"$tab"*}; r=${row#*"$tab"}; v=${r%%"$tab"*}; t=${r#*"$tab"}
     case $l in -*) echo "Skipped $l: a label that starts with - is never passed to softwareupdate."; continue ;; esac
     case "$t $l" in
-      *macOS*)
-        [ -n "$v" ] || { v=$(printf '%s\n' "$t" | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p'); }
+      *macOS*|*"OS X"*)
+        k=$(mac_key "${v:-$t}")
         if [ "$oclp" = 1 ]; then
           echo "Skipped $t: this Mac runs OpenCore Legacy Patcher, and a macOS update removes its Wi-Fi and graphics patches (install it at the Mac, then re-apply the patches)."; continue
-        elif [ -z "$cur" ] || [ -z "$v" ]; then
+        elif [ -z "$cur" ] || [ -z "$k" ]; then
           echo "Skipped $t: its version or this Mac's could not be read, so it might be a new major macOS (install it by hand)."; continue
-        elif [ "${v%%.*}" != "$cur" ]; then
+        elif [ "$k" != "$cur" ]; then
           echo "Skipped $t: a newer major macOS is never installed by this task (upgrade by hand)."; continue
         fi ;;
     esac
@@ -3524,7 +3529,7 @@ inv_mac() {
   if probe 15 os sw_vers && [ "$PRC" = 0 ]; then
     inv_str os_name "$(awk -F':' '$1 ~ /ProductName/ { sub(/^[ \t]+/, "", $2); print $2; exit }' "$PO")" 64
     inv_str os_version "$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 32
-    INV_MJ=$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); split($2, a, "."); print a[1] + 0; exit }' "$PO")
+    INV_MJ=$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); split($2, a, "."); print (a[1] == 10 ? 10 + a[2] / 100 : a[1] + 0); exit }' "$PO")
     inv_str os_build "$(awk -F':' '$1 ~ /BuildVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 48
   else pfail os; fi
   # softwareupdate -l lists updates ("* Label: ..." on 10.15+, "   * name" before).
@@ -3535,7 +3540,7 @@ inv_mac() {
     if [ "$PRC" = 0 ] || grep -q '^ *\* ' "$PO"; then
       inv_num updates_pending "$(grep -c '^ *\* ' "$PO" | tr -d ' ')"
       iu=$(grep '^ *\* ' "$PO" | awk -v mj="${INV_MJ:-0}" '{ ma = 0
-        if ($0 ~ /^ *\* (Label: )?(macOS|OS X)/) { t = $0; sub(/.*(macOS|OS X)[^0-9]*/, "", t); ma = int(t) }
+        if ($0 ~ /^ *\* (Label: )?(macOS|OS X)/) { t = $0; sub(/.*(macOS|OS X)[^0-9]*/, "", t); ma = int(t); if (ma == 10) { sub(/^[0-9]+\./, "", t); ma = 10 + int(t) / 100 } }
         if (mj > 0 && ma > mj) m++; else if (tolower($0) ~ /security|macos|os x/) c++ }
         END { print c + 0 " " m + 0 }')
       inv_num updates_security "${iu% *}"

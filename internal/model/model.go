@@ -1044,6 +1044,7 @@ type HealthMute struct {
 	Level string    `json:"level"`
 	By    string    `json:"by"`
 	At    time.Time `json:"at"`
+	Until time.Time `json:"until"` // the finding shows again after this
 }
 
 // PostureHistoryMax is how many posture reports a device keeps (the latest included).

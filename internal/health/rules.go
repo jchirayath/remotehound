@@ -97,9 +97,16 @@ type Issue struct {
 // MutedIssue is a muted finding with who muted it and when.
 type MutedIssue struct {
 	Issue
-	MutedBy string    `json:"muted_by"`
-	MutedAt time.Time `json:"muted_at"`
+	MutedBy    string    `json:"muted_by"`
+	MutedAt    time.Time `json:"muted_at"`
+	MutedUntil time.Time `json:"muted_until"`
 }
+
+// Mute lengths, in days.
+const (
+	MuteDaysDefault = 90
+	MuteDaysMax     = 365
+)
 
 // Mutable says whether rule is a finding that can be muted on a device: every
 // rule except the security posture ones (posture_*): those are cleared or
@@ -425,8 +432,8 @@ func Evaluate(in Input) Report {
 	if h := in.Health; h != nil && len(h.Muted) > 0 {
 		shown := make([]Issue, 0, len(rep.Issues))
 		for _, i := range rep.Issues {
-			if m, ok := h.Muted[i.Rule]; ok && Mutable(i.Rule) && Rank(i.Level) <= Rank(m.Level) {
-				rep.Muted = append(rep.Muted, MutedIssue{Issue: i, MutedBy: m.By, MutedAt: m.At})
+			if m, ok := h.Muted[i.Rule]; ok && Mutable(i.Rule) && Rank(i.Level) <= Rank(m.Level) && in.Now.Before(m.Until) {
+				rep.Muted = append(rep.Muted, MutedIssue{Issue: i, MutedBy: m.By, MutedAt: m.At, MutedUntil: m.Until})
 				continue
 			}
 			shown = append(shown, i)
