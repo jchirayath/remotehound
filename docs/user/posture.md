@@ -7,7 +7,8 @@ RemoteHound puts the device **at risk**: new sessions to it are refused until an
 clears it.
 
 RemoteHound does not scan anything itself and never changes the machine's protection. It only reads
-what the machine already knows.
+what the machine already knows. To look for malware, signs of unauthorized access and weak settings, run a
+[security scan](security-scan.md): malware it detects follows the same rules below.
 
 ## Turning it on
 

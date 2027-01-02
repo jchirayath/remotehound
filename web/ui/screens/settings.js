@@ -7,6 +7,8 @@
  * Turning health_collect on or off makes or ends the daily system.inventory schedule (server side).
  * Security posture (ADR-0015): posture_collect / posture_interval_hours (an int select) / posture_ignore
  * (one name per line, sent as an array); changing them may ask for a passkey (settings.security).
+ * Security scan (ADR-0025): security_scan_level (an int select) and security_scan_tools (a checkbox per
+ * approved tool, an array compared by value; scan-options.js loads the list).
  * Removed roles_map rows are sent as null (merge-patch delete). 412 → conflict banner + reload.
  * Step-up confirmation (ADR-0009): step_up_policy off | admins | required; the response's step_up
  * member lists admins without a passkey (shown before switching to required) and any recovery.
@@ -31,6 +33,7 @@ import { clientUpdatesCard } from './client-updates-form.js'
 import { clientRolloutPanel } from './client-rollout.js'
 import { geoStatus as geoStatusOf, CREDIT, LICENSE } from '../lib/geo-data.js'
 import { geoRulesPanel } from './geo-rules.js'
+import { scanToolsField } from './scan-options.js'
 import { POSTURE_INTERVALS, parseIgnore } from '../lib/posture-data.js'
 
 /** IP location: where the databases stand, with DB-IP's credit and license. */
@@ -121,6 +124,10 @@ export const SECTIONS = (writable = false, ctx = {}) => [
     { k: 'posture_collect', label: 'Check device security posture', type: 'checkbox' },
     { k: 'posture_interval_hours', label: 'How often', type: 'select', int: true, options: POSTURE_INTERVALS.map(o => ({ value: String(o.value), label: o.label })) },
     { k: 'posture_ignore', label: 'Threat names that never put a device at risk', type: 'lines', mono: true, placeholder: 'PUA:Win32/Presenoker' },
+  ]],
+  ['Security scan', 'What a security scan may do when an admin starts or schedules one (ADR-0025). A scan looks for malware, signs of unauthorized access and weak settings. Scans never start by themselves: start one on a device\'s Health tab, or schedule the task on the Tasks screen. Changing these asks for your passkey when step-up is on.', [
+    { k: 'security_scan_level', label: 'Default level', type: 'select', int: true, options: [{ value: '1', label: 'Level 1, Basic: installs nothing' }, { value: '2', label: 'Level 2, Standard: also scans for malware' }, { value: '3', label: 'Level 3, Deep: also a full scan and more tools' }] },
+    { k: 'security_scan_tools', label: 'Tools a scan may use and install', type: 'scantools' },
   ]],
   ['Location and rate limits', 'Refuse or monitor connections from countries you choose, on the device tunnel and (optionally) the console, and set how many requests one address may make. Your allowlist entries, knock openings and the server\'s break-glass addresses are never blocked. Start with Monitor.', [
     { k: 'geo_mode', label: 'Country rule', type: 'select', options: [{ value: 'off', label: 'Off' }, { value: 'monitor', label: 'Monitor: list who would be blocked' }, { value: 'enforce', label: 'Enforce: block the listed countries' }] },
@@ -224,6 +231,11 @@ export default function render(ctx) {
     const sections = SECTIONS(writable, ctx).map(([title, desc, specs, extra]) => h('section', { class: 'card settings__section', 'aria-labelledby': `s-${specs[0].k}` },
       h('div', { class: 'settings__intro' }, h('h2', { id: `s-${specs[0].k}`, class: 'card__title' }, title), h('p', { class: 'muted' }, desc)),
       h('div', { class: 'settings__fields' }, specs.map(s => {
+        if (s.type === 'scantools') {
+          const tf = scanToolsField({ value: current[s.k], disabled: !writable, signal: ctx.signal, onInput: sync })
+          fields[s.k] = tf
+          return tf.el
+        }
         const f = field({
           id: `settings.${s.k}`, label: s.label, type: s.type === 'group' ? 'select' : s.type === 'lines' ? 'textarea' : s.type || 'text',
           value: s.type === 'lines' ? (current[s.k] || []).join('\n') : s.int ? String(current[s.k] ?? '') : current[s.k], min: s.min, max: s.max,

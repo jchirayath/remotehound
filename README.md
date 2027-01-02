@@ -100,7 +100,8 @@ connected, email alerts, Prometheus metrics, and self-healing jobs on both serve
 
 ### 🩺 Health and posture
 Read-only checks report each machine's updates, disks and its own malware protection. A device whose
-protection reports a threat is put **at risk** and refuses new sessions until an admin clears it.
+protection reports a threat is put **at risk** and refuses new sessions until an admin clears it. An admin can
+also run a **security scan** for malware, signs of unauthorized access and weak settings, at three levels.
 
 </td>
 <td valign="top">
@@ -297,7 +298,7 @@ Threats and mitigations: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Found som
 | `internal/tunnel` | embedded SSH tunnel server |
 | `internal/guac` | Guacamole JSON-auth sealing + integration checks |
 | `internal/{device,enroll,auth,api,web,app}` | domain services, auth, HTTP layer, assembly |
-| `internal/{tasks,health,posture,connections}` | device tasks, health and posture, connection history |
+| `internal/{tasks,health,posture,secscan,connections}` | device tasks, health and posture, security scans, connection history |
 | `internal/{firewall,geo,geoblock,notify,stepup,webauthn,sshca,clientupdate}` | host firewall and knocks, country rules, alerts, passkeys, signed client updates |
 | `internal/setup` | the first-run wizard behind `install.sh` |
 | `web/ui` | the SPA (vanilla ES modules, generated tokens, icon registry, help registry) |

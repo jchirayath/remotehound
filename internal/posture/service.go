@@ -75,6 +75,42 @@ func (s *Service) Ingest(deviceID, runID string, output []byte) {
 	}
 }
 
+// IngestScan takes the confirmed detections of a security.scan report
+// (secscan.Service.OnMalware). It can put the device at risk, by the same
+// policy, ignore list and acknowledgments as a posture report, and never
+// clears anything.
+func (s *Service) IngestScan(deviceID, runID string, threats []model.PostureThreat) {
+	now := s.now()
+	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
+	var added []model.PostureFinding
+	var entered bool
+	err := s.Store.Update(func(st *model.State) error {
+		if _, ok := st.Devices[deviceID]; !ok {
+			return errGone
+		}
+		p := st.DevicePosture[deviceID]
+		if p == nil {
+			p = &model.DevicePosture{DeviceID: deviceID}
+		}
+		added, entered = RecordScan(p, threats, st.Settings, now)
+		if len(added) == 0 {
+			return store.ErrNoChange
+		}
+		st.DevicePosture[deviceID] = p
+		return nil
+	})
+	if errors.Is(err, errGone) || errors.Is(err, store.ErrNoChange) {
+		return
+	}
+	if err != nil {
+		logx.L().ErrorContext(ctx, "Scan detections not applied", logx.Event("device.posture"), logx.Err(err), slog.String("app.task.run_id", runID))
+		return
+	}
+	if entered {
+		s.atRisk(ctx, deviceID, "system", runID, added)
+	}
+}
+
 func (s *Service) atRisk(ctx context.Context, deviceID, by, runID string, fs []model.PostureFinding) {
 	logx.L().WarnContext(ctx, "Device at risk", logx.Event("device.posture_at_risk"), slog.String("app.by", by), slog.Any("app.findings", findingNames(fs)))
 	s.Audit.Record(ctx, "device.posture_at_risk", audit.Success, "device:"+deviceID, map[string]any{"device_id": deviceID, "by": by,

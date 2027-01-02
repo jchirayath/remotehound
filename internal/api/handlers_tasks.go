@@ -133,7 +133,7 @@ type runView struct {
 }
 
 func (s *Server) toRunView(st *model.State, r *model.TaskRun) runView {
-	v := runView{TimeoutSeconds: tasks.RunTimeout(r.Task), ID: r.ID, ScheduleID: r.ScheduleID, Task: r.Task, Params: r.Params, DeviceID: r.DeviceID, DeviceName: r.DeviceID,
+	v := runView{TimeoutSeconds: tasks.RunTimeout(r.Task, r.Params), ID: r.ID, ScheduleID: r.ScheduleID, Task: r.Task, Params: r.Params, DeviceID: r.DeviceID, DeviceName: r.DeviceID,
 		Status: r.Status, Reason: r.Reason, ExitCode: r.ExitCode, Deadline: r.Deadline, CreatedAt: r.CreatedAt, SentAt: r.SentAt,
 		FetchedAt: r.FetchedAt, FinishedAt: r.FinishedAt, RetryOf: r.RetryOf, HasOutput: r.HasOutput, OutputTruncated: r.Truncated}
 	if v.Params == nil {
@@ -435,6 +435,13 @@ func (s *Server) getTaskRun(w http.ResponseWriter, r *http.Request) {
 	// for those who may read logs (admins) only.
 	if def := tasks.Lookup(out.Task); def != nil && def.AdminOutput && !authz.Can(a, authz.LogsRead, authz.Any) {
 		hidden := "(The output of " + def.Title + " is shown to admins only: log entries may contain personal data.)"
+		out.Output = &hidden
+		writeJSON(w, http.StatusOK, out, nil)
+		return
+	}
+	// A security scan's output has its own permission (ADR-0025).
+	if out.Task == tasks.ScanTask && !authz.Can(a, authz.DeviceScan, authz.Any) {
+		hidden := "(The output of a security scan is shown to admins only: it may contain personal data.)"
 		out.Output = &hidden
 		writeJSON(w, http.StatusOK, out, nil)
 		return

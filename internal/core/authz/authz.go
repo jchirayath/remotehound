@@ -79,6 +79,11 @@ const TerminalUse = "terminal.use"
 // it anyway while it is at risk (ADR-0015). Admins only.
 const DevicePosture = "device.posture"
 
+// DeviceScan: read a device's security scan report and the output of its
+// security.scan runs, which name people, addresses and files (ADR-0025).
+// Admins only.
+const DeviceScan = "device.scan"
+
 // grants per role. Group scoping is applied on top for non-admins.
 var grants = map[string][]string{
 	model.RoleViewer: {
@@ -95,13 +100,13 @@ var grants = map[string][]string{
 		SessionRead, SessionReadAll, SessionShare, SessionTerminate, RecordingRead, SettingsRead, SettingsWrite, IntegrationRead,
 		IntegrationTest, AuditRead, DebugRead, DebugWrite, LogsRead, JobRun, ServicesRead, ServicesControl,
 		FirewallRead, FirewallWrite, TasksRead, TasksRun, TasksManageScripts,
-		ProvisioningManage, DevicePosture, DeviceMoveSharedLogin, TerminalUse,
+		ProvisioningManage, DevicePosture, DeviceScan, DeviceMoveSharedLogin, TerminalUse,
 	},
 }
 
 // groupScoped actions are limited to the actor's groups unless admin.
 var groupScoped = map[string]bool{
-	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true, DevicePosture: true, DeviceMoveSharedLogin: true,
+	DeviceRead: true, DeviceUpdate: true, DeviceConnect: true, DeviceDelete: true, DeviceCertificates: true, DevicePasskeyLogin: true, DevicePosture: true, DeviceScan: true, DeviceMoveSharedLogin: true,
 	EnrollmentCreate: true, EnrollmentRead: true, EnrollmentDelete: true,
 	TasksRead: true, TasksRun: true,
 }

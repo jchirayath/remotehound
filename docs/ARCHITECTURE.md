@@ -112,7 +112,9 @@ browser in by a one-time handoff from the console and re-checks the console sess
     [ADR-0015](adr/0015-device-posture.md)). Read-only catalog tasks report an inventory and the machine's
     own malware and OS protections; the server never trusts them as sent, evaluates its own rules, and a
     reported threat puts the device **at risk**: new sessions are refused until an admin clears it with
-    a passkey.
+    a passkey. A **security scan** ([ADR-0025](adr/0025-security-scan.md)) looks further, at level 1, 2 or 3,
+    and may install approved tools on the device; its report is for admins, and only confirmed malware puts
+    the device at risk.
 14. **Provisioning codes** ([ADR-0011](adr/0011-provisioning-codes.md)): reusable, bounded codes for
     unattended enrollment from build scripts.
 15. **SSH sign-in with a passkey** ([ADR-0012](adr/0012-ssh-passkey-sign-in.md)): a per-device CA
@@ -182,6 +184,7 @@ internal/connections/       connection history: records per device, server runni
 internal/presence/          device came online / went offline notices for devices that ask for them
 internal/health/            device health: inventory parsing, health and posture rules, fleet summary (ADR-0010)
 internal/posture/           security posture reports, policy and the at-risk (quarantine) state machine (ADR-0015)
+internal/secscan/           security scan reports: checks, approved tools, levels, parsing, comparison (ADR-0025)
 internal/tasks/             device tasks: catalog, schedules, runs, the broker for task-fetch over the tunnel (ADR-0007)
 internal/clientsign/        signing and checking a client version (`client-sign`, `client-verify`; ADR-0013)
 internal/clientupdate/      which signed client version a catalog device is offered (ADR-0013)
@@ -245,6 +248,7 @@ All records carry `id` (opaque, prefixed), `created_at`, `updated_at` (RFC 3339 
 | `task_schedules`, `task_runs`, `task_scripts`, `task_sets` | catalog or custom task, targets, schedule; one run per occurrence × device | ADR-0007. |
 | `client_rollouts` (`rol_…`) | one signed client version going out by itself: phase, soak start, batch, pause, and each device it started an update on (wave, state) | ADR-0023. At most 10; each wave is a `task_schedules` entry with `system: client_update`. |
 | `device_health`, `device_posture` | the latest inventory and posture report per device, history, at-risk state | ADR-0010, ADR-0015. |
+| `device_scans` | the last 5 security scan reports per device | ADR-0025. |
 | `provisioning_codes` | hashed reusable code, OS, group, maximum uses, expiry, task-level cap | ADR-0011. |
 | `settings` (singleton) | see §8 | ETag-protected; every change is audited. |
 | `sign_ins` | the sign-in ledger: hashed session ID → user, issued at; per-user eviction marks | ADR-0018. Newest 50 sessions per user; pruned past the absolute session limit. |

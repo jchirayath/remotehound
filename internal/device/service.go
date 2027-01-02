@@ -664,7 +664,7 @@ func healthInput(st *model.State, d *model.Device, since **time.Time) health.Inp
 	} else {
 		cs = health.CollectSince(st)
 	}
-	return health.Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: time.Now().UTC(), CollectSince: cs, Posture: st.DevicePosture[d.ID]}
+	return health.Input{Device: d, Health: st.DeviceHealth[d.ID], Settings: st.Settings, Now: time.Now().UTC(), CollectSince: cs, Posture: st.DevicePosture[d.ID], Scan: st.DeviceScans[d.ID]}
 }
 
 // groupPeers: devices in the same group. Duplicates are only looked for there,
@@ -1225,6 +1225,7 @@ func RemoveFromState(st *model.State, id string) {
 	}
 	delete(st.DeviceHealth, id)  // its inventories (ADR-0010)
 	delete(st.DevicePosture, id) // its posture reports (ADR-0015)
+	delete(st.DeviceScans, id)   // its security scan reports (ADR-0025)
 	for k, kc := range st.KnockCreds {
 		if kc.DeviceID == id {
 			delete(st.KnockCreds, k)

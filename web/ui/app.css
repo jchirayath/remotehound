@@ -946,6 +946,18 @@ dialog::backdrop { background: color-mix(in srgb, var(--color-surface-inverse) 4
 .health-issue__head { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
 .health-issue__why { font-size: var(--font-size-sm); }
 .health-issue .btn { align-self: flex-start; }
+/* Security scan (ADR-0025): severity by icon and words; the border only reinforces them. */
+.scan-check--danger { border-left-color: var(--color-status-danger); }
+.scan-check--warning { border-left-color: var(--color-status-warning); }
+.scan-check--info { border-left-color: var(--color-status-info); }
+.scan-area summary { display: list-item; line-height: var(--touch); }
+.scan-area__title { font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
+.scan-subjects, .scan-coverage { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xs); }
+.scan-subject, .scan-coverage li { display: flex; align-items: center; gap: var(--space-xxs) var(--space-sm); flex-wrap: wrap; min-width: 0; }
+.scan-subject .wrap { min-width: 0; }
+.scan-coverage li { padding-block: var(--space-xs); border-bottom: var(--hairline); }
+.scan-coverage__area { font-weight: var(--font-weight-semibold); }
+.scan-coverage__why { flex-basis: 100%; color: var(--color-text-muted); font-size: var(--font-size-sm); }
 .health-history { margin: 0; padding-left: var(--space-lg); display: flex; flex-direction: column; gap: var(--space-xs); }
 .health-summary { display: flex; flex-direction: column; gap: var(--space-md); }
 .health-summary__counts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-sm); }

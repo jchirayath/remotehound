@@ -1117,6 +1117,58 @@ type DevicePosture struct {
 	ClearedBy string               `json:"cleared_by,omitempty"`
 }
 
+// ScanHistoryMax is how many security.scan reports a device keeps (ADR-0025).
+const ScanHistoryMax = 5
+
+// ScanFinding is one finding of a security scan as the server validated it
+// (CLIENT_PROTOCOL §12.15). Subject may name a person, an address or a file,
+// so it is shown to admins only and never logged or audited.
+type ScanFinding struct {
+	ID       string     `json:"id"`
+	Subject  string     `json:"subject"`
+	Severity string     `json:"severity,omitempty"` // tool checks only; the others' is the server's table
+	Count    int        `json:"count,omitempty"`
+	LastAt   *time.Time `json:"last_at,omitempty"`
+}
+
+// ScanCover is how much of one area a scan looked at.
+type ScanCover struct {
+	Area   string `json:"area"`
+	Status string `json:"status"` // ok | partial | unavailable | skipped
+	Reason string `json:"reason,omitempty"`
+}
+
+// ScanTool is an approved tool a scan used.
+type ScanTool struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+// ScanReport is one security.scan result.
+type ScanReport struct {
+	RunID       string        `json:"run_id"`
+	CollectedAt time.Time     `json:"collected_at"`
+	StartedAt   *time.Time    `json:"started_at,omitempty"`
+	Level       int           `json:"level"`
+	WindowDays  int           `json:"window_days,omitempty"`
+	Baseline    string        `json:"baseline,omitempty"` // new | known
+	Tools       []ScanTool    `json:"tools,omitempty"`
+	Coverage    []ScanCover   `json:"coverage"`
+	Findings    []ScanFinding `json:"findings,omitempty"` // worst first
+	LynisIndex  *int          `json:"lynis_index,omitempty"`
+	Files       *int64        `json:"files,omitempty"`
+	Capped      bool          `json:"capped,omitempty"`
+	Ended       bool          `json:"ended,omitempty"` // its end line arrived
+	Dropped     []string      `json:"dropped,omitempty"`
+}
+
+// DeviceScan is a device's security scan reports, newest first, at most
+// ScanHistoryMax.
+type DeviceScan struct {
+	DeviceID string       `json:"device_id"`
+	Reports  []ScanReport `json:"reports"`
+}
+
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).
 type Settings struct {
 	Meta
@@ -1198,6 +1250,11 @@ type Settings struct {
 	PostureCollect       bool     `json:"posture_collect"`
 	PostureIntervalHours int      `json:"posture_interval_hours"`
 	PostureIgnore        []string `json:"posture_ignore"`
+	// Security scan (ADR-0025). SecurityScanLevel: the level of a scan started
+	// without one (1, 2 or 3). SecurityScanTools: the approved tools a scan may
+	// use; nil (never set) means all, an empty list none (secscan.Allowed).
+	SecurityScanLevel int      `json:"security_scan_level"`
+	SecurityScanTools []string `json:"security_scan_tools"`
 	// Device online/offline alerts (internal/presence): "came online" only
 	// after the device was offline at least AlertOnlineAfterMinutes; "went
 	// offline" only once it stayed offline AlertOfflineAfterMinutes (also the
@@ -1375,6 +1432,7 @@ func (s *Settings) HealthDefaults() {
 	def(&s.HealthSecurityCritDays, 14)
 	def(&s.HealthInventoryStaleDays, 3)
 	def(&s.PostureIntervalHours, 6)
+	def(&s.SecurityScanLevel, 1)
 	if s.PostureIgnore == nil {
 		s.PostureIgnore = []string{}
 	}
@@ -1541,6 +1599,8 @@ type State struct {
 	DeviceHealth map[string]*DeviceHealth `json:"device_health"`
 	// DevicePosture: per device, posture reports and quarantine (ADR-0015).
 	DevicePosture map[string]*DevicePosture `json:"device_posture"`
+	// DeviceScans: per device, its last security scan reports (ADR-0025).
+	DeviceScans map[string]*DeviceScan `json:"device_scans"`
 	// ProvisioningCodes (ADR-0011), keyed by ID; added like the task maps.
 	ProvisioningCodes map[string]*ProvisioningCode `json:"provisioning_codes"`
 	// SignIns: the sign-in ledger (ADR-0018). Nil until the first start of a
@@ -1737,6 +1797,7 @@ func NewState() *State {
 		TaskSets:        map[string]*TaskSet{},
 		DeviceHealth:    map[string]*DeviceHealth{},
 		DevicePosture:   map[string]*DevicePosture{},
+		DeviceScans:     map[string]*DeviceScan{},
 
 		ProvisioningCodes: map[string]*ProvisioningCode{},
 	}

@@ -161,6 +161,17 @@ See [Device health](health.md).
 
 Changing any of these asks for your passkey when step-up is on. See [Device security posture](posture.md).
 
+## Security scan
+
+- **Default level** is the level the Run dialog starts with: 1 Basic (installs nothing), 2 Standard or 3 Deep.
+  Whoever starts or schedules a scan can choose another.
+- **Tools a scan may use and install**: one checkbox for each approved tool, with what it is for, its license
+  and where it runs. All are allowed at first. Without a tool, its part of the scan is reported as not
+  checked. A change applies at once, also to scans already scheduled or waiting.
+
+These settings start no scan. Changing them asks for your passkey when step-up is on. See
+[Security scan](security-scan.md).
+
 ## Location and rate limits
 
 Refuse, or first just watch, connections from countries you choose. A country rule removes background scanning and noise; it is not a lock. VPNs and cloud servers in other countries walk straight past it, so keys, passkeys and sign-in stay what keeps people out.

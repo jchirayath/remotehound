@@ -144,6 +144,8 @@ type Input struct {
 	CollectSince *time.Time
 	// Posture: the device's posture reports and quarantine (ADR-0015); may be nil.
 	Posture *model.DevicePosture
+	// Scan: the device's security scan reports (ADR-0025); may be nil.
+	Scan *model.DeviceScan
 }
 
 // CollectSince returns when the live health collection schedule was created,
@@ -368,6 +370,9 @@ func Evaluate(in Input) Report {
 
 	// Security posture (ADR-0015).
 	postureIssues(in, &set, now, add)
+
+	// Security scan (ADR-0025).
+	scanIssues(in.Scan, add)
 
 	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
 	if len(rep.Issues) > 0 {

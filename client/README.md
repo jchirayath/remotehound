@@ -19,7 +19,8 @@ opened on the device.
 
 `bootstrap.sh` also writes `remotehound-tasks`, the device task runner (ADR-0007, protocol §12), and
 `tasks.conf`, which holds this computer's task level: `off` (default), `catalog` (the built-in
-maintenance tasks, plus the read-only `system.inventory`, `logs.errors` and `security.posture`) or `custom` (also
+maintenance tasks, the read-only `system.inventory`, `logs.errors` and `security.posture`, and from client v18
+`security.scan`, which may install its pinned tools in `<folder>/tools/`, §12.15) or `custom` (also
 admin-written scripts). Only root on the device sets it — at
 enrolment by passing `-s -- --tasks=catalog` to the `sudo sh` that runs the script, or later with
 `sudo sh "<folder>/remotehound-tasks" enable catalog|custom`, `disable`, `pause`, `resume`. The server
@@ -51,7 +52,7 @@ account after a passkey confirmation, without its password. The server can never
 
 `bootstrap.ps1` (client v6) writes `remotehound-tasks.ps1` and `tasks.conf` for an Administrator
 install (protocol §12.9). Levels `off` (default) and `catalog` only: `software.install` and
-`software.update` with Chocolatey, `system.restart`, and the read-only `logs.errors` (§12.11) and `security.posture` (§12.13). Set at enrolment with
+`software.update` with Chocolatey, `system.restart`, the read-only `logs.errors` (§12.11) and `security.posture` (§12.13), and from client v13 `security.scan` (§12.15). Set at enrolment with
 `$env:RH_TASKS = 'catalog'` in the Administrator PowerShell before the `irm … | iex` line, or later
 with `powershell -ExecutionPolicy Bypass -File "<folder>\remotehound-tasks.ps1" enable catalog`,
 `disable`, `pause`, `resume`, `status`, `history`. Tests: `test/tasks_ps1.ps1` (run by `run.sh` under

@@ -85,7 +85,15 @@ func Record(p *model.DevicePosture, rep model.PostureReport, set model.Settings,
 	}
 	latest := p.History[0]
 	p.Latest = &latest
-	for _, t := range rep.Threats {
+	return RecordScan(p, rep.Threats, set, now)
+}
+
+// RecordScan applies the policy to detections alone: those of a posture
+// report (Record) or the confirmed ones of a security scan (ADR-0025 §5). A
+// scan is not a posture report, so the latest report and the history stay as
+// they are. No detections change nothing.
+func RecordScan(p *model.DevicePosture, threats []model.PostureThreat, set model.Settings, now time.Time) (added []model.PostureFinding, entered bool) {
+	for _, t := range threats {
 		if !Quarantines(t, set, now) {
 			continue
 		}

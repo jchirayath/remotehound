@@ -79,7 +79,10 @@ type Service struct {
 	// finished done (ADR-0015); a posture line in any other task's output is
 	// never handed over.
 	OnPosture func(deviceID, runID string, output []byte)
-	Now       func() time.Time
+	// OnScan receives the raw output of a security.scan run that finished
+	// done (ADR-0025), and of no other task.
+	OnScan func(deviceID, runID string, output []byte)
+	Now    func() time.Time
 
 	tickMu sync.Mutex
 	denyMu sync.Mutex
@@ -458,6 +461,9 @@ func (s *Service) prepare(a *authz.Actor, in ScheduleInput, operatorsRun bool) (
 	if in.Secret != "" && !def.HasSecret() {
 		fe = append(fe, apierr.FieldError{Pointer: "/secret", Code: "UNKNOWN", Detail: "This task takes no password."})
 	}
+	if v, given := in.Params[toolsParam]; given && v == "" && def.Name == ScanTask {
+		params[toolsParam] = "" // asked for no tools, which is not the same as not saying (scan.go)
+	}
 	fe = append(fe, validWhen(&in.When, now, def)...)
 	if in.Concurrency < 0 || in.Concurrency > 1000 {
 		fe = append(fe, apierr.FieldError{Pointer: "/concurrency", Code: "OUT_OF_RANGE", Detail: "0 (no limit) to 1000."})
@@ -514,6 +520,7 @@ func checkState(st *model.State, sch *model.TaskSchedule, fe []apierr.FieldError
 	if len(fe2) > 0 {
 		return apierr.Validation(fe2)
 	}
+	sch.Params = scanParams(sch.Task, sch.Params, &st.Settings)
 	// Operators: every device the target names must be one they can see.
 	if scope := sch.ScopeGroups; scope != nil {
 		devs, missing := resolve(st, sch.Target, nil, nil)
@@ -881,7 +888,7 @@ func (s *Service) Retry(ctx context.Context, a *authz.Actor, id string, operator
 			win = sch.When.WindowMinutes
 		}
 		nr := &model.TaskRun{Meta: model.Meta{ID: ids.New("run"), CreatedAt: now, UpdatedAt: now, Version: 1}, ScheduleID: r.ScheduleID,
-			DeviceID: d.ID, GroupID: d.GroupID, Task: r.Task, Params: r.Params, ScriptID: r.ScriptID, ScriptVersion: r.ScriptVersion,
+			DeviceID: d.ID, GroupID: d.GroupID, Task: r.Task, Params: scanParams(r.Task, r.Params, &st.Settings), ScriptID: r.ScriptID, ScriptVersion: r.ScriptVersion,
 			Status: model.RunPending, Occurrence: now, Deadline: now.Add(time.Duration(win) * time.Minute), RetryOf: r.ID}
 		if ok, why := Eligible(d, def, &st.Settings); !ok {
 			nr.Status, nr.Reason, nr.FinishedAt = model.RunNotEligible, why, &now
@@ -969,7 +976,7 @@ func (s *Service) Tick(ctx context.Context) error {
 			}
 			mk := func(devID, groupID string) *model.TaskRun {
 				r := &model.TaskRun{Meta: model.Meta{ID: ids.New("run"), CreatedAt: now, UpdatedAt: now, Version: 1}, ScheduleID: sch.ID,
-					DeviceID: devID, GroupID: groupID, Task: sch.Task, Params: sch.Params, ScriptID: sch.ScriptID, ScriptVersion: sch.ScriptVersion,
+					DeviceID: devID, GroupID: groupID, Task: sch.Task, Params: scanParams(sch.Task, sch.Params, &st.Settings), ScriptID: sch.ScriptID, ScriptVersion: sch.ScriptVersion,
 					Status: model.RunPending, Occurrence: occ, Deadline: deadline}
 				st.TaskRuns[r.ID] = r
 				return r
@@ -1351,7 +1358,7 @@ func revalidatePlan(st *model.State, now time.Time) revalidation {
 				p.end = append(p.end, runEnd{r.ID, model.RunNotEligible, why})
 			}
 		case model.RunRunning:
-			timeout := RunTimeout(r.Task)
+			timeout := RunTimeout(r.Task, r.Params)
 			if r.FetchedAt != nil && now.After(r.FetchedAt.Add(time.Duration(timeout)*time.Second+lostAfter)) {
 				p.end = append(p.end, runEnd{r.ID, model.RunInterrupted, "no result from the device within the task's time limit plus 6 hours"})
 			}
@@ -1597,7 +1604,10 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 			return nil // commit the refusal; the device gets not-found
 		}
 		p = payload{RunID: r.ID, Task: r.Task, Params: r.Params, DeadlineUnix: r.Deadline.Unix(), Deadline: r.Deadline.Format(time.RFC3339),
-			TimeoutSeconds: def.TimeoutSeconds}
+			TimeoutSeconds: RunTimeout(r.Task, r.Params)}
+		if r.Task == ScanTask {
+			p.Params = scanPayload(r.Params, &st.Settings)
+		}
 		if p.Params == nil {
 			p.Params = map[string]string{}
 		}
@@ -1666,6 +1676,9 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 	meta := map[string]any{"device_id": deviceID, "task": task}
 	if p.Task == signedUpdateTask {
 		meta["client_version"], meta["manifest"], meta["key_id"] = offered.Version, clientupdate.AuditHash(offered), offered.KeyID
+	}
+	if p.Task == ScanTask { // what may be installed on the device
+		meta["level"], meta["tools"] = p.Params["level"], p.Params[toolsParam]
 	}
 	s.Audit.Record(ctx, "task.run_fetch", audit.Success, "task_run:"+runID, meta)
 	return json.Marshal(p)
@@ -1743,9 +1756,21 @@ func boundOutput(raw []byte, max int) ([]byte, bool) {
 // final run is acknowledged and ignored).
 func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	now := s.now()
+	// A security scan's report is never stored as output (scan.go). The run's
+	// task comes from the server's own record, whatever status was sent;
+	// OnScan below still gets the original bytes.
+	isScan := false
+	s.Store.View(func(st *model.State) {
+		r, ok := st.TaskRuns[runID]
+		isScan = ok && r.DeviceID == deviceID && r.Task == ScanTask
+	})
+	keep := res.Output
+	if isScan {
+		keep = storedScanOutput(keep)
+	}
 	// RedactText, not Redact: Redact is for log fields (first 8 KiB, one line),
 	// which dropped the result lines a task prints last.
-	raw, cut := boundOutput(res.Output, 2*maxOutput)
+	raw, cut := boundOutput(keep, 2*maxOutput)
 	res.Truncated = res.Truncated || cut
 	out := logx.RedactText(strings.ToValidUTF8(string(raw), "?"))
 	if len(out) > maxOutput {
@@ -1810,6 +1835,9 @@ func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	}
 	if r0.Task == PostureTask && res.Status == model.RunDone && s.OnPosture != nil {
 		s.OnPosture(deviceID, runID, res.Output)
+	}
+	if r0.Task == ScanTask && res.Status == model.RunDone && s.OnScan != nil {
+		s.OnScan(deviceID, runID, res.Output)
 	}
 	return nil
 }

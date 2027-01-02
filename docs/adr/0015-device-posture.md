@@ -256,7 +256,8 @@ looks like a path (§3). Visible to everyone with `device.read`, like health fac
    quarantine. *(Changed from the proposal.)*
 9. **A re-enrolled machine starts at risk** when the new entry matches the quarantined one (same serial number, or
    same hostname and OS), so re-enrolling cannot clear a quarantine.
-10. **`security.scan` comes later**, with its own design and review.
+10. **`security.scan` comes later**, with its own design and review. *(Carried out by
+    [ADR-0025](0025-security-scan.md), 2027-01-01, which also lets that task install approved tools.)*
 
 ## As built (server side)
 Differences from the decision above, found while building the server part (the client part, v10 and

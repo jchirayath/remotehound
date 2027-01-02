@@ -17,6 +17,7 @@
  * where a catalog task fixes it (prefilled Run dialog), the latest inventory facts and the history.
  * Security posture (ADR-0015), on the Health tab: GET /devices/{id}/posture; admins (device.posture)
  * POST /posture/clear {note} (passkey every time, via lib/api.js) and /posture/quarantine {note}.
+ * Security scan (ADR-0025), on the Health tab, admins only (device.scan): device-scan.js.
  * A device at risk shows a banner, and Connect is refused; admins may "Connect anyway"
  * (posture_override: true, passkey every time).
  * Connections tab (ADR-0016): the timeline and list of connections (device-connections.js; ?range=).
@@ -44,6 +45,7 @@ import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { reinstallCard } from './device-reinstall.js'
+import { scanSection } from './device-scan.js'
 import { extraServicesSection } from './device-extra-services.js'
 import { terminalSection } from './device-terminal.js'
 import { publicLinksController } from './device-public-links.js'
@@ -776,7 +778,9 @@ export default function render(ctx) {
   function healthTab(panel) {
     const posture = h('div', { class: 'posture' })
     const region = h('div', { class: 'health' })
-    append(panel, posture, region)
+    const scan = can('device.scan') ? h('div', { class: 'scan' }) : null
+    append(panel, posture, scan, region)
+    if (scan) scanSection(scan, device, ctx.signal)
     load(posture, {
       load: () => api.get(`${path}/posture`, null, { signal: ctx.signal }).then(r => r.data),
       render: (rep) => postureCards(rep),

@@ -25,6 +25,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/rollout"
+	"github.com/jchirayath/remotehound/internal/secscan"
 	"github.com/jchirayath/remotehound/internal/tasks"
 )
 
@@ -84,6 +85,10 @@ func (a *App) registerJobs() {
 	a.Jobs.Register(jobs.Job{
 		Name: posture.JobName, Description: "Device posture: keeps the security posture check schedule in line with Settings, and drops the posture records of deleted devices.",
 		Interval: 15 * time.Minute, Timeout: time.Minute, Run: a.Posture.Sync,
+	})
+	a.Jobs.Register(jobs.Job{
+		Name: secscan.JobName, Description: "Security scans: drops the scan reports of deleted devices (each device keeps its last 5).",
+		Interval: time.Hour, Timeout: time.Minute, Run: a.Scans.Prune,
 	})
 	a.Jobs.Register(jobs.Job{
 		Name: tasks.RetentionJob, Description: "Deletes finished device task runs and their output older than the task output retention setting (default 90 days).",

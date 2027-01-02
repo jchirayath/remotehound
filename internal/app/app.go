@@ -43,6 +43,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/presence"
 	"github.com/jchirayath/remotehound/internal/rollout"
+	"github.com/jchirayath/remotehound/internal/secscan"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -75,6 +76,7 @@ type App struct {
 	Rollouts *rollout.Service
 	Health   *health.Service
 	Posture  *posture.Service
+	Scans    *secscan.Service
 	Presence *presence.Watcher
 	History  *connections.Recorder
 	Geo      *geo.Service
@@ -240,6 +242,10 @@ func New(cfg *config.Config) (*App, error) {
 	// policy applied, and findings quarantine the device.
 	pst := &posture.Service{Store: st, Audit: aud, Tasks: tks}
 	tks.OnPosture = pst.Ingest
+	// Security scans (ADR-0025): reports are parsed and stored; confirmed
+	// malware goes to the posture policy, nothing else quarantines.
+	scn := &secscan.Service{Store: st, Audit: aud, OnMalware: pst.IngestScan}
+	tks.OnScan = scn.Ingest
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)
@@ -283,7 +289,7 @@ func New(cfg *config.Config) (*App, error) {
 		map[string][]byte{"guacamole key (resolved)": sec.GuacJSONKey.Bytes(), "proxy secret (resolved)": sec.ProxySecret.Bytes()}); err != nil {
 		return nil, fmt.Errorf("integrity: %w", err)
 	}
-	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Rollouts: rol, Health: hl, Posture: pst, Presence: pres, History: hist}
+	a := &App{Geo: gs, Cfg: cfg, Store: st, Audit: aud, Secrets: sec, Tunnel: tun, Devices: devs, Enroll: enr, Guac: checker, Jobs: reg, Firewall: fw, Notifier: nt, Tasks: tks, Rollouts: rol, Health: hl, Posture: pst, Scans: scn, Presence: pres, History: hist}
 	a.registerJobs()
 
 	srv := &api.Server{ClientFiles: blobs, Geo: gs, GeoGate: gate, Store: st, Audit: aud, Auth: authn, Devices: devs, Enroll: enr, Tunnel: tun, Guac: checker, Jobs: reg,
@@ -316,6 +322,7 @@ func New(cfg *config.Config) (*App, error) {
 	srv.Rollouts = rol
 	srv.Health = hl
 	srv.Posture = pst
+	srv.Scans = scn
 	srv.History = hist
 	srv.ProxyLogoutURL, srv.IdPLogoutURL, srv.ProjectURL = cfg.ProxyLogoutURL, cfg.IdPLogoutURL, cfg.ProjectURL
 	srv.Services = &services.Sources{

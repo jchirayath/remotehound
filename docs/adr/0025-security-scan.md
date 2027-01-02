@@ -48,6 +48,9 @@ not covered; the rest of the scan goes on.
 | `trivy` | Trivy | GitHub release, pinned | Apache-2.0 | Linux |
 | `hayabusa` | Hayabusa and its rules | GitHub release, pinned | AGPL-3.0 | Windows |
 
+Hayabusa stays at 4.5.1 until the maintainer decides on the new license: from 4.5.2 on it is under the Reciprocal Public
+License 1.5, and this ADR approved AGPL-3.0.
+
 Devices download from the publisher; RemoteHound redistributes nothing. A pinned version is at least 14 days old when it
 is chosen. Tools live in `tools/` in the client's root-only folder, are checked again (SHA-256 of what is executed)
 before every run, and go with the uninstaller. ClamAV from a Linux distribution stays, like any package.
@@ -76,7 +79,8 @@ policy; the console says so before a level 2 scan.
 Findings hold user names, addresses and file paths, which posture reports never do. So the report and the run's output are
 for admins (new permission `device.scan`), within the group rules (404 for another group, then 403). The Health view shows
 everyone who can see the device only the number of findings. The server keeps the last 5 reports of a device and deletes
-them with it. File contents, command lines, hashes of user files and raw log lines never leave the device.
+them with it. It removes the report lines from the run's output before storing it, whatever the run's status, so no finding
+stays behind under task output retention. File contents, command lines, hashes of user files and raw log lines never leave the device.
 
 ### 7. Coverage is part of the result
 Every area reports `ok`, `partial`, `unavailable` or `skipped` with a reason. A report without its end line, or with an area
@@ -88,10 +92,10 @@ that is not `ok`, is shown as incomplete, never as "no findings".
 | S11 | A compromised device reports a clean scan | Advisory; never clears a quarantine; stated on the card and in the docs |
 | T7 | A tampered or replaced tool download runs as root | Pinned size and SHA-256 in the signed client; HTTPS only; root-only folder; checked again before each run |
 | T8 | A scanned file or log line forges a finding | Tool output is parsed, never echoed; report lines carry the run ID; fields are allow-listed on the device and on the server |
-| E8 | A compromised server uses the scan to run code | It can send only a level and known tool IDs |
-| D6 | A scan exhausts the machine | Low CPU and disk priority, a time budget per part, size caps, free-space check |
-| I9 | Findings leak personal data | `device.scan` is admin-only, 5 reports kept, no contents or command lines |
-| E9 | A malicious file attacks a parser running as root | Maintained, pinned tools; time and memory limits; level 1 runs none. Accepted for levels 2 and 3 and stated in the docs |
+| E14 | A compromised server uses the scan to run code | It can send only a level and known tool IDs |
+| D7 | A scan exhausts the machine | Low CPU and disk priority, a time budget per part, size caps, free-space check |
+| I10 | Findings leak personal data | `device.scan` is admin-only, 5 reports kept and none in the stored output, no contents or command lines |
+| E15 | A malicious file attacks a parser running as root | Maintained, pinned tools; time and memory limits; level 1 runs none. Accepted for levels 2 and 3 and stated in the docs |
 
 ## Alternatives
 - **Wazuh or osquery.** Continuous monitoring, but a second agent (and a server for Wazuh) on every device.

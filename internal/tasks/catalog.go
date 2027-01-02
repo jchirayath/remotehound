@@ -16,6 +16,7 @@ import (
 
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/model"
+	"github.com/jchirayath/remotehound/internal/secscan"
 )
 
 // Param is one parameter of a catalog task (all values are strings on the wire).
@@ -103,6 +104,10 @@ const LogsErrorsTask = "logs.errors"
 // CLIENT_PROTOCOL §12.13).
 const PostureTask = "security.posture"
 
+// ScanTask is the security scan (ADR-0025, CLIENT_PROTOCOL §12.15). Its time
+// limit depends on its level (RunTimeout).
+const ScanTask = "security.scan"
+
 var (
 	unixOS = []string{"macos", "linux"}
 	allOS  = []string{"macos", "linux", "windows"}
@@ -175,6 +180,16 @@ var Catalog = []Def{
 	{Name: PostureTask, Title: "Check security posture", Description: "Reads what the machine's own protection already knows: Microsoft Defender's state and detections on Windows, the XProtect version and the OS protections on macOS, ClamAV, rkhunter and chkrootkit on Linux where installed, and the firewall and disk encryption. A detection the server's policy treats as a finding marks the device at risk. Reads only; never scans or changes anything.",
 		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, ReadOnly: true, TimeoutSeconds: 300, Recurring: true,
 		MinClient: map[string]int{"macos": 10, "linux": 10, "windows": 6}},
+	// Not read-only (ADR-0025): levels 2 and 3 may install approved tools, so
+	// it needs step-up. Findings name people, addresses and files: AdminOutput.
+	// Without a level, scanParams fills in the one from Settings.
+	{Name: ScanTask, Title: "Security scan", Description: "Looks for signs of unauthorized access, programs that start by themselves, weak settings and, from level 2, malware. Level 1 uses what the system has; levels 2 and 3 may install the approved tools that Settings allows. On Windows, Microsoft Defender may quarantine what it finds, by its own policy; RemoteHound removes nothing. Confirmed malware marks the device at risk. The results are shown to admins only.",
+		Tab: "targeted", Level: model.TaskLevelCatalog, OS: allOS, Idempotent: true, AdminOutput: true, TimeoutSeconds: secscan.Timeout(1), Recurring: true,
+		MinClient: map[string]int{"macos": 18, "linux": 18, "windows": 13},
+		Params: []Param{
+			{Name: "level", Label: "Level (left out: the one in Settings)", Type: "enum", Enum: []string{"1", "2", "3"}},
+			{Name: "tools", Label: "Approved tools (left out: every tool Settings allows)", Type: "set", Pattern: setPattern, Choices: scanToolChoices(), MaxItems: setMaxItems},
+		}},
 	// ── scripts ──
 	{Name: "script", Title: "Custom script", Description: "An admin-written sh script, run as root. Only on devices whose level is custom; the device checks its SHA-256.",
 		Tab: "scripts", Level: model.TaskLevelCustom, OS: unixOS, TimeoutSeconds: 1800, Recurring: true},
@@ -204,8 +219,12 @@ func Lookup(name string) *Def {
 
 // RunTimeout is how long a run of task may take once its device has fetched
 // it, in seconds: the catalog's limit, else 30 minutes (what the device's
-// runner allows every task it has no ceiling for, protocol 12.5).
-func RunTimeout(task string) int {
+// runner allows every task it has no ceiling for, protocol 12.5). A security
+// scan's limit follows the level in the run's params.
+func RunTimeout(task string, params map[string]string) int {
+	if task == ScanTask {
+		return secscan.Timeout(scanLevel(params))
+	}
 	if d := Lookup(task); d != nil && d.TimeoutSeconds > 0 {
 		return d.TimeoutSeconds
 	}
