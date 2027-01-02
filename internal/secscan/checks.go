@@ -115,7 +115,7 @@ var checks = []Check{
 	{"signin.admin_remote", AreaSignin, Medium, allOS, "Remote sign-in as root or Administrator",
 		"Every attacker knows the built-in administrator account, and its use cannot be traced to a person.",
 		"Sign in with a personal account and raise rights when needed. Turn off remote sign-in for the built-in account."},
-	{"signin.log_cleared", AreaSignin, High, allOS, "Sign-in log was cleared",
+	{"signin.log_cleared", AreaSignin, High, allOS, "A log was cleared",
 		"Clearing logs hides what happened before. Attackers do it to remove their traces.",
 		"Find out who cleared it and why. If nobody can say, treat the machine as broken into."},
 
