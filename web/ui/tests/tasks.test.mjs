@@ -11,7 +11,7 @@ import {
   taskLevel,
   RUN_STATUS, runStatus, validateParams, buildScheduleBody, cleanTarget, hasTarget, targetsFromQuery, raiseCommand,
   taskCapability, capChoices, levelAllows, runDurationMs, whenSummary, countsSummary, defaultParams, tasksForTab, byteLength,
-  checkSet, setValue, setItems, bundlePackageLabels, tabFromQuery, TASK_TABS, listJoin,
+  checkSet, setValue, setItems, bundlePackageLabels, tabFromQuery, TASK_TABS, listJoin, runLive,
 } from '../lib/tasks-data.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -135,6 +135,24 @@ test('@feature:tasks status mapping: what can be canceled or retried', () => {
   assert.ok(!runStatus('done').retryable && !runStatus('not_eligible').retryable)
   assert.equal(runStatus('weird').label, 'weird')
   assert.deepEqual(Object.keys(RUN_STATUS).sort(), ['cancelled', 'done', 'expired', 'failed', 'interrupted', 'missed', 'not_eligible', 'pending', 'refused', 'running', 'sent', 'skipped', 'timed_out'])
+})
+
+test('@feature:tasks live status of an open run: running for how long, device offline, probably hung', () => {
+  const now = Date.parse('2027-01-01T21:00:00Z')
+  const base = { status: 'running', fetched_at: '2027-01-01T20:17:00Z', timeout_seconds: 10800, device_online: true, over_time_limit: false }
+  assert.deepEqual(runLive(base, now), { state: 'running', elapsedMs: 43 * 60000, limitMs: 10800000, since: null, text: 'Running for 43 min (limit 3 h)' })
+  const off = runLive({ ...base, device_online: false, device_offline_since: '2027-01-01T20:31:00Z' }, now)
+  assert.equal(off.state, 'offline')
+  assert.equal(off.since, '2027-01-01T20:31:00Z')
+  assert.match(off.text, /^Device offline: waiting for it to come back/)
+  const hung = runLive({ ...base, over_time_limit: true }, now)
+  assert.equal(hung.state, 'hung')
+  assert.equal(hung.text, 'No result after its 3 h limit: probably hung, or its result is not delivered yet')
+  assert.ok(runStatus('running').label === 'Running', 'the status itself is unchanged')
+  assert.equal(runLive({ status: 'sent', device_online: true, timeout_seconds: 1800 }, now).state, 'waiting')
+  assert.match(runLive({ status: 'pending', device_online: false, timeout_seconds: 1800 }, now).text, /Device offline/)
+  assert.equal(runLive({ status: 'done', finished_at: '2027-01-01T20:30:00Z' }, now), null, 'finished runs have no live status')
+  assert.equal(runLive({ status: 'running', fetched_at: 'x' }, now).elapsedMs, null, 'an unreadable time is not guessed')
 })
 
 test('@feature:tasks parameters are checked against the catalog schema, as strings', () => {

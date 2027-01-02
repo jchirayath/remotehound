@@ -123,17 +123,40 @@ type runView struct {
 	HasOutput       bool              `json:"has_output"`
 	Output          *string           `json:"output,omitempty"`
 	OutputTruncated bool              `json:"output_truncated"`
+	// Live status (open runs only): the run's time limit once fetched, whether
+	// its device is connected now, since when it is not, and whether a
+	// running run is past its limit with no result (probably hung).
+	TimeoutSeconds     int        `json:"timeout_seconds"`
+	DeviceOnline       *bool      `json:"device_online,omitempty"`
+	DeviceOfflineSince *time.Time `json:"device_offline_since,omitempty"`
+	OverTimeLimit      bool       `json:"over_time_limit"`
 }
 
-func toRunView(st *model.State, r *model.TaskRun) runView {
-	v := runView{ID: r.ID, ScheduleID: r.ScheduleID, Task: r.Task, Params: r.Params, DeviceID: r.DeviceID, DeviceName: r.DeviceID,
+func (s *Server) toRunView(st *model.State, r *model.TaskRun) runView {
+	v := runView{TimeoutSeconds: tasks.RunTimeout(r.Task), ID: r.ID, ScheduleID: r.ScheduleID, Task: r.Task, Params: r.Params, DeviceID: r.DeviceID, DeviceName: r.DeviceID,
 		Status: r.Status, Reason: r.Reason, ExitCode: r.ExitCode, Deadline: r.Deadline, CreatedAt: r.CreatedAt, SentAt: r.SentAt,
 		FetchedAt: r.FetchedAt, FinishedAt: r.FinishedAt, RetryOf: r.RetryOf, HasOutput: r.HasOutput, OutputTruncated: r.Truncated}
 	if v.Params == nil {
 		v.Params = map[string]string{}
 	}
-	if d, ok := st.Devices[r.DeviceID]; ok {
+	d, known := st.Devices[r.DeviceID]
+	if known {
 		v.DeviceName = d.Name
+	}
+	if !model.RunFinal(r.Status) && s.Tunnel != nil {
+		on := s.Tunnel.Online(r.DeviceID)
+		v.DeviceOnline = &on
+		if !on {
+			since := s.Tunnel.GoneAt(r.DeviceID)
+			if since.IsZero() && known {
+				since = d.LastSeenAt
+			}
+			if !since.IsZero() {
+				v.DeviceOfflineSince = &since
+			}
+		}
+		v.OverTimeLimit = r.Status == model.RunRunning && r.FetchedAt != nil &&
+			time.Now().After(r.FetchedAt.Add(time.Duration(v.TimeoutSeconds)*time.Second))
 	}
 	if sch, ok := st.TaskSchedules[r.ScheduleID]; ok {
 		v.ScheduleName = sch.Name
@@ -373,7 +396,7 @@ func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		out = make([]runView, 0, len(page))
 		for _, run := range page {
-			out = append(out, toRunView(st, run))
+			out = append(out, s.toRunView(st, run))
 		}
 		total = len(all)
 	})
@@ -392,7 +415,7 @@ func (s *Server) getTaskRun(w http.ResponseWriter, r *http.Request) {
 	var out *runView
 	s.Store.View(func(st *model.State) {
 		if run, ok := st.TaskRuns[r.PathValue("id")]; ok && tasks.RunVisible(st, a, run) {
-			v := toRunView(st, run)
+			v := s.toRunView(st, run)
 			out = &v
 		}
 	})
@@ -432,7 +455,7 @@ func (s *Server) runOut(w http.ResponseWriter, r *http.Request, status int, run 
 		return
 	}
 	var v runView
-	s.Store.View(func(st *model.State) { v = toRunView(st, run) })
+	s.Store.View(func(st *model.State) { v = s.toRunView(st, run) })
 	writeJSON(w, status, v, nil)
 }
 

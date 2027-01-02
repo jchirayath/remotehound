@@ -4,7 +4,7 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **16** for macOS and Linux, **10** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **17** for macOS and Linux, **10** for Windows.
 Windows 10 adds signed client versions on Windows (ADR-0024): `client.signed` at level `catalog`, `update-keys`,
 `updates=` on the agent line and `.connected`, with backup and automatic rollback (§12.14). macOS and Linux are
 unchanged.
@@ -728,7 +728,7 @@ clients it ships meet every `min_client`.
 
 | Task | Level | Idempotent | Parameters (strings on the wire) | macOS | Linux |
 |---|---|---|---|---|---|
-| `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -ia` (+ `--restart`) | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
+| `os.patch` | catalog | yes | `restart`: `never`\|`if-required` (default `never`); `allow_battery`: `true`\|`false` | `softwareupdate -l`, then `softwareupdate -i <label>…` (+ `--restart`) for every listed update **except macOS itself where it could strand the Mac**: an item whose title or label contains `macOS` is skipped when its version's major differs from `sw_vers` (a new major macOS), when either version cannot be read (fail closed), and always on a Mac with OpenCore Legacy Patcher installed (`/Library/Application Support/Dortania`: a point release also removes its root patches); a label starting with `-` is never passed. A line `Skipped <title>: …` says why; nothing left: `No updates to install.`, `done`. A list with no `* Label:` lines gets `-ia` only on 10.14 or older without OCLP (those list no upgrades there), else `failed` 1. Client v17; before, `-ia`, which also installs an upgrade such as Sequoia → Tahoe | `apt-get update` + `dist-upgrade` (non-interactive, keep config) or `dnf -y upgrade`; restart if `/var/run/reboot-required` / `needs-restarting -r` says so |
 | `software.update` | catalog | yes | — | `brew update` + `brew upgrade` as the console user if Homebrew is present, under §12.8's rules (the console user an administrator, the trust check; otherwise a line says why and brew is not run); `mas upgrade` only for a `mas` inside that checked Homebrew prefix (`<prefix>/bin/mas`, leading to a file inside the prefix that passes the same check), never one elsewhere | `apt-get upgrade`, `dnf upgrade`, `snap refresh`, `flatpak update -y`, each where present |
 | `software.install` (client v3) | catalog | yes (present packages are left alone) | `bundles`, `packages`: comma-separated sets of allowlist IDs (at least one non-empty), §12.8 | an existing Homebrew as the console user (RemoteHound never installs Homebrew), §12.8 | `apt-get install --no-install-recommends` or `dnf -y install`, §12.8 |
 | `user.add` | catalog | no (skipped if the user exists) | `username` `^[a-z_][a-z0-9_-]{0,30}$`; `full_name` `^[A-Za-z0-9 .,'-]{0,64}$`; `admin` `true`\|`false`; the password in `secret_b64` (8–128 printable bytes) | **skipped** (see below) | `useradd -m` (never `-p`) + `chpasswd` (password on stdin); admin → group `sudo` or `wheel` |

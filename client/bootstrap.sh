@@ -149,7 +149,7 @@ RH_ADOPT=0; RH_KEYFILE=id_ed25519        # adopt mode may use id_rsa (older Macs
 RH_TASKS_LEVEL=off; RH_TASKS_SET=0       # --tasks=off|catalog|custom (protocol section 12)
 RH_SIGNED=0                              # --signed-update (the runner only, section 12.12)
 RH_LOGIN_ACCT=""                         # --ssh-login=<account> (protocol section 13)
-RH_CLIENT_VERSION=16                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
+RH_CLIENT_VERSION=17                     # 2: the watchdog knocks by itself (section 11); system.inventory (ADR-0010)
                                          # 3: software.install from the package allowlist (section 12.8)
                                          # 4: logs.errors, the error log summarised here (section 12.11)
                                          # 5: the runner lock no longer relies on mkdir (section 12.5)
@@ -165,6 +165,7 @@ RH_CLIENT_VERSION=16                     # 2: the watchdog knocks by itself (sec
                                          # 14: added services of kind http and https (web pages, section 14)
                                          # 15: root may allow public links for a web page (--public, svc= :public, section 14)
                                          # 16: uninstall failures, stale locks, key swap
+                                         # 17: os.patch on macOS installs updates by name, never a newer major macOS
 RH_LABEL=net.remotehound.tunnel          # launchd label
 RH_UNIT=remotehound-tunnel.service       # systemd unit name
 RH_TEST=${RH_TEST_MODE:-0}               # 1 only under client/test/run.sh
@@ -1794,9 +1795,11 @@ MAX_PAYLOAD=307200       # a task-fetch answer (base64 of the update script + JS
 MAX_RUNS=500             # run folders kept (oldest final ones are pruned first)
 HAVE_LOCK=0; FETCH_FAILED=0; P_ERR=""; SECRET_B64=""; SCRIPT_B64=""
 LOGIND_DIR=/etc/systemd/logind.conf.d; REBOOT_REQ=/var/run/reboot-required; PSDIR=/sys/class/power_supply
+OCLP_DIR="/Library/Application Support/Dortania"
 GRACE=10
 if [ "$TEST" = 1 ]; then         # test hooks (client/test/run.sh only)
   LOGIND_DIR=${RH_TEST_LOGIND_DIR:-$T/test-logind}; REBOOT_REQ=${RH_TEST_REBOOT_REQUIRED:-$T/test-reboot-required}
+  OCLP_DIR=${RH_TEST_OCLP_DIR:-$T/test-oclp}
   PSDIR=${RH_TEST_POWER_SUPPLY:-$T/test-power}; GRACE=${RH_TEST_KILL_GRACE:-$GRACE}
 fi
 RUN_RE='^run_[a-z0-9]{6,40}$'
@@ -2609,12 +2612,60 @@ restart_in() {   # MINUTES REASON
   if run_cmd shutdown -r "+$1" "RemoteHound: $2"; then : >"$D/restarting"; return 0; fi
   return 1
 }
+# mac_patch RESTART: updates by name, no macOS one that could strand the Mac (v17, protocol 12.6).
+mac_patch() {
+  mp_rs=$1
+  ver=$(sw_vers -productVersion 2>/dev/null); cur=${ver%%.*}
+  case $cur in ''|*[!0-9]*) cur="" ;; esac
+  oclp=0; [ -d "$OCLP_DIR" ] && oclp=1
+  printf '+ softwareupdate -l\n'
+  list=$(softwareupdate -l 2>&1); lrc=$?
+  printf '%s\n' "$list"
+  [ "$lrc" = 0 ] || return "$lrc"
+  if ! printf '%s\n' "$list" | grep -q '^\* Label: '; then
+    printf '%s\n' "$list" | grep -q '^ *\* ' || { echo "No updates to install."; return 0; }
+    minor=${ver#*.}; minor=${minor%%.*}
+    case $minor in ''|*[!0-9]*) minor=99 ;; esac
+    if [ "$cur" = 10 ] && [ "$minor" -le 14 ] && [ "$oclp" = 0 ]; then
+      if [ "$mp_rs" = if-required ]; then run_cmd softwareupdate -ia --restart; else run_cmd softwareupdate -ia; fi
+      return
+    fi
+    echo "Not installed: this softwareupdate list cannot be read update by update on macOS ${ver:-(unknown version)}."; return 1
+  fi
+  tab=$(printf '\t')
+  rows=$(printf '%s\n' "$list" | awk '
+    /^\* Label: /{ l = substr($0, 10); next }
+    l != "" && /Title: / { t = $0; sub(/^[ \t]*Title: /, "", t); v = t; sub(/,.*/, "", t)
+      if (v ~ /Version: /) { sub(/.*Version: /, "", v); sub(/,.*/, "", v) } else v = ""
+      print l "\t" v "\t" t; l = "" }')
+  set --
+  oifs=$IFS; IFS='
+'
+  set -f
+  for row in $rows; do
+    l=${row%%"$tab"*}; r=${row#*"$tab"}; v=${r%%"$tab"*}; t=${r#*"$tab"}
+    case $l in -*) echo "Skipped $l: a label that starts with - is never passed to softwareupdate."; continue ;; esac
+    case "$t $l" in
+      *macOS*)
+        [ -n "$v" ] || { v=$(printf '%s\n' "$t" | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p'); }
+        if [ "$oclp" = 1 ]; then
+          echo "Skipped $t: this Mac runs OpenCore Legacy Patcher, and a macOS update removes its Wi-Fi and graphics patches (install it at the Mac, then re-apply the patches)."; continue
+        elif [ -z "$cur" ] || [ -z "$v" ]; then
+          echo "Skipped $t: its version or this Mac's could not be read, so it might be a new major macOS (install it by hand)."; continue
+        elif [ "${v%%.*}" != "$cur" ]; then
+          echo "Skipped $t: a newer major macOS is never installed by this task (upgrade by hand)."; continue
+        fi ;;
+    esac
+    set -- "$@" "$l"
+  done
+  set +f; IFS=$oifs
+  if [ $# = 0 ]; then echo "No updates to install."; return 0; fi
+  if [ "$mp_rs" = if-required ]; then run_cmd softwareupdate -i "$@" --restart; else run_cmd softwareupdate -i "$@"; fi
+}
+
 t_os_patch() {
   rs=$(pv restart)
-  if [ "$OS" = macos ]; then
-    if [ "$rs" = if-required ]; then run_cmd softwareupdate -ia --restart; else run_cmd softwareupdate -ia; fi
-    return
-  fi
+  if [ "$OS" = macos ]; then mac_patch "$rs"; return; fi
   need=0
   if have apt-get; then
     DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND

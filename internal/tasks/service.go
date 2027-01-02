@@ -1351,10 +1351,7 @@ func revalidatePlan(st *model.State, now time.Time) revalidation {
 				p.end = append(p.end, runEnd{r.ID, model.RunNotEligible, why})
 			}
 		case model.RunRunning:
-			timeout := 1800
-			if def := Lookup(r.Task); def != nil {
-				timeout = def.TimeoutSeconds
-			}
+			timeout := RunTimeout(r.Task)
 			if r.FetchedAt != nil && now.After(r.FetchedAt.Add(time.Duration(timeout)*time.Second+lostAfter)) {
 				p.end = append(p.end, runEnd{r.ID, model.RunInterrupted, "no result from the device within the task's time limit plus 6 hours"})
 			}
