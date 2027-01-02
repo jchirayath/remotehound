@@ -21,6 +21,7 @@ type healthRep struct {
 			Rule, Level string
 			MutedBy     string     `json:"muted_by"`
 			MutedAt     *time.Time `json:"muted_at"`
+			MutedUntil  *time.Time `json:"muted_until"`
 		}
 	}
 }
@@ -71,6 +72,10 @@ func TestHealthMuteOneFinding(t *testing.T) {
 		rep.Data.Muted[0].MutedBy == "" || rep.Data.Muted[0].MutedAt == nil {
 		t.Fatalf("muted: %+v", rep.Data)
 	}
+	// 90 days by default.
+	if u := rep.Data.Muted[0].MutedUntil; u == nil || u.Sub(*rep.Data.Muted[0].MutedAt) != 90*24*time.Hour {
+		t.Fatalf("default mute length: %+v", rep.Data.Muted[0])
+	}
 	if auditCount(h, "device.health_mute", "device:"+ada.id) != 1 {
 		t.Fatal("mute not audited")
 	}
@@ -94,6 +99,8 @@ func TestHealthMuteOneFinding(t *testing.T) {
 	// No posture finding can be muted: they have their own admin + passkey flow (S10).
 	h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", map[string]any{"rule": "posture_detections"}, 409, nil)
 	h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", map[string]any{"rule": "battery_service", "extra": 1}, 400, nil)
+	h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", map[string]any{"rule": "battery_service", "days": 366}, 400, nil)
+	h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", map[string]any{"rule": "battery_service", "days": -1}, 400, nil)
 
 	// Denied paths: another group's device is 404; a viewer of the group is 403; neither changes anything.
 	var op, viewer struct{ Data struct{ ID string } }
@@ -143,6 +150,28 @@ func TestHealthMuteOneFinding(t *testing.T) {
 	}
 	if !found || rep.Data.Status != "critical" {
 		t.Fatalf("worse than when muted, still hidden: %+v", rep.Data)
+	}
+
+	// A mute ends: muted for 1 day, it shows again once the day has passed.
+	h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", map[string]any{"rule": "battery_service", "days": 1}, 200, &rep)
+	if len(rep.Data.Muted) != 1 || rep.Data.Muted[0].MutedUntil.Sub(*rep.Data.Muted[0].MutedAt) != 24*time.Hour {
+		t.Fatalf("1-day mute: %+v", rep.Data)
+	}
+	if err := h.app.Store.Update(func(st *model.State) error {
+		m := st.DeviceHealth[ada.id].Muted["battery_service"]
+		m.Until = time.Now().Add(-time.Minute)
+		st.DeviceHealth[ada.id].Muted["battery_service"] = m
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.do("GET", "/api/v1/devices/"+ada.id+"/health", nil, 200, &rep)
+	back := false
+	for _, i := range rep.Data.Issues {
+		back = back || i.Rule == "battery_service"
+	}
+	if !back || len(rep.Data.Muted) != 0 {
+		t.Fatalf("an ended mute still hides the finding: %+v", rep.Data)
 	}
 }
 

@@ -801,7 +801,7 @@ export default function render(ctx) {
       const mute = can('device.update') && !String(is.rule).startsWith('posture_')
         ? button({ label: 'Mute', icon: 'domain.action.mute', size: 'sm', variant: 'ghost',
           onClick: async () => {
-            if (!(await confirmDialog({ title: `Mute “${is.title}” on ${device.name}?`, body: 'It stops counting toward this device’s health and the health mails. It shows again if it gets worse, and anyone who can edit the device can unmute it.', confirmLabel: 'Mute' }))) return
+            if (!(await confirmDialog({ title: `Mute “${is.title}” on ${device.name}?`, body: 'It stops counting toward this device’s health and the health mails for 90 days. It shows again after that, or sooner if it gets worse, and anyone who can edit the device can unmute it.', confirmLabel: 'Mute' }))) return
             try {
               await api.post(`${path}/health/mutes`, { rule: is.rule })
               toast('Finding muted', { tone: 'success' })
@@ -830,7 +830,7 @@ export default function render(ctx) {
         : null
       return h('li', { class: 'health-issue' },
         h('div', { class: 'health-issue__head' }, badge(lv.label, lv.tone, lv.icon), h('strong', { class: 'health-issue__title' }, m.title)),
-        h('p', { class: 'muted' }, `Muted by ${m.muted_by || 'someone'} `, relTime(m.muted_at), '. It shows again if it gets worse.'),
+        h('p', { class: 'muted' }, `Muted by ${m.muted_by || 'someone'} `, relTime(m.muted_at), ', until ', exactTime(m.muted_until), '. It shows again then, or sooner if it gets worse.'),
         unmute)
     }
 

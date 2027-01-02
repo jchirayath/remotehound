@@ -794,12 +794,12 @@ paths:
   /api/v1/devices/{id}/health/mutes:
     post:
       tags: [devices, health]
-      summary: "Mute one finding the device has now: it moves from issues to muted, stops counting toward the status, the Needs attention lists and the health mails, and shows again on its own if it gets worse than when it was muted. The posture_* findings cannot be muted (the posture card's admin + passkey flow). Audited device.health_mute."
+      summary: "Mute one finding the device has now, for `days` (default 90, at most 365): it moves from issues to muted, stops counting toward the status, the Needs attention lists and the health mails, and shows again on its own if it gets worse than when it was muted. The posture_* findings cannot be muted (the posture card's admin + passkey flow). Audited device.health_mute."
       parameters: [ { $ref: "#/components/parameters/Id" } ]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rule], additionalProperties: false, properties: { rule: { type: string, description: "a HealthIssue rule" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rule], additionalProperties: false, properties: { rule: { type: string, description: "a HealthIssue rule" }, days: { type: integer, minimum: 1, maximum: 365, default: 90, description: "how long the mute lasts; the finding shows again after it" } } } } } }
       responses:
         "200": { description: "the device's health after the mute", content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceHealth" } } } } } }
-        "400": { description: "VALIDATION_FAILED (no rule, an unknown rule, or another field)" }
+        "400": { description: "VALIDATION_FAILED (no rule, an unknown rule, days outside 1-365, or another field)" }
         "403": { description: AUTH_FORBIDDEN (viewers) }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
         "409": { description: "HEALTH_MUTE_REFUSED (the device does not have that finding now, or it is a posture_* finding)" }
@@ -1645,11 +1645,11 @@ components:
         issues: { type: array, items: { $ref: "#/components/schemas/HealthIssue" }, description: "worst first; muted findings are not here" }
         muted:
           type: array
-          description: "findings muted on this device that it still has, at no worse a level than when muted"
+          description: "findings muted on this device that it still has, at no worse a level than when muted, until muted_until"
           items:
             allOf:
               - { $ref: "#/components/schemas/HealthIssue" }
-              - { type: object, properties: { muted_by: { type: string }, muted_at: { type: string, format: date-time } } }
+              - { type: object, properties: { muted_by: { type: string }, muted_at: { type: string, format: date-time }, muted_until: { type: string, format: date-time, description: "the finding shows again after this" } } }
         inventory: { type: string, enum: [fresh, stale, none, tasks_off] }
         inventory_why: { type: string, description: "why the device cannot run system.inventory" }
         collected_at: { type: string, format: date-time }

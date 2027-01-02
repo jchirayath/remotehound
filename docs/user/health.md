@@ -93,8 +93,10 @@ After the task runs, the health changes with the next inventory: use **Collect n
 Some findings are known and accepted, such as a worn battery on a machine that stays plugged in.
 **Mute** on the finding (anyone who can edit the device) takes it out of the device's health: it no
 longer counts toward the status, the *Needs attention* filter and the health emails, and it is listed
-under **Muted** on the Health tab, with who muted it and when. It shows again on its own if it gets worse
-(a warning that turns critical), and **Unmute** shows it at once. Mutes are per device and audited
+under **Muted** on the Health tab, with who muted it, when, and until when. A mute lasts 90 days; after
+that the finding shows again, so a muted problem is looked at again at least that often (mute it again if
+it is still accepted). It also shows again on its own if it gets worse (a warning that turns critical),
+and **Unmute** shows it at once. Mutes are per device and audited
 (`device.health_mute`, `device.health_unmute`). The security posture checks (*At risk*, *Malware protection
 weak*, *OS protections off*, *Threats seen* and the others) cannot be muted: an admin clears or
 acknowledges them on the [security posture](/docs/posture) card, with a passkey.

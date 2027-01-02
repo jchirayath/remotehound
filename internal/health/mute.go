@@ -9,10 +9,11 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 )
 
-// Mute hides one finding on one device (someone who may edit the device). It
-// must be on the device now; it stays hidden while it is no worse than it is
-// now, so a finding that gets worse shows again (Evaluate).
-func (s *Service) Mute(ctx context.Context, a *authz.Actor, id, rule string) (DeviceReport, error) {
+// Mute hides one finding on one device for days days (someone who may edit
+// the device). It must be on the device now; it stays hidden while it is no
+// worse than it is now and the days have not passed, so a finding that gets
+// worse, or outlives the mute, shows again (Evaluate).
+func (s *Service) Mute(ctx context.Context, a *authz.Actor, id, rule string, days int) (DeviceReport, error) {
 	notFound := apierr.NotFound(apierr.CodeDeviceNotFound, "No device with that ID (or you cannot see it).")
 	online, now := s.online(id), s.now()
 	var level string
@@ -44,13 +45,13 @@ func (s *Service) Mute(ctx context.Context, a *authz.Actor, id, rule string) (De
 		if h.Muted == nil {
 			h.Muted = map[string]model.HealthMute{}
 		}
-		h.Muted[rule] = model.HealthMute{Level: level, By: actorLabel(a), At: now}
+		h.Muted[rule] = model.HealthMute{Level: level, By: actorLabel(a), At: now, Until: now.AddDate(0, 0, days)}
 		return nil
 	})
 	if err != nil {
 		return DeviceReport{}, err
 	}
-	s.Audit.Record(ctx, "device.health_mute", audit.Success, "device:"+id, map[string]any{"device_id": id, "rule": rule, "level": level})
+	s.Audit.Record(ctx, "device.health_mute", audit.Success, "device:"+id, map[string]any{"device_id": id, "rule": rule, "level": level, "days": days})
 	return s.Device(a, id)
 }
 

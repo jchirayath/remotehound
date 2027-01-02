@@ -59,6 +59,56 @@ test('@feature:health device Health tab: data state with issues and fixes, light
   await expect(page.getByText(/not on this device now: needs task level custom/)).toBeVisible()
 })
 
+test('@feature:health device Health tab: Mute a finding, the Muted card and Unmute, light and dark, targets', async ({ page, request }, info) => {
+  const id = await enrollDevice(request, { name: `${NAME}-mute`, os: 'linux' })
+  const rep = REPORT(id)
+  rep.data.muted = [{ rule: 'battery_service', level: 'warning', title: 'Battery needs service', reason: 'The battery condition is Service Recommended.', fix: 'Replace the battery.',
+    muted_by: 'Ada Admin', muted_at: new Date(Date.now() - 3600e3).toISOString(), muted_until: new Date(Date.now() + 89 * 86400e3).toISOString() }]
+  const calls = []
+  await page.route(url => url.pathname === `/api/v1/devices/${id}/health`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rep) }))
+  await page.route(url => url.pathname.startsWith(`/api/v1/devices/${id}/health/mutes`), route => {
+    const r = route.request()
+    calls.push(`${r.method()} ${new URL(r.url()).pathname.replace(`/api/v1/devices/${id}`, '')} ${r.postData() || ''}`.trim())
+    return r.method() === 'DELETE' ? route.fulfill({ status: 204 }) : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rep) })
+  })
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme })
+    await open(page, `/devices/${id}?tab=health`)
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+    const issues = page.getByRole('list', { name: 'Health issues' })
+    await expect(issues.getByRole('button', { name: 'Mute' })).toHaveCount(3) // one per finding
+    const muted = page.getByRole('list', { name: 'Muted health findings' })
+    await expect(muted.getByRole('listitem')).toHaveCount(1)
+    await expect(muted).toContainText('Muted by Ada Admin')
+    await expect(muted).toContainText('until')
+    await expect(muted.getByRole('button', { name: 'Unmute' })).toBeVisible()
+    await a11y(page)
+    expect(await small(page, '.health')).toEqual([])
+    await page.screenshot({ path: info.outputPath(`device-health-muted-${scheme}.png`), fullPage: true })
+  }
+  // Mute asks first, then posts the finding's rule.
+  await page.getByRole('list', { name: 'Health issues' }).getByRole('listitem').nth(1).getByRole('button', { name: 'Mute' }).click()
+  const dlg = page.getByRole('alertdialog')
+  await expect(dlg).toContainText('90 days')
+  await dlg.getByRole('button', { name: 'Mute' }).click()
+  await expect(page.getByText('Finding muted')).toBeVisible()
+  await page.getByRole('list', { name: 'Muted health findings' }).getByRole('button', { name: 'Unmute' }).click()
+  await expect(page.getByText('Finding shows again')).toBeVisible()
+  expect(calls).toEqual(['POST /health/mutes {"rule":"sleep_on_ac"}', 'DELETE /health/mutes/battery_service'])
+})
+
+test('@feature:health device Health tab: a security posture finding offers no Mute', async ({ page, request }) => {
+  const id = await enrollDevice(request, { name: `${NAME}-posture`, os: 'linux' })
+  const rep = REPORT(id)
+  rep.data.issues.unshift({ rule: 'posture_protection', level: 'warning', title: 'Malware protection weak', reason: 'Real-time protection is off.', fix: 'Turn it on.' })
+  await page.route(url => url.pathname === `/api/v1/devices/${id}/health`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rep) }))
+  await open(page, `/devices/${id}?tab=health`)
+  const issues = page.getByRole('list', { name: 'Health issues' })
+  await expect(issues.getByRole('listitem')).toHaveCount(4)
+  await expect(issues.getByRole('listitem').first().getByRole('button', { name: 'Mute' })).toHaveCount(0)
+  await expect(issues.getByRole('button', { name: 'Mute' })).toHaveCount(3)
+})
+
 test('@feature:health device Health tab: the server\'s answer for a device without tasks (empty facts, how to enable)', async ({ page, request }) => {
   const id = await enrollDevice(request, { name: `${NAME}-off`, os: 'linux' })
   await open(page, `/devices/${id}?tab=health`)

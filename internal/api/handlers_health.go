@@ -51,6 +51,7 @@ func (s *Server) muteHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Rule string `json:"rule"`
+		Days int    `json:"days"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
@@ -60,11 +61,15 @@ func (s *Server) muteHealth(w http.ResponseWriter, r *http.Request) {
 	if v.Required("/rule", in.Rule) && !health.Known(in.Rule) {
 		v.Add("/rule", "unknown", "Not a health rule this server knows.")
 	}
+	if in.Days == 0 {
+		in.Days = health.MuteDaysDefault
+	}
+	v.Range("/days", in.Days, 1, health.MuteDaysMax)
 	if err := v.Err(); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	rep, err := s.Health.Mute(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), in.Rule)
+	rep, err := s.Health.Mute(r.Context(), authz.ActorFrom(r.Context()), r.PathValue("id"), in.Rule, in.Days)
 	if err != nil {
 		s.fail(w, r, err)
 		return
