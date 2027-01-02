@@ -16,6 +16,7 @@ help — the request ID finds the exact log lines on the **Logs** screen (filter
 | `RATE_LIMITED` | Too many requests in a short time. | Wait 30 seconds. |
 | `INTERNAL` | Something failed on the server. | Retry. If it persists, send the request ID to your admin. |
 | `SERVICE_UNAVAILABLE` | A dependency (e.g. the identity provider) did not answer. | Retry shortly; check the Integration screen. |
+| `HEALTH_MUTE_REFUSED` | The device does not have that health finding now, or it is a security posture finding, which cannot be muted. | Reload the device. Posture findings are cleared or acknowledged by an admin on the Security posture card, with a passkey. |
 | `DEVICE_NOT_FOUND` | No such device, or it is in a group you are not in. | Check the device list; ask an admin for group access. |
 | `DEVICE_OFFLINE` | The device has no live tunnel. | It reconnects on its own within minutes. If not, check the device's client log and that it has network. Re-running the enrollment command is always safe. |
 | `DEVICE_DISABLED` | The device is disabled. | Enable it on the device page (Danger zone). |

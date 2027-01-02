@@ -3524,15 +3524,22 @@ inv_mac() {
   if probe 15 os sw_vers && [ "$PRC" = 0 ]; then
     inv_str os_name "$(awk -F':' '$1 ~ /ProductName/ { sub(/^[ \t]+/, "", $2); print $2; exit }' "$PO")" 64
     inv_str os_version "$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 32
+    INV_MJ=$(awk -F':' '$1 ~ /ProductVersion/ { gsub(/[ \t]/, "", $2); split($2, a, "."); print a[1] + 0; exit }' "$PO")
     inv_str os_build "$(awk -F':' '$1 ~ /BuildVersion/ { gsub(/[ \t]/, "", $2); print $2; exit }' "$PO")" 48
   else pfail os; fi
   # softwareupdate -l lists updates ("* Label: ..." on 10.15+, "   * name" before).
   # macOS point releases carry Apple's security fixes, so macOS / OS X updates
-  # and anything labelled Security count as security updates.
+  # and anything labelled Security count as security updates; a newer major
+  # macOS is an upgrade, counted apart (updates_major, client v17, 12.7).
   if probe 180 updates softwareupdate -l; then
     if [ "$PRC" = 0 ] || grep -q '^ *\* ' "$PO"; then
       inv_num updates_pending "$(grep -c '^ *\* ' "$PO" | tr -d ' ')"
-      inv_num updates_security "$(grep '^ *\* ' "$PO" | grep -Eic 'security|macos|os x' | tr -d ' ')"
+      iu=$(grep '^ *\* ' "$PO" | awk -v mj="${INV_MJ:-0}" '{ ma = 0
+        if ($0 ~ /^ *\* (Label: )?(macOS|OS X)/) { t = $0; sub(/.*(macOS|OS X)[^0-9]*/, "", t); ma = int(t) }
+        if (mj > 0 && ma > mj) m++; else if (tolower($0) ~ /security|macos|os x/) c++ }
+        END { print c + 0 " " m + 0 }')
+      inv_num updates_security "${iu% *}"
+      inv_num updates_major "${iu#* }"
     else pfail updates; fi
   fi
   if probe 15 boot sysctl -n kern.boottime && [ "$PRC" = 0 ]; then

@@ -32,6 +32,7 @@ const (
 	CodeDeviceDisabled       = "DEVICE_DISABLED"
 	CodeLoginMoveRefused     = "LOGIN_MOVE_REFUSED"    // saved logins cannot move between these entries (ADR-0017)
 	CodeReinstallUnsupported = "REINSTALL_UNSUPPORTED" // this device's client cannot be reinstalled in place (ADR-0019)
+	CodeHealthMuteRefused    = "HEALTH_MUTE_REFUSED"   // the finding is not on the device now, or cannot be muted
 	CodeDeviceAtRisk         = "DEVICE_AT_RISK"        // quarantined by a posture finding (ADR-0015)
 	CodeNotAtRisk            = "DEVICE_NOT_AT_RISK"    // clearing a device that is not quarantined
 	CodeServiceMissing       = "SERVICE_NOT_CONFIGURED"

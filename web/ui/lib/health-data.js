@@ -45,6 +45,7 @@ export const RULE_LABELS = Object.freeze({
   os_unsupported: 'No security updates',
   security_updates: 'Security updates pending',
   updates_pending: 'Many updates pending',
+  macos_upgrade: 'New major macOS available',
   disk_low: 'Low disk space',
   battery_service: 'Battery needs service',
   sleep_on_ac: 'Sleeps on AC power',
@@ -84,6 +85,7 @@ export function factRows(inv, os) {
   add('Operating system', [inv.os_name, inv.os_version, inv.os_build ? `(${inv.os_build})` : ''].filter(Boolean).join(' '))
   if (inv.updates_pending !== undefined) add('Pending updates', inv.updates_pending)
   if (inv.updates_security !== undefined) add('Security updates', inv.updates_security)
+  if (inv.updates_major) add('Major macOS upgrade', `${inv.updates_major} on offer (never installed by tasks)`)
   if (inv.disk_total_kb) {
     const free = inv.disk_free_kb
     add('Disk (/)', free === undefined ? `${bytes(inv.disk_total_kb * 1024)} total`

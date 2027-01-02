@@ -13,7 +13,8 @@
  * Overview's Alerts card: PATCH /devices/{id}/alerts {notify_online?, notify_offline?} (device-alerts.js).
  * Tasks tab (ADR-0007): the device's task fields, PUT /devices/{id}/tasks {cap} (lower or lift the
  * console limit; the level itself is set on the device), GET /tasks/runs?device_id=&page_size=5, Run dialog.
- * Health tab (ADR-0010): GET /devices/{id}/health — the rules with reason, fix and a Run task button
+ * Health tab (ADR-0010): GET /devices/{id}/health — the rules with reason, fix and a Run task button;
+ *   Mute / Unmute one finding (POST /devices/{id}/health/mutes, DELETE …/mutes/{rule}; device.update)
  * where a catalog task fixes it (prefilled Run dialog), the latest inventory facts and the history.
  * Security posture (ADR-0015), on the Health tab: GET /devices/{id}/posture; admins (device.posture)
  * POST /posture/clear {note} (passkey every time, via lib/api.js) and /posture/quarantine {note}.
@@ -797,11 +798,40 @@ export default function render(ctx) {
             onClick: () => openRunDialog({ ...fixRunOptions(fx, device.id), onSaved: () => toast('Task started; the health updates after the next inventory', { tone: 'success' }) }) })
           : h('p', { class: 'muted health-issue__why' }, `A task can fix this, but not on this device now: ${fx.why}`)
       }
+      const mute = can('device.update') && !String(is.rule).startsWith('posture_')
+        ? button({ label: 'Mute', icon: 'domain.action.mute', size: 'sm', variant: 'ghost',
+          onClick: async () => {
+            if (!(await confirmDialog({ title: `Mute “${is.title}” on ${device.name}?`, body: 'It stops counting toward this device’s health and the health mails. It shows again if it gets worse, and anyone who can edit the device can unmute it.', confirmLabel: 'Mute' }))) return
+            try {
+              await api.post(`${path}/health/mutes`, { rule: is.rule })
+              toast('Finding muted', { tone: 'success' })
+              reload()
+            } catch (err) { toastError(err) }
+          } })
+        : null
       return h('li', { class: `health-issue health-issue--${is.level}` },
         h('div', { class: 'health-issue__head' }, badge(lv.label, lv.tone, lv.icon), h('strong', { class: 'health-issue__title' }, is.title)),
         h('p', { class: 'health-issue__reason' }, is.reason),
         h('p', { class: 'health-issue__fix' }, h('span', { class: 'muted' }, 'Fix: '), is.fix),
-        action)
+        action || mute ? h('div', { class: 'btn-row' }, action, mute) : null)
+    }
+
+    function mutedRow(m) {
+      const lv = healthLevel(m.level)
+      const unmute = can('device.update')
+        ? button({ label: 'Unmute', icon: 'domain.action.unmute', size: 'sm', variant: 'secondary',
+          onClick: async () => {
+            try {
+              await api.del(`${path}/health/mutes/${encodeURIComponent(m.rule)}`)
+              toast('Finding shows again', { tone: 'success' })
+              reload()
+            } catch (err) { toastError(err) }
+          } })
+        : null
+      return h('li', { class: 'health-issue' },
+        h('div', { class: 'health-issue__head' }, badge(lv.label, lv.tone, lv.icon), h('strong', { class: 'health-issue__title' }, m.title)),
+        h('p', { class: 'muted' }, `Muted by ${m.muted_by || 'someone'} `, relTime(m.muted_at), '. It shows again if it gets worse.'),
+        unmute)
     }
 
     function paintHealth(rep) {
@@ -830,6 +860,10 @@ export default function render(ctx) {
       const list = h('section', { class: 'card', 'aria-labelledby': 'health-issues-h' },
         h('h2', { id: 'health-issues-h', class: 'card__title' }, issues.length ? `Checks that need attention (${issues.length})` : 'Checks'),
         issues.length ? h('ul', { class: 'health-issues', 'aria-label': 'Health issues' }, issues.map(issueRow)) : emptyState('device.health'))
+      const muted = rep.muted || []
+      const mutedCard = muted.length ? h('section', { class: 'card', 'aria-labelledby': 'health-muted-h' },
+        h('h2', { id: 'health-muted-h', class: 'card__title' }, `Muted (${muted.length})`, fieldHelp('device.health_muted')),
+        h('ul', { class: 'health-issues', 'aria-label': 'Muted health findings' }, muted.map(mutedRow))) : null
       const rows = factRows(rep.latest, device.os)
       const facts = h('section', { class: 'card', 'aria-labelledby': 'health-facts-h' },
         h('h2', { id: 'health-facts-h', class: 'card__title' }, 'Latest inventory'),
@@ -839,7 +873,7 @@ export default function render(ctx) {
         h('h2', { id: 'health-hist-h', class: 'card__title' }, `History (${hist.length} of the last 10)`),
         hist.length ? h('ol', { class: 'health-history', 'aria-label': 'Inventory history, newest first' }, hist.map(x => h('li', null,
           relTime(x.collected_at), h('span', { class: 'muted' }, ' · '), inventorySummary(x) || 'No facts reported'))) : emptyState('device.health_history'))
-      return h('div', { class: 'health__cards' }, head, list, facts, history)
+      return h('div', { class: 'health__cards' }, head, list, mutedCard, facts, history)
     }
   }
 

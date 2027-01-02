@@ -788,7 +788,7 @@ cache), but no package lists are refreshed on purpose.
 | Facts | macOS | Linux |
 |---|---|---|
 | `os_name`, `os_version`, `os_build` | `sw_vers` | `NAME`, `VERSION_ID` of `/etc/os-release`; `uname -r` |
-| `updates_pending`, `updates_security` | `softwareupdate -l`: lines `* …`; security = labels with `Security`, `macOS` or `OS X` | `apt-get -s -o Debug::NoLocking=1 dist-upgrade`: `Inst` lines, security = those naming a `-security` suite; else `dnf -q --cacheonly check-update` (exit 0 or 100) and `dnf -q --cacheonly updateinfo list --security` |
+| `updates_pending`, `updates_security`, `updates_major` | `softwareupdate -l`: lines `* …`; major (client 17) = a `macOS` / `OS X` line whose major version differs from `sw_vers`'s; security = the other labels with `Security`, `macOS` or `OS X` | `apt-get -s -o Debug::NoLocking=1 dist-upgrade`: `Inst` lines, security = those naming a `-security` suite; else `dnf -q --cacheonly check-update` (exit 0 or 100) and `dnf -q --cacheonly updateinfo list --security` |
 | `disk_total_kb`, `disk_free_kb` | `df -Pk /` | `df -Pk /` |
 | `boot_unix`, `uptime_seconds` | `sysctl -n kern.boottime` | `/proc/uptime` |
 | `battery_present`, `battery_percent`, `battery_cycles`, `battery_condition` | `pmset -g batt` (`InternalBattery`), `system_profiler SPPowerDataType` (`Cycle Count`, `Condition`) | the first `Battery` in `/sys/class/power_supply`: `capacity`, `cycle_count`; condition `Service Recommended` when `energy_full` (or `charge_full`) is under 80 % of its `_design` value, else `Normal`; `battery_present` false when the folder has no battery |
@@ -816,6 +816,7 @@ is one flat object, written by the runner from allow-listed values only, at most
 | `os_version` | string | `^[A-Za-z0-9._ -]{1,32}$` |
 | `os_build` | string | `^[A-Za-z0-9._+-]{1,48}$` |
 | `updates_pending`, `updates_security` | integer | 0–100000 |
+| `updates_major` | integer | 0–100 (macOS, client 17; a newer major macOS on offer, not counted in `updates_security`) |
 | `disk_total_kb` | integer | 1–2^42; `disk_free_kb` 0–2^42 and not above the total |
 | `uptime_seconds` | integer | 0–20 years |
 | `boot_unix` | integer | 2000-01-01 to now + 1 day |
