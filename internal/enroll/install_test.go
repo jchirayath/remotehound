@@ -136,11 +136,11 @@ func TestPackUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An early warning, not the limit: devices refuse a client.update over maxUpdateScript, so
-	// growth past 80% of it needs a plan before it becomes a wall.
-	// Raised from 50% to 60% for client v10 (security.posture), owner's decision 2026-12-07, and to
-	// 80% for client v18 (security.scan), owner's decision 2027-01-01.
-	if len(out) > maxUpdateScript*8/10 {
-		t.Errorf("the packed update is %d bytes: more than 80%% of what devices take (%d)", len(out), maxUpdateScript)
+	// growth past 85% of it needs a plan before it becomes a wall.
+	// Raised from 50% to 60% for client v10 (security.posture), owner's decision 2026-12-07, and for
+	// client v18 (security.scan) to 80% and then 85%, owner's decisions 2027-01-01.
+	if len(out) > maxUpdateScript*85/100 {
+		t.Errorf("the packed update is %d bytes: more than 85%% of what devices take (%d)", len(out), maxUpdateScript)
 	}
 	head, data, ok := strings.Cut(string(out), "\n#DATA\n")
 	if !ok || head+"\n#DATA\n" != client.UpdateUnpackSH {

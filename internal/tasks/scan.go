@@ -58,12 +58,14 @@ func scanParams(task string, params map[string]string, set *model.Settings) map[
 }
 
 // scanPayload is what the device gets: the tools resolved against Settings
-// now, left out when there are none.
-func scanPayload(params map[string]string, set *model.Settings) map[string]string {
+// now and cut to those that exist for its OS, left out when there are none
+// (which means none to the device).
+func scanPayload(params map[string]string, os string, set *model.Settings) map[string]string {
 	out := scanParams(ScanTask, params, set)
 	if _, ok := out[toolsParam]; !ok {
 		out[toolsParam] = strings.Join(secscan.Allowed(set), ",")
 	}
+	out[toolsParam] = strings.Join(slices.DeleteFunc(strings.Split(out[toolsParam], ","), func(id string) bool { return !secscan.For(id, os) }), ",")
 	if out[toolsParam] == "" {
 		delete(out, toolsParam)
 	}
@@ -98,7 +100,7 @@ func storedScanOutput(raw []byte) []byte {
 		}
 	}
 	if at >= 0 {
-		kept[at] = fmt.Appendf(nil, "Report: %d lines, shown on the device's Health tab.", n)
+		kept[at] = fmt.Appendf(nil, "Report: %d lines, removed from this output.", n)
 	}
 	return bytes.Join(kept, []byte("\n"))
 }

@@ -12,7 +12,9 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -30,6 +32,7 @@ const scanAgent = "agent v2 os=linux ver=18 tasks=catalog"
 
 type scanFinding struct {
 	ID, Area, Severity, Title, Why, Fix, Subject, Status string
+	SeenAt                                               time.Time `json:"seen_at"`
 	Count                                                int
 }
 
@@ -42,11 +45,20 @@ type scanRec struct {
 		Counts     secscan.Counts
 		ComparedAt *time.Time `json:"compared_at"`
 		Latest     *struct {
-			RunID    string `json:"run_id"`
-			Findings []scanFinding
-			Coverage []struct{ Area, Title, Status, Reason string }
-			Tools    []struct{ ID, Version string }
-			Dropped  []string
+			RunID     string `json:"run_id"`
+			RunStatus string `json:"run_status"`
+			Findings  []scanFinding
+			Coverage  []struct{ Area, Title, Status, Reason string }
+			Tools     []struct{ ID, Version string }
+			Dropped   []string
+		}
+		Findings []scanFinding
+		Expired  int
+		Refused  *struct {
+			RunID     string `json:"run_id"`
+			Level     int
+			RunStatus string `json:"run_status"`
+			Reason    string
 		}
 		Resolved []scanFinding
 		History  []struct {
@@ -73,10 +85,25 @@ type scanPayload struct {
 	Timeout int `json:"timeout_seconds"`
 }
 
+// scanCmd is taskCmd for commands sent right after one another. The server
+// takes one task login of a device at a time, and a new one can come before it
+// let go of the last: it then closes without an answer, and the device tries
+// again, as a real one does.
+func scanCmd(h *harness, d *taskDevice, cmd, stdin string) (out, stderr string, err error) {
+	for range 5 {
+		out, stderr, err = d.taskCmd(h, cmd, stdin)
+		if out != "" || stderr != "" || !errors.Is(err, io.EOF) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return out, stderr, err
+}
+
 func fetchRun(t *testing.T, h *harness, d *taskDevice) (string, scanPayload) {
 	t.Helper()
 	run := d.nextTask(t)
-	out, stderr, err := d.taskCmd(h, "task-fetch v1 "+run, "")
+	out, stderr, err := scanCmd(h, d, "task-fetch v1 "+run, "")
 	if err != nil {
 		t.Fatalf("fetch: %v %s", err, stderr)
 	}
@@ -89,7 +116,7 @@ func fetchRun(t *testing.T, h *harness, d *taskDevice) (string, scanPayload) {
 
 func sendResult(t *testing.T, h *harness, d *taskDevice, run, output string) {
 	t.Helper()
-	if out, _, err := d.taskCmd(h, "task-result v1 "+run+" done 0", output); err != nil || out != "ok\n" {
+	if out, _, err := scanCmd(h, d, "task-result v1 "+run+" done 0", output); err != nil || out != "ok\n" {
 		t.Fatalf("result: %q %v", out, err)
 	}
 }
@@ -166,7 +193,7 @@ func TestScanReportForAdmins(t *testing.T) {
 		t.Errorf("an operator reads the output: %q", o)
 	}
 	h.do("GET", "/api/v1/tasks/runs/"+run, nil, 200, &one)
-	if o := deref(one.Data.Output); o != "Checking sign-ins\nReport: 9 lines, shown on the device's Health tab.\n" {
+	if o := deref(one.Data.Output); o != "Checking sign-ins\nReport: 9 lines, removed from this output.\n" {
 		t.Errorf("stored output: %q", o)
 	}
 
@@ -288,6 +315,28 @@ func TestScanQuarantinesOnlyConfirmedMalware(t *testing.T) {
 		t.Fatal("an acknowledged detection quarantined again")
 	}
 
+	// On a device with cloud files the malware area never settles a finding,
+	// though its scan is complete. Clear does.
+	cloud := func() {
+		t.Helper()
+		h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": "2"}, ada.id), 201, nil)
+		run, _ := fetchRun(t, h, ada)
+		sendResult(t, h, ada, run, strings.Replace(scanReport(run, 2), `"a":"malware","s":"ok"`, `"a":"malware","s":"partial","r":"cloud_files"`, 1))
+	}
+	scan(t, h, ada, 2, `{"t":"f","id":"malware.detected","sub":"clamav|Win.Other-1|active"}`)
+	cloud()
+	if rec := scanOf(t, h, ada.id); !rec.Data.Complete || rec.Data.Counts.Critical != 1 || rec.Data.Findings[0].Status != "not_rechecked" {
+		t.Fatalf("with cloud files: %+v", rec.Data)
+	}
+	confirmed(t, h, a, "POST", "/api/v1/devices/"+ada.id+"/posture/clear", map[string]any{"note": "Removed."}, "device.posture_clear", 200)
+	if rec := scanOf(t, h, ada.id); rec.Data.State != "ok" || len(rec.Data.Findings) != 0 {
+		t.Fatalf("after Clear: %+v", rec.Data)
+	}
+	cloud()
+	if rec := scanOf(t, h, ada.id); rec.Data.State != "ok" {
+		t.Fatalf("it came back: %+v", rec.Data)
+	}
+
 	// A name on the ignore list never does.
 	patchAs(t, h, "/api/v1/settings", map[string]any{"posture_ignore": []string{"PUA.Test-1"}})
 	scan(t, h, ada, 2, `{"t":"f","id":"malware.detected","sub":"clamav|PUA.Test-1|active"}`)
@@ -316,7 +365,7 @@ func TestScanToolsAndLevelFollowSettings(t *testing.T) {
 	// Without params: the default level, every allowed tool.
 	h.do("POST", "/api/v1/tasks/schedules", scanBody(nil, ada.id), 201, nil)
 	run, p := fetchRun(t, h, ada)
-	if !maps.Equal(p.Params, map[string]string{"level": "1", "tools": strings.Join(all, ",")}) || p.Timeout != 900 {
+	if !maps.Equal(p.Params, map[string]string{"level": "1", "tools": "clamav,lynis,trivy,yara"}) || p.Timeout != 900 {
 		t.Fatalf("defaults: %+v", p)
 	}
 	sendResult(t, h, ada, run, scanReport(run, 1))
@@ -468,6 +517,9 @@ func TestScanDeniedPaths(t *testing.T) {
 	if rec := scanOf(t, h, ada.id); rec.Data.State != "none" {
 		t.Fatalf("a refused report was stored: %+v", rec.Data)
 	}
+	if rf := scanOf(t, h, ada.id).Data.Refused; rf == nil || rf.RunID != run2 || rf.Reason != "no_report" || rf.Level != 1 {
+		t.Errorf("the refusal is not shown: %+v", rf)
+	}
 	if auditCountOutcome(h, "device.scan", "failure") != 2 {
 		t.Error("refused reports are not audited")
 	}
@@ -492,6 +544,63 @@ func TestScanDeniedPaths(t *testing.T) {
 		t.Errorf("health: %+v", hr.Data.Issues)
 	}
 
+	// So is one the device capped, with every area ok: in the card, in the
+	// audit log and in Health.
+	h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": "1"}, ada.id), 201, nil)
+	run, _ = fetchRun(t, h, ada)
+	sendResult(t, h, ada, run, strings.Replace(scanReport(run, 1), `"capped":false`, `"capped":true`, 1))
+	if rec := scanOf(t, h, ada.id); rec.Data.State != "incomplete" || rec.Data.Complete {
+		t.Fatalf("capped: %+v", rec.Data)
+	}
+	if at := lastAudit(t, h, "device.scan"); at["complete"] != false || at["capped"] != true || at["areas_not_covered"] != 0.0 {
+		t.Errorf("capped: audit %v", at)
+	}
+	if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); !strings.Contains(b, "found more than a report can hold") {
+		t.Errorf("capped: health %s", b)
+	}
+
+	// More packages than the client lists is no gap: complete, and Health is quiet.
+	h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": "3"}, ada.id), 201, nil)
+	run, _ = fetchRun(t, h, ada)
+	var pkgs []string
+	for i := range 40 {
+		pkgs = append(pkgs, fmt.Sprintf(`{"t":"f","id":"vuln.package","sub":"pkg%d 1.0: CVE-2026-%d","sev":"low"}`, i, 1000+i))
+	}
+	sendResult(t, h, ada, run, strings.Replace(scanReport(run, 3, pkgs...), `"a":"vuln","s":"ok"`, `"a":"vuln","s":"partial","r":"top_only"`, 1))
+	if rec := scanOf(t, h, ada.id); rec.Data.State != "findings" || !rec.Data.Complete || len(rec.Data.Latest.Findings) != 40 {
+		t.Fatalf("top_only: state %s, complete %v", rec.Data.State, rec.Data.Complete)
+	}
+	if at := lastAudit(t, h, "device.scan"); at["complete"] != true || at["capped"] != false || at["areas_not_covered"] != 0.0 {
+		t.Errorf("top_only: audit %v", at)
+	}
+	if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); strings.Contains(b, "scan_incomplete") {
+		t.Errorf("top_only: health %s", b)
+	}
+
+	// Trivy does not support the system: the same, and the card's data says
+	// that the area was skipped. A tool that could not be downloaded is a gap.
+	for _, c := range []struct {
+		cover    string
+		complete bool
+	}{{`"s":"skipped","r":"unsupported_os"`, true}, {`"s":"unavailable","r":"download_failed"`, false}} {
+		h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": "3"}, ada.id), 201, nil)
+		run, _ = fetchRun(t, h, ada)
+		sendResult(t, h, ada, run, strings.Replace(scanReport(run, 3), `"a":"vuln","s":"ok"`, `"a":"vuln",`+c.cover, 1))
+		if rec := scanOf(t, h, ada.id); rec.Data.Complete != c.complete {
+			t.Errorf("%s: complete %v", c.cover, rec.Data.Complete)
+		}
+		if at := lastAudit(t, h, "device.scan"); at["complete"] != c.complete {
+			t.Errorf("%s: audit %v", c.cover, at)
+		}
+		if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); strings.Contains(b, "scan_incomplete") == c.complete {
+			t.Errorf("%s: health %s", c.cover, b)
+		}
+		b := h.raw("GET", "/api/v1/devices/"+ada.id+"/scan")
+		if c.complete && !strings.Contains(b, `"status":"skipped","reason":"unsupported_os","note":true`) {
+			t.Errorf("the card cannot say that vulnerabilities were not checked: %s", b)
+		}
+	}
+
 	// With a passkey registered, starting a scan and changing its settings
 	// ask for it.
 	a := wt.New(wt.ES256)
@@ -507,6 +616,124 @@ func TestScanDeniedPaths(t *testing.T) {
 		if _, _, action := stepUpChallenge(t, st, out); action != "settings.security" {
 			t.Fatalf("%v: action %q", p, action)
 		}
+	}
+}
+
+// A scan that did not finish still reported: its findings count, its malware
+// quarantines, and it never reads as complete. Nothing it, a lower level or a
+// refused report left out makes an earlier finding go away.
+func TestScanFindingsStandUntilLookedForAgain(t *testing.T) {
+	for _, status := range []string{"timed_out 124", "failed 1", "interrupted -1"} {
+		t.Run(status, func(t *testing.T) {
+			h := start(t)
+			ada := enrollTaskDevice(t, h, newGroup(t, h, "Ops"), "ada-box", scanAgent)
+			begin := func(level string) string {
+				t.Helper()
+				h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": level}, ada.id), 201, nil)
+				run, _ := fetchRun(t, h, ada)
+				return run
+			}
+			run := begin("3")
+			out := scanReport(run, 3, fYara, fmt.Sprintf(fEicar, time.Now().Unix()))
+			if o, _, err := scanCmd(h, ada, "task-result v1 "+run+" "+status, out); err != nil || o != "ok\n" {
+				t.Fatalf("result %q %v", o, err)
+			}
+			word, _, _ := strings.Cut(status, " ")
+			rec := scanOf(t, h, ada.id)
+			if rec.Data.State != "findings" || rec.Data.Complete || rec.Data.Latest.RunStatus != word || rec.Data.Counts != (secscan.Counts{Critical: 1, High: 1}) {
+				t.Fatalf("stored: %+v", rec.Data)
+			}
+			if p := postureOf(t, h, ada.id); !p.Data.AtRisk || len(p.Data.Findings) != 1 {
+				t.Fatalf("its malware did not quarantine: %+v", p.Data)
+			}
+
+			// Other malware on a device at risk: on record, and nothing else changes.
+			scan(t, h, ada, 3, fYara, `{"t":"f","id":"malware.detected","sub":"clamav|Win.Other-1|active"}`)
+			if at := lastAudit(t, h, "device.posture_at_risk"); at["already"] != true || !strings.Contains(fmt.Sprint(at["findings"]), "Win.Other-1") || strings.Contains(fmt.Sprint(at["findings"]), "Eicar") {
+				t.Errorf("audit: %v", at)
+			}
+			if n := auditCount(h, "device.posture_at_risk", "device:"+ada.id); n != 2 {
+				t.Errorf("%d records", n)
+			}
+
+			// An empty level 1 scan did not look for either.
+			scan(t, h, ada, 1)
+			rec = scanOf(t, h, ada.id)
+			if rec.Data.State != "findings" || !rec.Data.Complete || len(rec.Data.Latest.Findings) != 0 || len(rec.Data.Findings) != 2 || rec.Data.Findings[0].Status != "not_rechecked" || rec.Data.Findings[0].SeenAt.IsZero() {
+				t.Fatalf("after level 1: %+v", rec.Data)
+			}
+			if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); !strings.Contains(b, "scan_findings") || !strings.Contains(b, "not checked again since") {
+				t.Errorf("health: %s", b)
+			}
+			noSubjects(t, h, ada.id)
+
+			// 30 days without a check: the YARA match and the malware stay, a
+			// startup item does not, in the card and in Health alike.
+			if err := h.app.Store.Update(func(st *model.State) error {
+				sc := st.DeviceScans[ada.id]
+				sc.Open = append(sc.Open, model.ScanOpen{ScanFinding: model.ScanFinding{ID: "persist.temp_path", Subject: "/tmp/.hidden/updater"}, Level: 3})
+				for i := range sc.Open {
+					sc.Open[i].SeenAt = time.Now().Add(-30*24*time.Hour - time.Minute)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if rec = scanOf(t, h, ada.id); rec.Data.Expired != 1 || len(rec.Data.Findings) != 2 || rec.Data.Counts != (secscan.Counts{Critical: 1, High: 1}) {
+				t.Errorf("expired: %+v", rec.Data)
+			}
+			if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); !strings.Contains(b, "1 critical and 1 high findings from earlier scans") {
+				t.Errorf("health: %s", b)
+			}
+
+			// A refused report: the result shown is not current.
+			run = begin("1")
+			sendResult(t, h, ada, run, "no report\n")
+			rec = scanOf(t, h, ada.id)
+			if rec.Data.Refused == nil || rec.Data.Refused.Reason != "no_report" || rec.Data.Complete || len(rec.Data.Findings) != 2 {
+				t.Fatalf("refused: %+v", rec.Data)
+			}
+			if b := h.raw("GET", "/api/v1/devices/"+ada.id+"/health"); !strings.Contains(b, "scan_incomplete") {
+				t.Errorf("health: %s", b)
+			}
+			// The next good one looked everywhere: all gone, and the refusal with it.
+			scan(t, h, ada, 3)
+			if rec = scanOf(t, h, ada.id); rec.Data.State != "ok" || rec.Data.Refused != nil || len(rec.Data.Resolved) != 3 {
+				t.Fatalf("after level 3: %+v", rec.Data)
+			}
+		})
+	}
+}
+
+// A Windows device gets no YARA, whatever was picked, and its level 3 scan is
+// complete without it.
+func TestScanOnWindowsHasNoYara(t *testing.T) {
+	h := start(t)
+	pc := enrollTaskDevice(t, h, newGroup(t, h, "Ops"), "pc", "agent v2 os=windows ver=13 tasks=catalog")
+	if err := h.app.Store.Update(func(st *model.State) error { st.Devices[pc.id].OS = "windows"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for picked, want := range map[string]string{"": "hayabusa", "yara,hayabusa": "hayabusa", "yara": ""} {
+		params := map[string]string{"level": "3"}
+		if picked != "" {
+			params["tools"] = picked
+		}
+		h.do("POST", "/api/v1/tasks/schedules", scanBody(params, pc.id), 201, nil)
+		run, p := fetchRun(t, h, pc)
+		if p.Params["tools"] != want {
+			t.Errorf("picked %q: sent %v", picked, p.Params)
+		}
+		ls := []string{fmt.Sprintf(`{"t":"head","v":1,"level":3,"window_days":7,"started_unix":%d,"baseline":"known","tools":""}`, time.Now().Unix())}
+		for _, a := range []string{"signin", "account", "persist", "config", "malware", "events"} {
+			ls = append(ls, `{"t":"cover","a":"`+a+`","s":"ok"}`)
+		}
+		sendResult(t, h, pc, run, secscan.Marker+run+" "+strings.Join(append(ls, `{"t":"end","f":0,"capped":false}`), "\n"+secscan.Marker+run+" ")+"\n")
+		if rec := scanOf(t, h, pc.id); rec.Data.State != "ok" || !rec.Data.Complete || rec.Data.Latest.RunID != run {
+			t.Errorf("picked %q: %+v", picked, rec.Data)
+		}
+	}
+	if b := h.raw("GET", "/api/v1/devices/"+pc.id+"/health"); strings.Contains(b, "scan_incomplete") {
+		t.Errorf("health: %s", b)
 	}
 }
 
@@ -542,12 +769,16 @@ func TestScanOutputIsStoredWithoutFindings(t *testing.T) {
 			h.do("POST", "/api/v1/tasks/schedules", scanBody(map[string]string{"level": "1"}, ada.id), 201, nil)
 			run, _ := fetchRun(t, h, ada)
 			for range 2 { // the device sends it again when the answer got lost
-				if out, _, err := ada.taskCmd(h, "task-result v1 "+run+" "+c.status, c.out(run)); err != nil || out != "ok\n" {
+				out, _, err := scanCmd(h, ada, "task-result v1 "+run+" "+c.status, c.out(run))
+				if out == "ok\n" && errors.Is(err, io.EOF) {
+					err = nil // the server answered at its limit, before all that was sent too much was written
+				}
+				if err != nil || out != "ok\n" {
 					t.Fatalf("result %q %v", out, err)
 				}
 			}
 			stored, view := h.app.Tasks.Output(run), h.raw("GET", "/api/v1/tasks/runs/"+run)
-			if !strings.Contains(stored, " lines, shown on the device's Health tab.") {
+			if !strings.Contains(stored, " lines, removed from this output.") {
 				t.Error("no line in place of the report")
 			}
 			for _, s := range append([]string{"RH-SCAN-V1", "after_failures"}, scanSecrets...) {
@@ -557,11 +788,12 @@ func TestScanOutputIsStoredWithoutFindings(t *testing.T) {
 			}
 			// Parsed from the original, and once, though it was sent twice.
 			want := 0
-			if name == "done" {
+			if name == "done" || name == "failed" {
 				want = 1
 			}
 			rec := scanOf(t, h, ada.id)
-			if len(rec.Data.History) != want || (want == 1 && rec.Data.Counts != (secscan.Counts{Critical: 1, High: 2})) {
+			if len(rec.Data.History) != want || (name == "done" && rec.Data.Counts != (secscan.Counts{Critical: 1, High: 2})) ||
+				(want == 0 && name != "refused") != (rec.Data.Refused != nil) {
 				t.Errorf("reports: %+v, counts %+v", rec.Data.History, rec.Data.Counts)
 			}
 			noSubjects(t, h, ada.id)

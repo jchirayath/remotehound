@@ -1093,9 +1093,12 @@ type PostureReport struct {
 // re-enrollment of a quarantined machine (Reason, no Threat).
 type PostureFinding struct {
 	Key    string         `json:"key"`
-	Reason string         `json:"reason"` // threat | manual | reenrolled
+	Reason string         `json:"reason"` // threat | manual | reenrolled | more
 	Threat *PostureThreat `json:"threat,omitempty"`
 	Note   string         `json:"note,omitempty"`
+	// More: the keys of the detections beyond the listed ones, which one
+	// entry with reason "more" stands for. Clear acknowledges them too.
+	More []string `json:"more,omitempty"`
 }
 
 // DevicePosture is a device's posture reports and quarantine state.
@@ -1129,6 +1132,24 @@ type ScanFinding struct {
 	Severity string     `json:"severity,omitempty"` // tool checks only; the others' is the server's table
 	Count    int        `json:"count,omitempty"`
 	LastAt   *time.Time `json:"last_at,omitempty"`
+	New      bool       `json:"new,omitempty"` // not known before this report
+}
+
+// ScanOpen is a finding with the last report that had it.
+type ScanOpen struct {
+	ScanFinding
+	SeenAt time.Time `json:"seen_at"`
+	Level  int       `json:"level"`
+}
+
+// ScanRefusal is a report refused as a whole. Reason is the server's word,
+// never text from the device.
+type ScanRefusal struct {
+	RunID     string    `json:"run_id"`
+	At        time.Time `json:"at"`
+	Level     int       `json:"level"`
+	RunStatus string    `json:"run_status,omitempty"`
+	Reason    string    `json:"reason"` // no_report | bad_head | two_heads | after_end | wrong_level
 }
 
 // ScanCover is how much of one area a scan looked at.
@@ -1150,6 +1171,7 @@ type ScanReport struct {
 	CollectedAt time.Time     `json:"collected_at"`
 	StartedAt   *time.Time    `json:"started_at,omitempty"`
 	Level       int           `json:"level"`
+	RunStatus   string        `json:"run_status,omitempty"` // failed | timed_out | interrupted; "" when the run finished
 	WindowDays  int           `json:"window_days,omitempty"`
 	Baseline    string        `json:"baseline,omitempty"` // new | known
 	Tools       []ScanTool    `json:"tools,omitempty"`
@@ -1159,14 +1181,24 @@ type ScanReport struct {
 	Files       *int64        `json:"files,omitempty"`
 	Capped      bool          `json:"capped,omitempty"`
 	Ended       bool          `json:"ended,omitempty"` // its end line arrived
+	Sent        int           `json:"-"`               // f lines that came, before the same finding twice became one; only while it is read
 	Dropped     []string      `json:"dropped,omitempty"`
 }
 
 // DeviceScan is a device's security scan reports, newest first, at most
-// ScanHistoryMax.
+// ScanHistoryMax, and what follows from all of them: Open are findings of
+// earlier reports that no later one looked for again, Resolved those the
+// latest one showed to be gone. Refused is set while the last report that
+// came was refused.
 type DeviceScan struct {
 	DeviceID string       `json:"device_id"`
 	Reports  []ScanReport `json:"reports"`
+	Open     []ScanOpen   `json:"open,omitempty"`
+	Resolved []ScanOpen   `json:"resolved,omitempty"`
+	Refused  *ScanRefusal `json:"refused,omitempty"`
+	// MalwareClearedAt: when an admin last cleared the device's posture. A
+	// malware finding seen before it is not carried over after it.
+	MalwareClearedAt *time.Time `json:"malware_cleared_at,omitempty"`
 }
 
 // Settings is the runtime, UI-managed configuration singleton (ARCHITECTURE §8).

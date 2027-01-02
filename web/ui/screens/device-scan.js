@@ -13,7 +13,7 @@ import { number, plural } from '../lib/format.js'
 import { badge, banner, button, codeBlock, emptyState, exactTime, iconButton, kv, load, relTime, toast } from '../lib/ui.js'
 import { raiseCommand, taskCapability } from '../lib/tasks-data.js'
 import {
-  SCAN_TASK, areaLabel, countsText, coverageStatus, gaps, groupFindings, isNew, reasonText, scanClientProblem, scanState, severity, severityCounts, sortCoverage, subjectText, toolsText,
+  SCAN_TASK, areaLabel, countsText, coverageStatus, expiredText, gaps, groupFindings, historyText, isNew, isNoted, notCheckedText, notRechecked, reasonText, refusalText, scanClientProblem, scanState, severity, severityCounts, sortCoverage, subjectText, toolsText,
 } from '../lib/scan-data.js'
 import { openRunDialog } from './task-run.js'
 
@@ -26,6 +26,7 @@ function subjectRow(f, scan) {
   return h('li', { class: 'scan-subject' },
     h('span', { class: 'mono wrap' }, subjectText(f) || '—'),
     isNew(f, scan) ? sentence(badge('New', 'brand')) : null,
+    notRechecked(f) ? h('span', { class: 'scan-subject__old' }, f.seen_at ? ['Not checked again since ', exactTime(f.seen_at)] : 'Not checked again by the last scan') : null,
     facts.length ? h('span', { class: 'muted' }, facts.map((x, i) => [i ? ' · ' : '', x])) : null)
 }
 
@@ -81,33 +82,43 @@ export function scanSection(box, device, signal) {
         onClick: () => openRunDialog({ task: SCAN_TASK, deviceIds: [device.id], onSaved: () => toast('Scan requested', { tone: 'success', detail: 'Follow it on the Tasks tab. The result shows here when the scan is done.' }) }) })
       : null
     const why = gaps(scan)
+    const expired = expiredText(scan)
+    const unchecked = notCheckedText(scan)
+    const refused = scan.refused
     const counts = severityCounts(scan.counts)
     const head = h('section', { class: 'card', 'aria-labelledby': 'scan-h' },
       h('div', { class: 'card__head' }, h('h2', { id: 'scan-h', class: 'card__title' }, 'Security scan'),
         h('div', { class: 'btn-row' }, run, iconButton({ icon: 'action.refresh', label: 'Reload the security scan', onClick: reload }))),
       blocked,
-      r ? kv([
+      r || refused ? kv([
         ['Result', sentence(badge(st.label, st.tone, st.icon)), fieldHelp('device.scan_state')],
         counts.length ? ['By severity', h('span', { class: 'chips' }, counts.map(([s, n]) => sevBadge(s, `${n} ${severity(s).label.toLowerCase()}`))), fieldHelp('device.scan_severity')] : null,
-        ['Last scan', exactTime(scan.checked_at)],
-        ['Level', String(r.level), fieldHelp('device.scan_level')],
-        ['Compared with', scan.compared_at ? h('span', null, 'the scan of ', exactTime(scan.compared_at)) : 'Nothing yet: no earlier scan at this level or higher', fieldHelp('device.scan_compared')],
+        refused ? ['Last scan', h('span', null, exactTime(refused.at), ': no usable result')] : null,
+        r ? [refused ? 'Result shown is from' : 'Last scan', exactTime(scan.checked_at)] : null,
+        r ? ['Level', String(r.level), fieldHelp('device.scan_level')] : null,
+        r ? ['Compared with', scan.compared_at ? h('span', null, 'the scan of ', exactTime(scan.compared_at)) : 'Nothing yet: this is the first scan', fieldHelp('device.scan_compared')] : null,
       ]) : emptyState('device.scan'),
+      refused ? banner('warning', 'The last scan gave no usable result',
+        `${refusalText(refused)} ${r ? 'What you see here is older, and may no longer be true.' : 'So nothing is known about this device yet.'} Scan again; if it happens again, open the run on the Tasks tab to see its output.`) : null,
       why.length ? h('div', { class: 'banner banner--warning', role: 'status' }, icon('status.warning'),
         h('div', { class: 'banner__text' }, h('strong', null, 'This scan is incomplete'), why.map(t => h('p', null, t)),
           scan.counts && !counts.length ? h('p', null, 'No findings in the parts that were checked. That does not mean the device is clean.') : null)) : null,
       r?.baseline === 'new' ? banner('info', 'This scan started the baseline', fieldHelp('device.scan_baseline')) : null,
-      r && scan.complete && !counts.length ? h('p', { class: 'muted' }, fieldHelp('device.scan_clean')) : null)
+      unchecked ? h('p', null, unchecked) : null,
+      expired ? h('p', null, expired) : null,
+      r && scan.complete && !counts.length && !expired ? h('p', { class: 'muted' }, fieldHelp(unchecked ? 'device.scan_clean_part' : (r.coverage || []).some(isNoted) ? 'device.scan_clean_limits' : 'device.scan_clean')) : null)
     if (!r) return h('div', { class: 'health__cards' }, head)
 
-    const groups = groupFindings(r.findings)
-    const findings = groups.length ? card('scan-find-h', `Findings (${r.findings.length})`,
-      r.capped ? h('p', { class: 'muted' }, 'The device found more than it may send. The most serious findings are shown; fix them and scan again.') : null,
+    const current = scan.findings || []
+    const old = current.filter(notRechecked).length
+    const groups = groupFindings(current)
+    const findings = groups.length ? card('scan-find-h', `Findings (${current.length})`,
+      old ? h('p', { class: 'muted' }, `${old === 1 ? '1 finding is' : `${old} findings are`} from an earlier scan, in a part the last scan did not fully check. ${fieldHelp('device.scan_old')}`) : null,
       groups.map(a => areaBlock(a, scan))) : null
 
     const coverage = card('scan-cover-h', 'What was checked',
       h('ul', { class: 'scan-coverage', 'aria-label': 'Parts of the scan' }, sortCoverage(r.coverage).map(c => {
-        const cs = coverageStatus(c.status)
+        const cs = coverageStatus(c)
         const reason = reasonText(c)
         return h('li', null, h('span', { class: 'scan-coverage__area' }, areaLabel(c.area, c.title)), sentence(badge(cs.label, cs.tone, cs.icon)),
           reason ? h('span', { class: 'scan-coverage__why' }, reason) : null)
@@ -127,7 +138,7 @@ export function scanSection(box, device, signal) {
     const hist = scan.history || []
     const history = hist.length > 1 ? card('scan-hist-h', `Scan history (${hist.length} of the last 5)`,
       h('ol', { class: 'health-history', 'aria-label': 'Security scans, newest first' }, hist.map(x => h('li', null,
-        relTime(x.collected_at), h('span', { class: 'muted' }, ' · '), `level ${x.level}`, h('span', { class: 'muted' }, ' · '), countsText(x.counts), x.complete ? '' : ', incomplete')))) : null
+        relTime(x.collected_at), h('span', { class: 'muted' }, ' · '), `level ${x.level}`, h('span', { class: 'muted' }, ' · '), historyText(x))))) : null
     return h('div', { class: 'health__cards' }, head, findings, coverage, resolved, history)
   }
 

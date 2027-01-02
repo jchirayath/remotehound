@@ -74,7 +74,10 @@ test('@feature:security-scan denied paths: admins only, another group\'s device 
   const own = await enrollDevice(request, { name: `${NAME}-own`, os: 'linux', groupId: e2e.id })
   const grp = (await api(request, ADMIN, 'POST', '/api/v1/groups', { name: `${NAME}-lab` })).body.data
   const lab = await enrollDevice(request, { name: `${NAME}-lab`, os: 'linux', groupId: grp.id })
-  expect(await call(request, ADMIN, 'GET', `/api/v1/devices/${own}/scan`)).toBe(200)
+  const scan = await api(request, ADMIN, 'GET', `/api/v1/devices/${own}/scan`)
+  expect(scan.status).toBe(200)
+  expect(scan.body.data).toMatchObject({ state: 'none', complete: false, latest: null, findings: [], expired: 0 }) // findings: never null
+  expect(scan.body.data.refused).toBeUndefined()
   expect(await call(request, OPERATOR, 'GET', `/api/v1/devices/${own}/scan`)).toBe(403)
   expect(await call(request, OPERATOR, 'GET', `/api/v1/devices/${lab}/scan`)).toBe(404)
   expect(await call(request, OPERATOR, 'GET', '/api/v1/security-scan/catalog')).toBe(403)

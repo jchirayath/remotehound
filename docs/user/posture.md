@@ -92,7 +92,9 @@ someone else added to your account is noticed first (you and the admins get an e
 When you have checked the machine, an admin selects **Clear…**, writes a note (why it is safe: what you
 checked and removed) and confirms with their passkey; the passkey is asked every time. The note goes
 to the audit log. The findings are **acknowledged**: the same detection in a later report does not put
-the device at risk again, but a new one does.
+the device at risk again, but a new one does. When there are more detections than the card lists, one line says
+how many more there are (for example *+151 more detections*); Clear acknowledges those too. Malware findings of an
+earlier [security scan](/docs/security-scan) that were not checked again also leave the Security scan card.
 
 A detection that carries no time of its own (ClamAV log lines often do not) looks the same in every
 report, so its acknowledgment lasts **30 days**. If the machine still reports it after that, the finding

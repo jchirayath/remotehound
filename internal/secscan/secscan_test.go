@@ -4,6 +4,7 @@ package secscan
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -71,13 +72,13 @@ func TestParseCompleteReport(t *testing.T) {
 	}
 
 	// Level 3 on Windows, as the Windows client writes its tools.
-	l3 := lines(`{"t":"head","v":1,"level":3,"window_days":7,"baseline":"new","tools":"yara=1.25.0+20261213,hayabusa=4.5.1"}`,
+	l3 := lines(`{"t":"head","v":1,"level":3,"window_days":7,"baseline":"new","tools":"hayabusa=4.5.1"}`,
 		`{"t":"f","id":"evt.rule","sub":"Suspicious logon","sev":"high","n":4}`, `{"t":"end","f":1,"files":120000}`)
 	w, err := Parse([]byte(l3), run, "windows", 3, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(w.Tools) != 2 || w.Tools[0].Version != "1.25.0+20261213" || *w.Files != 120000 || w.Findings[0].Severity != High || len(w.Dropped) != 0 {
+	if len(w.Tools) != 1 || w.Tools[0].Version != "4.5.1" || *w.Files != 120000 || w.Findings[0].Severity != High || len(w.Dropped) != 0 {
 		t.Fatalf("%+v", w)
 	}
 	// No cover lines at all: every area of the level is named as not reported.
@@ -89,8 +90,41 @@ func TestParseCompleteReport(t *testing.T) {
 		got = append(got, c.Area)
 	}
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"account", "config", "events", "malware", "persist", "signin", "yara"}) || Complete(w) {
+	if !slices.Equal(got, []string{"account", "config", "events", "malware", "persist", "signin"}) || Complete(w) {
 		t.Fatalf("areas %v", got)
+	}
+}
+
+// YARA is for macOS and Linux only: a Windows report is complete without the
+// area, and a finding of it there is no finding.
+func TestYaraIsNotForWindows(t *testing.T) {
+	full := func(os string, f string) *model.ScanReport {
+		t.Helper()
+		ls := []string{`{"t":"head","v":1,"level":3,"window_days":7,"baseline":"known","tools":""}`}
+		for _, a := range Areas(3, os) {
+			ls = append(ls, `{"t":"cover","a":"`+a+`","s":"ok"}`)
+		}
+		n := 0
+		if f != "" {
+			ls, n = append(ls, f), 1
+		}
+		rep, err := Parse([]byte(lines(append(ls, fmt.Sprintf(`{"t":"end","f":%d}`, n))...)), run, os, 3, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	match := `{"t":"f","id":"malware.yara","sub":"Rule in /x"}`
+	for os, has := range map[string]bool{"windows": false, "macos": true, "linux": true} {
+		if slices.Contains(Areas(3, os), AreaYara) != has || For("yara", os) != has {
+			t.Errorf("%s: areas %v", os, Areas(3, os))
+		}
+		if rep := full(os, ""); !Complete(rep) || stateOf(rep) != "ok" {
+			t.Errorf("%s: a full report is not complete: %+v", os, rep)
+		}
+		if rep := full(os, match); (len(rep.Findings) == 1) != has || slices.Contains(rep.Dropped, "id:malware.yara") == has {
+			t.Errorf("%s: %+v, dropped %v", os, rep.Findings, rep.Dropped)
+		}
 	}
 }
 
@@ -227,59 +261,6 @@ func TestThreats(t *testing.T) {
 	}
 }
 
-func TestCompare(t *testing.T) {
-	f := func(id, sub string) model.ScanFinding { return model.ScanFinding{ID: id, Subject: sub} }
-	full := func(level int, fs ...model.ScanFinding) model.ScanReport {
-		r := model.ScanReport{Level: level, Ended: true, Baseline: "known", Findings: fs}
-		for _, a := range Areas(level, "linux") {
-			r.Coverage = append(r.Coverage, model.ScanCover{Area: a, Status: "ok"})
-		}
-		return r
-	}
-	view := func(rs ...model.ScanReport) View { return viewOf("dev_1", &model.DeviceScan{Reports: rs}) }
-	statuses := func(v View) (out []string) {
-		for _, x := range v.Latest.Findings {
-			out = append(out, x.Subject+"="+x.Status)
-		}
-		for _, x := range v.Resolved {
-			out = append(out, x.Subject+"="+x.Status)
-		}
-		return out
-	}
-	a, b := f("account.uid0", "a"), f("account.uid0", "b")
-	yara := f("malware.yara", "y")
-	check := func(what string, v View, want ...string) {
-		t.Helper()
-		if got := statuses(v); !slices.Equal(got, want) {
-			t.Errorf("%s: %v, want %v", what, got, want)
-		}
-	}
-	if v := view(full(1, a)); v.ComparedAt != nil {
-		t.Error("compared with nothing")
-	}
-	check("first report", view(full(1, a)), "a=new")
-	check("same level", view(full(1, a), full(1, a, b)), "a=existing", "b=resolved")
-	check("a lower level says nothing", view(full(2, a), full(1, a, b)), "a=new")
-	check("skips the lower level", view(full(2, a), full(1), full(3, a, b)), "a=existing", "b=resolved")
-	check("an area this level leaves out is not resolved", view(full(1), full(3, a, yara)), "a=resolved")
-	part := full(1)
-	part.Coverage[1].Status = "partial" // account
-	check("an area not fully covered", view(part, full(1, a)))
-	capped, cut, refused := full(1), full(1), full(1)
-	capped.Capped, cut.Ended, refused.Dropped = true, false, []string{"line"}
-	for _, r := range []model.ScanReport{capped, cut, refused} {
-		check("a report with something missing", view(r, full(1, a)))
-	}
-	fresh := full(1)
-	fresh.Baseline = "new"
-	check("a new baseline", view(fresh, full(1, a, f("persist.new_task", "t"))), "a=resolved")
-	// A check a later release dropped is left out, not shown without a title.
-	check("unknown stored check", view(full(1, f("old.check", "x"))))
-	if v := viewOf("dev_1", nil); v.State != "none" || v.Latest != nil || v.Resolved == nil || v.History == nil {
-		t.Errorf("%+v", v)
-	}
-}
-
 func TestSettingsToolsAndLevel(t *testing.T) {
 	if got := Allowed(&model.Settings{}); len(got) != len(Tools) {
 		t.Errorf("never set: %v, want all", got)
@@ -379,6 +360,41 @@ func TestChecksMatchTheProtocol(t *testing.T) {
 	}
 }
 
+// Which checks a reason can hide is the protocol's too.
+func TestReasonsMatchTheProtocol(t *testing.T) {
+	_, table, ok := strings.Cut(section(t), "| Area | Reason | Checks it can hide |\n")
+	if !ok {
+		t.Fatal("no reason table in §12.15")
+	}
+	doc := map[string][]string{}
+	for _, l := range strings.Split(table, "\n")[1:] {
+		m := regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(l, -1)
+		if !strings.HasPrefix(l, "| `") || len(m) < 3 {
+			break
+		}
+		for _, x := range m[2:] {
+			doc[m[0][1]+"/"+m[1][1]] = append(doc[m[0][1]+"/"+m[1][1]], x[1])
+		}
+	}
+	_, table, _ = strings.Cut(section(t), "| Area | State | Reason that is a note there |\n")
+	listed := map[string][]string{}
+	for _, l := range strings.Split(table, "\n")[1:] {
+		m := regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(l, -1)
+		if !strings.HasPrefix(l, "| `") || len(m) < 3 {
+			break
+		}
+		for _, x := range m[2:] {
+			listed[m[0][1]] = append(listed[m[0][1]], m[1][1]+"/"+x[1])
+		}
+	}
+	if !maps.EqualFunc(listed, notes, slices.Equal) {
+		t.Errorf("notes %v, §12.15 has %v", notes, listed)
+	}
+	if !maps.EqualFunc(doc, limits, slices.Equal) {
+		t.Errorf("limits %v, §12.15 has %v", limits, doc)
+	}
+}
+
 // A check the clients name and the server does not know would be dropped from
 // every report.
 func TestClientChecksAreKnown(t *testing.T) {
@@ -392,6 +408,42 @@ func TestClientChecksAreKnown(t *testing.T) {
 			if checkByID[id] == nil {
 				t.Errorf("%s names %s, which the server does not know", name, id)
 			}
+		}
+	}
+}
+
+// The Windows client picks the findings that fit by its own copy of the
+// severities, so a change here must reach $ScHigh and $ScLow too.
+func TestWindowsSeveritiesMatch(t *testing.T) {
+	listed := map[string]string{}
+	for name, sev := range map[string]string{"ScHigh": High, "ScLow": Low} {
+		m := regexp.MustCompile(`(?s)\$` + name + ` = @\((.*?)\)`).FindStringSubmatch(client.BootstrapPS1)
+		if m == nil {
+			t.Fatalf("no $%s in bootstrap.ps1", name)
+		}
+		for _, x := range regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(m[1], -1) {
+			if listed[x[1]] != "" {
+				t.Errorf("%s is listed twice", x[1])
+			}
+			listed[x[1]] = sev
+			if c := checkByID[x[1]]; c == nil || !slices.Contains(c.OS, "windows") {
+				t.Errorf("$%s has %s, which is no Windows check", name, x[1])
+			}
+		}
+	}
+	for _, c := range checks {
+		if !slices.Contains(c.OS, "windows") || c.Severity == sevTool {
+			continue // a rule brings its own severity
+		}
+		got := listed[c.ID]
+		switch {
+		case c.Area == AreaMalware:
+			got = Critical
+		case got == "":
+			got = Medium
+		}
+		if got != c.Severity {
+			t.Errorf("%s is %s here and %s in bootstrap.ps1", c.ID, c.Severity, got)
 		}
 	}
 }

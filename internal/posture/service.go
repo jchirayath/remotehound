@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,9 @@ type Service struct {
 	// OnAtRisk, when set, runs after a device entered at_risk (outside the
 	// store lock), e.g. to end its open sessions. Optional.
 	OnAtRisk func(deviceID string)
+	// OnClear, when set, runs in the same store update as a Clear
+	// (secscan.MalwareCleared). Optional.
+	OnClear func(st *model.State, deviceID string, now time.Time)
 }
 
 func (s *Service) now() time.Time {
@@ -108,7 +112,13 @@ func (s *Service) IngestScan(deviceID, runID string, threats []model.PostureThre
 	}
 	if entered {
 		s.atRisk(ctx, deviceID, "system", runID, added)
+		return
 	}
+	// Already at risk: nothing changes and no email goes out, but what was
+	// found now is on record.
+	logx.L().WarnContext(ctx, "New detections on a device at risk", logx.Event("device.posture_at_risk"), slog.Any("app.findings", findingNames(added)))
+	s.Audit.Record(ctx, "device.posture_at_risk", audit.Success, "device:"+deviceID, map[string]any{"device_id": deviceID, "by": "system",
+		"run_id": runID, "findings": findingNames(added), "already": true})
 }
 
 func (s *Service) atRisk(ctx context.Context, deviceID, by, runID string, fs []model.PostureFinding) {
@@ -128,15 +138,23 @@ func byKind(by string) string {
 	return "admin"
 }
 
-// findingNames: "source:name (state)" per detection, the reason otherwise.
+// findingNames: "source:name (state)" per detection, the reason otherwise. At
+// most maxNames, then "+N more": it goes into audit records, logs and email.
 func findingNames(fs []model.PostureFinding) []string {
-	out := []string{}
+	out, more := []string{}, 0
 	for _, f := range fs {
-		if f.Threat != nil {
+		if f.Reason == ReasonMore {
+			more += len(f.More)
+		} else if len(out) >= maxNames {
+			more++
+		} else if f.Threat != nil {
 			out = append(out, f.Threat.Source+":"+f.Threat.Name+" ("+f.Threat.State+")")
 		} else {
 			out = append(out, f.Reason)
 		}
+	}
+	if more > 0 {
+		out = append(out, "+"+strconv.Itoa(more)+" more")
 	}
 	return out
 }
@@ -269,7 +287,11 @@ func (s *Service) Clear(ctx context.Context, a *authz.Actor, id, note string) (V
 		if p == nil || p.State != model.PostureAtRisk {
 			return ErrNotAtRisk()
 		}
-		acked = Clear(p, a.UserID, s.now())
+		now := s.now()
+		acked = Clear(p, a.UserID, now)
+		if s.OnClear != nil {
+			s.OnClear(st, id, now)
+		}
 		out = viewOf(id, p)
 		return nil
 	})

@@ -49,6 +49,9 @@ test('@feature:posture findings read as sentences', () => {
   assert.equal(findingText({ reason: 'manual', note: 'beaconing' }), 'Marked at risk by an admin: beaconing')
   assert.equal(findingText({ reason: 'manual' }), 'Marked at risk by an admin')
   assert.match(findingText({ reason: 'reenrolled' }), /Enrolled again/)
+  const more = ['clamav|X|active|1']
+  assert.equal(findingText({ key: 'more|1', reason: 'more', note: '+151 more detections. Clear acknowledges them too.', more }), '+151 more detections. Clear acknowledges them too.')
+  assert.match(findingText({ key: 'more|1', reason: 'more', more }), /^More detections/)
 })
 
 test('@feature:posture report facts leave out what was not reported', () => {

@@ -39,7 +39,7 @@ Each level includes the ones below it.
 |---|---|---|---|
 | **1 Basic** | Checks sign-ins, accounts, programs that start by themselves, and security settings | Nothing | 15 minutes |
 | **2 Standard** | Also scans the usual places for malware, and gives hardening advice on macOS and Linux | ClamAV and Lynis on macOS and Linux; nothing on Windows, which uses Microsoft Defender | 1 hour |
-| **3 Deep** | Also scans the whole machine for malware, looks for known malware patterns, finds software with known vulnerabilities (Linux) and reads the Windows event logs for signs of an attack | Also YARA-X with its rules; Trivy on Linux; Hayabusa on Windows | 3 hours |
+| **3 Deep** | Also scans the whole machine for malware, looks for known malware patterns (macOS and Linux), finds software with known vulnerabilities (Linux) and reads the Windows event logs for signs of an attack | Also YARA-X with its rules on macOS and Linux; Trivy on Linux; Hayabusa on Windows | 3 hours |
 
 Start with level 1. Use level 2 for a regular check, and level 3 when you suspect something.
 
@@ -56,9 +56,9 @@ Start with level 1. Use level 2 for a regular check, and level 3 when you suspec
 | **Security settings** | Firewall, disk encryption, automatic updates or antivirus off; risky SSH, sudo and remote desktop settings; programs open to the network; old, unsafe services | 1 |
 | **Malware** | Malware that ClamAV (macOS, Linux) or Microsoft Defender (Windows) knows. Level 2 looks in the usual places, level 3 everywhere | 2 |
 | **Hardening advice (Lynis)** | Ways to make a Mac or Linux machine harder to attack | 2 |
-| **Malware patterns (YARA)** | Files that look like known malware families | 3 |
+| **Malware patterns (YARA)** | Files that look like known malware families (macOS and Linux) | 3 |
 | **Known vulnerabilities** | Linux packages with a published security hole and an update that fixes it | 3 |
-| **Windows event logs** | Patterns in the Windows logs that point to an attack | 3 |
+| **Windows event logs** | Patterns in the Windows logs that point to an attack; only those rated high or critical | 3 |
 
 ## The tools, and where they come from
 
@@ -69,7 +69,7 @@ server cannot add a tool or point the device to another download.
 |---|---|---|---|
 | **ClamAV** | macOS, Linux | Linux: the distribution's own signed packages. macOS: the official package | GPL-2.0 |
 | **Lynis** | macOS, Linux | The official release | GPL-3.0 |
-| **YARA-X** with the YARA Forge core rules | all | The projects' GitHub releases | BSD-3-Clause; the rules by their authors |
+| **YARA-X** with the YARA Forge core rules | macOS, Linux | The projects' GitHub releases | BSD-3-Clause; the rules by their authors |
 | **Trivy** | Linux | The project's GitHub release | Apache-2.0 |
 | **Hayabusa** | Windows | The project's GitHub release | AGPL-3.0 |
 
@@ -88,11 +88,27 @@ single scan. A part whose tool is left out is reported as not checked.
 - **Findings** are grouped by part. Each has a severity, what it is about, why it matters and what to do.
 - **What was checked** lists every part of the scan. A part that was skipped or only partly checked says why,
   for example that a tool could not be downloaded.
-- **Gone since the earlier scan** lists findings that are no longer there.
+- **Checked, with limits** means that only things that are normal to leave out were left out (see [Limits](#limits)).
+  It does not make the scan incomplete.
+- **Not checked again since** a date means that an earlier scan found this, and the last scan did not fully
+  check that part. For example, a level 1 scan does not look for malware, so what a level 3 scan found stays on
+  the list. It goes away when a scan checks it again and finds it gone.
+  Malware also stays when the last scan had to leave files out, because it could be in one of them.
+- **Older findings are no longer shown** when no scan checked them again for 30 days. The card says how many there
+  are. They may still be there, so scan again at the same level or higher. They are deleted after 90 days. Malware
+  findings never leave the list this way.
+- **Gone since the earlier scan** lists findings that are no longer there. A part that was only partly checked can have
+  some too, for the checks that did run in full.
 - **Scan history** shows the last 5 scans. Older ones are deleted.
 
-**An incomplete scan is not a clean scan.** If any part could not be checked, the card says *Incomplete scan*,
-even when nothing was found. Fix the reason and scan again.
+**An incomplete scan is not a clean scan.** If any part has a real gap, the card says *Incomplete scan*,
+even when nothing was found. Fix the reason and scan again. A scan that failed, ran out of time or was interrupted is
+incomplete too: it shows what it had found by then. So is a scan with more findings than one report can hold: fix the
+most serious ones and scan again.
+
+**The last scan gave no usable result** means that RemoteHound could not accept the device's report, for example
+because it was missing or damaged. The card says when that was and why, and keeps showing the older result. Do
+not rely on that older result: scan again. If it happens again, open the run on the device's **Tasks** tab.
 
 | Severity | What to do |
 |---|---|
@@ -110,8 +126,7 @@ may not show as new**, so look through the machine yourself once if you have dou
 After that, something that appears is reported as new for **14 days**, in every scan in that time. Then it
 counts as known. The 14 days start when a scan first sees it, so nothing is missed if you scan less often.
 
-The **New** mark next to a finding means something else: this finding was not in the earlier scan that the
-result is compared with.
+The **New** mark next to a finding means something else: no scan before the last one had found this.
 
 The list of what was seen stays on the device. Only new things are sent to RemoteHound.
 
@@ -127,10 +142,28 @@ The list of what was seen stays on the device. Only new things are sent to Remot
    and change the passwords used on it from another machine.
 5. **Scan again** after you fixed it. The finding moves to *Gone since the earlier scan*.
 
+### A finding that RemoteHound itself can cause
+
+On a Windows PC, a level 3 scan may list a **high** finding under *Windows event logs*, named
+**PowerShell Set-Acl On Windows Folder - PsScript**. RemoteHound can cause it when it sets the permissions of its own
+folder, and the scan cannot always prove that it was RemoteHound. There are two harmless cases:
+
+- **You enrolled the PC in the last 7 days.** The installer runs in the administrator's own PowerShell window. The time
+  of the finding matches the enrollment.
+- **The PC was updated to client 13 in the last 7 days.** Older clients kept no record of their own processes. The time
+  of the finding is before the update, often when the PC connected to RemoteHound.
+
+If the time fits one of these, it is most likely RemoteHound, and there is nothing to fix. Anything else is not explained
+by this, above all a time after the update that is not a new enrollment. Look into it.
+
 **Malware found by ClamAV or Microsoft Defender can put the device at risk**, which refuses new sessions
 until an admin clears it (see [Device security posture](posture.md)). Nothing else a scan finds does that:
 the other checks raise false alarms, and a false alarm must not lock you out. A scan that finds nothing
 never clears a device that is at risk.
+
+When an admin clears the device, malware findings marked *Not checked again since* leave this list too. What the
+last scan itself found stays until the next scan. Clear works only on a device that is at risk. A YARA match does not
+put a device at risk; its finding goes away when a scan checks again and finds it gone.
 
 ## Health checks
 
@@ -149,10 +182,31 @@ attention, or was incomplete. It shows only how many, never what they are.
 
 - **A machine that is fully compromised can lie.** A scan without findings is a good sign, not proof.
 - Scanners miss new malware, and sometimes flag harmless files.
-- The scan reads only the logs the machine still has. On Windows it looks back 7 days.
-- On Windows, startup programs of people who are signed out cannot be checked. Scan while they are signed in.
+- The scan reads only the logs the machine still has, and looks back 7 days at most.
+- On Windows, startup programs of people who are signed out cannot be checked. This is
+  normal too; to include them, scan while they are signed in.
+- Some things are left out on healthy machines too: files of a cloud service (such as iCloud Drive or OneDrive),
+  very large files, and network drives and other attached file systems. This is normal, and the scan still counts as
+  complete. To check files on a network drive, scan the machine that holds them.
+- Windows may no longer have the full 7 days of its event logs. This is normal on a busy or new computer, and the scan
+  still counts as complete. What the event rules found earlier stays listed until a scan can read the full 7 days, or
+  for 30 days. If this appears on a computer where you do not expect it, find out why. If the
+  *sign-in* log is too short, that is a real gap: sign-ins may have been missed.
+- A scan lists at most the 40 most serious packages with known vulnerabilities, and the 40 most serious Lynis items.
+  This is normal, and the scan still counts as complete. Fix those first; a later scan then lists the next ones.
+  While a list is full, a package you have updated can stay for up to 30 days, marked *Not checked again since*: the
+  scan cannot tell whether it is fixed or only pushed off the list by worse ones.
+- Trivy does not support every Linux system: not Fedora or CentOS Stream, for example, and not systems based on
+  Debian or Ubuntu that go by their own name, such as Linux Mint, Raspbian and Kali. There, known
+  vulnerabilities are **not checked at all**. The scan still counts as complete, and the card says *Not checked on this system: Known vulnerabilities*.
+  Use the system's own updates to stay current.
+- On a release that is past its end date (Ubuntu 20.04, for example), Trivy runs but has no current data, so newer
+  vulnerabilities are missing. That is a real gap, and the scan is incomplete. Upgrade to a supported release.
+- The scan does not follow links. If a place it checks is a link, that part is reported as not fully checked.
 - On Windows, the malware scan needs Microsoft Defender. If another antivirus protects the machine, that part is
   reported as not checked.
+- YARA does not run on Windows: Microsoft Defender takes its rules file for malware and deletes it. Defender does the
+  malware scan there.
 - The malware patterns and the Windows event rules are as old as the client on the device. ClamAV, Microsoft
   Defender and Trivy update their own lists.
 - From level 2 on, tools read untrusted files with full rights on the machine. They are pinned, well-known

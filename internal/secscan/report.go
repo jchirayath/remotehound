@@ -40,6 +40,9 @@ var (
 	errLevel    = errors.New("the scan report is for another level than the run")
 )
 
+// refusals are the reasons of the API for a report refused as a whole.
+var refusals = map[error]string{errNoReport: "no_report", errHead: "bad_head", errTwoHeads: "two_heads", errAfterEnd: "after_end", errLevel: "wrong_level"}
+
 var (
 	idRe      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}\.[a-z0-9_]{1,40}$`)
 	reasonRe  = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
@@ -305,7 +308,7 @@ func (p *parser) finding(m fields) {
 }
 
 func (p *parser) end(m fields) {
-	p.rep.Ended = true
+	p.rep.Ended, p.rep.Sent = true, p.lines
 	n, ok := m["f"].(json.Number)
 	if !ok || n.String() != strconv.Itoa(p.lines) {
 		p.drop("end.f") // lines were lost on the way
@@ -327,18 +330,21 @@ func (p *parser) end(m fields) {
 }
 
 func sortFindings(fs []model.ScanFinding) {
-	slices.SortStableFunc(fs, func(a, b model.ScanFinding) int {
-		if d := slices.Index(severities, severityOf(&a)) - slices.Index(severities, severityOf(&b)); d != 0 {
-			return d
-		}
-		if d := areaRank(checkByID[a.ID].Area) - areaRank(checkByID[b.ID].Area); d != 0 {
-			return d
-		}
-		if d := strings.Compare(a.ID, b.ID); d != 0 {
-			return d
-		}
-		return strings.Compare(a.Subject, b.Subject)
-	})
+	slices.SortStableFunc(fs, func(a, b model.ScanFinding) int { return compareFindings(&a, &b) })
+}
+
+// compareFindings orders by severity, area, check and subject. Both checks are known.
+func compareFindings(a, b *model.ScanFinding) int {
+	if d := slices.Index(severities, severityOf(a)) - slices.Index(severities, severityOf(b)); d != 0 {
+		return d
+	}
+	if d := areaRank(checkByID[a.ID].Area) - areaRank(checkByID[b.ID].Area); d != 0 {
+		return d
+	}
+	if d := strings.Compare(a.ID, b.ID); d != 0 {
+		return d
+	}
+	return strings.Compare(a.Subject, b.Subject)
 }
 
 // malwareID is the one check whose findings go to the posture policy.
@@ -390,39 +396,81 @@ type Counts struct {
 func CountsOf(rep *model.ScanReport) Counts {
 	var c Counts
 	for i := range rep.Findings {
-		switch severityOf(&rep.Findings[i]) {
-		case Critical:
-			c.Critical++
-		case High:
-			c.High++
-		case Medium:
-			c.Medium++
-		case Low:
-			c.Low++
-		case Info:
-			c.Info++
-		}
+		c.add(severityOf(&rep.Findings[i]))
 	}
 	return c
 }
 
+func (c *Counts) add(severity string) {
+	switch severity {
+	case Critical:
+		c.Critical++
+	case High:
+		c.High++
+	case Medium:
+		c.Medium++
+	case Low:
+		c.Low++
+	case Info:
+		c.Info++
+	}
+}
+
 func (c Counts) total() int { return c.Critical + c.High + c.Medium + c.Low + c.Info }
 
-// Uncovered counts the areas of rep that are not ok.
+// notes are the states and reasons, per area, that are normal and lasting on
+// a healthy device. The same reason in another area, or with another state,
+// is a gap. Such an area is shown with its reason but does not make a report
+// incomplete. The list is the server's, never the device's word. A note
+// still resolves no finding it could hide (looked).
+var notes = map[string][]string{
+	AreaPersist: {"partial/user_signed_out"},
+	// Files that are only in a cloud folder, files over the size limit, network drives.
+	AreaMalware: {"partial/cloud_files", "partial/large_files", "partial/mounts_skipped"},
+	AreaYara:    {"partial/cloud_files", "partial/large_files", "partial/mounts_skipped"},
+	// A busy Windows event log can hold less than the 7 days for good. In
+	// sign-ins the same reason is a gap: it could hide a cleared log.
+	AreaEvents: {"partial/log_short"},
+	// More than 40 vulnerable packages or Lynis items are common; the client
+	// lists the most serious. Trivy has no data for some systems (Fedora):
+	// the card then says that vulnerabilities were not checked.
+	AreaVuln:   {"partial/top_only", "skipped/unsupported_os"},
+	AreaHarden: {"partial/top_only"},
+}
+
+func isNote(c model.ScanCover) bool {
+	return slices.Contains(notes[c.Area], c.Status+"/"+c.Reason)
+}
+
+// notChecked names the areas that were not looked at at all and never can be
+// on that device: no gap, but no clean result either.
+func notChecked(rep *model.ScanReport) []string {
+	var out []string
+	for _, c := range rep.Coverage {
+		if c.Status == "skipped" && isNote(c) {
+			out = append(out, c.Area)
+		}
+	}
+	return out
+}
+
+// Uncovered counts the areas of rep with a real gap: not ok, and more than a note.
 func Uncovered(rep *model.ScanReport) int {
 	n := 0
 	for _, c := range rep.Coverage {
-		if c.Status != "ok" {
+		if c.Status != "ok" && !isNote(c) {
 			n++
 		}
 	}
 	return n
 }
 
-// Complete: every area is ok, the end line arrived and nothing was refused.
+// Complete: the run finished, every area is ok or has only a note, the end
+// line arrived, and nothing was refused or left out (capped: findings of any
+// area may be missing, whatever the coverage says).
 // Only such a report without findings may be shown as clean.
 func Complete(rep *model.ScanReport) bool {
-	return rep.Ended && len(rep.Dropped) == 0 && Uncovered(rep) == 0
+	return rep.RunStatus == "" && rep.Ended && !rep.Capped && len(rep.Dropped) == 0 && Uncovered(rep) == 0
 }
 
 // stateOf is a report in one word.
@@ -437,39 +485,5 @@ func stateOf(rep *model.ScanReport) string {
 }
 
 func hasFinding(fs []model.ScanFinding, f *model.ScanFinding) bool {
-	return slices.ContainsFunc(fs, func(o model.ScanFinding) bool { return o.ID == f.ID && o.Subject == f.Subject })
-}
-
-// previous is the newest report before reports[0] of the same or a higher
-// level: a lower one did not look everywhere, so nothing can be said from it.
-func previous(reports []model.ScanReport) *model.ScanReport {
-	for i := 1; i < len(reports); i++ {
-		if reports[i].Level >= reports[0].Level {
-			return &reports[i]
-		}
-	}
-	return nil
-}
-
-// resolved are the findings of prev that are gone from now. Only what now
-// really looked at counts: an area it covered fully, in a report nothing is
-// missing from. After a new baseline the "new item" checks say nothing.
-func resolved(now, prev *model.ScanReport) []model.ScanFinding {
-	if prev == nil || !now.Ended || now.Capped || len(now.Dropped) > 0 {
-		return nil
-	}
-	covered := map[string]bool{}
-	for _, c := range now.Coverage {
-		covered[c.Area] = c.Status == "ok"
-	}
-	var out []model.ScanFinding
-	for i := range prev.Findings {
-		f := &prev.Findings[i]
-		c := checkByID[f.ID]
-		judged := c != nil && covered[c.Area] && !(now.Baseline == "new" && strings.Contains(f.ID, ".new_"))
-		if judged && !hasFinding(now.Findings, f) {
-			out = append(out, *f)
-		}
-	}
-	return out
+	return slices.ContainsFunc(fs, func(o model.ScanFinding) bool { return same(&o, f) })
 }

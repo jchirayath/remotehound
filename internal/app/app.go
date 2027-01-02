@@ -246,6 +246,11 @@ func New(cfg *config.Config) (*App, error) {
 	// malware goes to the posture policy, nothing else quarantines.
 	scn := &secscan.Service{Store: st, Audit: aud, OnMalware: pst.IngestScan}
 	tks.OnScan = scn.Ingest
+	pst.OnClear = func(st *model.State, id string, now time.Time) {
+		if sc := st.DeviceScans[id]; sc != nil {
+			secscan.MalwareCleared(sc, now)
+		}
+	}
 	if cfg.FirewallURL != "" {
 		// Same shared-token loader as rh-control's (value or file, checked).
 		tok, err := secrets.ControlToken(cfg.FirewallToken, cfg.FirewallTokenFile)

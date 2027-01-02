@@ -140,8 +140,8 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
 # enroll.UpdateScript); packupd does the same here.
 packupd() { cat "$CLIENT/update-unpack.sh"; gzip -9c "$1" | base64 | tr -d '\n' | fold -w 64; echo; }   # packupd FILE
 packupd "$BS" >"$WORK/packed.sh"
-check "size: the packed client.update fits enrolled devices ($(wc -c <"$WORK/packed.sh" | tr -d ' ') of 196608 bytes; the tests stop at 80%)" \
-  test "$(wc -c <"$WORK/packed.sh")" -le 157286
+check "size: the packed client.update fits enrolled devices ($(wc -c <"$WORK/packed.sh" | tr -d ' ') of 196608 bytes; the tests stop at 85%)" \
+  test "$(wc -c <"$WORK/packed.sh")" -le 167116
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"

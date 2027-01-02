@@ -829,7 +829,7 @@ paths:
   /api/v1/devices/{id}/scan:
     get:
       tags: [devices, health]
-      summary: "The device's latest security.scan report, compared with the previous report of the same or a higher level, and a summary of the last 5 (device.scan: admins). Findings hold user names, addresses and file paths."
+      summary: "The device's current security.scan findings (those of the latest report, and earlier ones it did not check again), the latest report, and a summary of the last 5 (device.scan: admins). Findings hold user names, addresses and file paths."
       parameters: [ { $ref: "#/components/parameters/Id" } ]
       responses:
         "200": { description: scan, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceScan" } } } } } }
@@ -1541,9 +1541,10 @@ components:
       type: object
       properties:
         key: { type: string, description: "source|name|state|last_unix for a threat" }
-        reason: { type: string, enum: [threat, manual, reenrolled] }
+        reason: { type: string, enum: [threat, manual, reenrolled, more], description: "more: detections beyond the 50 listed, as one entry; note says how many, and Clear acknowledges them too" }
         threat: { $ref: "#/components/schemas/PostureThreat" }
         note: { type: string }
+        more: { type: array, maxItems: 350, items: { type: string }, description: "with reason more: the keys of those detections" }
     DevicePosture:
       type: object
       properties:
@@ -1571,8 +1572,9 @@ components:
         subject: { type: string, maxLength: 200, description: "what it is about, as the device sent it (printable ASCII): a user, an address, a path. Untrusted text." }
         count: { type: integer, description: "left out when the device sent none" }
         last_at: { type: string, format: date-time }
-        status: { type: string, enum: [new, existing, resolved], description: "against the report named by compared_at; with none to compare, every finding is new. resolved only in the resolved list" }
-    ScanArea: { type: string, enum: [malware, signin, account, persist, config, yara, vuln, events, harden] }
+        status: { type: string, enum: [new, existing, not_rechecked, resolved], description: "new: not among the findings known before the latest report (so all are, in the first one). existing: known before and found again. not_rechecked: an earlier scan found it and the latest did not check it fully; only in DeviceScan.findings. resolved: only in the resolved list" }
+        seen_at: { type: string, format: date-time, description: "when the server received the last report that had it; with not_rechecked, the date it was not checked again since" }
+    ScanArea: { type: string, enum: [malware, signin, account, persist, config, yara, vuln, events, harden], description: "yara and harden: macOS and Linux; vuln: Linux; events: Windows" }
     ScanCoverage:
       type: object
       properties:
@@ -1580,6 +1582,7 @@ components:
         title: { type: string }
         status: { type: string, enum: [ok, partial, unavailable, skipped] }
         reason: { type: string, description: "^[a-z0-9_]{1,40}$; left out for ok. not_reported: the device sent no line for this area", example: not_allowed }
+        note: { type: boolean, description: "a limit that is normal on a healthy device (partial, with persist: user_signed_out; malware and yara: cloud_files, large_files, mounts_skipped; events: log_short; vuln and harden: top_only, only the most serious items are listed; and vuln with status skipped and reason unsupported_os: known vulnerabilities were not checked at all, because the tool does not support this system, so never show that as a clean result; the same reason in another area is a gap): show the reason, but it is no gap and does not make the scan incomplete" }
     ScanReport:
       type: object
       properties:
@@ -1589,14 +1592,23 @@ components:
         level: { type: integer, enum: [1, 2, 3] }
         window_days: { type: integer }
         baseline: { type: string, enum: [new, known], description: "new: the device recorded what it has now and judged nothing as new" }
-        findings: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ScanFinding" }, description: "worst first" }
+        run_status: { type: string, enum: [failed, timed_out, interrupted], description: "the run did not finish, so the report is never complete; left out for a finished run" }
+        findings: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ScanFinding" }, description: "of this report alone, worst first; show DeviceScan.findings" }
         coverage: { type: array, items: { $ref: "#/components/schemas/ScanCoverage" }, description: "every area of the level on this OS" }
         tools: { type: array, items: { type: object, properties: { id: { type: string }, version: { type: string } } }, description: "approved tools this scan used" }
         lynis_index: { type: integer, minimum: 0, maximum: 100 }
         files: { type: integer, description: "files scanned" }
-        capped: { type: boolean, description: "the device left findings out (more than 200, or more than 40 of one tool check)" }
+        capped: { type: boolean, description: "findings were left out: by the device (more than 200, or too many of one check) or by the server (more than it stores). Such a report is never complete, even with every area ok. A list of packages or Lynis items cut to the most serious does not set it: that is the note top_only" }
         ended: { type: boolean, description: "false: the report has no end line (cut short)" }
         dropped: { type: array, items: { type: string }, description: "what the server refused, e.g. id:some.check for an unknown check" }
+    ScanRefusal:
+      type: object
+      properties:
+        run_id: { type: string }
+        at: { type: string, format: date-time }
+        level: { type: integer, enum: [1, 2, 3] }
+        run_status: { type: string, enum: [failed, timed_out, interrupted], description: "left out for a finished run" }
+        reason: { type: string, enum: [no_report, bad_head, two_heads, after_end, wrong_level], description: "no_report: no report line in the output. bad_head: it does not start with a valid head line. after_end: lines follow its end line" }
     ScanSummary:
       type: object
       properties:
@@ -1605,19 +1617,23 @@ components:
         level: { type: integer, enum: [1, 2, 3] }
         state: { type: string, enum: [ok, findings, incomplete] }
         complete: { type: boolean }
+        not_checked: { type: array, items: { type: string }, description: "areas this system can never have checked (skipped, with note true in ScanCoverage), e.g. vuln; left out when there are none. Say so beside ok: it is no clean result for them", example: [vuln] }
         counts: { $ref: "#/components/schemas/ScanCounts" }
     DeviceScan:
       type: object
       properties:
         device_id: { type: string }
-        state: { type: string, enum: [none, ok, findings, incomplete], description: "none: no report yet. findings: at least one, of any severity (look at complete too). incomplete: no findings, but the report does not cover everything, so it is not a clean result. ok: complete and no findings" }
-        complete: { type: boolean, description: "every area is ok, the end line arrived and nothing was refused; false with state none" }
+        state: { type: string, enum: [none, ok, findings, incomplete], description: "none: no report yet (refused may still be set). findings: at least one current finding, of any severity (look at complete too). incomplete: no findings, but the latest report does not cover everything or a later one was refused, so it is not a clean result. ok: complete and no findings" }
+        complete: { type: boolean, description: "the latest run finished, every area is ok or has only a note (ScanCoverage.note), the end line arrived, nothing was refused or left out (ScanReport.capped) and no later report was refused; false with state none" }
         checked_at: { type: string, format: date-time, description: "left out with state none" }
         level: { type: integer, description: "of the latest report; 0 with state none" }
-        counts: { $ref: "#/components/schemas/ScanCounts" }
-        compared_at: { type: string, format: date-time, description: "the earlier report (same or a higher level) the statuses compare with; left out when there is none" }
+        counts: { allOf: [ { $ref: "#/components/schemas/ScanCounts" } ], description: "of findings below" }
+        findings: { type: array, maxItems: 400, items: { $ref: "#/components/schemas/ScanFinding" }, description: "the current findings, worst first: those of the latest report, and those of earlier ones in an area no later scan checked fully (status not_rechecked), for at most 30 days, except malware.* findings, which stay until a scan settles them or an admin clears the device's posture. Never null" }
+        expired: { type: integer, description: "findings of earlier scans that no scan checked again for 30 days: they are in no list and no count, and are deleted after 90 days" }
+        compared_at: { type: string, format: date-time, description: "when the report before the latest was received; left out for the first" }
+        refused: { allOf: [ { $ref: "#/components/schemas/ScanRefusal" } ], description: "a report that came after the latest and was refused as a whole: what is shown is older than the last scan. Left out when there is none" }
         latest: { allOf: [ { $ref: "#/components/schemas/ScanReport" } ], nullable: true }
-        resolved: { type: array, items: { $ref: "#/components/schemas/ScanFinding" }, description: "in the earlier report and gone now; only for areas the latest report covers fully" }
+        resolved: { type: array, items: { $ref: "#/components/schemas/ScanFinding" }, description: "known before the latest report and gone now; only for checks it fully looked at" }
         history: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/ScanSummary" }, description: "newest first, the latest included" }
     ScanCatalog:
       type: object
@@ -1642,7 +1658,7 @@ components:
               id: { type: string, enum: [clamav, lynis, yara, trivy, hayabusa] }
               title: { type: string }
               description: { type: string }
-              os: { type: array, items: { type: string, enum: [macos, linux, windows] } }
+              os: { type: array, items: { type: string, enum: [macos, linux, windows] }, description: "where it exists: clamav, lynis and yara on macOS and Linux, trivy on Linux, hayabusa on Windows. A device is never sent another system's tool" }
               min_level: { type: integer, enum: [2, 3] }
               license: { type: string }
               allowed: { type: boolean, description: "Settings security_scan_tools allows it" }

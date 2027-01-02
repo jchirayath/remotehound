@@ -43,6 +43,7 @@ export function findingText(f) {
   }
   if (f?.reason === 'manual') return f.note ? `Marked at risk by an admin: ${f.note}` : 'Marked at risk by an admin'
   if (f?.reason === 'reenrolled') return f.note || 'Enrolled again while the same machine was at risk'
+  if (f?.reason === 'more') return f.note || 'More detections. Clear acknowledges them too.'
   return String(f?.key || '')
 }
 

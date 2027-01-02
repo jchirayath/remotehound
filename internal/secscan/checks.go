@@ -64,7 +64,7 @@ var areas = []area{
 	{AreaAccount, "Accounts", 1, allOS},
 	{AreaPersist, "Programs that start by themselves", 1, allOS},
 	{AreaConfig, "Settings", 1, allOS},
-	{AreaYara, "YARA rules", 3, allOS},
+	{AreaYara, "YARA rules", 3, unixOS},
 	{AreaVuln, "Known vulnerabilities", 3, linux},
 	{AreaEvents, "Event log rules", 3, win},
 	{AreaHarden, "Hardening advice", 2, unixOS},
@@ -99,7 +99,7 @@ var checks = []Check{
 	{"malware.detected", AreaMalware, Critical, allOS, "Malware found",
 		"The antivirus on this machine recognized a known malicious file.",
 		"Disconnect the machine if you can, remove the file with the antivirus, and change passwords used on it. Then Clear it on the Posture card. RemoteHound removes nothing."},
-	{"malware.yara", AreaYara, High, allOS, "File matches a malware rule",
+	{"malware.yara", AreaYara, High, unixOS, "File matches a malware rule",
 		"A YARA rule matched this file. Rules describe patterns, so a match can be a false alarm.",
 		"Check where the file came from, and look up its name and the rule. Delete it if nobody can explain it."},
 
@@ -281,11 +281,18 @@ type Tool struct {
 	License     string   `json:"license"`
 }
 
-// Tools are the approved tools, in display order.
+// For reports whether id is an approved tool that exists for os.
+func For(id, os string) bool {
+	return slices.ContainsFunc(Tools, func(t Tool) bool { return t.ID == id && slices.Contains(t.OS, os) })
+}
+
+// Tools are the approved tools, in display order. YARA is not for Windows
+// (owner's decision 2027-01-01): Microsoft Defender takes the rules file for
+// a trojan and deletes it.
 var Tools = []Tool{
 	{"clamav", "ClamAV", "Free antivirus: scans files for known malware. Removes nothing.", unixOS, 2, "GPL-2.0"},
 	{"lynis", "Lynis", "Audits the system's settings and suggests how to harden them.", unixOS, 2, "GPL-3.0"},
-	{"yara", "YARA-X", "Searches files for patterns of malware, with the YARA Forge core rules.", allOS, 3, "BSD-3-Clause; rules by their authors"},
+	{"yara", "YARA-X", "Searches files for patterns of malware, with the YARA Forge core rules.", unixOS, 3, "BSD-3-Clause; rules by their authors"},
 	{"trivy", "Trivy", "Finds installed packages with known vulnerabilities that have a fix.", linux, 3, "Apache-2.0"},
 	{"hayabusa", "Hayabusa", "Checks the Windows event logs against rules for attack techniques.", win, 3, "AGPL-3.0"},
 }
@@ -315,8 +322,8 @@ var Levels = []Level{
 	{1, "Basic", "Sign-ins, accounts, programs that start by themselves, and settings, with the tools the system has.", "", []string{}, 900},
 	{2, "Standard", "A malware scan of the usual places (a Microsoft Defender quick scan on Windows, ClamAV on macOS and Linux) and a Lynis audit on macOS and Linux.",
 		"ClamAV and Lynis, on macOS and Linux.", []string{"clamav", "lynis"}, 3600},
-	{3, "Deep", "A full malware scan, YARA rules, known vulnerabilities (Linux) and event log rules (Windows).",
-		"YARA-X with the YARA Forge core rules; Trivy on Linux; Hayabusa on Windows.", []string{"yara", "trivy", "hayabusa"}, 10800},
+	{3, "Deep", "A full malware scan, YARA rules (macOS and Linux), known vulnerabilities (Linux) and event log rules (Windows).",
+		"YARA-X with the YARA Forge core rules on macOS and Linux; Trivy on Linux; Hayabusa on Windows.", []string{"yara", "trivy", "hayabusa"}, 10800},
 }
 
 // Timeout is the time limit of a scan of level, in seconds (level 1's for a

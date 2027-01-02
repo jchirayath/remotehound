@@ -79,8 +79,8 @@ type Service struct {
 	// finished done (ADR-0015); a posture line in any other task's output is
 	// never handed over.
 	OnPosture func(deviceID, runID string, output []byte)
-	// OnScan receives the raw output of a security.scan run that finished
-	// done (ADR-0025), and of no other task.
+	// OnScan receives the raw output of a security.scan run that ran (done,
+	// failed, timed_out or interrupted; ADR-0025), and of no other task.
 	OnScan func(deviceID, runID string, output []byte)
 	Now    func() time.Time
 
@@ -1606,7 +1606,7 @@ func (s *Service) Fetch(deviceID, runID string) ([]byte, error) {
 		p = payload{RunID: r.ID, Task: r.Task, Params: r.Params, DeadlineUnix: r.Deadline.Unix(), Deadline: r.Deadline.Format(time.RFC3339),
 			TimeoutSeconds: RunTimeout(r.Task, r.Params)}
 		if r.Task == ScanTask {
-			p.Params = scanPayload(r.Params, &st.Settings)
+			p.Params = scanPayload(r.Params, st.Devices[deviceID].OS, &st.Settings)
 		}
 		if p.Params == nil {
 			p.Params = map[string]string{}
@@ -1836,7 +1836,10 @@ func (s *Service) Result(deviceID, runID string, res tunnel.TaskResult) error {
 	if r0.Task == PostureTask && res.Status == model.RunDone && s.OnPosture != nil {
 		s.OnPosture(deviceID, runID, res.Output)
 	}
-	if r0.Task == ScanTask && res.Status == model.RunDone && s.OnScan != nil {
+	// A scan that was stopped prints its report too, and the malware in it is
+	// as real: every status of a run that ran counts.
+	ran := res.Status == model.RunDone || res.Status == model.RunFailed || res.Status == model.RunTimedOut || res.Status == model.RunInterrupted
+	if r0.Task == ScanTask && ran && s.OnScan != nil {
 		s.OnScan(deviceID, runID, res.Output)
 	}
 	return nil

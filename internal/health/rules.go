@@ -372,7 +372,7 @@ func Evaluate(in Input) Report {
 	postureIssues(in, &set, now, add)
 
 	// Security scan (ADR-0025).
-	scanIssues(in.Scan, add)
+	scanIssues(in.Scan, now, add)
 
 	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
 	if len(rep.Issues) > 0 {

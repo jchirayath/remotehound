@@ -38,13 +38,16 @@ func (s *Service) now() time.Time {
 
 var errGone = errors.New("device gone")
 
-// Ingest stores the report of a finished security.scan run
-// (tasks.Service.OnScan: never the output of another task). The audit record
+// Ingest stores the report of a security.scan run that ran
+// (tasks.Service.OnScan: never the output of another task). One that failed,
+// timed out or was interrupted may still have reported: its findings count,
+// its report never does as complete. A report that is refused as a whole is
+// remembered, so the older result does not look current. The audit record
 // and the logs hold counts only: findings name people, addresses and files.
 func (s *Service) Ingest(deviceID, runID string, output []byte) {
 	now := s.now()
 	ctx := logx.WithScope(context.Background(), logx.Scope{DeviceID: deviceID})
-	os, level, known := "", 0, false
+	os, level, status, known := "", 0, "", false
 	s.Store.View(func(st *model.State) {
 		d, r := st.Devices[deviceID], st.TaskRuns[runID]
 		if d == nil || r == nil {
@@ -52,6 +55,9 @@ func (s *Service) Ingest(deviceID, runID string, output []byte) {
 		}
 		os, known = d.OS, true
 		level, _ = strconv.Atoi(r.Params["level"])
+		if r.Status != model.RunDone {
+			status = r.Status
+		}
 	})
 	if !known {
 		return
@@ -59,31 +65,31 @@ func (s *Service) Ingest(deviceID, runID string, output []byte) {
 	rep, err := Parse(output, runID, os, level, now)
 	if err != nil {
 		logx.L().WarnContext(ctx, "Security scan report refused", logx.Event("device.scan"), logx.Err(err), slog.String("app.task.run_id", runID))
-		s.Audit.Record(ctx, "device.scan", audit.Failure, "device:"+deviceID, map[string]any{"run_id": runID, "level": level, "reason": err.Error()})
+		s.Audit.Record(ctx, "device.scan", audit.Failure, "device:"+deviceID, map[string]any{"run_id": runID, "level": level, "run_status": status, "reason": err.Error()})
 		countReport("refused")
+		s.refused(ctx, deviceID, model.ScanRefusal{RunID: runID, At: now, Level: level, RunStatus: status, Reason: refusals[err]})
 		return
 	}
+	rep.RunStatus = status
+	threats := Threats(rep) // all of them, before the report is cut to what is stored
+	var total, open Counts
+	var expired int
 	err = s.Store.Update(func(st *model.State) error {
-		if _, ok := st.Devices[deviceID]; !ok {
+		sc := record(st, deviceID)
+		if sc == nil {
 			return errGone
 		}
-		sc := st.DeviceScans[deviceID]
-		if sc == nil {
-			sc = &model.DeviceScan{DeviceID: deviceID}
-			st.DeviceScans[deviceID] = sc
-		}
-		sc.Reports = append([]model.ScanReport{*rep}, sc.Reports...)
-		if len(sc.Reports) > model.ScanHistoryMax {
-			sc.Reports = sc.Reports[:model.ScanHistoryMax]
-		}
+		add(sc, rep)
+		sum := StatusOf(sc, now)
+		total, open, expired = sum.Counts, sum.NotRechecked, sum.Expired
 		return nil
 	})
 	if errors.Is(err, errGone) {
 		return
 	}
 	// Malware counts even when the report could not be stored.
-	if ts := Threats(rep); len(ts) > 0 && s.OnMalware != nil {
-		s.OnMalware(deviceID, runID, ts)
+	if len(threats) > 0 && s.OnMalware != nil {
+		s.OnMalware(deviceID, runID, threats)
 	}
 	if err != nil {
 		logx.L().ErrorContext(ctx, "Security scan report not stored", logx.Event("device.scan"), logx.Err(err), slog.String("app.task.run_id", runID))
@@ -94,10 +100,38 @@ func (s *Service) Ingest(deviceID, runID string, output []byte) {
 	c := CountsOf(rep)
 	s.Audit.Record(ctx, "device.scan", audit.Success, "device:"+deviceID, map[string]any{"run_id": runID, "level": level, "complete": Complete(rep),
 		"critical": c.Critical, "high": c.High, "medium": c.Medium, "low": c.Low, "info": c.Info,
-		"areas_not_covered": Uncovered(rep), "dropped": len(rep.Dropped)})
+		"areas_not_covered": Uncovered(rep), "dropped": len(rep.Dropped), "capped": rep.Capped, "run_status": status,
+		"current": total.total(), "not_rechecked": open.total(), "expired": expired})
 	countReport("stored")
 	logx.L().InfoContext(ctx, "Security scan report stored", logx.Event("device.scan"), slog.String("app.task.run_id", runID),
 		slog.Int("app.scan.level", level), slog.Int("app.scan.findings", c.total()), slog.Int("app.scan.dropped", len(rep.Dropped)))
+}
+
+// record is deviceID's scan record, made when missing; nil: no such device.
+func record(st *model.State, deviceID string) *model.DeviceScan {
+	if _, ok := st.Devices[deviceID]; !ok {
+		return nil
+	}
+	sc := st.DeviceScans[deviceID]
+	if sc == nil {
+		sc = &model.DeviceScan{DeviceID: deviceID}
+		st.DeviceScans[deviceID] = sc
+	}
+	return sc
+}
+
+func (s *Service) refused(ctx context.Context, deviceID string, r model.ScanRefusal) {
+	err := s.Store.Update(func(st *model.State) error {
+		sc := record(st, deviceID)
+		if sc == nil {
+			return errGone
+		}
+		sc.Refused = &r
+		return nil
+	})
+	if err != nil && !errors.Is(err, errGone) {
+		logx.L().ErrorContext(ctx, "Security scan refusal not stored", logx.Event("device.scan"), logx.Err(err), slog.String("app.task.run_id", r.RunID))
+	}
 }
 
 func countReport(result string) {
@@ -115,7 +149,8 @@ type FindingView struct {
 	Subject  string     `json:"subject"`
 	Count    int        `json:"count,omitempty"`
 	LastAt   *time.Time `json:"last_at,omitempty"`
-	Status   string     `json:"status"` // new | existing | resolved
+	Status   string     `json:"status"` // new | existing | not_rechecked | resolved
+	SeenAt   time.Time  `json:"seen_at"`
 }
 
 // CoverView is how one area went.
@@ -124,6 +159,7 @@ type CoverView struct {
 	Title  string `json:"title"`
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
+	Note   bool   `json:"note"` // a normal limit (notes): not a gap
 }
 
 // ReportView is the latest report.
@@ -132,6 +168,7 @@ type ReportView struct {
 	CollectedAt time.Time        `json:"collected_at"`
 	StartedAt   *time.Time       `json:"started_at,omitempty"`
 	Level       int              `json:"level"`
+	RunStatus   string           `json:"run_status,omitempty"`
 	WindowDays  int              `json:"window_days,omitempty"`
 	Baseline    string           `json:"baseline,omitempty"`
 	Findings    []FindingView    `json:"findings"`
@@ -151,21 +188,25 @@ type Summary struct {
 	Level       int       `json:"level"`
 	State       string    `json:"state"` // ok | findings | incomplete
 	Complete    bool      `json:"complete"`
+	NotChecked  []string  `json:"not_checked,omitempty"` // areas skipped with a note
 	Counts      Counts    `json:"counts"`
 }
 
 // View is GET /devices/{id}/scan.
 type View struct {
-	DeviceID   string        `json:"device_id"`
-	State      string        `json:"state"` // none | ok | findings | incomplete
-	Complete   bool          `json:"complete"`
-	CheckedAt  *time.Time    `json:"checked_at,omitempty"`
-	Level      int           `json:"level"`
-	Counts     Counts        `json:"counts"`
-	ComparedAt *time.Time    `json:"compared_at,omitempty"`
-	Latest     *ReportView   `json:"latest"`
-	Resolved   []FindingView `json:"resolved"`
-	History    []Summary     `json:"history"`
+	DeviceID   string             `json:"device_id"`
+	State      string             `json:"state"` // none | ok | findings | incomplete
+	Complete   bool               `json:"complete"`
+	CheckedAt  *time.Time         `json:"checked_at,omitempty"`
+	Level      int                `json:"level"`
+	Counts     Counts             `json:"counts"`
+	Findings   []FindingView      `json:"findings"` // current ones (current.go)
+	Expired    int                `json:"expired"`
+	ComparedAt *time.Time         `json:"compared_at,omitempty"`
+	Refused    *model.ScanRefusal `json:"refused,omitempty"`
+	Latest     *ReportView        `json:"latest"`
+	Resolved   []FindingView      `json:"resolved"`
+	History    []Summary          `json:"history"`
 }
 
 // Device answers for one device: 404 when the actor cannot see it (also in
@@ -181,59 +222,83 @@ func (s *Service) Device(a *authz.Actor, id string) (View, error) {
 		case !authz.Can(a, authz.DeviceScan, authz.Resource{GroupID: d.GroupID}):
 			err = apierr.Forbidden("Only admins can see a device's security scan: findings name people, addresses and files.")
 		default:
-			out = viewOf(id, st.DeviceScans[id])
+			out = viewOf(id, st.DeviceScans[id], s.now())
 		}
 	})
 	return out, err
 }
 
-func viewOf(id string, sc *model.DeviceScan) View {
-	v := View{DeviceID: id, State: "none", Resolved: []FindingView{}, History: []Summary{}}
-	if sc == nil || len(sc.Reports) == 0 {
+func viewOf(id string, sc *model.DeviceScan, now time.Time) View {
+	v := View{DeviceID: id, State: "none", Findings: []FindingView{}, Resolved: []FindingView{}, History: []Summary{}}
+	if sc == nil {
+		return v
+	}
+	if sc.Refused != nil {
+		r := *sc.Refused
+		v.Refused = &r
+	}
+	if len(sc.Reports) == 0 {
 		return v
 	}
 	for i := range sc.Reports {
 		r := &sc.Reports[i]
-		v.History = append(v.History, Summary{RunID: r.RunID, CollectedAt: r.CollectedAt, Level: r.Level, State: stateOf(r), Complete: Complete(r), Counts: CountsOf(r)})
+		v.History = append(v.History, Summary{RunID: r.RunID, CollectedAt: r.CollectedAt, Level: r.Level, State: stateOf(r), Complete: Complete(r), NotChecked: notChecked(r), Counts: CountsOf(r)})
 	}
-	rep, prev, h := &sc.Reports[0], previous(sc.Reports), v.History[0]
+	rep, st := &sc.Reports[0], StatusOf(sc, now)
 	at := rep.CollectedAt
-	v.State, v.Complete, v.CheckedAt, v.Level, v.Counts = h.State, h.Complete, &at, rep.Level, h.Counts
-	if prev != nil {
-		t := prev.CollectedAt
+	v.CheckedAt, v.Level, v.Counts, v.Expired = &at, rep.Level, st.Counts, st.Expired
+	v.Complete = st.Complete && sc.Refused == nil
+	switch {
+	case v.Counts.total() > 0:
+		v.State = "findings"
+	case !v.Complete:
+		v.State = "incomplete"
+	default:
+		v.State = "ok"
+	}
+	if len(sc.Reports) > 1 {
+		t := sc.Reports[1].CollectedAt
 		v.ComparedAt = &t
 	}
-	l := &ReportView{RunID: rep.RunID, CollectedAt: at, StartedAt: rep.StartedAt, Level: rep.Level, WindowDays: rep.WindowDays, Baseline: rep.Baseline,
-		Coverage: []CoverView{}, Tools: append([]model.ScanTool{}, rep.Tools...),
+	v.Latest = &ReportView{RunID: rep.RunID, CollectedAt: at, StartedAt: rep.StartedAt, Level: rep.Level, RunStatus: rep.RunStatus, WindowDays: rep.WindowDays, Baseline: rep.Baseline,
+		Findings: []FindingView{}, Coverage: []CoverView{}, Tools: append([]model.ScanTool{}, rep.Tools...),
 		LynisIndex: rep.LynisIndex, Files: rep.Files, Capped: rep.Capped, Ended: rep.Ended, Dropped: append([]string{}, rep.Dropped...)}
-	l.Findings = findingViews(rep.Findings, func(f *model.ScanFinding) string {
-		if prev != nil && hasFinding(prev.Findings, f) {
-			return "existing"
-		}
-		return "new"
-	})
 	for _, c := range rep.Coverage {
 		if a := areaOf(c.Area); a != nil {
-			l.Coverage = append(l.Coverage, CoverView{Area: c.Area, Title: a.Title, Status: c.Status, Reason: c.Reason})
+			v.Latest.Coverage = append(v.Latest.Coverage, CoverView{Area: c.Area, Title: a.Title, Status: c.Status, Reason: c.Reason, Note: isNote(c)})
 		}
 	}
-	v.Latest = l
-	v.Resolved = findingViews(resolved(rep, prev), func(*model.ScanFinding) string { return "resolved" })
+	for _, o := range current(sc, now) {
+		status, latest := "not_rechecked", hasFinding(rep.Findings, &o.ScanFinding)
+		switch {
+		case latest && o.New:
+			status = "new"
+		case latest:
+			status = "existing"
+		}
+		if f, ok := findingView(&o, status); ok {
+			v.Findings = append(v.Findings, f)
+			if latest {
+				v.Latest.Findings = append(v.Latest.Findings, f)
+			}
+		}
+	}
+	for i := range sc.Resolved {
+		if f, ok := findingView(&sc.Resolved[i], "resolved"); ok {
+			v.Resolved = append(v.Resolved, f)
+		}
+	}
 	return v
 }
 
-func findingViews(fs []model.ScanFinding, status func(*model.ScanFinding) string) []FindingView {
-	out := make([]FindingView, 0, len(fs))
-	for i := range fs {
-		f := &fs[i]
-		c := checkByID[f.ID]
-		if c == nil {
-			continue // a check a later release dropped
-		}
-		out = append(out, FindingView{ID: f.ID, Area: c.Area, Severity: severityOf(f), Title: c.Title, Why: c.Why, Fix: c.Fix,
-			Subject: f.Subject, Count: f.Count, LastAt: f.LastAt, Status: status(f)})
+// findingView is false for a check a later release dropped.
+func findingView(o *model.ScanOpen, status string) (FindingView, bool) {
+	c := checkByID[o.ID]
+	if c == nil {
+		return FindingView{}, false
 	}
-	return out
+	return FindingView{ID: o.ID, Area: c.Area, Severity: severityOf(&o.ScanFinding), Title: c.Title, Why: c.Why, Fix: c.Fix,
+		Subject: o.Subject, Count: o.Count, LastAt: o.LastAt, Status: status, SeenAt: o.SeenAt}, true
 }
 
 // ToolView is an approved tool and whether Settings allows it.

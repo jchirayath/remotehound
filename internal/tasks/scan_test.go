@@ -61,7 +61,7 @@ func TestScanParams(t *testing.T) {
 	}{
 		"nothing given: default level, tools resolved at the fetch": {nil, all, some, p("level", "2"), p("level", "2", "tools", "clamav,yara")},
 		"left out, and Settings then allow none":                    {p("level", "3"), all, none, p("level", "3"), p("level", "3")},
-		"left out, and Settings then allow more":                    {p("level", "3"), none, all, p("level", "3"), p("level", "3", "tools", "clamav,hayabusa,lynis,trivy,yara")},
+		"left out, and Settings then allow more":                    {p("level", "3"), none, all, p("level", "3"), p("level", "3", "tools", "clamav,lynis,trivy,yara")},
 		"a subset is stored as picked":                              {p("level", "2", "tools", "lynis,clamav"), all, all, p("level", "2", "tools", "lynis,clamav"), p("level", "2", "tools", "lynis,clamav")},
 		"cut when created":                                          {p("level", "2", "tools", "lynis,clamav"), some, all, p("level", "2", "tools", "clamav"), p("level", "2", "tools", "clamav")},
 		"cut again at the fetch":                                    {p("level", "2", "tools", "lynis,clamav"), all, some, p("level", "2", "tools", "lynis,clamav"), p("level", "2", "tools", "clamav")},
@@ -72,11 +72,33 @@ func TestScanParams(t *testing.T) {
 		if !maps.Equal(stored, c.stored) {
 			t.Errorf("%s: stored %v, want %v", name, stored, c.stored)
 		}
-		if sent := scanPayload(stored, c.later); !maps.Equal(sent, c.sent) {
+		if sent := scanPayload(stored, "linux", c.later); !maps.Equal(sent, c.sent) {
 			t.Errorf("%s: sent %v, want %v", name, sent, c.sent)
 		}
 		if !maps.Equal(stored, c.stored) {
 			t.Errorf("%s: the fetch changed what is stored: %v", name, stored)
+		}
+	}
+	// Only the tools of the device's own system are sent; what is stored keeps
+	// the others, since a group can have devices of any.
+	for name, c := range map[string]struct{ os, picked, want string }{
+		"all, Windows":             {"windows", "-", "hayabusa"},
+		"all, macOS":               {"macos", "-", "clamav,lynis,yara"},
+		"all, Linux":               {"linux", "-", "clamav,lynis,trivy,yara"},
+		"picked, Windows":          {"windows", "yara,hayabusa", "hayabusa"},
+		"only YARA, Windows: none": {"windows", "yara", ""},
+		"only YARA, macOS":         {"macos", "yara", "yara"},
+	} {
+		in := p("level", "3")
+		if c.picked != "-" {
+			in["tools"] = c.picked
+		}
+		stored := scanParams(ScanTask, in, all)
+		if sent := scanPayload(stored, c.os, all); sent["tools"] != c.want {
+			t.Errorf("%s: sent %v", name, sent)
+		}
+		if !maps.Equal(stored, in) {
+			t.Errorf("%s: stored %v", name, stored)
 		}
 	}
 	other := map[string]string{"on": "ac"}
@@ -109,7 +131,7 @@ func TestScanTimeoutFollowsTheLevel(t *testing.T) {
 }
 
 func TestStoredScanOutput(t *testing.T) {
-	const sum = " lines, shown on the device's Health tab."
+	const sum = " lines, removed from this output."
 	for in, want := range map[string]string{
 		"":                      "",
 		"Checking\nDone\n":      "Checking\nDone\n",
