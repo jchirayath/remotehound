@@ -4328,8 +4328,13 @@ SC_FIND='o=$1; shift; : >"$o.p"; { { find "$@" 2>&1 >&3; echo "= $?"; } | awk -v
   /^find: .*: (Permission denied|Operation not permitted)\$/ { n++; next } { x = 1 }
   END { print n + 0 >o; exit r > 1 ? r : (x || m > 200) ? 3 : n ? 1 : (m && r == 1) ? 0 : r }"; } 3>&1'
 sc_look() {
-  li=$1; lo=$2; lf=$3; shift 3; lt=0; lz=$(wc -c 2>/dev/null <"$SW/cloud")
+  li=$1; lo=$2; lf=$3; shift 3; lt=0; lz=$(wc -c 2>/dev/null <"$SW/cloud"); le=""
+  if [ -n "${SC_KEEP:-}" ]; then      # time that is for the scan itself: a look, with its repeats, gets a quarter of the rest
+    lm=$((($(sc_left) - SC_KEEP) / 4)); [ "$li" -le "$lm" ] || li=$lm
+    le=$(($(date +%s) + li))
+  fi
   while :; do
+    [ -z "$le" ] || li=$((le - $(date +%s)))
     sc_run "$li" "$lo" "$lf" sh -c "$SC_FIND" sh "$SW/nf" "$@"
     [ "$SC_TO" = 0 ] || return 0
     if [ "$SC_RC" -le 1 ]; then while IFS= read -r lp; do if ! sc_here "$lp" || [ -e "$lp" ] || [ -L "$lp" ]; then SC_RC=3; break; fi; done <"$SW/nf.p"; fi
@@ -4782,7 +4787,8 @@ sc_here() {
     hq=$hp/$hc
     case $SC_OK in *"/$hq/"*) hp=$hq; continue ;; esac
     # shellcheck disable=SC2086 # SC_DL: words for find
-    if [ -n "$(sc_sh find "$hq" -maxdepth 0 $SC_DL)" ]; then sc_dl; return 1; fi
+    if ! hx=$(sc_sh find "$hq" -maxdepth 0 $SC_DL) && { [ -L "$hq" ] || [ -e "$hq" ]; }; then sc_cov partial unreadable; return 1; fi
+    if [ -n "$hx" ]; then sc_dl; return 1; fi
     if [ -L "$hq" ] && [ "$hn" -lt 40 ]; then
       hn=$((hn + 1)); hx=$(readlink "$hq"; echo x); hx=${hx%"${SC_NL}x"}; case $hx in /*) hp=""; hx=$PR$hx ;; esac; hr=$hx/$hr
     else hp=$hq; [ -z "$hr" ] || SC_OK="$SC_OK/$hq/"; fi
@@ -5507,15 +5513,16 @@ sc_cloudl() {   # FOLDER: its files that are on this disk, to $SW/cloud
 sc_cloud() {
   # shellcheck disable=SC2086
   wp=$1; sc_look 900 "$SW/cl" sc_cloudg "$1" ! -fstype local -prune -o $SC_DL -print0 -prune
-  if [ "$SC_TO" = 1 ] || [ "$SC_RC" -gt 1 ]; then      # it may hold some: not scanned
+  if [ "$SC_TO" = 1 ] || [ "$SC_RC" -gt 1 ]; then      # it may hold some: not as a whole, only the files a list can name
     if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; else sc_cov partial failed; fi
-    printf '%s\n' "$1" >>"$SW/outc"; return 0
+    sc_cloudl "$1"; return 1      # (not in outc: that would also keep clamscan out of the good places inside it)
   fi
   [ -s "$SW/cl" ] || return 0
-  sc_dl; mv "$SW/cl" "$SW/cg"
+  sc_dl; mv "$SW/cl" "$SW/cg"      # (true at the end: only a failed look is false)
   while IFS= read -r m; do
     if ! grep -Fxq -- "$m" "$SW/outc"; then printf '%s\n' "$m" >>"$SW/outc"; sc_cloudl "$m"; fi
   done <"$SW/cg"
+  return 0
 }
 # sc_out yara|clamav: the folders inside $SW/places that stay out, in $SW/out: our own, far
 # mounts, folders with dataless items; and the gaps these leave.
@@ -5542,7 +5549,7 @@ sc_out() {
     sc_cov partial mounts_skipped; printf '%s\n' "$m" >>"$SW/out"
   done <"$SW/far"
   if [ "$OS:$1" = macos:clamav ]; then      # each place after its files: clamscan keeps the order of the list
-    while IFS= read -r p; do sc_cloud "$p"; if ! grep -Fxq -- "$p" "$SW/outc" && sc_can "$p"; then printf '%s\n' "$p" >>"$SW/cloud"; fi; done <"$SW/places"
+    while IFS= read -r p; do if sc_cloud "$p" && ! grep -Fxq -- "$p" "$SW/outc" && sc_can "$p"; then printf '%s\n' "$p" >>"$SW/cloud"; fi; done <"$SW/places"
     cat "$SW/outc" >>"$SW/out"
   fi
   if [ -f "$SW/no" ]; then for x in $(sort -u "$SW/no"); do sc_cov partial "$x"; done; fi
@@ -5695,7 +5702,7 @@ sc_malware() {
     echo "Scanning downloads, temporary folders and startup items with ClamAV."
     sc_places 2 >"$SW/places"
   fi
-  sc_out clamav
+  SC_KEEP=$(($(sc_left) / 2)); sc_out clamav      # so nobody's folders can use up all of it
   # Never --remove, --move or PUA; no heuristics but for limits.
   set -- -r -i --stdout "--database=$CDB" "--tempdir=$SC_DIR/tmp" --follow-dir-symlinks=0 --follow-file-symlinks=0 --cross-fs=no --heuristic-alerts=no --alert-exceeds-max=yes \
     --max-filesize=100M --max-scansize=400M '--exclude-dir=^/(proc|sys)(/|$)'
@@ -5793,10 +5800,12 @@ t_scan() {
     case $tz in -*) PS_TZOFF=$((-PS_TZOFF)) ;; esac
   fi
   # A find that does not know the mark: before macOS 14 iCloud had small ".icloud" files for what is
-  # not here, which may be read. Only these two folders may hold dataless ones of other services.
-  SC_OK=""; SC_DL=""
+  # not here, which may be read. Only these two folders may hold dataless ones of other services: those of a
+  # home in /Users, not a folder of that name that anybody can make in /Users/Shared or a temporary folder.
+  SC_OK=""; SC_DL=""; SC_KEEP=""
   if [ "$OS" = macos ]; then
-    SC_DL="-flags +dataless"; if ! sc_sh find / -maxdepth 0 $SC_DL >/dev/null; then SC_DL="( -path */Library/CloudStorage/* -o -path */Library/Mobile?Documents/* )"; fi
+    sx=$(printf '%s' "$PR" | tr -c 'A-Za-z0-9/' .)      # (empty but in the tests)
+    SC_DL="-flags +dataless"; if ! sc_sh find / -maxdepth 0 $SC_DL >/dev/null; then SC_DL="( ( -iregex $sx\\(/System/Volumes/Data\\)*/Users/[^/]*/Library/CloudStorage/.* -o -iregex $sx\\(/System/Volumes/Data\\)*/Users/[^/]*/Library/Mobile.Documents/.* ) ! -iregex $sx\\(/System/Volumes/Data\\)*/Users/Shared/[^/].* )"; fi
   fi
   SC_WHO=""; SC_D=""; SC_IT=30; [ "$TEST" = 1 ] && SC_IT=${RH_TEST_SCAN_ITEM:-30}
   SC_PRP=""; [ -z "$PR" ] || SC_PRP=$(cd -P "$PR" 2>/dev/null && /bin/pwd -P); PMAX=1048576; PCUT=""

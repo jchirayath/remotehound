@@ -1936,12 +1936,14 @@ area is `ok`:** every cut, skip and limit is a gap.
   - Startup items, their programs (with the app around one, which `codesign` reads), keys, browser extensions and settings: each
     folder and link on the way is checked first, from the top. Lynis lists `/Users` itself only, and no home.
   - `cloud_files` is sent only when a dataless item was really seen, for `malware` and `yara`. In `persist` and `config` it is `unreadable`, a real gap.
-  - Limits, all real gaps: 900 s for each look (`timeout`; a place ClamAV's look did not finish is not scanned), 1 GiB for the lists of ClamAV
+  - Limits, all real gaps: 900 s for each look (`timeout`; a place ClamAV's look did not finish is not scanned as a whole: its files that can
+    still be listed are, and so are the places inside it whose own look finished; ClamAV's looks
+    together take at most half of its time), 1 GiB for the lists of ClamAV
     together and for each list of YARA-X (`too_many`; about 7 million files; dataless items do not count), less than 2 GiB free (`no_space`), a place for
     YARA-X that is itself inside a network mount (`unreadable`: nothing in it is local; a mount further down is the note `mounts_skipped`), a path with a control character or over 1000 bytes (`unreadable`; empty files are not
     listed), a folder that cannot be read, also because of macOS privacy protection (`unreadable`).
-  - A macOS whose `find` does not know the mark: what is in `Library/CloudStorage` and `Library/Mobile Documents` stays out as
-    `unreadable`, never as the note, and everything else is scanned. Before macOS 14 iCloud had small `.icloud` files in place of what is not here.
+  - A macOS whose `find` does not know the mark: what is in `Library/CloudStorage` and `Library/Mobile Documents` of a home in `/Users`
+    (not `/Users/Shared`, where anybody can make a folder of that name; a home elsewhere is not covered) stays out as `unreadable`, never as the note, and everything else is scanned. Before macOS 14 iCloud had small `.icloud` files in place of what is not here.
   - A file that goes to the cloud between the look and the scan is downloaded again.
 - **Own tools.** ClamAV and YARA-X leave out exactly `<dir>/tools`, `<dir>/scan` and the work folder of this scan (its lists hold names anybody can
   choose), each only while it is a folder, no link, and only root

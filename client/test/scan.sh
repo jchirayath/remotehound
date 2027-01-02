@@ -756,6 +756,11 @@ EOF
 r/s" | sc_cloudg | tr "\n" "+"; wp=/private; printf "%s\000" /private/var/root/Documents/a/b | sc_cloudg | tr "\n" "+"; wp=/Users/ada/Library/LaunchAgents; printf "%s\000" /Users/ada/Library/LaunchAgents/x/y | sc_cloudg')
   tcheck "[$s] security.scan (macOS): the folders with dataless items: one directly in a home or its Library, never above the place ($fr)" test "$fr" = \
     "/Users/ada/Desktop+/Users/ada/Documents+/Users/ada/Library/CloudStorage+/Users/bob/f+/Users/bob+/private/var/root/Documents+/Users/ada/Library/LaunchAgents"
+  fr=$(fn 'OS=macos; SC_DL=x; SC_CUR=persist; : >"$DIR/cov"; sc_sh() { return 1; }; sc_here /nowhere; echo "$? $(cat "$DIR/cov")"; sc_here /bin; echo "$? $(cat "$DIR/cov")"' | tr '\n' +)
+  tcheck "[$s] security.scan (macOS): a find that fails on what is there is a gap, not a file on this disk ($fr)" test "$fr" = "0 +1 partial unreadable+"
+  fr=$(fn ': >"$DIR/nf.p"; date() { echo 1000; }; sc_left() { echo "$L"; }; sc_run() { printf "%s " "$1"; SC_TO=0; SC_RC=0; }; for t in "10000 5000" "3600 1800" "1900 1800" "1800 1800" "100 "; do
+      L=${t% *}; SC_KEEP=${t#* }; sc_look 900 /dev/null cat /x; done')
+  tcheck "[$s] security.scan (macOS): a look for cloud files leaves ClamAV half of its time ($fr)" test "$fr" = "900 450 25 0 900 "
   fr=$(fn 'wp=/Users; i=0; while [ $i -lt 201 ]; do printf "/Users/ada/f%s\000" $i; i=$((i + 1)); done | sc_cloudg')
   tcheck "[$s] security.scan (macOS): ... over 200 of them: the place as a whole" test "$fr" = /Users
   tcheck "[$s] security.scan: folders that cannot be looked at are a gap" test "$(fn 'OS=linux; SC_PRP=""; : >"$DIR/cov"; : >"$DIR/found"; xargs() { return 1; }; sc_prog it /opt/x 0; cat "$DIR/cov"')" = "partial unreadable"
@@ -978,13 +983,17 @@ r/s" | sc_cloudg | tr "\n" "+"; wp=/private; printf "%s\000" /private/var/root/D
   done
   RH_TEST_PROBE_TIMEOUT=8; export RH_TEST_PROBE_TIMEOUT
   SC_HANG=find; SC_HANGON="Users ! -fstype local -prune -o -flags +dataless -print0"; scan run_scmac018 3 clamav
-  tcheck "[$s] security.scan (macOS): looking for them takes too long: that place is not scanned, only the likely ones in it, and timeout is said, not the note" eval '
-    noreads Users/ada/plain && clamr | grep -Fxq -- "$ha/Desktop/evil" && shas run_scmac018 "\"a\":\"malware\",\"s\":\"partial\",\"r\":\"timeout\""'
+  tcheck "[$s] security.scan (macOS): looking for them takes too long: that place is no whole folder, its files are on the list, and timeout is said, not the note" eval '
+    ! grep -Fxq "clamlist $SCR/Users" "$TO/sc.log" && noreads dataless && grep -Fxq "clamlist $ha/plain/p/evil" "$TO/sc.log" && clamr | grep -Fxq -- "$ha/Desktop/evil" && shas run_scmac018 "\"a\":\"malware\",\"s\":\"partial\",\"r\":\"timeout\""'
+  tcheck "[$s] security.scan (macOS): ... and the places inside it are still scanned as whole folders" eval '
+    grep -Fxq "clamlist $ha/Downloads" "$TO/sc.log" && ! grep "^clamarg --exclude" "$TO/sc.log" | grep -Fq "Users(/|"'
   SC_HANGON="Users/ada ! -fstype local -prune -o -flags +dataless -prune"; scan run_scmac022 3 yara; unset SC_HANG SC_HANGON RH_TEST_PROBE_TIMEOUT
   tcheck "[$s] security.scan (macOS): ... the same for YARA" eval 'noreads Users/ada && shas run_scmac022 "\"a\":\"yara\",\"s\":\"partial\",\"r\":\"timeout\""'
   # An older macOS: no such mark, and small ".icloud" files instead
-  echo x >"$ha/Desktop/.far.icloud"; : >"$SCF/nodataless"; scan run_scmac019 3 "$ALL"
-  tcheck "[$s] security.scan (macOS): a system without the mark: the two cloud folders stay out, which is a gap" eval 'cboth run_scmac019 partial unreadable && noreads CloudStorage && noreads "Mobile Documents"'
+  echo x >"$ha/Desktop/.far.icloud"; mkdir -p "$SCR/Users/Shared/Library/CloudStorage"; echo x >"$SCR/Users/Shared/Library/CloudStorage/evil"
+  : >"$SCF/nodataless"; scan run_scmac019 3 "$ALL"
+  tcheck "[$s] security.scan (macOS): a system without the mark: the two cloud folders stay out, which is a gap" eval 'cboth run_scmac019 partial unreadable && noreads ada/Library/CloudStorage && noreads "ada/Library/Mobile Documents"'
+  tcheck "[$s] security.scan (macOS): ... a folder of that name elsewhere, which anybody can make, is scanned" eval 'reads "$ha/x/Library/CloudStorage/inside" && reads "$SCR/Users/Shared/Library/CloudStorage/evil"'
   tcheck "[$s] security.scan (macOS): ... Desktop, Documents and the others are scanned" eval 'reads "$ha/Desktop/evil" && reads "$ha/Documents/a [b]/c/evil" && reads "$ha/Desktop/.far.icloud" && reads "$ha/Library/Caches/q/evil"'
   rm -rf "$ha/x" "$ha/Library/CloudStorage" "$ha/Library/Mobile Documents"; mkdir "$ha/Library/CloudStorage"; scan run_scmac020 3 "$ALL"; rm -f "$SCF/nodataless"
   tcheck "[$s] security.scan (macOS): ... with an empty cloud folder or none: ok" cboth run_scmac020 ok ""
