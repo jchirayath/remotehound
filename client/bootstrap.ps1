@@ -101,7 +101,7 @@ function Invoke-RemoteHoundEnrol {
     # section 12.14), separated by spaces; written to update-keys below.
     $UpdateKeys = '__RH_UPDATE_KEYS__'
     # -------------------------------------------------------------------------
-    $ClientVersion = '12'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing; 8: more services, remotehound-services.ps1 (section 14); 9: uninstall.ps1 says when a step failed (exit 1), the new key never lost while it replaces the old; 10: signed client updates with automatic rollback (section 12.14); 11: the first version after 10, so a Windows device can take a signed update (section 12.14) end to end; 12: the next version after 11, to try an update that is rolled back on a real PC
+    $ClientVersion = '13'    # 2: the watchdog knocks by itself (protocol section 11); 3: device tasks (section 12.9); 4: logs.errors (section 12.11); 5: Store apps (section 12.9); 6: security.posture (section 12.13); 7: posture fixes (Bitdefender, undated detections, Group Policy firewall), payload blanked before parsing; 8: more services, remotehound-services.ps1 (section 14); 9: uninstall.ps1 says when a step failed (exit 1), the new key never lost while it replaces the old; 10: signed client updates with automatic rollback (section 12.14); 11: the first version after 10, so a Windows device can take a signed update (section 12.14) end to end; 12: the next version after 11, to try an update that is rolled back on a real PC; 13: security.scan (section 12.15)
     $TaskName = 'RemoteHound Tunnel'
     # Diagnostics (protocol section 1a): each value once known and validated.
     $diag = @{ Step = 0; StepName = 'starting'; Computer = ''; Ip = ''; Url = ''; Ssh = ''; SshVer = ''; Admin = $null; Exit = 1 }
@@ -1462,6 +1462,10 @@ $users = {   # the tunnel's ssh, the watchdog, the runner, remotehound-services,
     try {
         @(Get-CimInstance Win32_Process -Filter "Name='ssh.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains($key) -or $_.CommandLine.Contains($script) -or $_.CommandLine.Contains($runner) -or $_.CommandLine.Contains($services) -or $_.CommandLine.IndexOf($guard, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
+        # A tool a security scan started (yr.exe, hayabusa.exe) from tools\ in this folder.
+        $tools = (Join-Path $Dir 'tools') + '\'
+        @(Get-CimInstance Win32_Process -Filter "Name='yr.exe' OR Name='hayabusa.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($tools, [StringComparison]::OrdinalIgnoreCase) })
     } catch { @() }
 }
 & $users | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -2005,6 +2009,7 @@ $TaskParams['software.update'] = @()
 $TaskParams['system.restart'] = @('delay_minutes', 'force')
 $TaskParams['logs.errors'] = @('hours')
 $TaskParams['security.posture'] = @()
+$TaskParams['security.scan'] = @('level', 'tools')
 $TaskParams['client.signed'] = @()     # what is checked is the signature, not parameters (protocol 12.14)
 $CustomTasks = @('script', 'client.update')
 
@@ -2293,6 +2298,22 @@ function Test-TaskParams([string]$Task, $Params) {
             if (-not (Test-Value '^[0-9]{1,6}\z' $hv) -or [int]$hv -lt 1 -or [int]$hv -gt 168) { return @{ Err = "parameter 'hours' must be a whole number from 1 to 168"; Ok = $ok } }
             $ok['hours'] = [string][int]$hv
         }
+        'security.scan' {
+            $lv = '1'; if ($Params.Contains('level')) { $lv = [string]$Params['level'] }
+            if (@('1', '2', '3') -cnotcontains $lv) { return @{ Err = "parameter 'level' must be one of: 1 2 3"; Ok = $ok } }
+            $ok['level'] = $lv
+            $v = [string]$Params['tools']
+            if ($v -ne '') {
+                if (-not (Test-Value $SetRe $v)) { return @{ Err = "parameter 'tools' must be a comma-separated list of IDs"; Ok = $ok } }
+                $seen = @{}
+                foreach ($e in ($v -split ',')) {
+                    if ($seen.ContainsKey($e)) { return @{ Err = ("parameter 'tools' names {0} twice" -f $e); Ok = $ok } }
+                    $seen[$e] = 1
+                    if ($ScToolIds -cnotcontains $e) { return @{ Err = ("unknown tool '{0}' (this client does not have it)" -f $e); Ok = $ok } }
+                }
+                $ok['tools'] = $v
+            }
+        }
     }
     return @{ Err = ''; Ok = $ok }
 }
@@ -2303,8 +2324,9 @@ function Get-InstallSet($Ok) {
     if ($Ok['packages']) { foreach ($i in ($Ok['packages'] -split ',')) { if (-not $ids.Contains($i)) { [void]$ids.Add($i) } } }
     return , $ids.ToArray()
 }
-function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update' -or $Task -ceq 'logs.errors' -or $Task -ceq 'security.posture') }
-function Get-Ceiling([string]$Task) {
+function Test-Idempotent([string]$Task) { return ($Task -ceq 'software.install' -or $Task -ceq 'software.update' -or $Task -ceq 'logs.errors' -or $Task -ceq 'security.posture' -or $Task -ceq 'security.scan') }
+function Get-Ceiling([string]$Task, $Ok = @{}) {
+    if ($Task -ceq 'security.scan') { return $ScLimit[[string]$Ok['level']] }
     if ($Task -ceq 'software.install') { return 3600 }
     if ($Task -ceq 'client.signed') { return ($SuWait * 2 + 600) }
     return 1800
@@ -2595,7 +2617,7 @@ function Invoke-ProcessRun([string]$Id, $C) {
     }
     $to = [string]$p.timeout_seconds
     if (-not (Test-Value '^[0-9]{1,6}\z' $to) -or [int]$to -le 0) { $to = '1800' }
-    $ceil = Get-Ceiling $task
+    $ceil = Get-Ceiling $task $chk.Ok
     if ([int]$to -gt $ceil -or $task -ceq 'client.signed') { $to = [string]$ceil }    # an update is never cut off halfway
     Write-Text (Join-Path $D 'timeout') "$to`n"
     if ($task -ceq 'client.signed') {
@@ -3303,8 +3325,37 @@ function Get-RhThreatState($Id) {
     }
     return 'unknown'
 }
-# Get-RhPosture: @{ Facts = ordered facts; Errors = probe names; Threats = how many were kept }.
+# Is this a detection of RemoteHound's own scan tools only (protocol 12.13)? YARA rules hold
+# pieces of malware by nature. Only when it names at least one resource, each of them
+# ("file:_C:\...") is a full path of a file inside $Folder, and nobody but SYSTEM and
+# Administrators can change that folder now. Anything else, or anything unclear, is no.
+# The one test for security.posture and security.scan. Paths are read here, never sent.
+function Test-RhOwnFiles($Resources, [string]$Folder) {
+    try {
+        $res = @($Resources | Where-Object { $null -ne $_ })
+        if ($res.Count -eq 0) { return $false }
+        $root = [IO.Path]::GetFullPath($Folder).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+        foreach ($x in $res) {
+            if ($x -isnot [string] -or $x -cnotmatch '^file:_(.+)\z') { return $false }
+            $p = $Matches[1]
+            if ($p -notmatch '^[A-Za-z]:[\\/]' -and ($IsWin -or $p -notmatch '^/')) { return $false }
+            # No "..", no second colon (a stream), no wildcard or "->" (a part of an archive).
+            if ($p -match '(^|[\\/])\.\.([\\/]|\z)' -or $p.IndexOf(':', 2) -ge 0 -or $p -match '[<>"|?*\x00-\x1f]') { return $false }
+            $p = [IO.Path]::GetFullPath($p)
+            if ($p.Length -le $root.Length -or -not $p.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        }
+        if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { return $false }
+        return [bool](Test-RhTrustedPath @($Dir, $Folder))
+    } catch { return $false }
+}
+# The number only, for the log of the run; no name, no path.
+function Write-RhOwn($Posture) {
+    if ($Posture.Own -gt 0) { Write-Out ("Defender detections left out because they are only in RemoteHound's own scan tools: {0}" -f [int]$Posture.Own) }
+}
+# Get-RhPosture: @{ Facts = ordered facts; Errors = probe names; Threats = how many were kept;
+# Own = detections left out (Test-RhOwnFiles) }.
 function Get-RhPosture {
+    $own = 0
     $f = [ordered]@{ v = 1 }; $errs = New-Object System.Collections.ArrayList
     $err = { param($n, $r) $e = $n; if ($r.Err -eq 'timeout') { $e = $n + '_timeout' }; if (-not $errs.Contains($e)) { [void]$errs.Add($e) } }
     # Defender
@@ -3351,9 +3402,12 @@ function Get-RhPosture {
         $rd = Invoke-RhTimed 'threats' $PsTime 'Get-MpThreatDetection -ErrorAction Stop'
         if ($rt.Ok -and $rd.Ok) {
             $since = (Get-Date).AddDays(-$PsWin)
-            $byId = @{}
+            $byId = @{}; $ownId = @{}; $else = @{}
+            # A threat that itself names a file elsewhere: none of its detections is left out.
+            foreach ($t in @($rt.Out)) { if (@($t.Resources | Where-Object { $null -ne $_ }).Count -gt 0 -and -not (Test-RhOwnFiles $t.Resources $ScTools)) { $else[[string]$t.ThreatID] = $true } }
             foreach ($d in @($rd.Out)) {
                 $k = [string]$d.ThreatID; if (-not $k) { continue }
+                if (-not $else.ContainsKey($k) -and (Test-RhOwnFiles $d.Resources $ScTools)) { $own++; $ownId[$k] = $true; continue }
                 $t = $d.InitialDetectionTime; try { if ($d.LastThreatStatusChangeTime -and [datetime]$d.LastThreatStatusChangeTime -gt [datetime]$t) { $t = $d.LastThreatStatusChangeTime } } catch { }
                 if (-not $byId.ContainsKey($k)) { $byId[$k] = @{ N = 0; Last = $null; Status = 0 } }
                 $e = $byId[$k]; $e.N++
@@ -3372,6 +3426,7 @@ function Get-RhPosture {
                 $name = [string]$t.ThreatName
                 if (-not (Test-RhThreatName $name)) { $name = 'unrecognised-name' }   # counted, never sent, never dropped
                 $e = $byId[[string]$t.ThreatID]
+                if (-not $e -and $ownId.ContainsKey([string]$t.ThreatID)) { continue }     # every detection of it was left out
                 $state = 'unknown'
                 if ($t.IsActive -eq $true) { $state = 'active' } elseif ($e) { $state = Get-RhThreatState $e.Status }
                 $last = $null; if ($e) { $last = $e.Last }
@@ -3403,7 +3458,7 @@ function Get-RhPosture {
         $f['encryption'] = $(if ([string]@($r.Out)[0].ProtectionStatus -eq 'On') { 'on' } else { 'off' })
     } elseif ($r.Err -ne 'notfound') { & $err 'encryption' $r }
     if ($errs.Count -gt 0) { $f['errors'] = ($errs -join ',') }
-    return @{ Facts = $f; Errors = @($errs); Threats = $nThreats; Defender = $def }
+    return @{ Facts = $f; Errors = @($errs); Threats = $nThreats; Defender = $def; Own = $own }
 }
 function Invoke-Posture([string]$Id) {
     $p = Get-RhPosture
@@ -3412,8 +3467,908 @@ function Invoke-Posture([string]$Id) {
     Write-Out "Security posture: what this computer's own protection reports. Nothing was scanned or changed."
     if ($null -ne $p.Threats) { Write-Out ('Microsoft Defender detections kept (active, or in the last {0} days): {1}' -f $PsWin, $p.Threats) }
     elseif ($p.Defender -eq 'absent') { Write-Out 'Microsoft Defender is not on this computer: no detections can be reported.' }
+    Write-RhOwn $p
     if ($p.Errors.Count -gt 0) { Write-Out ('Some facts could not be read: {0}' -f ($p.Errors -join ',')) }
     Write-Out ('RH-POSTURE-V1 {0} {1}' -f $Id, $json)
+    return 0
+}
+# ---- security.scan: a security scan at level 1, 2 or 3 (ADR-0025, protocol 12.15) --------------
+# 1: sign-ins, accounts, what starts by itself, settings. 2: also a Microsoft
+# Defender quick scan. 3: a full scan, YARA rules and event log rules
+# (Hayabusa). Nothing is changed or removed; Defender acts by its own policy.
+# Everything read here (event data, names, registry values, tool output) may
+# be an attacker's: it is never part of a command, never printed as it is, and
+# reaches the report only through Add-ScFind (printable ASCII, cut). Command
+# lines, file contents and file hashes stay on this computer.
+# Every part has its own time budget and may fail alone: that is its coverage
+# line, and the report is printed at the end whatever happened.
+$ScWin = 7; $ScNewDays = 14; $ScDropDays = 90; $ScSeenMax = 5000
+$ScMaxF = 200; $ScMaxId = 60; $ScMaxTool = 40; $ScEvMax = 50000
+$ScDir = Join-Path $Dir 'scan'; $ScSeenF = Join-Path $ScDir 'seen'
+$ScTools = Join-Path $Dir 'tools'
+$ScToolIds = @('clamav', 'lynis', 'yara', 'trivy', 'hayabusa')     # known; only yara and hayabusa exist for Windows
+$ScLimit = @{ '1' = 900; '2' = 3600; '3' = 10800 }
+$ScBudget = @{ signin = 300; account = 60; config = 240; persist = 240; quick = 2400; full = 5400; yara = 2400; events = 1500 }
+$ScAreas = @('malware', 'signin', 'account', 'persist', 'config', 'evt', 'vuln', 'harden')     # the worst first
+$ScLow = @('persist.new_extension', 'signin.new_source', 'account.new_user', 'config.wide_listener', 'config.lsa_unprotected', 'config.reboot_required')
+$ScFileMax = 50000; $ScFileSize = 32MB; $ScFileTotal = 20GB
+# The approved tools. Each file: address, size and SHA-256 of the download, and
+# which files are taken out of it (name inside, name here, size, SHA-256).
+# Nothing in this table ever comes from the server; changing it takes a new
+# signed client. Checked 2027-01-01 against GitHub's release digests and by
+# hashing the downloads. Hayabusa stays at 4.5.1: 4.5.2 changed its license.
+$ScForge = @{ Url = 'https://github.com/YARAHQ/yara-forge/releases/download/20261213/yara-forge-rules-core.zip'; Size = 1738534
+    Sha = '798f55f48546b5ee37d05b5b848ac875260d4aabb245b4b1f02976df52f337a2'
+    Files = @(, @('packages/core/yara-rules-core.yar', 'rules.yar', 7795934, 'f6e2539e8b31f4f49d5d2f75d08b05d7ff9b05a5f28bedfc6c24206785114bac')) }
+$ScTable = @{
+    yara     = @{ Version = '1.25.0+20261213'; Exe = 'yr.exe'; Arch = @{
+            x64   = @(@{ Url = 'https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-v1.25.0-x86_64-pc-windows-msvc.zip'; Size = 9150304
+                    Sha = '9798c3bcb81652df005f00b9b72e92732c998e925a2973dbd2558ad6f5ccc0ea'
+                    Files = @(, @('yr.exe', 'yr.exe', 26648064, '0bcbc58048bef61b7a6a37602d68fdf2d23780bc1cf35abc25aaa3e4678979ec')) }, $ScForge)
+            arm64 = @(@{ Url = 'https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-v1.25.0-aarch64-pc-windows-msvc.zip'; Size = 7901898
+                    Sha = '63f477a6e462ef96a32950adf1beb6ca428eb261e458318ac067fc61191e997c'
+                    Files = @(, @('yr.exe', 'yr.exe', 20760064, 'c3e4460f8bce49aa553b9669409a550a0beddba0ff124673a3716d2205ba0c02')) }, $ScForge) } }
+    hayabusa = @{ Version = '4.5.1'; Exe = 'hayabusa.exe'; Arch = @{
+            x64   = @(, @{ Url = 'https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.1/hayabusa-4.5.1-win-x64-live-response.zip'; Size = 7689948
+                    Sha = '061f1836b85c0d0fea5e6b86256d3eb002857cd057b746b3aade9cf05accd6d3'
+                    Files = @(@('hayabusa-4.5.1-win-x64.exe', 'hayabusa.exe', 12628480, '91798849663242420a5d6098d6c89cfeaaa76c64f9cc44488ffdfce937c1eb66'),
+                        @('encoded_rules.yml', 'encoded_rules.yml', 9707577, '4eb550a026180d0ffbc372143907a30e31a6f042dfcf07b88ddc312f0510bf7c'),
+                        @('rules_config_files.txt', 'rules_config_files.txt', 153284, 'cc628cde4087cf43d6e6e75a5e9d6f57e0589c67b1165487961cd097323d9bb7')) })
+            arm64 = @(, @{ Url = 'https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.1/hayabusa-4.5.1-win-aarch64-live-response.zip'; Size = 7323197
+                    Sha = '1bdf5ac9db106588ded60ce7d2654a01946acbbbc3a3d323d342026502a39577'
+                    Files = @(@('hayabusa-4.5.1-win-aarch64.exe', 'hayabusa.exe', 10613760, 'e58aa5933e1ab71db635099fd0465cb9c0ac57823ba0744b49f908dc838cccb0'),
+                        @('encoded_rules.yml', 'encoded_rules.yml', 9707577, '4eb550a026180d0ffbc372143907a30e31a6f042dfcf07b88ddc312f0510bf7c'),
+                        @('rules_config_files.txt', 'rules_config_files.txt', 153284, 'cc628cde4087cf43d6e6e75a5e9d6f57e0589c67b1165487961cd097323d9bb7')) }) } }
+}
+
+# ---- the report ----
+# One value: UTF-8, every byte outside printable ASCII a "?", at most $Max long.
+function Get-ScText($Value, [int]$Max = 200) {
+    $s = [string]$Value
+    if ($s.Length -gt $Max) { $s = $s.Substring(0, $Max) }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in $Utf8.GetBytes($s)) { if ($b -ge 0x20 -and $b -le 0x7e) { [void]$sb.Append([char]$b) } else { [void]$sb.Append('?') } }
+    if ($sb.Length -gt $Max) { $sb.Length = $Max }
+    return $sb.ToString()
+}
+# One flat JSON object (ConvertTo-Json of 5.1 turns < > & ' into six bytes each).
+function Get-ScJson($H) {
+    $p = foreach ($k in $H.Keys) {
+        $v = $H[$k]
+        if ($v -is [bool]) { '"{0}":{1}' -f $k, $(if ($v) { 'true' } else { 'false' }) }
+        elseif ($v -is [int] -or $v -is [long]) { '"{0}":{1}' -f $k, $v.ToString([Globalization.CultureInfo]::InvariantCulture) }
+        else { '"{0}":"{1}"' -f $k, (Get-ScText $v).Replace('\', '\\').Replace('"', '\"') }
+    }
+    return '{' + ($p -join ',') + '}'
+}
+function Reset-Sc([string]$Level, [string[]]$Allowed, [int]$Seconds) {
+    $script:Sc = @{ Level = $Level; Allowed = @($Allowed); Start = (Get-RhNow); End = [DateTime]::UtcNow.AddSeconds($Seconds); PartEnd = [DateTime]::UtcNow
+        Find = @{}; Order = 0; Cover = [ordered]@{}; Used = [ordered]@{}; Files = $null; Capped = $false
+        Seen = (New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)); Base = 'new'; Targets = (New-Object System.Collections.ArrayList); Posture = $null }
+}
+# A finding. The same check and subject is one finding: counts are added, the newest time kept.
+function Add-ScFind([string]$Id, $Subject, [int]$Count = 0, $Last = $null, [string]$Sev = '') {
+    $sub = (Get-ScText $Subject).Trim(); if (-not $sub) { $sub = '?' }
+    $k = "$Id $sub $Sev"
+    $f = $script:Sc.Find[$k]
+    if (-not $f) { $script:Sc.Order++; $f = @{ Id = $Id; Sub = $sub; N = 0; Last = [long]0; Sev = $Sev; Order = $script:Sc.Order }; $script:Sc.Find[$k] = $f }
+    $f.N = [int][Math]::Min([long]$f.N + $Count, 1000000)
+    if ($null -ne $Last -and [long]$Last -gt $f.Last) { $f.Last = [long]$Last }
+}
+# What an area could not look at. The worst state wins; its first reason is kept.
+function Add-ScGap([string]$Area, [string]$Reason, [string]$State = 'partial') {
+    $rank = @{ ok = 0; partial = 1; skipped = 2; unavailable = 3 }
+    $c = $script:Sc.Cover[$Area]
+    if (-not $c -or $rank[$State] -gt $rank[$c.S]) { $script:Sc.Cover[$Area] = @{ S = $State; R = $Reason } }
+}
+function Get-ScSevRank([string]$s) { $i = @('critical', 'high', 'medium', 'low', 'info').IndexOf($s); if ($i -lt 0) { return 9 }; return $i }
+function Get-ScReport([string]$Id) {
+    $sc = $script:Sc
+    $per = @{}; $fl = New-Object System.Collections.ArrayList
+    $all = @($sc.Find.Values | Sort-Object -Property @{ Expression = { [array]::IndexOf($ScAreas, $_.Id.Split('.')[0]) } }, @{ Expression = { Get-ScSevRank $_.Sev } },
+        @{ Expression = { [int]($ScLow -ccontains $_.Id) } }, @{ Expression = { $_.Order } })
+    foreach ($f in $all) {
+        $max = $ScMaxId; if ($f.Id -ceq 'evt.rule') { $max = $ScMaxTool }
+        if ([int]$per[$f.Id] -ge $max -or $fl.Count -ge $ScMaxF) { $sc.Capped = $true; continue }
+        $per[$f.Id] = 1 + [int]$per[$f.Id]
+        $o = [ordered]@{ t = 'f'; id = $f.Id; sub = $f.Sub }
+        if ($f.N -ge 1) { $o['n'] = [int]$f.N }
+        if ($f.Last -gt 0) { $o['last_unix'] = [long]$f.Last }
+        if ($f.Sev) { $o['sev'] = $f.Sev }
+        [void]$fl.Add($o)
+    }
+    $lines = New-Object System.Collections.ArrayList
+    $tools = @($sc.Used.Keys | ForEach-Object { '{0}={1}' -f $_, $sc.Used[$_] }) -join ','
+    [void]$lines.Add([ordered]@{ t = 'head'; v = 1; level = [int]$sc.Level; window_days = $ScWin; started_unix = [long]$sc.Start; baseline = $sc.Base; tools = $tools })
+    foreach ($a in $sc.Cover.Keys) {
+        $o = [ordered]@{ t = 'cover'; a = $a; s = $sc.Cover[$a].S }
+        if ($o.s -cne 'ok') { $o['r'] = $sc.Cover[$a].R }
+        [void]$lines.Add($o)
+    }
+    foreach ($o in $fl) { [void]$lines.Add($o) }
+    $e = [ordered]@{ t = 'end'; f = [int]$fl.Count; capped = [bool]$sc.Capped }
+    if ($null -ne $sc.Files) { $e['files'] = [int]$sc.Files }
+    [void]$lines.Add($e)
+    return , @($lines | ForEach-Object { 'RH-SCAN-V1 {0} {1}' -f $Id, (Get-ScJson $_) })
+}
+
+# ---- time ----
+# Seconds left for a step: at most $Max, within the part's and the run's budget.
+function Get-ScLeft([int]$Max) {
+    $now = [DateTime]::UtcNow
+    $n = [Math]::Min(($script:Sc.PartEnd - $now).TotalSeconds, ($script:Sc.End - $now).TotalSeconds)
+    return [int][Math]::Max(0, [Math]::Min($Max, [Math]::Floor($n)))
+}
+# A query (Invoke-RhTimed) within the budget. $Command is always text written here, never data.
+function Invoke-ScQuery([string]$Name, [int]$Max, [string]$Command) {
+    $n = Get-ScLeft $Max
+    if ($n -lt 1) { return @{ Ok = $false; Out = @(); Err = 'timeout' } }
+    return Invoke-RhTimed $Name $n $Command
+}
+function Add-ScQueryGap([string]$Area, $R, [string]$State = 'partial') {
+    $why = 'unreadable'; if ($R.Err -eq 'timeout') { $why = 'timeout' } elseif ($R.Err -like '*RH-NOLOG*') { $why = 'no_log' } elseif ($R.Err -eq 'notfound') { $why = 'not_installed' }
+    Add-ScGap $Area $why $State
+}
+# One part of the scan: its budget, its coverage line, and no failure reaches the next part.
+function Invoke-ScPart([string]$Area, [int]$Seconds, [scriptblock]$Body) {
+    $script:Sc.Cover[$Area] = @{ S = 'ok'; R = '' }
+    $script:Sc.PartEnd = [DateTime]::UtcNow.AddSeconds($Seconds)
+    if ((Get-ScLeft 30) -lt 5) { Add-ScGap $Area 'timeout' 'skipped'; return }
+    try { $null = & $Body } catch {
+        Add-ScGap $Area 'failed'
+        Write-TLog 'WARN' ('security.scan: {0} failed: {1}' -f $Area, (Get-ScText $_.Exception.Message))
+    }
+}
+
+# ---- what was seen before (protocol 12.15, Baseline) ----
+function Get-ScKey([string]$Kind, [string]$Scope, [string]$Identity) {
+    return $Kind + ' ' + (Get-RhHex (Get-RhSha256 ($Utf8.GetBytes(($Kind, $Scope, $Identity -join "`n").ToLowerInvariant()))))
+}
+function Read-ScSeen {
+    if (-not (Test-Path -LiteralPath $ScSeenF) -or -not (Test-RhTrustedPath @($Dir, $ScDir, $ScSeenF))) { return }
+    $h = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    try {
+        if ((Get-Item -LiteralPath $ScSeenF -Force).Length -gt 1MB) { return }
+        foreach ($l in [IO.File]::ReadAllLines($ScSeenF)) {
+            if ($l -cnotmatch '^([0-9]{1,12}) ([a-z_]{1,20} [0-9a-f]{64}) ([0-9]{1,12})\z') { return }
+            $h[$Matches[2]] = @([long]$Matches[1], [long]$Matches[3])
+        }
+    } catch { return }
+    if ($h.Count -lt 1) { return }
+    $script:Sc.Seen = $h; $script:Sc.Base = 'known'
+}
+function Save-ScSeen {
+    $min = (Get-RhNow) - $ScDropDays * 86400
+    $s = $script:Sc.Seen
+    $l = @($s.Keys | Where-Object { $s[$_][1] -ge $min } | Sort-Object | ForEach-Object { '{0} {1} {2}' -f $s[$_][0], $_, $s[$_][1] })
+    if (-not (Test-Path -LiteralPath $ScDir)) { [void][IO.Directory]::CreateDirectory($ScDir) }
+    Set-RhPrivateDir $ScDir
+    if (-not (Test-RhTrustedPath @($Dir, $ScDir, $ScSeenF))) { throw 'the scan folder is not private' }
+    Write-Atomic $ScSeenF (($l -join "`n") + "`n")
+}
+# The items of one kind, as found now: @{ Key = identity; Sub = subject }. One
+# first seen in the last 14 days is a finding. A kind (or one user's part of
+# it, $Scope) read for the first time is the baseline and judges nothing.
+function Add-ScItems([string]$Area, [string]$Check, [string]$Kind, [string]$Scope, $Items) {
+    $seen = $script:Sc.Seen; $now = [long](Get-RhNow)
+    $mark = Get-ScKey $Kind $Scope ''
+    $first = [long]0; if ($seen.ContainsKey($mark)) { $first = $now }
+    $list = @(@{ Key = ''; Sub = '' }) + @($Items)
+    foreach ($i in $list) {
+        if ($null -eq $i) { continue }
+        $k = Get-ScKey $Kind $Scope ([string]$i.Key)
+        if ($seen.ContainsKey($k)) { $seen[$k][1] = $now }
+        elseif ($seen.Count -ge $ScSeenMax) { Add-ScGap $Area 'too_many'; continue }
+        else { $seen[$k] = @($(if ($i.Key) { $first } else { [long]0 }), $now) }
+        $f = $seen[$k][0]
+        if ($i.Key -and $f -gt 0 -and ($now - $f) -le $ScNewDays * 86400) { Add-ScFind $Check $i.Sub 0 $f }
+    }
+}
+
+# ---- reading Windows (the tests replace some of these) ----
+function Open-ScKey([string]$Path) {
+    $i = $Path.IndexOf('\')
+    $hive = [Microsoft.Win32.RegistryHive]::LocalMachine; if ($Path.Substring(0, $i) -ceq 'HKU') { $hive = [Microsoft.Win32.RegistryHive]::Users }
+    $b = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Registry64)
+    try { return $b.OpenSubKey($Path.Substring($i + 1), $false) } finally { $b.Dispose() }
+}
+# The values of a key (name -> data, not expanded); $null when there is no such key.
+function Get-ScRegValues([string]$Path) {
+    $k = Open-ScKey $Path; if ($null -eq $k) { return $null }
+    $h = [ordered]@{}
+    try { foreach ($n in $k.GetValueNames()) { $h[$n] = $k.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } } finally { $k.Dispose() }
+    return $h
+}
+function Get-ScRegKeys([string]$Path) {
+    $k = Open-ScKey $Path; if ($null -eq $k) { return }
+    try { $k.GetSubKeyNames() } finally { $k.Dispose() }
+}
+function Test-ScRegKey([string]$Path) { return ($null -ne (Get-ScRegValues $Path)) }
+function Get-ScReg([string]$Path, [string]$Name) { $v = Get-ScRegValues $Path; if ($null -eq $v) { return $null }; return $v[$Name] }
+# A plain path on a drive letter. Never a network path: as SYSTEM, touching one would sign in to that computer.
+function Test-ScLocalPath([string]$Path) { return ($Path -cmatch '^[A-Za-z]:\\[^"<>|*?\x00-\x1f]{1,1000}\z') }
+# A link anywhere in the path. A person can make a link in their own folders, and it may lead to another computer.
+function Test-ScLinked([string]$Path) {
+    try {
+        $d = New-Object IO.DirectoryInfo $Path
+        while ($null -ne $d) { if ($d.Exists -and ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }; $d = $d.Parent }
+        return $false
+    } catch { return $true }
+}
+# An existing ordinary file: no link, and not a cloud file Windows would have to download first.
+function Get-ScFile([string]$Path) {
+    if (-not (Test-ScLocalPath $Path) -or (Test-ScLinked (Split-Path -Parent $Path))) { return $null }
+    try { $f = New-Object IO.FileInfo $Path; if ($f.Exists -and -not ([int]$f.Attributes -band 0x441400)) { return $f } } catch { }
+    return $null
+}
+function Get-ScSignature([string]$Path) { return [string](Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop).Status }
+function Get-ScWinDir { return $env:WINDIR }
+# The people's profiles on this computer: @{ Sid; Name; Dir }.
+function Get-ScProfiles {
+    $root = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    foreach ($sid in @(Get-ScRegKeys $root)) {
+        if (-not (Test-Value '^S-1-(5-21|12-1)(-[0-9]{1,10}){4}\z' $sid)) { continue }
+        $d = [Environment]::ExpandEnvironmentVariables([string](Get-ScReg "$root\$sid" 'ProfileImagePath'))
+        if (-not (Test-ScLocalPath $d)) { continue }
+        @{ Sid = $sid; Name = (Split-Path -Leaf $d); Dir = $d }
+    }
+}
+
+# ---- part 1a: sign-ins ----
+# Events of one log: the time and the data by position, never the (translated)
+# message. $XPath is written here, without single quotes.
+function Get-ScEvents([string]$Name, [string]$Log, [string]$XPath, [int]$Seconds) {
+    return Invoke-ScQuery $Name $Seconds (@"
+try {
+    Get-WinEvent -LogName '{0}' -FilterXPath '{1}' -MaxEvents {2} -ErrorAction Stop | ForEach-Object {
+        [pscustomobject]@{ Id = [int]`$_.Id; T = ([DateTimeOffset]`$_.TimeCreated).ToUnixTimeSeconds(); P = @(`$_.Properties | ForEach-Object { [string]`$_.Value }) }
+    }
+} catch {
+    if ([string]`$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { }
+    elseif ([string]`$_.FullyQualifiedErrorId -like 'NoMatchingLogsFound*') { throw 'RH-NOLOG' }
+    else { throw }
+}
+"@.Replace('{0}', $Log).Replace('{1}', $XPath).Replace('{2}', [string]$ScEvMax))
+}
+# An address as text, or 'local': this computer itself, or none given.
+function Get-ScAddr([string]$s) {
+    $a = $null
+    $s = ($s.Trim() -replace '%.*\z', '')
+    if ($s -notmatch '[.:]' -or -not [Net.IPAddress]::TryParse($s, [ref]$a)) { return 'local' }
+    if ($a.IsIPv4MappedToIPv6) { $a = $a.MapToIPv4() }
+    if ([Net.IPAddress]::IsLoopback($a) -or $a.Equals([Net.IPAddress]::Any) -or $a.Equals([Net.IPAddress]::IPv6Any)) { return 'local' }
+    return $a.ToString()
+}
+function Get-ScAuditLogon {     # 0 to 3: 1 successes, 2 failures recorded; $null unknown
+    # auditpol prints translated words, but its backup file has the setting as a number.
+    $r = Invoke-ScQuery 'audit' 30 @"
+`$f = Join-Path `$env:TEMP 'rh-audit.csv'
+try {
+    `$null = & (Join-Path `$env:WINDIR 'System32\auditpol.exe') /backup "/file:`$f"
+    Get-Content -LiteralPath `$f -ErrorAction Stop | Where-Object { `$_ -like '*{0CCE9215-69AE-11D9-BED3-505054503030}*' }
+} finally { Remove-Item -LiteralPath `$f -Force -ErrorAction SilentlyContinue }
+"@
+    if ($r.Ok) { foreach ($l in @($r.Out)) { if ([string]$l -match ',\s*([0-9])\s*\z') { return ([int]$Matches[1] -band 3) } } }
+    return $null
+}
+function Invoke-ScSignin {
+    $win = '[timediff(@SystemTime) <= {0}]' -f ([long]$ScWin * 86400000)
+    $sec = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'
+    $now = Get-RhNow
+    # Is there a log to read, and does it record sign-ins and failures?
+    $old = Invoke-ScQuery 'oldest' 60 "Get-WinEvent -LogName 'Security' -Oldest -MaxEvents 1 -ErrorAction Stop | ForEach-Object { ([DateTimeOffset]`$_.TimeCreated).ToUnixTimeSeconds() }"
+    if (-not $old.Ok -or @($old.Out).Count -lt 1) {
+        if ($old.Ok -or $old.Err -ne 'timeout') { Add-ScGap 'signin' 'no_log' 'unavailable' } else { Add-ScGap 'signin' 'timeout' 'unavailable' }
+    } elseif ([long]@($old.Out)[0] -gt ($now - ($ScWin - 1) * 86400)) { Add-ScGap 'signin' 'log_short' }
+    $aud = Get-ScAuditLogon
+    if ($null -eq $aud) { Add-ScGap 'signin' 'audit_unknown' } elseif ($aud -ne 3) { Add-ScGap 'signin' 'audit_off' }
+    $read = { param($name, $log, $xp, $secs)
+        $r = Get-ScEvents $name $log $xp $secs
+        if (-not $r.Ok) { Add-ScQueryGap 'signin' $r }
+        elseif (@($r.Out).Count -ge $ScEvMax) { Add-ScGap 'signin' 'log_capped' }
+        return $r }
+    # 4625: a failed sign-in (TargetUserName 5, IpAddress 19).
+    $fail = @{}
+    $r = & $read 'failed' 'Security' ('*[System[(EventID=4625) and TimeCreated' + $win + ']]') 120
+    foreach ($e in @($r.Out)) {
+        if (@($e.P).Count -lt 20) { continue }
+        $a = Get-ScAddr $e.P[19]
+        if (-not $fail.ContainsKey($a)) { $fail[$a] = New-Object System.Collections.Generic.List[long] }
+        $fail[$a].Add([long]$e.T)
+    }
+    foreach ($a in @($fail.Keys)) { $fail[$a].Sort(); if ($fail[$a].Count -ge 10) { Add-ScFind 'signin.failed_burst' $a $fail[$a].Count $fail[$a][$fail[$a].Count - 1] } }
+    # 4624 over the network (3) or Remote Desktop (10): TargetUserSid 4, name 5, domain 6, type 8, IpAddress 18.
+    $good = New-Object System.Collections.ArrayList
+    $r4 = & $read 'signins' 'Security' ('*[System[(EventID=4624) and TimeCreated' + $win + '] and EventData[(Data[@Name="LogonType"]="3") or (Data[@Name="LogonType"]="10")]]') 150
+    foreach ($e in @($r4.Out)) {
+        if (@($e.P).Count -lt 19 -or @('3', '10') -cnotcontains $e.P[8]) { continue }
+        if ($e.P[4] -cnotmatch '^S-1-(5-21|12-1)-' -or $e.P[5].EndsWith('$') -or -not $e.P[18].Trim(' -')) { continue }     # people only
+        [void]$good.Add(@{ T = [long]$e.T; User = $e.P[5]; Who = ($e.P[6] + '\' + $e.P[5]); Addr = (Get-ScAddr $e.P[18]); Admin = ($e.P[4] -cmatch '^S-1-5-21-.*-500\z') })
+    }
+    # Remote Desktop sessions: 21 signed in, 25 reconnected (user, session, address; this computer's own say LOCAL, translated).
+    $r2 = & $read 'sessions' $sec ('*[System[(EventID=21 or EventID=25) and TimeCreated' + $win + ']]') 60
+    foreach ($e in @($r2.Out)) {
+        if (@($e.P).Count -lt 3) { continue }
+        $a = Get-ScAddr $e.P[2]; if ($a -ceq 'local') { continue }
+        [void]$good.Add(@{ T = [long]$e.T; User = $e.P[0].Substring($e.P[0].LastIndexOf('\') + 1); Who = $e.P[0]; Addr = $a; Admin = $false })
+    }
+    $src = @{}
+    foreach ($g in $good) {
+        $sub = '{0} from {1}' -f (Get-ScText $g.User 100), $g.Addr
+        if ($fail.ContainsKey($g.Addr)) {
+            $n = 0; foreach ($t in $fail[$g.Addr]) { if ($t -gt $g.T) { break }; if ($t -ge $g.T - 3600) { $n++ } }
+            if ($n -ge 10) { Add-ScFind 'signin.success_after_failures' $sub 1 $g.T }
+        }
+        if ($g.Addr -ceq 'local') { continue }
+        if ($g.Admin) { Add-ScFind 'signin.admin_remote' $sub 1 $g.T }
+        $src[$g.Who.ToLowerInvariant() + '|' + $g.Addr] = $sub
+    }
+    # A source list is only complete, and so a baseline, when both logs were read.
+    if ($r4.Ok -and $r2.Ok) { Add-ScItems 'signin' 'signin.new_source' 'source' '' @($src.Keys | ForEach-Object { @{ Key = $_; Sub = $src[$_] } }) }
+    # A cleared log: 1102 in Security itself, 104 in System for any other (its name third).
+    $r = & $read 'cleared' 'Security' ('*[System[Provider[@Name="Microsoft-Windows-Eventlog"] and (EventID=1102) and TimeCreated' + $win + ']]') 60
+    foreach ($e in @($r.Out)) { Add-ScFind 'signin.log_cleared' 'Security' 1 $e.T }
+    $r = & $read 'cleared_system' 'System' ('*[System[Provider[@Name="Microsoft-Windows-Eventlog"] and (EventID=104) and TimeCreated' + $win + ']]') 60
+    foreach ($e in @($r.Out)) { $n = 'System'; if (@($e.P).Count -ge 3 -and $e.P[2]) { $n = $e.P[2] }; Add-ScFind 'signin.log_cleared' $n 1 $e.T }
+}
+
+# ---- part 1b: accounts (by SID; names are translated) ----
+function Invoke-ScAccount {
+    $r = Invoke-ScQuery 'users' 30 'Get-CimInstance Win32_UserAccount -Filter "LocalAccount=True" -ErrorAction Stop | Select-Object Name, SID, Disabled'
+    if ($r.Ok) {
+        $u = @($r.Out)
+        foreach ($x in $u) { if ([string]$x.SID -cmatch '^S-1-5-21-.*-501\z' -and $x.Disabled -eq $false) { Add-ScFind 'account.guest_enabled' 'guest' } }
+        Add-ScItems 'account' 'account.new_user' 'user' '' @($u | ForEach-Object { @{ Key = [string]$_.SID; Sub = [string]$_.Name } })
+    } else { Add-ScQueryGap 'account' $r }
+    # Through ADSI: Get-LocalGroupMember fails as a whole on one deleted account in the group.
+    $r = Invoke-ScQuery 'admins' 30 @"
+`$n = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value
+`$g = [ADSI]('WinNT://./' + `$n.Substring(`$n.LastIndexOf('\') + 1) + ',group')
+foreach (`$m in @(`$g.psbase.Invoke('Members'))) {
+    `$t = `$m.GetType()
+    `$b = [byte[]]`$t.InvokeMember('objectSid', 'GetProperty', `$null, `$m, `$null)
+    [pscustomobject]@{ SID = (New-Object Security.Principal.SecurityIdentifier(`$b, 0)).Value; Name = [string]`$t.InvokeMember('Name', 'GetProperty', `$null, `$m, `$null) }
+}
+"@
+    if ($r.Ok -and @($r.Out).Count -ge 1) { Add-ScItems 'account' 'account.new_admin' 'admin' '' @($r.Out | ForEach-Object { @{ Key = [string]$_.SID; Sub = [string]$_.Name } }) }
+    else { Add-ScQueryGap 'account' $r }
+}
+
+# ---- part 1c: what starts by itself ----
+# The files a command names, local paths only: @{ Prog = the program; All = every path }. Nothing is run or looked up.
+function Get-ScCommandPaths([string]$Cmd, [string]$Home1) {
+    $w = Get-ScWinDir; $c = $Cmd.Trim()
+    if ($c.Length -gt 4096) { $c = $c.Substring(0, 4096) }
+    # Another person's variables, not this process's (whose TEMP is the run's own).
+    $tmp = "$w\Temp"
+    if ($Home1) {
+        $tmp = "$Home1\AppData\Local\Temp"
+        foreach ($p in @(@('%USERPROFILE%', $Home1), @('%APPDATA%', "$Home1\AppData\Roaming"), @('%LOCALAPPDATA%', "$Home1\AppData\Local"))) { $c = $c -ireplace [regex]::Escape($p[0]), $p[1].Replace('$', '$$') }
+    }
+    $c = $c -ireplace '%(TEMP|TMP)%', $tmp.Replace('$', '$$')
+    $c = [Environment]::ExpandEnvironmentVariables($c)
+    $c = $c -ireplace '^("?)(\\\?\?\\)', '$1' -ireplace '^("?)\\?SystemRoot\\', ('$1' + $w.Replace('$', '$$') + '\') -ireplace '^("?)system32\\', ('$1' + $w.Replace('$', '$$') + '\System32\')
+    $ext = 'exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|dll|msi|lnk|py|jar'
+    $all = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($c, ('"([A-Za-z]:\\[^"]+)"|([A-Za-z]:\\[^"<>|*?]*?\.(?:{0}))(?=[\s",;]|\z)' -f $ext), 'IgnoreCase')) {
+        $p = $m.Groups[1].Value; if (-not $p) { $p = $m.Groups[2].Value }
+        if (Test-ScLocalPath $p) { [void]$all.Add($p) }
+    }
+    $prog = ''; if ($all.Count -gt 0 -and $c.TrimStart('"').StartsWith($all[0], [StringComparison]::OrdinalIgnoreCase)) { $prog = $all[0] }
+    return @{ Prog = $prog; All = $all.ToArray() }
+}
+# A temporary folder, or one where every account may write.
+function Test-ScTempPath([string]$Path) {
+    $w = [regex]::Escape((Get-ScWinDir))
+    return ($Path -imatch ('^(' + $w + '\\(Temp|Tasks|tracing|debug\\WIA|System32\\spool\\drivers\\color|System32\\Tasks|SysWOW64\\Tasks|Registration\\CRMLog)|[A-Z]:\\(Temp|Tmp|PerfLogs|\$Recycle\.Bin|Users\\Public)|[A-Z]:\\Users\\[^\\]+\\AppData\\Local\\Temp)\\'))
+}
+# Notes the files a startup item names: temporary folder, signature (checked later), and what YARA looks at.
+function Add-ScCommand([string]$Cmd, [string]$Home1, [bool]$Sign) {
+    $p = Get-ScCommandPaths $Cmd $Home1
+    foreach ($x in $p.All) {
+        if (Test-ScTempPath $x) { Add-ScFind 'persist.temp_path' $x }
+        if ($script:Sc.Targets.Count -lt 2000) { [void]$script:Sc.Targets.Add(@{ Path = $x; Sign = ($Sign -and $x -ceq $p.Prog) }) }
+    }
+}
+# The key lines of an authorized_keys file -> "<type> SHA256:<fingerprint>"; nothing else of it is used.
+function Get-ScSshKeys([string]$Path) {
+    $f = Get-ScFile $Path; if ($null -eq $f) { return }
+    if ($f.Length -gt 262144) { throw 'RH-TOO-LARGE' }
+    foreach ($l in [IO.File]::ReadAllLines($Path)) {
+        if ($l.TrimStart().StartsWith('#') -or $l -cnotmatch '(?:^|\s)((?:sk-)?(?:ssh|ecdsa)-[A-Za-z0-9@.-]{3,60})\s+(AAAA[A-Za-z0-9+/]{16,8000}={0,2})(?:\s|\z)') { continue }
+        $t = $Matches[1]
+        try { $b = [Convert]::FromBase64String($Matches[2]) } catch { continue }
+        '{0} SHA256:{1}' -f $t, [Convert]::ToBase64String((Get-RhSha256 $b)).TrimEnd('=')
+    }
+}
+# The subject name of a certificate as the registry keeps it: records of
+# (id, 1, length, data), little-endian; 32 is the certificate itself.
+function Get-ScCertName([byte[]]$Blob) {
+    $i = 0
+    while ($i + 12 -le $Blob.Length) {
+        $id = [BitConverter]::ToUInt32($Blob, $i); $n = [BitConverter]::ToUInt32($Blob, $i + 8); $i += 12
+        if ($n -gt $Blob.Length - $i) { break }
+        if ($id -eq 32) {
+            $der = New-Object byte[] $n; [Array]::Copy($Blob, $i, $der, 0, [int]$n)
+            $c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, $der)
+            return $c.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        }
+        $i += [int]$n
+    }
+    return ''
+}
+function Invoke-ScPersist {
+    $w = Get-ScWinDir
+    $people = @(Get-ScProfiles)
+    # Run keys: this computer's, then each signed-in person's (the others' registry is not loaded, and loading it would change it).
+    $runs = @('Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce', 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
+        'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce', 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run')
+    $scopes = @(@{ Root = 'HKLM'; Scope = ''; Home1 = ''; Label = 'HKLM' })
+    foreach ($p in $people) {
+        if (Test-ScRegKey ('HKU\' + $p.Sid)) { $scopes += @{ Root = 'HKU\' + $p.Sid; Scope = $p.Sid; Home1 = $p.Dir; Label = $p.Name } }
+        else {
+            $nt = New-Object IO.FileInfo (Join-Path $p.Dir 'NTUSER.DAT')
+            if ($nt.Exists -and ([DateTime]::UtcNow - $nt.LastWriteTimeUtc).TotalDays -lt 30) { Add-ScGap 'persist' 'user_signed_out' }
+        }
+    }
+    foreach ($s in $scopes) {
+        $it = New-Object System.Collections.ArrayList
+        foreach ($rk in $runs) {
+            $v = Get-ScRegValues ($s.Root + '\' + $rk); if ($null -eq $v) { continue }
+            foreach ($n in @($v.Keys)) {
+                $d = [string]$v[$n]; if (-not $d) { continue }
+                [void]$it.Add(@{ Key = "$rk|$n|$d"; Sub = ('{0} {1}: {2}' -f $s.Label, (Split-Path -Leaf $rk), $n) })
+                Add-ScCommand $d $s.Home1 $true
+            }
+        }
+        Add-ScItems 'persist' 'persist.new_startup' 'run' $s.Scope $it.ToArray()
+        # Root certificates somebody added (Windows' own list is kept elsewhere: AuthRoot).
+        $it = New-Object System.Collections.ArrayList
+        $stores = @('SOFTWARE\Microsoft\SystemCertificates\Root\Certificates', 'SOFTWARE\Policies\Microsoft\SystemCertificates\Root\Certificates')
+        if ($s.Root -ceq 'HKLM') { $stores += 'SOFTWARE\Microsoft\EnterpriseCertificates\Root\Certificates' }
+        foreach ($st in $stores) {
+            foreach ($tp in @(Get-ScRegKeys ($s.Root + '\' + $st))) {
+                if (-not $tp) { continue }
+                $cn = ''; try { $cn = Get-ScCertName ([byte[]](Get-ScReg ($s.Root + '\' + $st + '\' + $tp) 'Blob')) } catch { }
+                if (-not $cn) { $cn = 'certificate ' + $tp }
+                [void]$it.Add(@{ Key = $tp; Sub = $cn })
+            }
+        }
+        Add-ScItems 'persist' 'persist.new_root_cert' 'root_cert' $s.Scope $it.ToArray()
+    }
+    # Startup folders, SSH keys and browser extensions: files, so everyone's.
+    $folders = @(@{ Dir = (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'); Scope = ''; Home1 = '' })
+    foreach ($p in $people) { $folders += @{ Dir = (Join-Path $p.Dir 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'); Scope = $p.Sid; Home1 = $p.Dir } }
+    foreach ($s in $folders) {
+        $it = New-Object System.Collections.ArrayList
+        foreach ($f in @(Get-ScDirItems $s.Dir)) {
+            if ($f.Name -ieq 'desktop.ini') { continue }
+            $h = 'link'
+            if ($f -is [IO.FileInfo] -and -not ([int]$f.Attributes -band 0x441400)) { $h = 'large'; if ($f.Length -le 64MB) { try { $h = Get-RhHex (Get-RhSha256 ([IO.File]::ReadAllBytes($f.FullName))) } catch { $h = 'unread'; Add-ScGap 'persist' 'unreadable' } } }
+            [void]$it.Add(@{ Key = $f.FullName + '|' + $h; Sub = $f.FullName })
+            Add-ScCommand ('"' + $f.FullName + '"') $s.Home1 $true
+        }
+        Add-ScItems 'persist' 'persist.new_startup' 'startup' $s.Scope $it.ToArray()
+    }
+    $keys = @(@{ File = (Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'); Scope = ''; Name = 'administrators' })
+    foreach ($p in $people) { $keys += @{ File = (Join-Path $p.Dir '.ssh\authorized_keys'); Scope = $p.Sid; Name = $p.Name } }
+    foreach ($s in $keys) {
+        try { Add-ScItems 'persist' 'persist.new_ssh_key' 'ssh_key' $s.Scope @(Get-ScSshKeys $s.File | ForEach-Object { @{ Key = $_; Sub = ('{0}: {1}' -f (Get-ScText $s.Name 60), $_) } }) }
+        catch { Add-ScGap 'persist' 'unreadable' }
+    }
+    foreach ($p in $people) {
+        $it = New-Object System.Collections.ArrayList
+        foreach ($b in @(@('Chrome', 'Google\Chrome\User Data'), @('Edge', 'Microsoft\Edge\User Data'), @('Brave', 'BraveSoftware\Brave-Browser\User Data'), @('Chromium', 'Chromium\User Data'))) {
+            foreach ($pf in @(Get-ScDirItems (Join-Path $p.Dir ('AppData\Local\' + $b[1])))) {
+                if ($pf.Name -cnotmatch '^(Default|Profile [0-9]{1,3})\z') { continue }
+                foreach ($x in @(Get-ScDirItems (Join-Path $pf.FullName 'Extensions'))) { if ($x.Name -cmatch '^[a-p]{32}\z') { [void]$it.Add(@{ Key = $b[0] + '|' + $x.Name; Sub = ('{0}: {1}' -f $b[0], $x.Name) }) } }
+            }
+        }
+        foreach ($pf in @(Get-ScDirItems (Join-Path $p.Dir 'AppData\Roaming\Mozilla\Firefox\Profiles'))) {
+            foreach ($x in @(Get-ScDirItems (Join-Path $pf.FullName 'extensions'))) { if ($x.Name -cmatch '^(.{1,100})\.xpi\z') { [void]$it.Add(@{ Key = 'Firefox|' + $Matches[1]; Sub = ('Firefox: {0}' -f $Matches[1]) }) } }
+        }
+        Add-ScItems 'persist' 'persist.new_extension' 'extension' $p.Sid $it.ToArray()
+    }
+    # Scheduled tasks (this client's own two aside: known name, and a file in this folder).
+    $r = Invoke-ScQuery 'tasks' 90 'Get-ScheduledTask -ErrorAction Stop'
+    if ($r.Ok) {
+        $it = New-Object System.Collections.ArrayList
+        foreach ($t in @($r.Out)) {
+            $n = [string]$t.TaskPath + [string]$t.TaskName; $cmds = @()
+            foreach ($a in @($t.Actions)) { if ($null -ne $a) { $cmds += ('{0} {1} {2}' -f $(if ([string]$a.Execute -match '\s' -and -not ([string]$a.Execute).StartsWith('"')) { '"' + [string]$a.Execute + '"' } else { [string]$a.Execute }), [string]$a.Arguments, [string]$a.ClassId).Trim() } }
+            if (@("\$TunnelTask", "\$GuardTask") -contains $n -and $cmds.Count -eq 1 -and $cmds[0].IndexOf($Dir + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+            [void]$it.Add(@{ Key = $n + '|' + ($cmds -join '|'); Sub = $n })
+            foreach ($c in $cmds) { Add-ScCommand $c '' $false }
+        }
+        Add-ScItems 'persist' 'persist.new_task' 'task' '' $it.ToArray()
+    } else { Add-ScQueryGap 'persist' $r }
+    # Services. A service made for each sign-in ends in a number of its own.
+    $r = Invoke-ScQuery 'services' 60 'Get-CimInstance Win32_Service -ErrorAction Stop | Select-Object Name, PathName, StartMode'
+    if ($r.Ok) {
+        Add-ScItems 'persist' 'persist.new_service' 'service' '' @($r.Out | ForEach-Object { $n = [string]$_.Name -replace '_[0-9a-f]{4,8}\z', ''; @{ Key = $n + '|' + [string]$_.PathName; Sub = $n } })
+        foreach ($s in @($r.Out)) { Add-ScCommand ([string]$s.PathName) '' ([string]$s.StartMode -eq 'Auto') }
+    } else { Add-ScQueryGap 'persist' $r }
+    # WMI consumers that run a program or a script: Windows itself has none.
+    foreach ($c in 'CommandLineEventConsumer', 'ActiveScriptEventConsumer') {
+        $r = Invoke-ScQuery 'wmi' 30 "Get-CimInstance -Namespace root/subscription -ClassName $c -ErrorAction Stop | Select-Object Name"
+        if ($r.Ok) { foreach ($x in @($r.Out)) { Add-ScFind 'persist.wmi_consumer' $x.Name } } else { Add-ScQueryGap 'persist' $r }
+    }
+    # A program replaced by its "debugger", and what Windows starts at sign-in.
+    foreach ($k in 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+        foreach ($n in @(Get-ScRegKeys $k)) { if ($n -and [string](Get-ScReg "$k\$n" 'Debugger')) { Add-ScFind 'persist.image_hijack' $n } }
+    }
+    $k = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit'
+    foreach ($n in @(Get-ScRegKeys $k)) { if ($n -and [string](Get-ScReg "$k\$n" 'MonitorProcess')) { Add-ScFind 'persist.image_hijack' $n } }
+    $wl = Get-ScRegValues 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    if ($null -eq $wl) { Add-ScGap 'persist' 'unreadable' } else {
+        $sh = ([string]$wl['Shell']).Trim(); $ui = [Environment]::ExpandEnvironmentVariables([string]$wl['Userinit']).Trim(' ', ',')
+        if ($sh -and $sh -ine 'explorer.exe') { Add-ScFind 'persist.image_hijack' 'Winlogon Shell' }
+        if ($ui -and @("$w\system32\userinit.exe", 'userinit.exe', 'userinit') -inotcontains $ui) { Add-ScFind 'persist.image_hijack' 'Winlogon Userinit' }
+    }
+    # Signatures of the programs that start by themselves, each once.
+    $done = @{}
+    foreach ($t in @($script:Sc.Targets)) {
+        $p = $t.Path
+        if (-not $t.Sign -or $done.ContainsKey($p) -or $p -inotmatch '\.(exe|dll|scr|com|ps1|vbs|js|msi)\z') { continue }
+        $done[$p] = 1
+        if ((Get-ScLeft 30) -lt 5) { Add-ScGap 'persist' 'timeout'; break }
+        if ($null -eq (Get-ScFile $p)) { continue }
+        try { if ((Get-ScSignature $p) -cne 'Valid') { Add-ScFind 'persist.unsigned_startup' $p } } catch { Add-ScGap 'persist' 'unreadable' }
+    }
+}
+# What is directly in a folder; nothing when it is missing or a link, and a gap when it cannot be read.
+function Get-ScDirItems([string]$Path) {
+    if (Test-ScLinked $Path) { return }
+    try { $d = New-Object IO.DirectoryInfo $Path; if ($d.Exists) { $d.GetFileSystemInfos() } } catch { Add-ScGap 'persist' 'unreadable' }
+}
+
+# ---- part 1d: settings ----
+function Invoke-ScConfig {
+    $gap = { param($r) if ($r.Err -ne 'notfound') { Add-ScQueryGap 'config' $r } }     # notfound: this edition does not have it
+    $r = Invoke-ScQuery 'firewall' $PsTime 'Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Select-Object Name, Enabled'
+    if ($r.Ok) { foreach ($p in @($r.Out)) { if ([string]$p.Enabled -ne 'True') { Add-ScFind 'config.firewall_off' $p.Name } } } else { Add-ScQueryGap 'config' $r }
+    # 0 the Windows volume, 1 another built-in one (2 is removable); protection 0 is off.
+    $r = Invoke-ScQuery 'volumes' $PsTime 'Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction Stop | Select-Object DriveLetter, VolumeType, ProtectionStatus'
+    if ($r.Ok) { foreach ($v in @($r.Out)) { if ($v.DriveLetter -and [int]$v.VolumeType -in 0, 1 -and [int]$v.ProtectionStatus -eq 0) { Add-ScFind 'config.disk_unencrypted' $v.DriveLetter } } } else { Add-ScQueryGap 'config' $r }
+    $au = Get-ScRegValues 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+    $wu = Get-ScReg 'HKLM\SYSTEM\CurrentControlSet\Services\wuauserv' 'Start'
+    if (($null -ne $au -and ([string]$au['NoAutoUpdate'] -eq '1' -or [string]$au['AUOptions'] -eq '1')) -or [string]$wu -eq '4') { Add-ScFind 'config.auto_updates_off' 'updates' }
+    if ((Test-ScRegKey 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+        (Test-ScRegKey 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { Add-ScFind 'config.reboot_required' 'restart' }
+    # Antivirus: the facts of security.posture.
+    if ((Get-ScLeft 200) -lt 150) { Add-ScGap 'config' 'timeout' } else {
+        $po = Get-RhPosture; $script:Sc.Posture = $po; $f = $po.Facts
+        if (-not $f.Contains('av_state')) { Add-ScGap 'config' 'unreadable' }
+        elseif ($f['av_state'] -cne 'on') { Add-ScFind 'config.av_off' 'Microsoft Defender' }
+        elseif ($f['av_realtime'] -ceq 'off') { Add-ScFind 'config.av_off' 'Microsoft Defender real-time protection' }
+        if ($po.Defender -and $po.Defender -cne 'absent') {
+            $r = Invoke-ScQuery 'exclusions' $PsTime 'Get-MpPreference -ErrorAction Stop | Select-Object ExclusionPath, ExclusionExtension, ExclusionProcess'
+            if ($r.Ok) { foreach ($m in @($r.Out)) { foreach ($x in @($m.ExclusionPath) + @($m.ExclusionExtension) + @($m.ExclusionProcess)) { if ($x) { Add-ScFind 'config.av_exclusion' $x } } } } else { & $gap $r }
+        }
+    }
+    $wl = Get-ScRegValues 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    if ($null -ne $wl -and [string]$wl['AutoAdminLogon'] -eq '1') { $n = [string]$wl['DefaultUserName']; if (-not $n) { $n = 'unknown' }; Add-ScFind 'config.auto_login' $n }
+    $r = Invoke-ScQuery 'smb' $PsTime 'Get-SmbServerConfiguration -ErrorAction Stop | Select-Object EnableSMB1Protocol'
+    if ($r.Ok) { foreach ($x in @($r.Out)) { if ($x.EnableSMB1Protocol -eq $true) { Add-ScFind 'config.smb1' 'SMBv1' } } } else { & $gap $r }
+    $ts = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'; $tp = 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+    $deny = Get-ScReg $tp 'fDenyTSConnections'; if ($null -eq $deny) { $deny = Get-ScReg $ts 'fDenyTSConnections' }
+    $nla = Get-ScReg $tp 'UserAuthentication'; if ($null -eq $nla) { $nla = Get-ScReg "$ts\WinStations\RDP-Tcp" 'UserAuthentication' }
+    if ([string]$deny -eq '0' -and [string]$nla -eq '0') { Add-ScFind 'config.rdp_no_nla' 'RDP' }
+    if ([string](Get-ScReg 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA') -eq '0') { Add-ScFind 'config.uac_off' 'UAC' }
+    if (@('1', '2') -cnotcontains [string](Get-ScReg 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL')) { Add-ScFind 'config.lsa_unprotected' 'LSA' }
+    # Programs listening on every address. Above 49151 are the changing ports of Windows' own services.
+    $r = Invoke-ScQuery 'listeners' 60 @"
+`$n = @{}; foreach (`$p in Get-Process) { `$n[[int]`$p.Id] = `$p.ProcessName }
+Get-NetTCPConnection -State Listen -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Proto = 'tcp'; Addr = [string]`$_.LocalAddress; Port = [int]`$_.LocalPort; Prog = [string]`$n[[int]`$_.OwningProcess] } }
+Get-NetUDPEndpoint -ErrorAction Stop | Where-Object { `$_.LocalPort -eq 69 } | ForEach-Object { [pscustomobject]@{ Proto = 'udp'; Addr = [string]`$_.LocalAddress; Port = 69; Prog = [string]`$n[[int]`$_.OwningProcess] } }
+"@
+    if ($r.Ok) {
+        $clear = @{ 'tcp/21' = 'ftp'; 'tcp/23' = 'telnet'; 'tcp/513' = 'rsh'; 'tcp/514' = 'rsh'; 'tcp/5900' = 'vnc'; 'udp/69' = 'tftp' }
+        foreach ($x in @($r.Out)) {
+            $pp = '{0}/{1}' -f $x.Proto, [int]$x.Port
+            if ($clear.ContainsKey($pp) -and $x.Addr -notmatch '^(127\.|::1\z)') { Add-ScFind 'config.cleartext_service' $clear[$pp] }
+            if (@('0.0.0.0', '::') -ccontains $x.Addr -and $x.Port -le 49151) { Add-ScFind 'config.wide_listener' ('{0} {1}' -f $pp, $x.Prog) }
+        }
+    } else { Add-ScQueryGap 'config' $r }
+}
+
+# ---- part 2: Microsoft Defender ----
+function Invoke-ScMalware {
+    $po = $script:Sc.Posture; if ($null -eq $po) { $po = Get-RhPosture }
+    switch -CaseSensitive ([string]$po.Defender) {
+        'absent' { Write-Out 'Microsoft Defender is not on this computer: no malware scan was made.'; Add-ScGap 'malware' 'not_installed' 'unavailable'; return }
+        'passive' { Write-Out 'Another antivirus product protects this computer and Microsoft Defender is passive: no malware scan was made.'; Add-ScGap 'malware' 'av_passive' 'unavailable' }
+        'off' { Write-Out 'Microsoft Defender is off: no malware scan was made.'; Add-ScGap 'malware' 'av_off' 'unavailable' }
+        'on' {
+            $type = 'QuickScan'; $word = 'quick'; if ($script:Sc.Level -ceq '3') { $type = 'FullScan'; $word = 'full' }
+            $n = (Get-ScLeft 100000) - 200      # the rest is for reading what it found
+            if ($n -lt 30) { Add-ScGap 'malware' 'timeout' } else {
+                Write-Out ("Microsoft Defender {0} scan: at most {1} minutes. Defender may quarantine what it finds, by this computer's own settings." -f $word, [Math]::Ceiling($n / 60))
+                $r = Invoke-RhTimed 'scan' $n "Start-MpScan -ScanType $type -ErrorAction Stop"
+                if ($r.Ok) { Write-Out 'The Defender scan finished.' }
+                elseif ($r.Err -eq 'timeout') { Write-Out 'The Defender scan did not finish in its time. Defender may go on with it; what it finds later is in the next report.'; Add-ScGap 'malware' 'timeout' }
+                else { Write-Out 'Microsoft Defender could not make the scan (another scan may be running).'; Add-ScGap 'malware' 'failed' }
+            }
+        }
+        default { Add-ScGap 'malware' 'unreadable' 'unavailable' }
+    }
+    $po = Get-RhPosture
+    if ($null -eq $po.Threats) { Add-ScGap 'malware' 'unreadable'; return }
+    Write-RhOwn $po
+    foreach ($t in @($po.Facts['threats'])) { if ($t) { Add-ScFind 'malware.detected' ('defender|{0}|{1}' -f $t['name'], $t['state']) $t['count'] $t['last_unix'] } }
+    if ($po.Threats -gt @($po.Facts['threats']).Count) { $script:Sc.Capped = $true }
+}
+
+# ---- part 3: the approved tools ----
+function Get-ScArch {
+    switch ([Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')) { 'AMD64' { return 'x64' } 'ARM64' { return 'arm64' } }
+    return ''
+}
+function Get-ScFree { return (New-Object IO.DriveInfo ($Dir.Substring(0, 1))).AvailableFreeSpace }
+function Get-ScFileHash([string]$Path) {
+    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'Read'); $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return Get-RhHex ($sha.ComputeHash($fs)) } finally { $sha.Dispose(); $fs.Close() }
+}
+# Exactly the pinned files, in folders only SYSTEM and Administrators can change. Nothing is started before this.
+function Test-ScToolReady([string]$Folder, $Archives) {
+    try {
+        $want = @{}; foreach ($a in $Archives) { foreach ($f in $a.Files) { $want[[string]$f[1]] = $f } }
+        $paths = @($Dir, $ScTools, $Folder) + @($want.Keys | ForEach-Object { Join-Path $Folder $_ })
+        foreach ($p in $paths) { if (-not (Test-Path -LiteralPath $p)) { return $false } }
+        if (-not (Test-RhTrustedPath $paths)) { return $false }
+        foreach ($i in @(Get-ChildItem -LiteralPath $Folder -Force)) { if (-not $want.ContainsKey($i.Name)) { return $false } }     # no DLL beside the program
+        foreach ($n in $want.Keys) {
+            $p = Join-Path $Folder $n
+            if ((Get-Item -LiteralPath $p -Force).Length -ne $want[$n][2] -or (Get-ScFileHash $p) -cne $want[$n][3]) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+# One download: HTTPS only, each redirect too, never more bytes than expected.
+function Save-ScDownload([string]$Url, [string]$Path, [long]$Size, [int]$Seconds) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $u = [Uri]$Url
+    for ($hop = 0; $hop -lt 6; $hop++) {
+        if ($u.Scheme -cne 'https') { throw 'not https' }
+        $q = [Net.HttpWebRequest]::Create($u)
+        $q.AllowAutoRedirect = $false; $q.UserAgent = 'RemoteHound'; $q.Timeout = 30000; $q.ReadWriteTimeout = 30000
+        $a = $q.GetResponse()
+        try {
+            $code = [int]$a.StatusCode
+            if ($code -ge 300 -and $code -lt 400) { $u = New-Object Uri($u, [string]$a.Headers['Location']); continue }
+            if ($code -ne 200) { throw 'no file' }
+            $in = $a.GetResponseStream(); $out = New-Object IO.FileStream($Path, [IO.FileMode]::CreateNew)
+            try {
+                $buf = New-Object byte[] 65536; $n = [long]0
+                while (($k = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $n += $k; if ($n -gt $Size) { return }      # too long: the size check refuses it
+                    if ($sw.Elapsed.TotalSeconds -gt $Seconds) { throw 'too slow' }
+                    $out.Write($buf, 0, $k)
+                }
+            } finally { $out.Close(); $in.Close() }
+            return
+        } finally { $a.Close() }
+    }
+    throw 'too many redirects'
+}
+# Takes the named files, and only those, out of a zip. Names in the zip are
+# compared, never used as a path, so none can lead out of the folder.
+function Expand-ScZip([string]$Zip, [string]$Folder, $Files) {
+    Add-Type -AssemblyName System.IO.Compression
+    $fs = [IO.File]::OpenRead($Zip)
+    try {
+        $z = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)
+        foreach ($f in $Files) {
+            $e = @($z.Entries | Where-Object { $_.FullName -ceq $f[0] })
+            if ($e.Count -ne 1 -or $e[0].Length -ne $f[2]) { throw 'not the expected archive' }
+            $in = $e[0].Open(); $out = New-Object IO.FileStream((Join-Path $Folder $f[1]), [IO.FileMode]::CreateNew)
+            try {
+                $buf = New-Object byte[] 65536; $n = [long]0
+                while (($k = $in.Read($buf, 0, $buf.Length)) -gt 0) { $n += $k; if ($n -gt $f[2]) { throw 'larger than it says' }; $out.Write($buf, 0, $k) }
+            } finally { $out.Close(); $in.Close() }
+        }
+    } finally { $fs.Close() }
+}
+# A tool, ready to start: @{ Folder; Exe; Archives; Why }. Why is '' or the coverage reason.
+function Get-ScTool([string]$Id) {
+    if ($script:Sc.Allowed -cnotcontains $Id) { Write-Out ('{0}: not approved in Settings, so not used.' -f $Id); return @{ Why = 'not_allowed' } }
+    $t = $ScTable[$Id]; $ar = Get-ScArch
+    if (-not $ar -or -not $t.Arch.ContainsKey($ar)) { return @{ Why = 'unsupported_arch' } }
+    $arc = @($t.Arch[$ar]); $folder = Join-Path $ScTools ('{0}-{1}' -f $Id, $t.Version)
+    $res = @{ Folder = $folder; Exe = (Join-Path $folder $t.Exe); Archives = $arc; Why = '' }
+    if (Test-ScToolReady $folder $arc) { return $res }
+    $tmp = "$folder.tmp"
+    try {
+        foreach ($p in $folder, $tmp) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+        if ((Get-ScFree) -lt 1GB) { return @{ Why = 'no_space' } }
+        foreach ($p in $ScTools, $tmp) { if (-not (Test-Path -LiteralPath $p)) { [void][IO.Directory]::CreateDirectory($p) } }
+        Set-RhPrivateDir $ScTools; Set-RhPrivateDir $tmp
+        if (-not (Test-RhTrustedPath @($Dir, $ScTools, $tmp))) { return @{ Why = 'failed' } }
+        Write-Out ('{0} {1}: downloading from its publisher.' -f $Id, $t.Version)
+        foreach ($a in $arc) {
+            $z = Join-Path $tmp 'download.zip'
+            $left = Get-ScLeft 600; if ($left -lt 5) { return @{ Why = 'timeout' } }
+            try { Save-ScDownload $a.Url $z $a.Size $left } catch { Write-Out ('{0}: the download failed.' -f $Id); return @{ Why = 'download_failed' } }
+            # Gone or locked although it was just written: an antivirus product took it.
+            try { $len = (Get-Item -LiteralPath $z -Force).Length; $hash = Get-ScFileHash $z } catch { Write-Out ('{0}: the download was blocked on this computer, probably by its antivirus.' -f $Id); return @{ Why = 'failed' } }
+            if ($len -ne $a.Size -or $hash -cne $a.Sha) { Write-Out ('{0}: the download is not the approved file; it was deleted.' -f $Id); return @{ Why = 'verify_failed' } }
+            try { Expand-ScZip $z $tmp $a.Files } catch { Write-Out ('{0}: it could not be unpacked; the antivirus may have blocked it.' -f $Id); return @{ Why = 'failed' } }
+            Remove-Item -LiteralPath $z -Force
+        }
+        [IO.Directory]::Move($tmp, $folder)
+    } catch { return @{ Why = 'failed' } } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not (Test-ScToolReady $folder $arc)) { Write-Out ('{0}: its files were changed or blocked on this computer, probably by its antivirus.' -f $Id); return @{ Why = 'failed' } }
+    return $res
+}
+# The older versions of a tool, once this one has worked.
+function Remove-ScOldTools([string]$Id, [string]$Keep) {
+    foreach ($d in @(Get-ChildItem -LiteralPath $ScTools -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($d.Name.StartsWith("$Id-", [StringComparison]::Ordinal) -and $d.FullName -ine $Keep) { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+# Starts a tool, checked just before. Its output goes to $OnLine, a line at a
+# time, and is never printed. @{ Rc; Err }: Err is '' or a coverage reason.
+function Invoke-ScTool($Tool, [string[]]$Arguments, [int]$Seconds, [scriptblock]$OnLine, [string]$Watch = '') {
+    if (-not (Test-ScToolReady $Tool.Folder $Tool.Archives)) { return @{ Rc = -1; Err = 'verify_failed'; Ran = $false } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Tool.Exe; $psi.Arguments = (@($Arguments | ForEach-Object { Quote $_ }) -join ' ')
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $Tool.Folder
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8; $psi.StandardErrorEncoding = $Utf8
+    # No account's environment: a private temporary folder, which is also its home, and Windows' own folders.
+    $keep = @{}; foreach ($n in 'SystemRoot', 'windir', 'SystemDrive', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE') { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $keep[$n] = $v } }
+    $psi.EnvironmentVariables.Clear()
+    foreach ($n in $keep.Keys) { $psi.EnvironmentVariables[$n] = $keep[$n] }
+    foreach ($n in 'TEMP', 'TMP', 'USERPROFILE', 'HOME') { $psi.EnvironmentVariables[$n] = $env:TEMP }
+    if ($keep['SystemRoot']) { $psi.EnvironmentVariables['PATH'] = (Join-Path $keep['SystemRoot'] 'System32') }
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return @{ Rc = -1; Err = 'failed'; Ran = $false } }     # blocked by the antivirus or a policy
+    try { $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle } catch { }
+    try { $p.StandardInput.Close() } catch { }
+    $st = @{ Buf = ''; Why = ''; Start = [DateTime]::UtcNow; N = [long]0; Skip = $false }
+    # Not $sink and $tick: those are Invoke-Pump's own names.
+    $onOut = {
+        param($s, $chunk)
+        if ($s -ne 0 -or $st.Why) { return }
+        $st.N += $chunk.Length
+        if ($st.N -gt 64MB) { $st.Why = 'too_many'; Stop-RhTree $p.Id; return }
+        $l = ($st.Buf + $chunk).Split("`n"); $st.Buf = $l[$l.Length - 1]
+        for ($i = 0; $i -lt $l.Length - 1; $i++) { if ($st.Skip) { $st.Skip = $false } else { & $OnLine $l[$i] } }
+        if ($st.Buf.Length -gt 262144) { $st.Buf = ''; $st.Skip = $true }       # an endless line: dropped
+    }
+    $onTick = {
+        if ($st.Why) { return }
+        if (([DateTime]::UtcNow - $st.Start).TotalSeconds -ge $Seconds) { $st.Why = 'timeout'; Stop-RhTree $p.Id }
+        elseif ($Watch) { $w = New-Object IO.FileInfo $Watch; if ($w.Exists -and $w.Length -gt 512MB) { $st.Why = 'too_many'; Stop-RhTree $p.Id } }
+    }
+    # Checked while output arrives too, so a tool that never stops writing ends as well.
+    $how = Invoke-Pump $p { param($s, $c) & $onOut $s $c; & $onTick } $onTick
+    if ($how -eq 'held') { Stop-RhTree $p.Id }
+    if (-not $p.WaitForExit(5000)) { Stop-RhTree $p.Id }
+    if ($st.Buf -and -not $st.Why) { & $OnLine $st.Buf }
+    $rc = -1; try { $rc = $p.ExitCode } catch { }
+    return @{ Rc = $rc; Err = $st.Why; Ran = $true }
+}
+# What YARA looks at: programs, scripts and documents that can carry code, in
+# the places a person or a program without Administrator rights can write, and
+# everything that starts by itself. Newest first when there are too many.
+function Get-ScYaraRoots {
+    $d = [string]$env:SystemDrive; if ($d -notmatch '^[A-Za-z]:\z') { $d = 'C:' }
+    return @("$d\Users", $env:ProgramData, (Join-Path (Get-ScWinDir) 'Temp'), "$d\Temp", "$d\PerfLogs")
+}
+$ScYaraExt = '\.(exe|dll|sys|scr|com|cpl|ocx|msi|msix|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|hta|lnk|jar|py|php|asp|aspx|jsp|docm|xlsm|pptm|doc|xls|rtf|one|chm|iso|img|bin|dat|tmp)\z'
+function Get-ScYaraFiles([int]$Seconds) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $found = New-Object System.Collections.ArrayList; $have = @{}; $full = $true
+    $own = $Dir.TrimEnd('\', '/')
+    $add = { param($f)
+        if (-not $have.ContainsKey($f.FullName) -and $f.Length -gt 0 -and $f.Length -le $ScFileSize -and $f.FullName -notmatch '[\r\n]') { $have[$f.FullName] = 1; [void]$found.Add($f) } }
+    foreach ($t in @($script:Sc.Targets)) { $f = Get-ScFile $t.Path; if ($f) { & $add $f } }
+    $must = $found.Count
+    $todo = New-Object System.Collections.Stack
+    foreach ($r in @(Get-ScYaraRoots)) { if ($r) { $todo.Push($r) } }
+    while ($todo.Count -gt 0) {
+        if ($sw.Elapsed.TotalSeconds -ge $Seconds -or $found.Count -ge $ScFileMax * 4) { $full = $false; break }
+        try { $d = New-Object IO.DirectoryInfo ([string]$todo.Pop()); if (-not $d.Exists -or $d.FullName.TrimEnd('\', '/') -ieq $own -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }; $items = $d.GetFileSystemInfos() } catch { continue }
+        foreach ($i in $items) {
+            try {
+                if ([int]$i.Attributes -band 0x441400) { continue }      # a link, or a cloud file that is not here
+                if ($i -is [IO.DirectoryInfo]) { $todo.Push($i.FullName) }
+                elseif ($i.Name -imatch $ScYaraExt) { & $add $i }
+            } catch { continue }                                         # gone, or a path too long for this Windows
+        }
+    }
+    $rest = @($found | Select-Object -Skip $must | Sort-Object -Property LastWriteTimeUtc -Descending)
+    $out = New-Object System.Collections.ArrayList; $sum = [long]0
+    foreach ($f in @($found | Select-Object -First $must) + $rest) {
+        if ($out.Count -ge $ScFileMax -or $sum + $f.Length -gt $ScFileTotal) { $full = $false; break }
+        $sum += $f.Length; [void]$out.Add($f.FullName)
+    }
+    return @{ Files = $out.ToArray(); All = $full }
+}
+function Invoke-ScYara {
+    $t = Get-ScTool 'yara'
+    if ($t.Why) { Add-ScGap 'yara' $t.Why 'skipped'; return }
+    $l = Get-ScYaraFiles (Get-ScLeft 400)
+    if (-not $l.All) { Add-ScGap 'yara' 'too_many' }
+    if (@($l.Files).Count -eq 0) { Add-ScGap 'yara' 'no_files'; return }
+    $n = (Get-ScLeft 100000) - 10
+    if ($n -lt 30) { Add-ScGap 'yara' 'timeout'; return }
+    Write-Out ('YARA rules: looking at {0} files, at most {1} minutes.' -f @($l.Files).Count, [Math]::Ceiling($n / 60))
+    $lf = Join-Path $env:TEMP 'rh-yara-files.txt'
+    [IO.File]::WriteAllLines($lf, [string[]]$l.Files, $Utf8)
+    $line = { param($s)
+        if (-not $s.StartsWith('{')) { return }
+        try { $o = $s | ConvertFrom-Json } catch { return }
+        foreach ($r in @($o.rules)) { $rn = [string]$r.identifier; if ($rn -cmatch '^[A-Za-z0-9_]{1,128}\z') { Add-ScFind 'malware.yara' ('{0} in {1}' -f $rn, [string]$o.path) } }
+    }
+    $r = Invoke-ScTool $t @('scan', '--scan-list', '--output-format', 'ndjson', '--disable-console-logs', '--disable-warnings', '--ignore-invalid-rules', '--no-mmap',
+        '--threads', '2', '--cpu-limit', '50', '--skip-larger', [string][long]$ScFileSize, (Join-Path $t.Folder 'rules.yar'), $lf) $n $line
+    Remove-Item -LiteralPath $lf -Force -ErrorAction SilentlyContinue
+    if ($r.Ran) { $script:Sc.Used['yara'] = $ScTable['yara'].Version }
+    if ($r.Err) { Add-ScGap 'yara' $r.Err } elseif ($r.Rc -ne 0) { Add-ScGap 'yara' 'failed' }
+    else { $script:Sc.Files = @($l.Files).Count; Remove-ScOldTools 'yara' $t.Folder }
+}
+function Invoke-ScHayabusa {
+    $t = Get-ScTool 'hayabusa'
+    if ($t.Why) { Add-ScGap 'events' $t.Why 'skipped'; return }
+    $n = (Get-ScLeft 100000) - 120         # the rest is for reading its result
+    if ($n -lt 30) { Add-ScGap 'events' 'timeout'; return }
+    Write-Out ('Event log rules (Hayabusa): the last {0} days, at most {1} minutes.' -f $ScWin, [Math]::Ceiling($n / 60))
+    $of = Join-Path $env:TEMP 'rh-events.jsonl'
+    Remove-Item -LiteralPath $of -Force -ErrorAction SilentlyContinue
+    $r = Invoke-ScTool $t @('dfir-timeline', '--live-analysis', '--no-wizard', '--min-level', 'medium', '--time-offset', ('{0}d' -f $ScWin), '--profile', 'minimal', '--output-type', 'jsonl',
+        '--iso-8601', '--no-summary', '--no-color', '--quiet', '--quiet-errors', '--threads', '2', '--output', $of) $n { } $of
+    if ($r.Ran) { $script:Sc.Used['hayabusa'] = $ScTable['hayabusa'].Version }
+    if ($r.Err) { Add-ScGap 'events' $r.Err } elseif ($r.Rc -ne 0) { Add-ScGap 'events' 'failed' }
+    if (-not (Test-Path -LiteralPath $of)) { Add-ScGap 'events' 'failed'; return }
+    # Only the rule's title, its level and the time are used; the event itself is not.
+    $sev = @{ emergency = 'critical'; emer = 'critical'; critical = 'critical'; crit = 'critical'; high = 'high'; medium = 'medium'; med = 'medium'; low = 'low'; informational = 'info'; info = 'info' }
+    $rd = New-Object IO.StreamReader($of, $Utf8); $i = 0; $bad = 0
+    try {
+        while ($null -ne ($s = $rd.ReadLine())) {
+            if (-not $s.Trim()) { continue }
+            $i++
+            if ($i % 200 -eq 0 -and (Get-ScLeft 30) -lt 5) { Add-ScGap 'events' 'timeout'; break }
+            if ($s.Length -gt 1MB) { $bad++; continue }
+            try { $o = $s | ConvertFrom-Json } catch { $bad++; continue }
+            $lv = $sev[[string]$o.Level]; $ti = [string]$o.RuleTitle
+            if (-not $lv -or -not $ti) { $bad++; continue }
+            $when = $null; $dt = [DateTimeOffset]::MinValue
+            if ($o.Timestamp -is [datetime]) { $when = Get-RhUnix $o.Timestamp }
+            elseif ([DateTimeOffset]::TryParse([string]$o.Timestamp, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dt)) { $when = $dt.ToUnixTimeSeconds() }
+            Add-ScFind 'evt.rule' $ti 1 $when $lv
+        }
+    } finally { $rd.Close(); Remove-Item -LiteralPath $of -Force -ErrorAction SilentlyContinue }
+    if ($bad -gt 0) { Add-ScGap 'events' 'unreadable' }
+    if (-not $r.Err -and $r.Rc -eq 0) { Remove-ScOldTools 'hayabusa' $t.Folder }
+}
+
+function Invoke-SecurityScan([string]$D, [string]$Id, $Ok) {
+    $lv = [string]$Ok['level']; if (-not $ScLimit.ContainsKey($lv)) { $lv = '1' }
+    $tools = @(); if ($Ok['tools']) { $tools = @([string]$Ok['tools'] -split ',') }
+    $max = $ScLimit[$lv]; $to = Read-Text (Join-Path $D 'timeout')
+    if ((Test-Value '^[0-9]{1,6}\z' $to) -and [int]$to -lt $max) { $max = [int]$to }
+    Reset-Sc $lv $tools ([Math]::Max(30, $max - 45))
+    Write-Out ('Security scan, level {0}. RemoteHound removes nothing and changes no setting.' -f $lv)
+    Read-ScSeen
+    Write-Out 'Sign-ins and accounts.'
+    Invoke-ScPart 'signin' $ScBudget.signin { Invoke-ScSignin }
+    Invoke-ScPart 'account' $ScBudget.account { Invoke-ScAccount }
+    Write-Out 'Programs that start by themselves, and settings.'
+    Invoke-ScPart 'persist' $ScBudget.persist { Invoke-ScPersist }
+    Invoke-ScPart 'config' $ScBudget.config { Invoke-ScConfig }
+    # Saved now: a later part that runs into the time limit does not lose it.
+    try { Save-ScSeen } catch { Add-ScGap 'persist' 'failed'; Write-Out 'The list of what was seen could not be saved: the next scan may report the same items as new.' }
+    if ($lv -cne '1') { Invoke-ScPart 'malware' $(if ($lv -ceq '3') { $ScBudget.full } else { $ScBudget.quick }) { Invoke-ScMalware } }
+    if ($lv -ceq '3') {
+        Invoke-ScPart 'yara' $ScBudget.yara { Invoke-ScYara }
+        Invoke-ScPart 'events' $ScBudget.events { Invoke-ScHayabusa }
+    }
+    $rep = Get-ScReport $Id
+    Write-Out ('Findings: {0}.' -f $script:Sc.Find.Count)
+    $open = @($script:Sc.Cover.Keys | Where-Object { $script:Sc.Cover[$_].S -cne 'ok' })
+    if ($open.Count -gt 0) { Write-Out ('Not looked at in full: {0}.' -f ($open -join ', ')) }
+    foreach ($l in $rep) { Write-Out $l }
     return 0
 }
 # ---- client.signed: a signed client version (ADR-0024, protocol 12.14) --------------------------
@@ -4051,6 +5006,7 @@ function Invoke-Exec([string]$Id) {
         'system.restart' { return Invoke-SystemRestart $D $ok }
         'logs.errors' { return Invoke-LogsErrors $ok }
         'security.posture' { return Invoke-Posture $Id }
+        'security.scan' { return Invoke-SecurityScan $D $Id $ok }
         'client.signed' { return Invoke-ClientSigned $D $Id }
     }
     return 1

@@ -838,7 +838,7 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 12" ($bsText -cmatch "\`$ClientVersion = '12'")
+Check "bootstrap: ClientVersion is 13" ($bsText -cmatch "\`$ClientVersion = '13'")
 
 # ---- security.posture (protocol 12.13): Defender, Security Center, firewall, BitLocker, through a stub ----
 Check 'catalog: security.posture is in the Windows catalog, takes no parameters, is idempotent' ($TaskParams.ContainsKey('security.posture') -and @($TaskParams['security.posture']).Count -eq 0 -and (Test-Idempotent 'security.posture') -and (Params 'security.posture' @{}).Err -eq '')
@@ -920,6 +920,10 @@ $script:PsAns['Get-MpComputerStatus'] = @{ Ok = $false; Out = @(); Err = 'timeou
 $script:PsAns['Get-NetFirewallProfile'] = @{ Ok = $false; Out = @(); Err = 'Access denied' }
 $r = PsRun 'run_pswin04'; $j = $r.J
 Check 'posture (Windows): a timed-out Defender query and a failed firewall query -> errors defender_timeout,firewall; done 0' ($r.Rc -eq 0 -and $j.errors -ceq 'defender_timeout,firewall' -and $null -eq $j.av_state -and $null -eq $j.firewall -and $r.All -match 'Some facts could not be read') $r.Raw
+${function:Invoke-RhTimed} = $realTimed
+
+# ---- security.scan (protocol 12.15): scan_ps1.ps1, in this scope, with these stubs -------------------
+. (Join-Path $PSScriptRoot 'scan_ps1.ps1')
 ${function:Invoke-RhTimed} = $realTimed
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------
