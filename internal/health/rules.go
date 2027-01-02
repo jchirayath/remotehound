@@ -109,10 +109,12 @@ const (
 )
 
 // Mutable says whether rule is a finding that can be muted on a device: every
-// rule except the security posture ones (posture_*): those are cleared or
-// acknowledged in the posture flow, by an admin with a passkey (ADR-0015, S10).
+// rule except the security ones. posture_* are cleared or acknowledged in the
+// posture flow, by an admin with a passkey (ADR-0015, S10). scan_* each stand
+// for every finding of the security scans, so a mute would hide new ones too,
+// and who may edit a device may not even read them (ADR-0025).
 func Mutable(rule string) bool {
-	return Known(rule) && !strings.HasPrefix(rule, "posture_")
+	return Known(rule) && !strings.HasPrefix(rule, "posture_") && !strings.HasPrefix(rule, "scan_")
 }
 
 // Known reports whether rule is one of this server's health rules.
@@ -181,6 +183,8 @@ type Input struct {
 	CollectSince *time.Time
 	// Posture: the device's posture reports and quarantine (ADR-0015); may be nil.
 	Posture *model.DevicePosture
+	// Scan: the device's security scan reports (ADR-0025); may be nil.
+	Scan *model.DeviceScan
 }
 
 // CollectSince returns when the live health collection schedule was created,
@@ -427,6 +431,9 @@ func Evaluate(in Input) Report {
 
 	// Security posture (ADR-0015).
 	postureIssues(in, &set, now, add)
+
+	// Security scan (ADR-0025).
+	scanIssues(in.Scan, now, add)
 
 	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
 	if h := in.Health; h != nil && len(h.Muted) > 0 {

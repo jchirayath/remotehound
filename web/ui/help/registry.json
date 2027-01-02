@@ -126,7 +126,8 @@
         "Where a Mac or Linux machine allows it, **Connect SSH** signs you in with your passkey instead of the machine's password. **Overview → Passkey sign-in (SSH)** shows whether it is on and the command that turns it on.",
         "In **Overview → Seen from**, check which addresses the device enrolled and connected from. Admins get an email when a device connects from an address it has not used before.",
         "In **Overview → Alerts**, turn on **Notify when it comes online** or **Notify when it goes offline** to be told when this machine appears or disappears.",
-        "If the device shows **At risk**, its own malware protection reported a threat (or an admin marked it): new sessions are refused. Open **Health → Security posture** to see why. Admins check the machine (tasks still run), then select **Clear…** and confirm with their passkey; in an emergency an admin can use **Connect anyway (passkey)**."
+        "If the device shows **At risk**, its own malware protection reported a threat (or an admin marked it): new sessions are refused. Open **Health → Security posture** to see why. Admins check the machine (tasks still run), then select **Clear…** and confirm with their passkey; in an emergency an admin can use **Connect anyway (passkey)**.",
+        "Admins: in **Health → Security scan**, select **Scan now…** to look for malware, signs of unauthorized access and weak settings. Read **What was checked** too: an incomplete scan is not a clean one. See [Security scan](/docs/security-scan)."
       ],
       "fields": {
         "transport": "How the device connects. ssh-r: the enrollment script's watchdog keeps a reverse SSH tunnel up. ssh-manual: someone typed an ssh command with a key; it reconnects only when they run it again. ssh-attended: a one-time session typed with no key; it ends when the window closes and never reconnects.",
@@ -444,7 +445,8 @@
         "Under **Automatic bans**, turn on **Ban sources that keep failing** and adjust the thresholds and durations. Bans and unbans are on the Firewall screen.",
         "Under **Push and chat notifications**, select **Add channel** for ntfy or a Slack, Teams or Discord webhook, then **Test** it.",
         "Under **Client updates**, choose whether devices at task level catalog get signed client versions. With your own key, add its public key (and a spare) under **Client updates: keys and versions** first, then choose **Me, with my own key** and upload each signed version.",
-        "Under **Location and rate limits**, add the countries to block, choose **Monitor** and save. Check the list of blocked and would-be-blocked addresses for a few days, make yourself a knock credential or allowlist entry, then choose **Enforce**."
+        "Under **Location and rate limits**, add the countries to block, choose **Monitor** and save. Check the list of blocked and would-be-blocked addresses for a few days, make yourself a knock credential or allowlist entry, then choose **Enforce**.",
+        "Under **Security scan**, choose the level scans start with and which approved tools they may use and install on devices."
       ],
       "columns": {
         "addr": "The source address the rule refused, or would have in Monitor.",
@@ -749,7 +751,8 @@
         "Patches, software installs and software updates are safe to repeat: if a device restarts in the middle, it runs them again. Other tasks are reported interrupted instead.",
         "Install software sends only package IDs from a fixed list, never commands; the device maps each ID to its own package manager and never adds repositories.",
         "Analyze error logs works out a summary of the device's recent error entries on the device itself (counts, top sources, most frequent messages, latest entries) and sends back only that. Log lines can name people, so it is for admins only: operators see the run but not its output.",
-        "Task failures are emailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications."
+        "Task failures are emailed to admins in the 'tasks' category (Profile → Notifications), within the same hourly limit as other notifications.",
+        "**Security scan** is for admins only, as its findings hold user names, addresses and file paths. Choose the level and the tools in the Run dialog; to scan a group regularly, choose the group as the target and **Weekly** under **When**. See [Security scan](/docs/security-scan)."
       ],
       "troubleshooting": [
         {
@@ -774,7 +777,7 @@
         },
         {
           "problem": "A run timed out",
-          "fix": "The task ran longer than its limit (3 hours for OS patches, 30 minutes otherwise) and was stopped. Its output shows how far it got."
+          "fix": "The task ran longer than its limit (3 hours for OS patches; 15 minutes, 1 hour or 3 hours for a security scan, by level; 30 minutes for most others) and was stopped. Its output shows how far it got."
         },
         {
           "problem": "A run was skipped",
@@ -1047,6 +1050,11 @@
     "tasks.param_force": "Restart even if someone is logged in at the machine.",
     "tasks.param_bundles": "Toolsets the VM-on-Demand platform deploys. Each lists the packages it installs. Choose bundles, individual packages, or both: the device installs all of them once.",
     "tasks.param_packages": "Individual packages from the platform's list, on top of any bundles. Packages already installed are left alone; a package not available on a device's OS (for example Notepad++ on Linux) is skipped, not failed.",
+    "tasks.scan_level": "How deep to look. Each level includes the ones below it. A device runs one task at a time, so other tasks wait until the scan is done.",
+    "tasks.scan_tools": "The device downloads each tool from its publisher and checks it before use. Without a tool, its part is reported as not checked.",
+    "tasks.scan_defender": "On Windows, level 2 and 3 scan with Microsoft Defender, which may quarantine or remove what it finds, by its own settings. RemoteHound itself removes nothing.",
+    "tasks.param_level": "1 Basic, 2 Standard or 3 Deep. Each level includes the ones below it.",
+    "tasks.param_tools": "The approved tools this scan may use. Without a tool, its part is reported as not checked.",
     "device.task_level": "The task level the device reported. It is set on the device by its administrator: off (nothing runs), catalog (built-in tasks) or custom (also admin-written scripts).",
     "device.task_cap": "A limit set here in the console. It can only lower the level: pause tasks, or allow catalog tasks only.",
     "device.task_effective": "What RemoteHound will send this device: the lower of its own level and the console limit.",
@@ -1056,7 +1064,7 @@
     "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days).",
     "device.health_status": "The worst result of this device's health checks: Healthy, Info, Needs attention (warning) or Critical. The server works it out from what it knows (presence, OS, client version) plus the latest inventory.",
     "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
-    "device.health_muted": "Findings someone muted on this device: they no longer count toward its health, the Needs attention lists or the health mails. One shows again on its own after 90 days, or if it gets worse (a warning that turns critical). Unmute shows it now. Security posture findings cannot be muted.",
+    "device.health_muted": "Findings someone muted on this device: they no longer count toward its health, the Needs attention lists or the health mails. One shows again on its own after 90 days, or if it gets worse (a warning that turns critical). Unmute shows it now. Security posture and security scan findings cannot be muted.",
     "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
     "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address emails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 license, so emails with a location credit DB-IP. Off by default.",
     "settings.geo_mode": "Off: no country is blocked. Monitor: nothing is blocked; addresses from the listed countries are counted and listed below, so you can see who would be. Enforce: new tunnel connections, knocks (unless knock bypass is on) and, with the console option, console and API requests from those countries are refused. Open tunnels and sessions are never cut. Unknown addresses are never blocked. Changing it asks for your passkey.",
@@ -1104,10 +1112,23 @@
     "settings.rate_limit_knock_per_second": "Knock datagrams one address (IPv6: one /64) may send per second before the host firewall drops more; bursts of three times this are allowed. 1 to 10000; 10 by default. A device knocks a few times when it connects.",
     "device.posture_state": "At risk: new sessions to this device are refused until an admin clears it, because its own malware protection reported a threat (Defender, XProtect or ClamAV), an admin marked it, or it was enrolled again while the same machine was at risk. Threat check incomplete: the last check could not read the machine's detections (its protection's log, journal or status failed), so it says nothing about threats; check again, and read the run's output if it keeps failing. No threats reported: the last check read the detections and found nothing that puts it at risk. Not checked: no posture report yet.",
     "device.posture_checked": "When the device last sent a security posture report. Turn on the check in Settings → Security posture; Check now runs it once.",
+    "device.scan_state": "How many findings are open, and whether the last security scan could check everything. Findings of an earlier scan stay until a scan checks that part again, for up to 30 days (malware stays longer). Incomplete scan: at least one part was not fully checked, or the scan did not finish, so it is not a clean result. A finding alone never blocks sessions; only malware that ClamAV or Microsoft Defender detected can put the device at risk.",
+    "device.scan_severity": "Critical and high: look at these today. Medium: a weak spot to plan for. Low and info: good to know, often normal. RemoteHound sets the severity; for known vulnerabilities, Lynis advice and Windows event rules it comes from the tool.",
+    "device.scan_level": "1 Basic, 2 Standard or 3 Deep. Each level includes the ones below it.",
+    "device.scan_compared": "The scan before this one. Findings that were not known before are marked New, and the ones that are gone are listed.",
+    "device.scan_old": "They stay here until a scan checks that part again, for up to 30 days; malware stays until it is checked. Run a scan at the same level or higher.",
+    "device.scan_baseline": "The device recorded what it has now (startup programs, accounts, keys, browser extensions, sign-in addresses) and reported none of it as new. Anything that was already wrong may not show. From the next scan on, whatever appears after this is reported for 14 days.",
+    "device.scan_clean": "Everything was checked and nothing was found. That is a good sign, not proof: a machine that is fully compromised can lie about itself.",
+    "device.scan_clean_limits": "Nothing was found. Some things were left out, which is normal: see What was checked. That is a good sign, not proof: a machine that is fully compromised can lie about itself.",
+    "device.scan_clean_part": "Nothing was found in the parts that were checked. That says nothing about the rest, and it is not proof: a machine that is fully compromised can lie about itself.",
+    "device.scan_tools": "The approved tools this scan used, with their versions. Level 1 uses none.",
+    "device.scan_lynis": "Lynis's own score for how well the system is hardened. Use it to compare the same machine over time, not as a grade.",
     "posture.note": "Clear: say why this is safe (for example, what you checked and removed); it is kept in the audit log. Mark at risk: what you saw.",
     "settings.posture_collect": "Runs the read-only Check security posture task on every device whose task level is catalog or custom. It reads the machine's own malware protection and OS protections and changes nothing. A reported threat puts the device at risk. Off by default.",
     "settings.posture_interval_hours": "How often each device is checked. A device that is off gets the check when it reconnects.",
-    "settings.posture_ignore": "One exact threat name per line, as the device reports it (for example PUA:Win32/Presenoker). These never put a device at risk; they show as information on the device's Health tab. At most 50."
+    "settings.posture_ignore": "One exact threat name per line, as the device reports it (for example PUA:Win32/Presenoker). These never put a device at risk; they show as information on the device's Health tab. At most 50.",
+    "settings.security_scan_level": "The level the Run dialog starts with. Whoever starts or schedules a scan can choose another. Level 1 is a good start.",
+    "settings.security_scan_tools": "A scan may use only the tools ticked here. The device downloads them from their publishers and checks them before use. Without a tool, its part of the scan is reported as not checked. Applies at once, also to scans already scheduled."
   },
   "empty": {
     "options.unavailable": {
@@ -1478,12 +1499,17 @@
       "title": "No open sessions",
       "body": "Nobody is connected to this device. New sessions are refused while it is at risk.",
       "icon": "status.success"
+    },
+    "device.scan": {
+      "title": "Not scanned yet",
+      "body": "A security scan looks for malware, signs of unauthorized access and weak settings. Level 1 installs nothing and takes at most 15 minutes.",
+      "icon": "domain.action.probe"
     }
   },
   "errors": {
     "HEALTH_MUTE_REFUSED": {
       "title": "That finding cannot be muted",
-      "fix": "The device may not have it any more, or it is already muted: reload the device. Security posture findings cannot be muted; an admin clears or acknowledges them on the Security posture card.",
+      "fix": "The device may not have it any more, or it is already muted: reload the device. Security posture findings cannot be muted; an admin clears or acknowledges them on the Security posture card. Security scan findings cannot be muted either; they go away when a later scan no longer finds the problem.",
       "doc": "/docs/health"
     },
     "DEVICE_NOT_FOUND": {

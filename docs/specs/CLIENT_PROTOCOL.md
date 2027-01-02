@@ -4,7 +4,8 @@ Version: **v1**, with `agent v2` for device tasks (§12). The bootstrap scripts 
 this. Changing anything here is a breaking change for every enrolled device: bump the version and keep
 v1 working (API-2).
 
-Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **17** for macOS and Linux, **10** for Windows.
+Client version (`client_version` in the redeem, `ver=` on `agent v1`, `RH_CLIENT_VERSION`): **18** for macOS and Linux, **13** for Windows.
+Version 18 (Windows 13) adds `security.scan` (§12.15); nothing else changes on the wire.
 Windows 10 adds signed client versions on Windows (ADR-0024): `client.signed` at level `catalog`, `update-keys`,
 `updates=` on the agent line and `.connected`, with backup and automatic rollback (§12.14). macOS and Linux are
 unchanged.
@@ -682,8 +683,8 @@ other command is refused (the session ends). The connection is closed after 60 s
 - **Running**: the task runs (as `remotehound-tasks _exec <run-id>`) in its own process group (`setsid`,
   else `perl` `setpgrp`; with neither, the process tree is followed with `pgrep -P`) under a watchdog
   that kills the group (TERM, then KILL after 10 s) at the timeout — the smaller of the payload's
-  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, `software.install` 1 h, every other
-  task 30 min) →
+  `timeout_seconds` and the runner's own ceiling (`os.patch` 3 h, `software.install` 1 h, `security.scan` 15 min,
+  1 h or 3 h by its level, every other task 30 min) →
   `timed_out`. stdout+stderr go to `output.log`, at most 1 MiB on disk (two rotating halves, so the end
   is kept; lines are cut at 4096 bytes with `fold -b`, so output without newlines cannot fill memory); exit code and duration are recorded. A `user.add` password reaches the task only on its
   stdin (written by the shell's builtin `printf`): never in an argument, the environment or a file.
@@ -695,7 +696,7 @@ other command is refused (the session ends). The connection is closed after 60 s
   and sent with `task-result v1`; it stays queued until the server answers `ok` (or `not-found`). A run
   that `flush` finds `running` with its process gone (crash, power loss, reboot) is reported
   `interrupted` and **not run again** — except idempotent tasks (`os.patch`, `software.update`,
-  `software.install`, `power.set`, `system.inventory`, `logs.errors`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
+  `software.install`, `power.set`, `system.inventory`, `logs.errors`, `security.posture`, `security.scan`, and custom scripts with a line `# remotehound: idempotent`), which run again while the
   deadline has not passed. A run `flush` finds still `received` (the runner stopped between fetch and
   start) is reported `interrupted`, exit `-1`, not run. A task that restarts the machine writes
   `reboot_pending` and the boot ID first (Linux `/proc/sys/kernel/random/boot_id`, macOS
@@ -717,7 +718,7 @@ other command is refused (the session ends). The connection is closed after 60 s
 
 A catalog entry may carry `min_client`: the first client version, per OS, whose runner knows the task
 (`system.inventory` 2 on macOS and Linux; `logs.errors` 4 everywhere; `security.posture` 10 on macOS and
-Linux, 6 on Windows). The server reads the device's reported client version (`ver=` on the agent
+Linux, 6 on Windows; `security.scan` 18 on macOS and Linux, 13 on Windows). The server reads the device's reported client version (`ver=` on the agent
 line) and does not make a run for a device below it, or one that reported no version: such a device is
 *not eligible*, with the reason, and a fleet-wide system schedule (health, posture) skips it. The
 device's Health view shows *Client update available*. This is the server being polite, not a security
@@ -737,6 +738,7 @@ clients it ships meet every `min_client`.
 | `system.inventory` | catalog | yes (read-only) | — (none: any parameter is refused) | read-only probes, §12.7 | read-only probes, §12.7 |
 | `logs.errors` (client v4) | catalog | yes (read-only) | `hours`: `1`–`168` (default `24`) | `log show` of error and fault entries, summarized on the device, §12.11 | `journalctl -p err` (else `/var/log/syslog` or `/var/log/messages`), summarized on the device, §12.11 |
 | `security.posture` (client v10) | catalog | yes (read-only) | — (none: any parameter is refused) | XProtect version and age, Remediator's last run, Gatekeeper, SIP, FileVault, firewall, §12.13 | ClamAV signatures, `clamd`, detections from clamd's own log and journal, rkhunter, chkrootkit, `/etc/ld.so.preload`, SELinux / AppArmor, firewall, disk encryption, §12.13 |
+| `security.scan` (client v18) | catalog | yes | `level`: `1`\|`2`\|`3` (default `1`); `tools`: a set of the IDs of §12.15 (an unknown one refuses the run) | sign-ins from the unified log and `last`, accounts, startup items, settings; from level 2 ClamAV and Lynis, at level 3 YARA-X, §12.15 | sign-ins from the journal (else the syslog files) and `last`, accounts, startup items, settings; from level 2 ClamAV (from `apt-get` or `dnf`) and Lynis, at level 3 YARA-X and Trivy, §12.15 |
 | `client.update` | custom | no | — (`script_b64` = the server's install script in update mode, packed (below), at most 196608 bytes; the server refuses to send a larger one) | `sh` of the hash-checked script | same |
 | `client.signed` (client v7; Windows 10) | catalog | no | — (none: any parameter is refused; the payload's own fields, §12.12) | a signed client version, §12.12 (Windows: §12.14) | same |
 | `script` | custom | per header | — (`script_b64`) | `/bin/sh` of the hash-checked script | same |
@@ -979,9 +981,9 @@ and PowerShell need their vendors' repositories on Linux, which the client never
 | `netcat` | `netcat` | `netcat-openbsd` | `nmap-ncat` |
 | `whatsapp` (no bundle) | `cask:whatsapp` (macOS 12 or newer) | — (no official package) | — (no official package) |
 
-### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6, `client.signed` from v10)
+### 12.9 Windows tasks (client v3; `logs.errors` from v4, Microsoft Store apps from v5, `security.posture` from v6, `client.signed` from v10, `security.scan` from v13)
 
-The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '12'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair, v10 signed client versions with rollback, §12.14, v11 the first version a Windows device can take that way, v12 the next one, to try a rollback on a real PC). Windows PowerShell
+The PowerShell equivalent of §12.1–12.5, in `bootstrap.ps1` (`$ClientVersion = '13'`; v3 brought tasks, v4 `logs.errors`, v5 Microsoft Store apps, v6 `security.posture`, v7 posture fixes and the payload blanked before parsing, v8 more services, §14.4, v9 the uninstaller's failure report and the key replaced without losing either pair, v10 signed client versions with rollback, §12.14, v11 the first version a Windows device can take that way, v12 the next one, to try a rollback on a real PC, v13 `security.scan`, §12.15). Windows PowerShell
 5.1 (Windows 10/11 built-in) and PowerShell 7. **System-wide (Administrator) script installs only**: the
 watchdog runs as SYSTEM. Per-user installs never run tasks (no runner is written, and their watchdog
 reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS/Linux.
@@ -990,7 +992,7 @@ reports `tasks=off` and ignores `task` lines), like user-scope installs on macOS
 `remotehound-tasks.ps1` (the runner), `tasks.conf` (`RH_TASKS=off|catalog`, `RH_TASKS_PAUSED=0|1`, from v10
 `RH_UPDATES=on|off`), from v10 `update-keys` and, during a signed update, `next\`, `previous\`, `.connected`,
 `.installing` and `.guard` (with the Scheduled Task `RemoteHound Update Guard`; §12.14), and,
-once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
+once a security scan ran, `scan\seen` and `tools\` (§12.15), and once tasks run, `tasks\` (its own protected DACL: SYSTEM + Administrators, inherited by every run
 folder) with `runs\<run-id>\`, `inbox\`, `outbox\`, `tasks.log` (rotated at 1 MB) and `lock.run` (the
 current run, for `status`). `uninstall.ps1` also stops a running runner and deletes all of it.
 
@@ -1058,7 +1060,7 @@ pruning 30 days / 1 day for `dropped` / 500 folders):
   can move by a second between reads, so two values within 120 s are the same boot.
 - **Running**: the task runs as `powershell.exe … -File remotehound-tasks.ps1 _exec <run-id>` (stdin
   closed, stdout and stderr read as they arrive, one 8 KiB buffer at a time). At the timeout — the
-  smaller of `timeout_seconds` and the ceiling (`software.install` 3600 s, every other task 1800 s) — the
+  smaller of `timeout_seconds` and the ceiling (`software.install` 3600 s, `security.scan` by its level (§12.15), every other task 1800 s) — the
   whole process tree is killed (`taskkill /PID <pid> /T /F`, then every descendant found by parent
   process ID; `taskkill` by its full path under `%WINDIR%\System32`) → `timed_out`. Output on disk: two rotating parts of 520000 bytes (at most about 1 MiB, the
   end kept); the result carries the last 262144 bytes. If the task exited but something it started
@@ -1082,6 +1084,7 @@ task names match case-sensitively, as everywhere in the protocol — `Software.I
 | `logs.errors` (v4) | yes (read-only) | `hours` `1`–`168` (default `24`; `^[0-9]{1,6}$`, normalized: `007` → `7`) | `Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; StartTime=<now − hours>} -MaxEvents 10000`, summarized on the device (§12.11). The source is the event's provider; the message is `[event <id>] <the event text, every run of line breaks, tabs and spaces made one space>` (v4: only the first line, often just a heading) (`(no message text)` when the provider gives none). Reading stops after 300 s (checked between events). No matching events → the "no entries" summary, exit 0; the logs cannot be read → `failed: the event logs could not be read: <reason>`, exit 1 |
 | `system.restart` | no | `delay_minutes` `1`–`60` (default `1`), `force` `true`\|`false` (default `false`) | `shutdown.exe /r /t <minutes × 60> /d p:4:1 /c "RemoteHound: restarting in N minute(s)"`; state `reboot_pending` first, reported `done` by the first `flush` after the restart. **Pre-check**: skipped while anyone has a desktop open (an `explorer.exe` process; console or Remote Desktop), unless `force=true` |
 | `security.posture` (v6) | yes (read-only) | — (none) | `Get-MpComputerStatus`, `Get-MpThreat`, `Get-MpThreatDetection`, `Get-CimInstance root/SecurityCenter2 AntiVirusProduct`, `Get-NetFirewallProfile`, `Get-BitLockerVolume` on the system drive, each in its own runspace with a 30 s limit; §12.13 |
+| `security.scan` (v13) | yes | `level` `1`\|`2`\|`3` (default `1`), `tools` (a set of the IDs of §12.15; an unknown one refuses the run) | Event logs, accounts, startup items and settings; from level 2 `Start-MpScan`; at level 3 the pinned Hayabusa: §12.15, **Windows** |
 
 **Chocolatey** (as SYSTEM). The root is the machine `ChocolateyInstall` variable, else
 `%ProgramData%\RemoteHoundChocolatey\chocolatey` if `choco.exe` is there, else `%ProgramData%\chocolatey`.
@@ -1180,7 +1183,7 @@ machine against a stub task login, recovery, the output cap, the timeout killing
 the summary of stubbed events, no matching events, unreadable logs, the cap and the time limit), the
 Chocolatey installer's signature check, the rule for the Chocolatey root's ancestors (against access
 rules shaped as `Get-Acl` returns them), case-sensitive task names, the `agent v2` line and control
-lines, and `RH_TASKS`. `updates_ps1.ps1` covers §12.14.
+lines, and `RH_TASKS`. It loads `scan_ps1.ps1`, which covers `security.scan`. `updates_ps1.ps1` covers §12.14.
 `parse_ps1.ps1` rejects PowerShell 7-only syntax in every embedded script.
 
 **A newer Windows client.** From v10 the server can deliver one as `client.signed` (§12.14) to a device at
@@ -1412,6 +1415,20 @@ probe failed (`defender`, `threats`, `clamd_log`, `clamd_journal`, `clamd_no_log
   value with quotes, an unusual third-party name) is counted as `unrecognised-name` with its state, so it is never
   sent and never silently dropped.
 
+**RemoteHound's own scan tools** (Windows client 13). Defender may take Hayabusa of §12.15 for malware.
+`security.posture` and `security.scan` leave such a detection out, by one shared test (`Test-RhOwnFiles`). All of this must
+hold, else the detection is reported as any other:
+- It names at least one resource, and each is `file:_` and exactly the full path of one of the pinned files of this version
+  (any letter case). The text is compared as it is and never normalized: Windows drops a trailing dot, so
+  `RemoteHound.\tools\` would otherwise pass for `RemoteHound\tools\`.
+- The threat's own `Resources` in `Get-MpThreat` pass the same test. A threat that is active and names none is always reported.
+- `<dir>`, `<dir>\tools` and the tool's folder exist, are no links, and only SYSTEM and Administrators can change them,
+  checked at that moment.
+
+A threat with other detections too is listed with those alone: its count, time and `ThreatStatusID` come from them. The run
+prints the number of detections left out (`Defender detections left out because they are only in RemoteHound's own scan
+tools: <n>`), without names or paths; the report line has no key for it.
+
 **Trusted sources only.** Any local user can write to the journal (`logger`) and the unified log under any name,
 and could name a file so that it looks like a detection.
 - clamd log files count only if they are regular files (not links) owned by root, `clamav` or `clamscan`, not
@@ -1578,7 +1595,9 @@ settles the update as `run` and `flush` do (not while `.installing` holds). The 
 says it is registered, and is deleted only once the task is gone) whenever the update is settled, by whoever settles
 it; a `run` or `flush` that finds `.guard` without `previous\` removes it too. An undo that is not complete leaves the task, so it is tried again.
 
-**Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`: it writes
+**Enrollment** (Administrator) first runs the installed `remotehound-tasks.ps1 _stop-update`, after checking the folder
+and that file once more (client 13; the whole folder was checked before the key was made): owned by SYSTEM or
+Administrators, no link, no entry for any other account; otherwise the install stops and the file is not run. It writes
 `.installing` (the boot ID); while it is there (at most 10 minutes, and not after a restart; a boot ID that cannot be read still holds) `run` and `flush` do
 nothing after taking the lock, and an update that finds it before the switch is refused. It ends the runner holding
 the lock unless that one is in another task, and the process of a `client.signed` run (the lock's, or the one
@@ -1607,6 +1626,394 @@ update guard (registered before the switch with the old runner, removed when set
 registered; after a restart it puts the old version back or keeps a connected new one, leaves a live runner and an
 enrollment alone, retries an undo, and its copy runs only `_guard` on the folder above). Not tested here: the Scheduled
 Task, WMI and ACL calls (stubbed), Windows PowerShell 5.1 and the `RSACryptoServiceProvider` path.
+
+### 12.15 `security.scan`: a security scan at level 1, 2 or 3 (ADR-0025; client v18, Windows v13)
+
+Catalog level; idempotent; recurring; the output is for admins only. Every part has its own time budget inside the
+run's limit, so the report is always printed. A part that fails is named in its coverage line; the run is still `done`.
+It is `failed` only when no report could be made.
+
+**Parameters** (strings; the runner's schema is the authority):
+
+| Name | Values | Default |
+|---|---|---|
+| `level` | `1`, `2`, `3` | `1` |
+| `tools` | a §12.8 set of approved tool IDs: `clamav`, `lynis`, `yara`, `trivy`, `hayabusa` | none: no approved tool is used or installed |
+
+The server always sends `tools` cut to what Settings allows and what exists for the device's OS (left out when nothing is left). An ID the runner does not
+know refuses the run. A known tool that does not apply to this OS or level is ignored. Time limits (`timeout_seconds`, and the
+runner's own ceiling for this task): level 1 900 s, level 2 3600 s, level 3 10800 s.
+
+**Report.** Lines in the run's output, each `RH-SCAN-V1 <run-id> <one flat JSON object>`, at most 1024 bytes, printable
+ASCII (a byte outside 0x20–0x7e in a value becomes `?`). Everything else in the output is progress text for people; it
+never contains raw tool or log output. Lines with another run ID are ignored. In this order:
+
+| `t` | Fields | How many |
+|---|---|---|
+| `head` | `v` = 1, `level`, `window_days`, `started_unix`, `baseline` = `new` or `known`, `tools` = `id=version,…` (used in this run) | exactly 1, first |
+| `cover` | `a` area, `s` = `ok`, `partial`, `unavailable` or `skipped`, `r` reason `^[a-z0-9_]{1,40}$` (left out for `ok`) | one per area of the level |
+| `f` | `id` check ID, `sub` subject (at most 200 bytes), and optionally `n` count (1–1000000), `last_unix`, `sev` (only where the table says *tool*) | at most 200 |
+| `end` | `f` = number of `f` lines, `capped` = true when findings were left out, `lynis_index` 0–100, `files` scanned | exactly 1, last |
+
+`vuln.package` and `harden.lynis` list at most 40 items each, the most severe first. Many healthy computers have more, so leaving
+out the rest does not set `capped`: the area (`vuln`, `harden`) is `partial` / `top_only`, a note (below). How many there were in
+all may be said in the progress text, as a number only; there is no field for it.
+
+Of what is left, a report holds at most 200 findings: at most 40 of `evt.rule`, the most severe first, and at most 60 of any other
+check (on Windows, `malware.detected` has no limit of its own). When more than 200 are left, every client chooses as "Report limits" below say. Whenever one of these
+limits leaves a finding out, `capped` is true and its area is `partial` / `too_many`, also in `vuln` and `harden`, where it
+replaces `top_only`.
+
+**What the server does with it.** It refuses the whole report when the first line is not a valid `head`, there are two, a
+line follows `end`, or `level` is not the run's. Anything else it does not accept (an unknown ID, a check of another
+OS, a bad field, a longer line) is dropped and named, and the report shows as incomplete; so it does without an `end`, with
+another number of `f` lines than `end` says, or with an area missing. The same ID and subject twice count as one. For
+`malware.detected` from ClamAV, `last_unix` is shown but not used to tell detections apart: it is the time of the scan, and
+each scan would undo an admin's Clear.
+
+**A scan that is stopped (Windows).** The client keeps the report so far in the run's folder: before and after each part, and
+in `persist` before each person. If the scan is stopped before it has printed a whole report, the runner adds the kept one to the
+output. It is a complete report with one `head` and an `end`: the area being looked at is at least `partial` / `timeout`, and the ones
+not reached are `skipped` / `timeout`. What was found since it was last kept is not in it. After an interrupted scan that ran
+again, only the last report is sent. Steps in a person's own folders each have a time limit (10 s to check a path, 20 s to list a
+folder); after three that hang, the rest of that person's steps are given up as `timeout`, and the next person is looked at.
+
+A report counts whatever the run ended as (`done`, `failed`, `timed_out`, `interrupted`), and confirmed malware in it goes to
+the posture policy; unless the run is `done`, it shows as incomplete. A finding stands until a later report looked for
+it again: one of a finished run that arrived whole, with the finding's area `ok` (or limited by a reason that cannot hide it, below) and, for `malware`, of the same or a higher
+level. A report with `capped` true is never complete, whatever its `cover` lines say; in it, a check with 40 findings or more, `malware`, and a report of 200 findings settle nothing. Findings
+beyond 64 KiB as stored are left out, the least severe first; the area is then `partial` / `too_many`. The reason and
+time of a report refused as a whole are shown until the next one is accepted. A finding not looked for again for 30 days stops
+counting, except `malware.*`.
+
+A `partial` area with one of these reasons leaves only the named checks open; its others are settled as in an `ok` area. Any
+other reason (`timeout`, `failed`, `unreadable`, `too_many`, `list_full`, an unknown one) limits the whole area.
+
+| Area | Reason | Checks it can hide |
+|---|---|---|
+| `persist` | `user_signed_out` | `persist.new_startup`, `persist.new_extension`, `persist.unsigned_startup`, `persist.temp_path`, `persist.new_root_cert` |
+| `signin` | `audit_off` | `signin.failed_burst`, `signin.success_after_failures`, `signin.new_source`, `signin.admin_remote` |
+| `signin` | `audit_unknown` | `signin.failed_burst`, `signin.success_after_failures`, `signin.new_source`, `signin.admin_remote` |
+| `config` | `odd_mount` | `config.setuid_unusual` |
+
+**Notes.** Some reasons are normal and lasting on a healthy device, in the area where they belong:
+
+| Area | State | Reason that is a note there |
+|---|---|---|
+| `persist` | `partial` | `user_signed_out` |
+| `malware` | `partial` | `cloud_files`, `large_files`, `mounts_skipped` |
+| `yara` | `partial` | `cloud_files`, `large_files`, `mounts_skipped` |
+| `events` | `partial` | `log_short` |
+| `vuln` | `partial` | `top_only` |
+| `vuln` | `skipped` | `unsupported_os` |
+| `harden` | `partial` | `top_only` |
+
+`vuln` `skipped` / `unsupported_os` means that Trivy has no data for this system (Fedora, for example), so the area can never be checked
+there. The client sends it only when the system itself says so: the `ID` in its os-release (and for CentOS Stream
+its `NAME`) is not one Trivy supports. `partial` / `unsupported_os` is a real gap: Trivy supports the system but has no current data for this
+release, so newer vulnerabilities are missing. `skipped` is never
+worked out from a Trivy run that failed or listed no packages; that is `unavailable` / `failed`, a real gap, like a tool that could not be
+downloaded. The card says that known vulnerabilities were not checked; it settles nothing in `vuln`.
+
+An area with its note is shown with the reason but does not make the scan incomplete. The list is the server's.
+The same reason in another area, or with another state, is a gap like any other. A note still settles nothing it could hide: in `malware` and `yara`, findings
+stay until an admin clears the device's posture (§12.13), which lets go of those seen before; in `events`, `evt.rule` findings stay until a full check or 30 days have passed; so do
+`vuln.package` and `harden.lynis` with `top_only`, because an item that is no longer listed may only have been pushed out by worse ones.
+In `signin`, `log_short` is a real gap: a log that wrapped can have lost the event that says a log was cleared (`signin.log_cleared`).
+
+**Which reason is sent.** An area has one `cover` line with one reason, so the client sends the most serious: `unavailable` and
+`skipped` before `partial`; then a reason that is no note and limits the whole area; then one of the table that is no note; then
+a note that limits the whole area; `user_signed_out` last. When a reason of the table that is no note meets a note of another
+kind, neither says enough and the client sends `several`. **A client must let a real gap win over a note, whichever came
+first:** the server sees one reason only and cannot tell that a note stands in for a `timeout` or `failed`.
+
+`no_failures` is not in the table: `last` alone also misses sign-ins without a terminal, and `sudo`.
+
+The output the server stores, whatever the run's status, has one line in place of the report: `Report: <n> lines, removed
+from this output.` Every line that holds `RH-SCAN-V1` is removed, and so is the first line of an output as long as
+the limit, which may be the rest of one. Progress text is stored, so it must name no subject.
+
+**Areas.** Level 1: `signin`, `account`, `persist`, `config`. Level 2 adds `malware`, and `harden` (macOS, Linux). Level 3
+adds `yara` (macOS, Linux), `vuln` (Linux) and `events` (Windows). An area the OS does not have gets no `cover` line. Common reasons: `not_allowed` (the tool is not in `tools`), `download_failed`,
+`verify_failed`, `unsupported_arch`, `no_space`, `timeout`, `no_log`, `unreadable`, `not_installed`, `failed`, `too_many`, `list_full`,
+`log_short`, `log_capped`, `linked` (a link was not followed), `cloud_files` (files that are only in a cloud folder), `large_files` (files over
+the size limit), `mounts_skipped` (network and similar drives), `top_only` (only the most serious items are listed).
+
+**Checks.** Severity is the server's. *tool* = the device sends `sev` (`info`, `low`, `medium`, `high`, `critical`), mapped from the tool.
+
+| ID | Subject | OS | Severity |
+|---|---|---|---|
+| `malware.detected` | `<clamav\|defender>\|<signature name>\|<state>` (names and states as §12.13) | all | critical |
+| `malware.yara` | `<rule name> in <path>` | macOS, Linux | high |
+| `signin.failed_burst` | source address, or `local` (10 or more failures in the window) | all | medium |
+| `signin.success_after_failures` | `<user> from <address>` (success within an hour after 10 or more failures from that address) | all | high |
+| `signin.new_source` | `<user> from <address>` (remote, not seen before) | all | low |
+| `signin.admin_remote` | `<user> from <address>` (root, or the built-in Administrator, signed in remotely) | all | medium |
+| `signin.log_cleared` | log name | all | high |
+| `account.uid0` | user other than root with UID 0 | macOS, Linux | critical |
+| `account.empty_password` | user | Linux (on Windows only a sign-in attempt would tell, so it is not checked) | critical |
+| `account.new_admin` | user | all | high |
+| `account.new_user` | user | all | low |
+| `account.guest_enabled` | `guest` | macOS, Windows | medium |
+| `persist.new_ssh_key` | `<user>: <key type> <SHA256 fingerprint>` | all | high |
+| `persist.new_startup` | path or name (launchd item, login item, Run key, Startup folder) | all | medium |
+| `persist.new_task` | name (cron, systemd timer, scheduled task) | all | medium |
+| `persist.new_service` | name | Linux, Windows | medium |
+| `persist.new_extension` | `<browser>: <extension id>` | all | low |
+| `persist.new_root_cert` | certificate subject CN | all | high |
+| `persist.new_profile` | configuration profile identifier | macOS | medium |
+| `persist.temp_path` | path of a startup item, task or service that runs from a temporary or world-writable folder | all | high |
+| `persist.unsigned_startup` | path of a startup program without a valid signature | macOS, Windows | medium |
+| `persist.wmi_consumer` | WMI event consumer name | Windows | high |
+| `persist.image_hijack` | program with a debugger set (IFEO), or changed Winlogon value | Windows | high |
+| `persist.ld_preload` | `/etc/ld.so.preload` | Linux | high |
+| `config.firewall_off` | `firewall`, or the profile | all | medium |
+| `config.disk_unencrypted` | volume | all | medium |
+| `config.auto_updates_off` | `updates` | all | medium |
+| `config.reboot_required` | `restart` | Linux, Windows | low |
+| `config.av_off` | product | Windows | high |
+| `config.av_exclusion` | the excluded path, extension or process | Windows | medium |
+| `config.gatekeeper_off`, `config.sip_off` | the setting | macOS | high |
+| `config.auto_login` | user | all | medium |
+| `config.ssh_root_login`, `config.ssh_password_login` | value from `sshd -T` | macOS, Linux | medium, low |
+| `config.ssh_empty_passwords` | value | macOS, Linux | critical |
+| `config.sudo_nopasswd` | user or group | macOS, Linux | medium |
+| `config.writable_root_file` | path of a cron, systemd, launchd or sudoers file others can write | macOS, Linux | critical |
+| `config.setuid_unusual` | path | Linux | medium |
+| `config.wide_listener` | `<protocol>/<port> <program>` listening on all addresses | all | low |
+| `config.cleartext_service` | `telnet`, `ftp`, `rsh`, `tftp`, `vnc` without encryption | all | high |
+| `config.docker_exposed` | `<container>: privileged`, `<container>: docker.sock`, or a Docker API on TCP | Linux | high |
+| `config.smb1`, `config.rdp_no_nla`, `config.uac_off`, `config.lsa_unprotected` | the setting | Windows | high, high, high, low |
+| `vuln.package` | `<package> <installed version>: <CVE>` (a fix exists) | Linux | *tool* |
+| `harden.lynis` | `<test ID> <Lynis text>` | macOS, Linux | *tool* (warning → medium, suggestion → info) |
+| `evt.rule` | rule title | Windows | *tool* |
+
+**Baseline.** `<dir>/scan/seen` (root-only), one line for each item:
+`<first seen unix> <kind> <SHA-256 of the item's identity> <last seen unix>`, separated by single spaces. First seen 0 = part
+of the baseline. For a file-based item the identity includes a hash of its contents, so a changed item is new; for an SSH key
+it includes the key's options. A `new` check fires while an item was first seen in the last 14 days. Items not seen for 90
+days are dropped. An unreadable or untrusted file starts a new baseline (`baseline` = `new`). The list stays on the device and
+is only read by the client that wrote it.
+- **Marker.** Each kind has a line with 64 zeros as its hash (Unix: kind `base.<kind>`), written when the kind was read to its
+  end or to its item limit, not after a timeout or a read error. Without it, what is found of the kind is taken as its
+  baseline and is no finding. A kind read per person is one kind for each person: Windows `<kind>.<first 12 hex digits of the
+  SHA-256 of the SID>`, Unix `<kind>.<uid>`.
+- **People** (Unix). The first scan that can read the list of accounts writes the marker `base.people`, whether or not each person's
+  files could be read. From the next scan on, everything of a person (keys, units, startup items, extensions, crontabs) whose kind has no marker yet is
+  new: the account came later, or its files could not be read before. Until they can be read the area stays `partial`.
+- **Accounts that come later** (Windows). The first scan that can read Windows' profile list (local, domain and Entra
+  accounts) writes the marker `people`, whether or not each person's files could be read. From the next scan on, an SSH key or a
+  Startup folder file of an account (by SID) without its own marker for that kind is new: the account came later, or its files could not be read
+  before. A list without `people` gets it at the next scan, and that scan judges as before. **Known limit:** the Run entries,
+  root certificates and browser extensions an account has when they are first read are its baseline and are not reported as new.
+  Windows cannot read them all for a person who is signed out, and a fresh account has some of its own.
+- **Room.** At most 5000 items, markers not counted, in quotas, so that nobody can fill the list for others. Windows: `task`
+  and `service` 700, `source` 600, `user` 500, `admin`, `run`, `startup`, `root_cert` and `ssh_key` 100 each; for each person
+  and kind 150, and 2000 for all people together. Unix: `service` 900, `source` 500, `startup` 350, `cron` and `user` 300, `timer` and `cert` 200,
+  `admin` and `loginitem` 100, `profile` 50; people 2000 together: `key.<uid>` 300, `home.<uid>` 150, `spool` 200.
+- **Full.** At its quota a kind first drops its own items that this scan did not see, the longest unseen first. An item
+  that still does not fit is a finding all the same when its kind has its marker, in every scan until it fits, and the
+  area is `partial` / `list_full`.
+- **Order.** What belongs to the whole computer is read before what belongs to people; each person gets an equal part of the time
+  left; what was read before a limit or a timeout is still judged.
+On Linux, the units, cron files and init scripts that came with ClamAV when a scan installed it are added as part of the baseline
+(first seen 0); files outside the packages' unit folder only when a package owns them.
+
+**The client's own events** (Windows). Windows logs the text of a PowerShell script when it starts, and event rules take parts
+of the client's own runner for an attack. The runner notes each of its processes in `<dir>\tasks\own` (SYSTEM and
+Administrators only; `<pid> <start> <end>`, UTC ticks), and only when it runs as SYSTEM with `-NoProfile -File <runner>`. An
+event rule match is left out only when its event is 4104 of `Microsoft-Windows-PowerShell/Operational` and that event, looked up
+by its record number, has the process ID of such a process and a time between its start and its end. Text, path and title are
+never looked at. What is not proven (no record, no end and no longer running, a failed query, more than 300 matches) is
+reported, and so is every other event. The run prints the number left out. The installer pasted into an Administrator's own
+PowerShell cannot be proven, and may be reported for seven days as `PowerShell Set-Acl On Windows Folder - PsScript`.
+
+**Reading Windows without the generated modules** (Windows, also for §12.13). What §12.13 and this section name by its cmdlet
+(`Get-Mp*`, `Get-NetFirewallProfile`, `Get-BitLockerVolume`, `Get-ScheduledTask`, `Get-NetTCPConnection`, `Get-NetUDPEndpoint`,
+`Get-SmbServerConfiguration`) is read from the class behind it, because loading those modules fills the PowerShell log. The cmdlet is used
+when the class cannot be read, is empty where it never is, or gives an unexpected value. The facts, the findings and the
+gaps are the same. Only `Start-MpScan` (levels 2 and 3) is always the cmdlet.
+
+**Approved tools.** ID, version, URL, size and SHA-256 per OS and architecture are constants in the client; no part of them
+comes from the server. HTTPS only, redirects to HTTPS only; size and hash checked before unpacking; unpacked into
+`<dir>/tools/<id>-<version>/` (root-only). The unpacked files are checked before every start: on Windows against constants in
+the client too (size and SHA-256 of each file); on macOS and Linux against one hash over the whole folder, recorded when the
+checked download was unpacked and bound to that download's constant and to a number for the way it is unpacked, so that a client that
+unpacks it in another way installs it again.
+An older version's folder is deleted once the new one works. Tools run at low CPU and disk priority, with a private
+temporary folder, without the environment of any user. RemoteHound removes no file a tool flags.
+
+**macOS and Linux** (client 18, in `remotehound-tasks`). `window_days` is 7, as on Windows. More coverage reasons: `no_curl`,
+`no_memory`, `no_signatures`, `old_signatures`, `unsupported_os`, `untrusted_log`, `odd_mount`, `no_failures`
+(only `last` could be read, which has no failed sign-ins). **Nothing an ordinary user can do may hide a detection or new access while the
+area is `ok`:** every cut, skip and limit is a gap.
+- **Time.** Each area runs as its own process: sign-ins 420 s, accounts 120 s, startup 300 s, settings 300 s, Lynis 900 s, Trivy
+  1800 s, YARA-X 3000 s, and last ClamAV, with all the time that is left. An area that is stopped is `partial` / `timeout`, with what
+  it had found. When the run itself is stopped (TERM), the report is still printed. A package manager is started only with 10 minutes
+  or more left (else `unavailable` / `timeout`).
+- **Report limits.** As on Windows: `malware.detected` first (at most 60 here). Then each area has room for its 20 most severe
+  findings (at most 10 of one person); the rest goes to the most severe of all areas, this computer's before a person's, and at most 40 of
+  one person while others still have some. Of `malware.yara`, each scanned place has its turn. An area that loses
+  findings to the 60 of a check or the 200 of a report is `partial` / `too_many`. `vuln` and `harden` with more than 40 items are
+  `partial` / `top_only` when nothing else is wrong there.
+- **Sign-ins.** macOS: `log show`, by the process image of Apple's own `sshd`, `sudo` and `screensharingd`. Linux: the journal by
+  `_UID=0` and `_COMM`, and `sudo` and `su` by `_EXE`, which journald sets; without sign-ins there, `auth.log` or `secure` and the one
+  before it, only when they pass the file rules of §12.13 (`untrusted_log`), the last 128 MiB of each (`log_capped`). On Linux, a log that
+  starts inside the window is `log_short`; on macOS this cannot be told. Then `last`. For a name that is no account the address is the one after the last
+  ` from `, so the name cannot bring its own; for an account the one after the first, so the ID of a certificate cannot; where both
+  are possible it is `unrecognised-address`. Only what `sudo` ran counts for `signin.log_cleared`, not what it refused. Anyone can write to syslog, so a line in a syslog *file* can be forged; that can only
+  add a finding.
+- **Startup.** First the system's: cron, systemd units and timers, init scripts, autostart and `profile.d`, LaunchDaemons and
+  LaunchAgents, login hooks (also root's own; named by their program, never with arguments), `/etc/periodic`, profiles, added root
+  certificates; then crontabs, at jobs, login items and the agents an app registers from inside itself; then each person's:
+  `authorized_keys`, units (also in `/run/user/<uid>`), autostart, `environment.d` and LaunchAgents, extensions of Chromium
+  browsers and Firefox. Units are `.service`, `.timer`, `.socket` and drop-ins, and the generators. Everything is noted first, with half of the time for
+  people: each account with a home may take an equal part or an eighth of what is left, whichever is more (a Mac has some 50 such accounts of its
+  own, so an equal part is a second or two); then the programs are checked, the system's first, then root's, then each person's (at most 500) in an equal share. One
+  file of a person has 30 s, one folder 10 s. A folder that is there and cannot be listed (a network home, a mount of a user's) is `unreadable`.
+  When this area is not complete, the text before the report names each step and the reason, in fixed words: `Not complete: login items (unreadable).`
+  A person is only "a person" there. In the same way `yara` and `malware` say how many folders `find` could not read, and `yara` whether `yr`
+  ended with an error, without names. A folder removed while `find` looks is no gap.
+  A Mac's `find` can give up on folders beside one that is moved while it is in it, and says that they do not exist. So each path it names
+  is looked up again: when one is there, or `find` speaks of its own walk (`fts_read`), the look is repeated, at most twice. Then it is a gap
+  (`unreadable`; ClamAV: `failed`), the text says that folders were moved, and ClamAV is not given that place. An app is not given to `codesign` then.
+  Keys are read where `sshd -T` and `sshd_config` say, its `Match` blocks too, also for accounts without a home. The keys of
+  `TrustedUserCAKeys` are `persist.new_ssh_key` with the user `any user (certificate authority)`; `AuthorizedKeysCommand` is a
+  `persist.new_startup`. At most 200 crontabs and at jobs, 300 keys a file and 150 other items a person. `authorized_keys` is read as
+  sshd reads it, its first MiB; a line that is neither comment nor key is `unreadable`. The hash of a file is of its size and
+  first 16 MiB. A unit in the packages' own folder is identified by its name only, or every update would make it new.
+  `persist.temp_path` follows links, `..` and `//`, and is also reported when others can write the program or a folder above it, or, for
+  what runs as root, when one of these is not root's (on macOS not in `/Applications`, `/usr/local` and `/opt`). It looks at the program, at what `sh`,
+  an interpreter, `env`, `sudo`, `su`, `timeout` and the like start or read (`sh </tmp/x`), and at `SHELL=` and `BASH_ENV=` in a crontab. On macOS names are compared without
+  case, and `/System/Volumes/Data` is `/`. A launchd item over 1 MiB is `too_many`,
+  and so are a program's path of 4096 bytes or more and more than 500 programs of one item or one person.
+  **Known limits:** shell start files (`.profile`, `.bashrc`, `.zshrc`, `/etc/profile`, `/etc/zshrc` and so on) are not looked at, but for
+  `/etc/profile.d`: people change them all the time. Nor are programs a script starts, a relative name after `cd`, files that `sshd_config`
+  includes from elsewhere (but `sshd -T` shows what they set for everybody), and new macOS accounts with `_` and an ID under 500, which macOS updates add.
+  `persist.unsigned_startup` wants Apple's signature or a Developer ID; an ad hoc one does not count.
+- **Settings.** The `config.ssh_*` checks also count what a `Match` block of `sshd_config` allows. `config.wide_listener` covers TCP. `config.firewall_off` is not reported when nftables or iptables turn unasked
+  connections away. `config.setuid_unusual` leaves out well-known programs and files a package owns; root's own come first, then at most 500
+  others of a file system. `/` on something that is
+  not a block device is `partial` / `unreadable`.
+- **ClamAV.** Linux: the distribution's packages; macOS 14 and newer: the official package, unpacked into `tools/` and not installed. Its
+  programs look for their libraries in `/usr/local/clamav/lib`, which others may be able to create, so that path is changed to
+  a relative one and the files are signed again (ad hoc).
+  OpenSSL's folders are compiled in as `/tmp/tmp_mussels_output/...`, where anybody could put settings that make root load a library. These
+  paths, and the other ones in `/usr/local/clamav`, are changed to names in `/System` that do not exist and that nobody can make. A package that still holds such a path after that, or
+  OpenSSL folders outside `/System`, is not used (`failed`). Besides,
+  each ClamAV program is started with `OPENSSL_CONF` and `CTLOG_FILE` as `/dev/null`, `OPENSSL_MODULES`, `OPENSSL_ENGINES` and `SSL_CERT_DIR`
+  as `/var/empty`, and `SSL_CERT_FILE` as `/etc/ssl/cert.pem`. Its certificates, which signatures are checked with, are given as
+  `--cvdcertsdir` and as `CVD_CERTS_DIR`: `freshclam` tests a new database in a process that knows only the variable, and would
+  else take them from `/usr/local/clamav`. Options: no `--remove` or `--move`, no PUA, no heuristics; 100 MiB a file.
+  Level 2: downloads, desktops, temporary and startup folders; level 3: on Linux every local file system, on macOS
+  `/Applications`, `/Library`, `/usr/local`, `/opt`, `/private` and, last, `/Users`. Level 3 begins with the places of level 2, so that a scan
+  that is cut short has seen the likely ones. They are scanned again inside the others; such a detection counts once, in `files` both count. What went over a limit (100 MiB a file, 400 MiB of an archive,
+  ClamAV's own limits for archives) is `large_files`.
+  The system's own signatures when they are at most 3 days old, else `freshclam` into `<dir>/scan/clamav`. `last_unix` is the time of the scan.
+- **Lynis**: with `--usecwd --plugindir ./plugins`, or it would run its own scripts from `/usr/local` first, which is a person's on some
+  Macs; without the tests that start a program in `/usr/local` or `/opt`, or take a name or a configuration from there (PKGS-7332, PKGS-7334, PKGS-7348,
+  PKGS-7378, PKGS-7382, DBS-1828, FINT-4315, NAME-4206); no plugins, its text cut to the subject's length. **Trivy**: packages of the system with a fix (`--pkg-types os`); its
+  database (3 GiB free needed) is deleted after each run; a system it does not support (by the `ID` in os-release; CentOS Stream and
+  derivatives with an ID of their own count as not supported) is `skipped` / `unsupported_os`, without a download. A release of a
+  supported system that Trivy has no current data for (unknown to it, or past its end date) is `partial` / `unsupported_os`, a gap;
+  what it did find is kept.
+- **YARA-X**: temporary and startup folders, programs and `/etc`, then homes, files up to 50 MiB (`large_files`), at most 1000 matches a
+  folder and 5000 a run. At most 3 rules of one file are listed, and every file has its first rule before any has its second, so that one
+  file cannot fill the list. A rule left out of a file that is listed is no cut; a file left out is (`too_many`). The text says how many files and rules matched. The rules are compiled when they are installed and **only the compiled form is kept**: ClamAV takes the
+  source for a web shell.
+- **Folders left out** of both: network and FUSE mounts (`mounts_skipped`, also for other disks that ClamAV does not enter; only lxcfs at
+  `/var/lib/lxcfs` is left out without a word, since anybody can name a FUSE mount). macOS: `mount` prints names as they are, so a mount whose name holds a newline can forge a line. A path is therefore left out
+  only when `df` says that this very path is a mount point and not a local one (10 s limit). Otherwise it is scanned as usual and the
+  area is `partial` / `odd_mount`, a real gap; so are names with control characters. Linux: `/proc/mounts` is the kernel's and writes such
+  characters as `\012`; only `\040` is decoded, after the line was split, and any other is `odd_mount`. A linked folder in a home is `linked`.
+- **Files that are only in the cloud** (macOS, every level). The system marks them as `dataless`. Reading such a file, or listing such a
+  folder, downloads it, so no part of the scan does either, wherever they are: iCloud also keeps Desktop and Documents there.
+  `find` checks the mark before it enters a folder. Files beside them that are on this disk are scanned.
+  - ClamAV: one look through each place. The folders with dataless items (one directly in a home or in its `Library`; the whole place when
+    there are over 200) stay out, and their files that are on this disk are on the list (`--file-list`). All others are on it as whole folders.
+  - YARA-X: always a list (`--scan-list`) on a Mac, since `yr` follows a link to a file and that may be a dataless one. Links are not
+    followed. Its look for files over 50 MiB goes by the mark too.
+  - Startup items, their programs (with the app around one, which `codesign` reads), keys, browser extensions and settings: each
+    folder and link on the way is checked first, from the top. Lynis lists `/Users` itself only, and no home.
+  - `cloud_files` is sent only when a dataless item was really seen, for `malware` and `yara`. In `persist` and `config` it is `unreadable`, a real gap.
+  - Limits, all real gaps: 900 s for each look (`timeout`; a place ClamAV's look did not finish is not scanned as a whole: its files that can
+    still be listed are, and so are the places inside it whose own look finished; ClamAV's looks
+    together take at most half of its time), 1 GiB for the lists of ClamAV
+    together and for each list of YARA-X (`too_many`; about 7 million files; dataless items do not count), less than 2 GiB free (`no_space`), a place for
+    YARA-X that is itself inside a network mount (`unreadable`: nothing in it is local; a mount further down is the note `mounts_skipped`), a path with a control character or over 1000 bytes (`unreadable`; empty files are not
+    listed), a folder that cannot be read, also because of macOS privacy protection (`unreadable`).
+  - A macOS whose `find` does not know the mark: what is in `Library/CloudStorage` and `Library/Mobile Documents` of a home in `/Users`
+    (not `/Users/Shared`, where anybody can make a folder of that name; a home elsewhere is not covered) stays out as `unreadable`, never as the note, and everything else is scanned. Before macOS 14 iCloud had small `.icloud` files in place of what is not here.
+  - A file that goes to the cloud between the look and the scan is downloaded again.
+- **Own tools.** ClamAV and YARA-X leave out exactly `<dir>/tools`, `<dir>/scan` and the work folder of this scan (its lists hold names anybody can
+  choose), each only while it is a folder, no link, and only root
+  can change it and `<dir>`. Everything else of `<dir>` is scanned. A scan first removes the work
+  folder that a killed run left.
+  `security.posture` has **no** such exception here, unlike on Windows: clamd writes a newline in a file name into its
+  log as it is, so a folder anyone can make in `/tmp` gives a line that names a file in `<dir>/tools`, and the exception would hide that
+  detection. No file that stays in `<dir>` was taken for malware when this was written. If one is later, by a scan the owner
+  set up, the detection is reported.
+- **Tools** need `curl`. Low priority: `nice`, with `ionice` or `taskpolicy`.
+
+| Tool | Version | x86_64: size, SHA-256 | arm64: size, SHA-256 |
+|---|---|---|---|
+| ClamAV, macOS | 1.5.5 (2026-11-18) | 153556707, `b69eecbfc4eba394d7ee44b07abe9d0215801c14819465876b6e5c739205fb51` | the same |
+| Lynis | 3.1.7 (2026-06-25) | 355590, `b5314a07fd85fa3ffc7da57b508f0108ec3280d84e4af823f805d95cbbc2428c` | the same |
+| YARA-X, Linux | 1.25.0 (2026-11-26) | 10443569, `d41f47bf8f22fd68c70ca4d72c1d26276a81b247b23afb48acc19944ac2a3cd8` | 9356743, `06d73202cfccaa842c883083988812fe1e484241f563f41a2c0bfcd2d33a51c4` |
+| YARA-X, macOS | 1.25.0 (2026-11-26) | 9550659, `a18674b2412a332a86fd3821a63a99f067d84ecb73d39a4d7965d9b6d86d8b08` | 8515264, `67d44ab94d746a1f493315764a60b1c17f5aeb2bd0bc2ad7848545a572a3f099` |
+| YARA Forge core | 20261213 | 1738534, `798f55f48546b5ee37d05b5b848ac875260d4aabb245b4b1f02976df52f337a2` | the same |
+| Trivy, Linux | 0.77.0 (2026-12-01) | 53080331, `c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6` | 47708446, `fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595` |
+
+**Tests.** `client/test/scan.sh` runs the task under every shell with stub commands, stub tools and a fake root. Test-mode overrides
+(only with `RH_TEST_MODE=1`): `RH_TEST_SCAN_ROOT` (a fake `/`), `RH_TEST_SCAN_TABLE` (size and hash of the stub downloads),
+`RH_TEST_SCAN_PART` (seconds for each area), and those of §12.13.
+
+**Windows** (client 13, in `remotehound-tasks.ps1`). More coverage reasons: `audit_off`, `audit_unknown`, `user_signed_out`,
+`av_passive`, `av_off`. `log_short` in `signin`: the Security or the System log goes back less than 6 days.
+System counts because its event 104 says that another log was cleared (1102 in Security for Security itself). The `end` line has no `files`.
+- **Sign-ins**, window 7 days. Events 4625, 4624 (types 3 and 10) and 1102 of Security, 104 of System, 21 and 25 of
+  TerminalServices-LocalSessionManager, at most 50000 each, by the position of their data, never by message text. Only
+  people's accounts (SIDs `S-1-5-21-…`, `S-1-12-1-…`). Whether failures are recorded at all is read from `auditpol /backup`, whose
+  last column is a number. No Security log is `unavailable`; failures not recorded is `partial`.
+- **Startup.** Run keys, Startup folders, tasks, services, root certificates (not Windows' own AuthRoot list),
+  `authorized_keys`, extensions of Chrome, Edge, Brave, Chromium and Firefox. The registry of a person who is signed out is
+  not loaded: that is `partial` (`user_signed_out`), unless the load and unload times in Windows' profile list, which only an
+  administrator can change, are both older than 30 days. A missing `NTUSER.DAT` is `unreadable`. `NTUSER.MAN`, which replaces a person's
+  registry, is a `persist.new_startup` in every scan. The Startup folders are the usual ones and those that `User Shell Folders` and
+  `Shell Folders` name (`Startup` and `Common Startup`, for this computer and for each loaded registry), with that person's variables, never SYSTEM's. A moved
+  one is an item; a network path or an unknown variable is not opened and is `unreadable` too. A Run value that is listed but cannot be
+  read by its name (a null character in it) is a `persist.new_startup` in every scan, and `unreadable`. Values are read by type, with
+  limits on size, number and time. A task in Windows' own list (`TaskCache`) that is not shown to SYSTEM is an item, and `unreadable`.
+  One step that fails ends none of the others. Network paths and links are never followed. Files that startup items name are read for their signature only. Every link, cloud file, and limit on items
+  or bytes is a gap with its reason; so is a line of `authorized_keys` that is no comment and gives no key (`unreadable`). A Run value, task or service is identified by its command, not by the program's contents, or every
+  update would make it new.
+- **Report limits.** At most 200 findings, 60 of a check and 40 of `evt.rule`. `malware.detected` comes first and has no limit of its own. Then
+  each area has room for its 20 most severe findings (at most 10 of one person); the rest goes to the most severe of
+  all areas, this computer's before a person's, and at most 40 of one person while others still have some.
+- **Settings.** `config.wide_listener` covers TCP ports up to 49151. `config.auto_updates_off` is the policy or a disabled
+  service.
+- **Malware.** `Start-MpScan`: QuickScan at level 2 (at most 40 minutes), FullScan at level 3 (at most 90); then the
+  detections as in §12.13. A scan that outlives its time is `partial` / `timeout`; Defender may still finish it. Defender
+  absent, passive or off is `unavailable`, and no scan is started. A detection only in files of `tools\` is left out,
+  and the number printed, by the rule and the function of §12.13.
+- **No YARA** (ADR-0025): Defender takes the rules file for a trojan and deletes it. The client knows the ID `yara` and ignores it,
+  as it does `clamav`, `lynis` and `trivy`; there is no area `yara`, so no `cover` line for it.
+- **Events** (at most 25 minutes; runs first at level 3, its `cover` line stays last): Hayabusa on the live logs, window 7 days, rules from `high` up. Its `emergency` is sent
+  as `critical`. Before it runs, the age of the oldest record is read of Security, System, Application, `Windows PowerShell` and
+  `Microsoft-Windows-PowerShell/Operational`, and of the Defender, Sysmon and PowerShell 7 logs where they exist. Less than 6 days, or
+  empty where a log never is, is `log_short`; turned off, or missing where every Windows has it, is `no_log`, a real gap. The progress
+  text names the shortest log and how many days it goes back; the report does not. Known limits: the age of other logs that a few
+  rules read (CodeIntegrity, BITS, DNS client and so on) is not checked; and a log that was made smaller or flooded, which an
+  ordinary user can probably do to the PowerShell log, leaves no event 104, so `log_short` is then the only trace. That is why the
+  note is always shown and settles no `evt.rule` finding.
+- **Tools.** The hash of every unpacked file is a constant too, not recorded at unpacking: size and SHA-256 of each, the
+  folder's permissions, and that nothing else is in it, are checked before every start. Only the named files are taken out
+  of an archive. CPU priority is Idle; the disk priority is left as it is. RemoteHound never adds an antivirus exclusion: a
+  tool the antivirus blocks is `failed`. An area whose tool could not be used is `skipped` with the reason.
+
+| Tool | Version | x64: size, SHA-256 | arm64: size, SHA-256 |
+|---|---|---|---|
+| Hayabusa, live-response package | 4.5.1 (2026-12-02; 4.5.2 changed its license from AGPL-3.0 to RPL-1.5) | 7689948, `061f1836b85c0d0fea5e6b86256d3eb002857cd057b746b3aade9cf05accd6d3` | 7323197, `1bdf5ac9db106588ded60ce7d2654a01946acbbbc3a3d323d342026502a39577` |
 
 ## 13. SSH sign-in with certificates (ADR-0012)
 

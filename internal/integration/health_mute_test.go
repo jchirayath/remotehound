@@ -175,4 +175,69 @@ func TestHealthMuteOneFinding(t *testing.T) {
 	}
 }
 
+// A mute hides a whole rule, and a scan rule stands for every finding of the
+// device's scans: muting one would silence new findings too, and people who may
+// edit the device may not read them. So nobody can, admins included, and a
+// mute that is stored all the same hides nothing (ADR-0025).
+func TestScanFindingsCannotBeMuted(t *testing.T) {
+	h := start(t)
+	ops, lab := newGroup(t, h, "Ops"), newGroup(t, h, "Lab")
+	ada := enrollTaskDevice(t, h, ops, "ada-laptop", "agent v2 os=linux ver=2 tasks=catalog")
+	lab1 := enrollTaskDevice(t, h, lab, "lab-box", "")
+	// One high finding and an area that was not looked at: both scan rules stand.
+	if err := h.app.Store.Update(func(st *model.State) error {
+		for _, id := range []string{ada.id, lab1.id} {
+			st.DeviceScans[id] = &model.DeviceScan{DeviceID: id, Reports: []model.ScanReport{{RunID: "run_x", Level: 1, CollectedAt: time.Now().UTC(), Ended: true,
+				Coverage: []model.ScanCover{{Area: "signin", Status: "unavailable", Reason: "no_log"}},
+				Findings: []model.ScanFinding{{ID: "account.new_admin", Subject: "eve"}}}}}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var op, viewer struct{ Data struct{ ID string } }
+	h.do("POST", "/api/v1/users", map[string]any{"email": "op@example.com", "role": "operator", "group_ids": []string{ops}}, 201, &op)
+	h.do("POST", "/api/v1/users", map[string]any{"email": "viewer@example.com", "role": "viewer", "group_ids": []string{ops}}, 201, &viewer)
+	asOp, asViewer := h.as(op.Data.ID), h.as(viewer.Data.ID)
+	standing := func(when string) {
+		t.Helper()
+		var rep healthRep
+		h.do("GET", "/api/v1/devices/"+ada.id+"/health", nil, 200, &rep)
+		n := 0
+		for _, i := range rep.Data.Issues {
+			if i.Rule == "scan_findings" || i.Rule == "scan_incomplete" {
+				n++
+			}
+		}
+		if n != 2 || rep.Data.Status != "warning" || len(rep.Data.Muted) != 0 {
+			t.Fatalf("%s: %+v", when, rep.Data)
+		}
+	}
+	standing("before")
+	for _, rule := range []string{"scan_findings", "scan_incomplete"} {
+		body := map[string]any{"rule": rule}
+		h.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", body, 409, nil)
+		asOp.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", body, 409, nil)
+		asViewer.do("POST", "/api/v1/devices/"+ada.id+"/health/mutes", body, 403, nil)
+		asOp.do("POST", "/api/v1/devices/"+lab1.id+"/health/mutes", body, 404, nil)
+	}
+	if n := auditCount(h, "device.health_mute", "device:"+ada.id); n != 0 {
+		t.Errorf("%d refused mutes audited as done", n)
+	}
+	standing("after the refused mutes")
+	if err := h.app.Store.Update(func(st *model.State) error {
+		m := model.HealthMute{Level: "critical", By: "x", At: time.Now(), Until: time.Now().AddDate(0, 0, 90)}
+		dh := st.DeviceHealth[ada.id]
+		if dh == nil {
+			dh = &model.DeviceHealth{DeviceID: ada.id}
+			st.DeviceHealth[ada.id] = dh
+		}
+		dh.Muted = map[string]model.HealthMute{"scan_findings": m, "scan_incomplete": m}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing("with a stored mute")
+}
+
 func ptrTo[T any](v T) *T { return &v }

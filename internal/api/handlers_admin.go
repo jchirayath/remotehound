@@ -26,6 +26,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/model"
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/rollout"
+	"github.com/jchirayath/remotehound/internal/secscan"
 	"github.com/jchirayath/remotehound/internal/stepup"
 )
 
@@ -890,6 +891,7 @@ func (s *Server) toSettingsView(st model.Settings) settingsView {
 	if st.ClientUpdatesCanaries == nil {
 		st.ClientUpdatesCanaries = []string{}
 	}
+	st.SecurityScanLevel, st.SecurityScanTools = secscan.DefaultLevel(&st), secscan.Allowed(&st)
 	gs := geo.Status{Enabled: st.GeoEnabled, State: "off", Files: []geo.File{}}
 	if s.Geo != nil {
 		gs = s.Geo.Status()
@@ -946,6 +948,9 @@ type settingsPatch struct {
 	PostureCollect       *bool     `json:"posture_collect"`
 	PostureIntervalHours *int      `json:"posture_interval_hours"`
 	PostureIgnore        *[]string `json:"posture_ignore"`
+	// Security scan (ADR-0025).
+	SecurityScanLevel *int      `json:"security_scan_level"`
+	SecurityScanTools *[]string `json:"security_scan_tools"`
 	// IP location (internal/geo).
 	GeoEnabled *bool `json:"geo_enabled"`
 	GeoCity    *bool `json:"geo_city"`
@@ -1034,6 +1039,19 @@ func (p settingsPatch) validate(allowHTTP bool) error {
 	}
 	if p.PostureIntervalHours != nil && *p.PostureIntervalHours != 1 && *p.PostureIntervalHours != 6 && *p.PostureIntervalHours != 24 {
 		v.Add("/posture_interval_hours", "OUT_OF_RANGE", "Every 1, 6 or 24 hours.")
+	}
+	if p.SecurityScanLevel != nil && (*p.SecurityScanLevel < 1 || *p.SecurityScanLevel > len(secscan.Levels)) {
+		v.Add("/security_scan_level", "OUT_OF_RANGE", "1, 2 or 3.")
+	}
+	if p.SecurityScanTools != nil {
+		if len(*p.SecurityScanTools) > len(secscan.Tools) {
+			v.Add("/security_scan_tools", "TOO_MANY", "List each approved tool at most once.")
+		}
+		for i, id := range *p.SecurityScanTools {
+			if !slices.Contains(secscan.ToolIDs(), id) {
+				v.Add("/security_scan_tools/"+strconv.Itoa(i), "UNKNOWN", "Not an approved tool. One of: "+strings.Join(secscan.ToolIDs(), ", ")+".")
+			}
+		}
 	}
 	if p.PostureIgnore != nil {
 		if len(*p.PostureIgnore) > 50 {
@@ -1145,7 +1163,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	var changed []string
 	collectWas, updatesWere, autoWas := false, "", ""
 	actor := authz.ActorFrom(r.Context())
-	var postureWas string
+	var postureWas, scanWas string
 	var geoWas [2]bool
 	var ruleWas string
 	err = s.Store.Update(func(st *model.State) error {
@@ -1356,6 +1374,13 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		if p.PostureIgnore != nil {
 			set("posture_ignore", func() { x.PostureIgnore = sortedUnique(*p.PostureIgnore) })
 		}
+		scanWas = scanRule(x)
+		if p.SecurityScanLevel != nil {
+			set("security_scan_level", func() { x.SecurityScanLevel = *p.SecurityScanLevel })
+		}
+		if p.SecurityScanTools != nil { // an empty list stays one: no tools (nil would allow all)
+			set("security_scan_tools", func() { x.SecurityScanTools = nonNil(sortedUnique(*p.SecurityScanTools)) })
+		}
 		ints := []struct {
 			name string
 			in   *int
@@ -1406,6 +1431,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if is := postureRule(&out); is != postureWas { // what quarantines a device
 		attrs["posture_before"], attrs["posture_after"] = postureWas, is
+	}
+	if is := scanRule(&out); is != scanWas { // what a scan may install on devices
+		attrs["security_scan_before"], attrs["security_scan_after"] = scanWas, is
 	}
 	if p.PublicLinks != nil && !out.PublicLinks {
 		// Off stops every public link at once; the sweep records each end.
@@ -1657,6 +1685,17 @@ func (s *Server) settingsStepUp(w http.ResponseWriter, r *http.Request, p settin
 	if postureRule(&pnext) != postureRule(&cur) {
 		auth = true
 	}
+	// How deep scans go and what they may install (ADR-0025).
+	snext := cur
+	if p.SecurityScanLevel != nil {
+		snext.SecurityScanLevel = *p.SecurityScanLevel
+	}
+	if p.SecurityScanTools != nil {
+		snext.SecurityScanTools = nonNil(sortedUnique(*p.SecurityScanTools))
+	}
+	if scanRule(&snext) != scanRule(&cur) {
+		auth = true
+	}
 	toRequired := false
 	if p.StepUpPolicy != nil && *p.StepUpPolicy != cur.StepUp() {
 		auth = true
@@ -1816,6 +1855,20 @@ func lastingEntryFor(a netip.Addr, profile string, st *model.State) bool {
 func postureRule(x *model.Settings) string {
 	return "collect=" + strconv.FormatBool(x.PostureCollect) + " every_hours=" + strconv.Itoa(x.PostureIntervalHours) +
 		" ignore=" + strings.Join(x.PostureIgnore, ",")
+}
+
+// scanRule does the same for the security scan settings.
+func scanRule(x *model.Settings) string {
+	return "level=" + strconv.Itoa(secscan.DefaultLevel(x)) + " tools=" + strings.Join(secscan.Allowed(x), ",")
+}
+
+// refusedStatus is the HTTP status of a typed error (0: none).
+func refusedStatus(err error) int {
+	var e *apierr.Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
 }
 
 // sortedUnique sorts and de-duplicates a list of names.

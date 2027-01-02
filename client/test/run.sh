@@ -3,6 +3,10 @@
 #
 #   sh client/test/run.sh            run everything with every shell found
 #   RH_SHELLS="sh dash" sh client/test/run.sh
+#   RH_PART=scan | RH_PART=rest      only the security scan's tests (about half of the time) | all but those.
+#                                    Together they are everything; CI runs them side by side.
+# Copies can run side by side, e.g. one for each shell (RH_SHELLS=sh, RH_SHELLS=bash, ...): each has its own
+# folder and ports. To stop one, kill its PID; a pkill by name stops the others too.
 #
 # (a) syntax: sh -n / dash -n / bash -n / zsh-as-sh -n on bootstrap.sh and the
 #     tunnel.sh / uninstall.sh it writes (extracted from their heredocs)
@@ -33,6 +37,7 @@
 # (f2) passkey sign-in (login.sh): remotehound-login, the option, the watchdog, uninstall
 # (g) device health (inventory.sh): the read-only system.inventory task
 # (h) error log summary (logs.sh): the read-only logs.errors task
+# (i2) security scan (scan.sh): the security.scan task at levels 1, 2 and 3
 # (j) more services (services.sh): remotehound-services (with --public), the watchdog's svc= and -R,
 #     and the same inputs as the Windows client giving the same services.conf, svc= and -R
 # Result lines are "PASS @feature:enroll <name>" / "FAIL ..." (tasks: @feature:tasks).
@@ -40,10 +45,11 @@ set -u
 LC_ALL=C; export LC_ALL
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(dirname "$HERE")
-BS="$CLIENT/bootstrap.sh"
-PS="$CLIENT/bootstrap.ps1"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/rh test.XXXXXX")     # the space is deliberate
 WORK=$(cd "$WORK" && pwd)                              # canonical, as the scripts see it
+# What is tested is a copy made now, so an edit during the run cannot make half the checks see other files.
+mkdir "$WORK/client" && cp "$CLIENT/bootstrap.sh" "$CLIENT/bootstrap.ps1" "$CLIENT/update-unpack.sh" "$WORK/client/" || exit 1
+CLIENT="$WORK/client"; BS="$CLIENT/bootstrap.sh"; PS="$CLIENT/bootstrap.ps1"
 SERVER_PID=""; KNOCK_PID=""
 PASSES=0; FAILS=0; ENDED=0
 
@@ -74,6 +80,7 @@ extract() { sed -n "/<<'$2'/,/^$2\$/p" "$1" | sed '1d;$d'; }
 . "$HERE/inventory.sh"                                 # inventory_setup, inventory_suite (@feature:health)
 . "$HERE/logs.sh"                                      # logs_setup, logs_suite (logs.errors)
 . "$HERE/posture.sh"                                   # posture_setup, posture_suite (security.posture)
+. "$HERE/scan.sh"                                      # scan_setup, scan_suite (security.scan)
 . "$HERE/services.sh"                                  # services_setup_stubs, services_suite (@feature:services)
 
 # wait_pid PID TENTHS: wait for a background job with a timeout; returns its status
@@ -90,6 +97,7 @@ wait_pid() {
 # SHELLS check the syntax, RUNSHELLS run the scripts. On a Mac dash only checks the syntax (owner's decision, 2026-12-04):
 # macOS 26's /bin/dash itself crashes now and then when it starts a program, so a random check failed. Macs run the
 # client with bash, and CI runs everything with dash on Linux, where it does not crash.
+case ${RH_PART:-} in ''|scan|rest) ;; *) echo "RH_PART: scan, rest or nothing, not '$RH_PART'" >&2; ENDED=1; exit 2 ;; esac
 if [ -n "${RH_SHELLS:-}" ]; then SHELLS=$RH_SHELLS; RUNSHELLS=$SHELLS
 else
   SHELLS=sh; RUNSHELLS=sh
@@ -120,7 +128,7 @@ tcheck "syntax: remotehound-tasks heredoc extracted" test -s "$WORK/remotehound-
 lcheck "syntax: remotehound-login heredoc extracted" test -s "$WORK/remotehound-login"
 scheck "syntax: remotehound-services heredoc extracted" test -s "$WORK/remotehound-services"
 for s in $SHELLS; do
-  for f in "$BS" "$HERE/../update-unpack.sh" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login" "$WORK/remotehound-services"; do
+  for f in "$BS" "$CLIENT/update-unpack.sh" "$WORK/tunnel.sh" "$WORK/uninstall.sh" "$WORK/remotehound-tasks" "$WORK/remotehound-login" "$WORK/remotehound-services"; do
     check "syntax: $s -n $(basename "$f")" $(shcmd "$s") -n "$f"
   done
 done
@@ -133,14 +141,14 @@ check "placeholders: bootstrap.sh has each placeholder exactly once" \
     -a "$(grep -c '__RH_UPDATE__' "$BS")" = 1 -a "$(grep -c '__RH_UPDATE_KEYS__' "$BS")" = 1
 # Enrolled devices refuse a client.update over 196608 bytes (MAX_UPDATE). The server sends it packed (update-unpack.sh,
 # enroll.UpdateScript); packupd does the same here.
-packupd() { cat "$HERE/../update-unpack.sh"; gzip -9c "$1" | base64 | tr -d '\n' | fold -w 64; echo; }   # packupd FILE
+packupd() { cat "$CLIENT/update-unpack.sh"; gzip -9c "$1" | base64 | tr -d '\n' | fold -w 64; echo; }   # packupd FILE
 packupd "$BS" >"$WORK/packed.sh"
-check "size: the packed client.update fits enrolled devices ($(wc -c <"$WORK/packed.sh" | tr -d ' ') of 196608 bytes)" \
-  test "$(wc -c <"$WORK/packed.sh")" -le 196608
+check "size: the packed client.update fits enrolled devices ($(wc -c <"$WORK/packed.sh" | tr -d ' ') of 196608 bytes; the tests stop at 90%)" \
+  test "$(wc -c <"$WORK/packed.sh")" -le 176947
 check "safety: bootstrap.sh never uses eval" sh -c "! grep -En '(^|[;&|[:space:]])eval[[:space:]]' '$BS'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck: bootstrap.sh" shellcheck -s sh -S warning "$BS"
-  check "shellcheck: update-unpack.sh" shellcheck -s sh -S warning "$HERE/../update-unpack.sh"
+  check "shellcheck: update-unpack.sh" shellcheck -s sh -S warning "$CLIENT/update-unpack.sh"
   check "shellcheck: tunnel.sh" shellcheck -s sh -S warning "$WORK/tunnel.sh"
   check "shellcheck: knock.sh" shellcheck -s bash -S warning "$WORK/knock.sh"
   tcheck "shellcheck: remotehound-tasks" shellcheck -s sh -S warning "$WORK/remotehound-tasks"
@@ -289,7 +297,7 @@ b = json.loads(p["raw"])
 assert b["hostname"] == host, (b["hostname"], host)
 assert b["public_key"] == open(pubf).read().strip(), "public key differs from id_ed25519.pub"
 assert b["services"] == [{"kind": "ssh", "remote_port": 22}, {"kind": "vnc", "remote_port": 5900}], b["services"]
-assert b["client_version"] == "17" and b["os"] in ("macos", "linux")
+assert b["client_version"] == "18" and b["os"] in ("macos", "linux")
 # Tests run unprivileged: a per-user install, reported with this account's name.
 import getpass
 assert b["install_scope"] == "user" and b["install_user"] == getpass.getuser(), (b["install_scope"], b["install_user"])
@@ -341,8 +349,10 @@ services_setup_stubs
 inventory_setup
 logs_setup
 posture_setup
+scan_setup
 
 for s in $RUNSHELLS; do
+  if [ "${RH_PART:-}" = scan ]; then tasks_suite "$s"; scan_suite "$s"; continue; fi      # (tasks_suite: only its setup)
   T="$WORK/$s home"; D="$T/remotehound"; O="$WORK/$s.out"
   # -- happy path, with a hostile hostname --------------------------------
   EVIL=$(printf 'evil"host\\name$(id)`x`;\nline2\033[31m')
@@ -359,7 +369,7 @@ for s in $RUNSHELLS; do
     grep -qx 'RH_SSH_HOST=rh.test.invalid' '$D/device.conf' &&
     grep -qx 'RH_SSH_PORT=2222' '$D/device.conf' &&
     grep -qx 'RH_FORWARDS=22:localhost:22 5900:localhost:5900' '$D/device.conf' &&
-    grep -qx 'RH_CLIENT_VERSION=17' '$D/device.conf'"
+    grep -qx 'RH_CLIENT_VERSION=18' '$D/device.conf'"
   check "[$s] files: known_hosts holds the pinned line" \
     sh -c "grep -Eqx '\[rh\.test\.invalid\]:2222 ssh-ed25519 AAAA[A-Za-z0-9+/]+' '$D/known_hosts' && test \$(wc -l <'$D/known_hosts') -eq 1"
   check "[$s] files: private key mode 600" perm "$D/id_ed25519" "-rw-------"
@@ -387,7 +397,7 @@ for s in $RUNSHELLS; do
     grep -Eq '^    Computer:    evilhostnameidxline231m, (macOS|Linux) ' '$O' &&
     grep -qxF '    Public IP:   203.0.113.7 (as the server sees it)' '$O' &&
     grep -qxF '    Server:      $BASE' '$O' && grep -qxF '    SSH tunnel:  rh.test.invalid:2222' '$O' &&
-    grep -Eq '^    Client:      RemoteHound script v17, OpenSSH_' '$O' &&
+    grep -Eq '^    Client:      RemoteHound script v18, OpenSSH_' '$O' &&
     grep -qF '    Install:     this user only (not root' '$O'"
   check "[$s] diagnostics: a different address at redeem is shown" has "$O" "Public IP as the server sees it now: 127.0.0.1 (the script was fetched from 203.0.113.7)"
   check "[$s] diagnostics: the code is never printed" hasnt "$O" k7q2mx
@@ -650,7 +660,7 @@ EOF
     grep -qxF 'UserKnownHostsFile=\"$W/known_hosts\"' \"\$a\" && grep -qxF '$W/id_ed25519' \"\$a\" &&
     grep -qx '22:localhost:22' \"\$a\" && grep -qx '5900:localhost:5900' \"\$a\" &&
     grep -qx '$DEV2@rh.test.invalid' \"\$a\" && grep -qx 'agent' \"\$a\" && grep -qx 'v2' \"\$a\" &&
-    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=17' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
+    grep -Eqx 'os=(macos|linux)' \"\$a\" && grep -qx 'ver=18' \"\$a\" && grep -Eqx 'host=[A-Za-z0-9._-]+' \"\$a\" &&
     grep -qx 'services=ssh:22,vnc:5900' \"\$a\" && grep -qx 'tasks=off' \"\$a\""
   if [ "$(uname -s)" = Darwin ]; then
     check "[$s] watchdog (macOS): model, console user and macOS version facts" sh -c "
@@ -968,7 +978,7 @@ EOF
   REQS=$(wc -l <"$WORK/requests.jsonl" | tr -d ' ')
   RH_TEST_MODE=1 RH_TEST_DIR="$UD" $(shcmd "$s") "$WORK/update-$s.full" >"$O.upd" 2>&1; RC=$?
   tcheck "[$s] update mode: exit 0, one line, no HTTP, no enrollment steps" sh -c "
-    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v17); (test mode) would restart the tunnel.\$' '$O.upd' &&
+    test $RC = 0 && grep -q '^RemoteHound client updated in $U (script v18); (test mode) would restart the tunnel.\$' '$O.upd' &&
     test \$(wc -l <'$O.upd') -eq 1 && test \"\$(wc -l <'$WORK/requests.jsonl' | tr -d ' ')\" = '$REQS'"
   tcheck "[$s] update mode: tunnel.sh, knock.sh, remotehound-tasks and uninstall.sh rewritten (700)" sh -c "
     cmp -s '$U/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$U/remotehound-tasks' '$WORK/remotehound-tasks' && cmp -s '$U/uninstall.sh' '$WORK/uninstall.sh' &&
@@ -1059,11 +1069,16 @@ EOF
   posture_suite "$s"
 
   # ---------------------------------------------------------------------------
+  # (i2) security scan: the security.scan task (scan.sh)
+  # ---------------------------------------------------------------------------
+  [ "${RH_PART:-}" = rest ] || scan_suite "$s"
+
+  # ---------------------------------------------------------------------------
   # (j) more services: remotehound-services and the watchdog's svc= (services.sh)
   # ---------------------------------------------------------------------------
   services_suite "$s"
 done
 
 echo
-echo "passed: $PASSES  failed: $FAILS"; ENDED=1
+echo "passed: $PASSES  failed: $FAILS${RH_PART:+  (only the part \"$RH_PART\")}"; ENDED=1
 [ "$FAILS" -eq 0 ]

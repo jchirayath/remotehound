@@ -188,8 +188,40 @@ func TestCapKeepsManualFindings(t *testing.T) {
 		fs = append(fs, model.PostureFinding{Key: fmt.Sprint(i), Reason: ReasonThreat})
 	}
 	mark(p, fs, now)
-	if len(p.Findings) != maxFindings || p.Findings[0].Reason != ReasonManual || p.Findings[len(p.Findings)-1].Key != fmt.Sprint(2*maxFindings-1) {
-		t.Fatalf("%d findings, first %+v", len(p.Findings), p.Findings[0])
+	if len(p.Findings) != maxFindings || p.Findings[0].Reason != ReasonManual || p.Findings[maxFindings-2].Key != fmt.Sprint(2*maxFindings-1) ||
+		p.Findings[maxFindings-1].Reason != ReasonMore || len(p.Findings[maxFindings-1].More) != 2*maxFindings-(maxFindings-2) {
+		t.Fatalf("%d findings, first %+v, last %+v", len(p.Findings), p.Findings[0], p.Findings[len(p.Findings)-1])
+	}
+}
+
+// More detections than are listed: one entry stands for the rest, and one
+// Clear acknowledges them all.
+func TestOneClearCoversABatch(t *testing.T) {
+	var ts []model.PostureThreat
+	for i := range 200 { // the most one scan reports
+		ts = append(ts, model.PostureThreat{Source: "clamav", Name: fmt.Sprintf("Evil-%d", i), State: "unknown"})
+	}
+	p := &model.DevicePosture{DeviceID: "d"}
+	added, entered := RecordScan(p, ts, model.Settings{}, now)
+	last := p.Findings[len(p.Findings)-1]
+	if !entered || len(added) != 200 || len(p.Findings) != maxFindings || last.Reason != ReasonMore || last.Note != "+151 more detections. Clear acknowledges them too." {
+		t.Fatalf("entered %v, %d added, %d listed, last %+v", entered, len(added), len(p.Findings), last)
+	}
+	if n := findingNames(added); len(n) != maxNames+1 || n[maxNames] != "+180 more" {
+		t.Errorf("names: %v", n)
+	}
+	if again, _ := RecordScan(p, ts, model.Settings{}, now); len(again) != 0 {
+		t.Errorf("%d found again as new", len(again))
+	}
+	if n := findingNames(Clear(p, "usr_1", now)); n[len(n)-1] != "+180 more" {
+		t.Errorf("acknowledged: %v", n)
+	}
+	if again, entered := RecordScan(p, ts, model.Settings{}, now.Add(time.Hour)); entered || len(again) != 0 || p.State != model.PostureClear {
+		t.Errorf("after one Clear: %d new, state %q", len(again), p.State)
+	}
+	// The acknowledgment of a detection without a time still expires.
+	if _, entered := RecordScan(p, ts, model.Settings{}, now.Add(AckUntimedFor)); !entered {
+		t.Error("acknowledged forever")
 	}
 }
 

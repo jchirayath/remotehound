@@ -18,6 +18,7 @@
  * where a catalog task fixes it (prefilled Run dialog), the latest inventory facts and the history.
  * Security posture (ADR-0015), on the Health tab: GET /devices/{id}/posture; admins (device.posture)
  * POST /posture/clear {note} (passkey every time, via lib/api.js) and /posture/quarantine {note}.
+ * Security scan (ADR-0025), on the Health tab, admins only (device.scan): device-scan.js.
  * A device at risk shows a banner, and Connect is refused; admins may "Connect anyway"
  * (posture_override: true, passkey every time).
  * Connections tab (ADR-0016): the timeline and list of connections (device-connections.js; ?range=).
@@ -45,6 +46,7 @@ import { countryName } from '../lib/geo-rules.js'
 import { passkeyCard } from './device-passkey.js'
 import { loadLoginMoves, loginMoveBanners } from './device-login-move.js'
 import { reinstallCard } from './device-reinstall.js'
+import { scanSection } from './device-scan.js'
 import { extraServicesSection } from './device-extra-services.js'
 import { terminalSection } from './device-terminal.js'
 import { publicLinksController } from './device-public-links.js'
@@ -777,7 +779,9 @@ export default function render(ctx) {
   function healthTab(panel) {
     const posture = h('div', { class: 'posture' })
     const region = h('div', { class: 'health' })
-    append(panel, posture, region)
+    const scan = can('device.scan') ? h('div', { class: 'scan' }) : null
+    append(panel, posture, scan, region)
+    if (scan) scanSection(scan, device, ctx.signal)
     load(posture, {
       load: () => api.get(`${path}/posture`, null, { signal: ctx.signal }).then(r => r.data),
       render: (rep) => postureCards(rep),
@@ -798,7 +802,7 @@ export default function render(ctx) {
             onClick: () => openRunDialog({ ...fixRunOptions(fx, device.id), onSaved: () => toast('Task started; the health updates after the next inventory', { tone: 'success' }) }) })
           : h('p', { class: 'muted health-issue__why' }, `A task can fix this, but not on this device now: ${fx.why}`)
       }
-      const mute = can('device.update') && !String(is.rule).startsWith('posture_')
+      const mute = can('device.update') && !/^(posture|scan)_/.test(String(is.rule))
         ? button({ label: 'Mute', icon: 'domain.action.mute', size: 'sm', variant: 'ghost',
           onClick: async () => {
             if (!(await confirmDialog({ title: `Mute “${is.title}” on ${device.name}?`, body: 'It stops counting toward this device’s health and the health mails for 90 days. It shows again after that, or sooner if it gets worse, and anyone who can edit the device can unmute it.', confirmLabel: 'Mute' }))) return

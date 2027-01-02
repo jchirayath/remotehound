@@ -794,7 +794,7 @@ paths:
   /api/v1/devices/{id}/health/mutes:
     post:
       tags: [devices, health]
-      summary: "Mute one finding the device has now, for `days` (default 90, at most 365): it moves from issues to muted, stops counting toward the status, the Needs attention lists and the health mails, and shows again on its own if it gets worse than when it was muted. The posture_* findings cannot be muted (the posture card's admin + passkey flow). Audited device.health_mute."
+      summary: "Mute one finding the device has now, for `days` (default 90, at most 365): it moves from issues to muted, stops counting toward the status, the Needs attention lists and the health mails, and shows again on its own if it gets worse than when it was muted. The posture_* findings cannot be muted (the posture card's admin + passkey flow), nor can the scan_* ones (a mute would hide new scan findings too). Audited device.health_mute."
       parameters: [ { $ref: "#/components/parameters/Id" } ]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rule], additionalProperties: false, properties: { rule: { type: string, description: "a HealthIssue rule" }, days: { type: integer, minimum: 1, maximum: 365, default: 90, description: "how long the mute lasts; the finding shows again after it" } } } } } }
       responses:
@@ -802,7 +802,7 @@ paths:
         "400": { description: "VALIDATION_FAILED (no rule, an unknown rule, days outside 1-365, or another field)" }
         "403": { description: AUTH_FORBIDDEN (viewers) }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
-        "409": { description: "HEALTH_MUTE_REFUSED (the device does not have that finding now, or it is a posture_* finding)" }
+        "409": { description: "HEALTH_MUTE_REFUSED (the device does not have that finding now, or it is a posture_* or scan_* finding)" }
         "503": { description: SERVICE_UNAVAILABLE }
   /api/v1/devices/{id}/health/mutes/{rule}:
     delete:
@@ -850,6 +850,25 @@ paths:
         "400": { description: VALIDATION_FAILED }
         "403": { description: "AUTH_FORBIDDEN, STEPUP_REQUIRED or STEPUP_NO_PASSKEY" }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+  # Security scan (ADR-0025). device.scan: admins only, group-scoped (404 for another group's device, then 403).
+  # A scan is started with POST /api/v1/tasks/schedules, task security.scan (action task.run).
+  /api/v1/devices/{id}/scan:
+    get:
+      tags: [devices, health]
+      summary: "The device's current security.scan findings (those of the latest report, and earlier ones it did not check again), the latest report, and a summary of the last 5 (device.scan: admins). Findings hold user names, addresses and file paths."
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      responses:
+        "200": { description: scan, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceScan" } } } } } }
+        "403": { description: AUTH_FORBIDDEN (you can see the device but are not an admin) }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/security-scan/catalog:
+    get:
+      tags: [devices, tasks]
+      summary: "The scan levels (what each adds, its time limit, what it may install) and the approved tools (device.scan: admins)"
+      responses:
+        "200": { description: levels and tools, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/ScanCatalog" } } } } } }
+        "403": { description: AUTH_FORBIDDEN }
   # Connection history (ADR-0016). device.read, group-scoped (another group's device is 404, and the
   # fleet view leaves it out).
   /api/v1/devices/{id}/timeline:
@@ -1403,6 +1422,8 @@ components:
         posture_collect: { type: boolean, default: false, description: "ADR-0015: keep a read-only security.posture schedule on every device that can run it. Turning it on creates the schedule and runs it once now; off ends it. Changing this and the next two is a dangerous action (settings.security)." }
         posture_interval_hours: { type: integer, enum: [1, 6, 24], default: 6, description: "how often the posture check runs" }
         posture_ignore: { type: array, maxItems: 50, default: [], items: { type: string, maxLength: 120 }, description: "exact threat names (as the device reports them, e.g. PUA:Win32/Presenoker) that never quarantine; they show as an info issue. Stored sorted without duplicates." }
+        security_scan_level: { type: integer, enum: [1, 2, 3], default: 1, description: "ADR-0025: the level of a security.scan started without one. Changing this and security_scan_tools is a dangerous action (settings.security)." }
+        security_scan_tools: { type: array, items: { type: string, enum: [clamav, lynis, yara, trivy, hayabusa] }, description: "the approved tools a security.scan may use and install (default: all). An empty list means none. Stored sorted without duplicates. Applies at once, also to runs already waiting." }
         health_offline_warn_days: { type: integer, minimum: 1, maximum: 365, description: "offline longer than this: warning (default 7)" }
         health_offline_crit_days: { type: integer, minimum: 1, maximum: 3650, description: "offline longer than this: critical (default 30; must exceed the warning days)" }
         health_disk_warn_pct: { type: integer, minimum: 1, maximum: 50, description: "free disk below this percent: warning (default 10)" }
@@ -1497,7 +1518,7 @@ components:
     Runtime: { type: object, properties: { version: { type: string }, commit: { type: string }, go_version: { type: string }, started_at: { type: string }, uptime_seconds: { type: integer }, goroutines: { type: integer }, heap_bytes: { type: integer }, log_level: { type: string }, auth_mode: { type: string }, store_path: { type: string }, store_recovered_from_backup: { type: boolean }, tunnels_online: { type: integer }, ssh_listen: { type: string } } }
     CatalogParam: { type: object, properties: { name: { type: string }, label: { type: string }, type: { type: string, enum: [enum, int, bool, string, secret, set], description: "set: a comma-separated subset of choices — every entry one of choices[].value, no duplicates, at most max_items, matching pattern (CLIENT_PROTOCOL §12.8)" }, enum: { type: array, items: { type: string } }, min: { type: integer }, max: { type: integer }, pattern: { type: string }, required: { type: boolean }, default: { type: string }, choices: { type: array, description: "set only: the allowed values in display order", items: { $ref: "#/components/schemas/CatalogChoice" } }, max_items: { type: integer, description: "set only: the most entries", example: 40 } } }
     CatalogChoice: { type: object, required: [value, label], properties: { value: { type: string, example: network-tools }, label: { type: string }, packages: { type: array, items: { type: string }, description: "software bundles: the package IDs the bundle installs" } } }
-    CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads, changes nothing (system.inventory, logs.errors)" }, admin_output: { type: boolean, description: "the output may contain personal data (log lines): only admins may run the task, and only those who may read logs see its output (logs.errors)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [software, platform, targeted, scripts], description: "console grouping (CLIENT_PROTOCOL §12.10); presentation only" }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux, windows] } }, at_least_one: { type: array, items: { type: string }, description: "at least one of these parameters must be non-empty (power.set, software.install)" }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, min_client: { type: object, additionalProperties: { type: integer }, description: "the first client version, per OS, that runs the task (system.inventory, logs.errors, security.posture); older clients are not eligible" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
+    CatalogTask: { type: object, properties: { read_only: { type: boolean, description: "reads, changes nothing (system.inventory, logs.errors)" }, admin_output: { type: boolean, description: "the output may contain personal data (log lines): only admins may run the task, and only those who may read logs see its output (logs.errors, security.scan)" }, name: { type: string, example: power.set }, title: { type: string }, description: { type: string }, tab: { type: string, enum: [software, platform, targeted, scripts], description: "console grouping (CLIENT_PROTOCOL §12.10); presentation only" }, level: { type: string, enum: [catalog, custom] }, os: { type: array, items: { type: string, enum: [macos, linux, windows] } }, at_least_one: { type: array, items: { type: string }, description: "at least one of these parameters must be non-empty (power.set, software.install)" }, idempotent: { type: boolean }, restarts: { type: boolean }, timeout_seconds: { type: integer, description: "security.scan: of level 1; GET /api/v1/security-scan/catalog has each level's" }, recurring: { type: boolean, description: "may be scheduled daily/weekly (user.add may not)" }, min_client: { type: object, additionalProperties: { type: integer }, description: "the first client version, per OS, that runs the task (system.inventory, logs.errors, security.posture, security.scan); older clients are not eligible" }, params: { type: array, items: { $ref: "#/components/schemas/CatalogParam" } } } }
     # TaskSchedule gains system: "health" for the schedule Settings → health_collect keeps, and "posture" for the one
     # posture_collect keeps (pause/stop answer 409 TASK_RUN_STATE).
     PostureBrief: { type: object, description: "security posture in lists (ADR-0015)", properties: { state: { type: string, enum: [at_risk, incomplete, ok, unknown], description: "incomplete: the latest report could not read the machine's detections (a threat probe failed, or its detections were refused), so it says nothing about threats" }, since: { type: string, format: date-time, description: "at_risk: when the quarantine began" }, checked_at: { type: string, format: date-time, description: "the latest report" } } }
@@ -1546,9 +1567,10 @@ components:
       type: object
       properties:
         key: { type: string, description: "source|name|state|last_unix for a threat" }
-        reason: { type: string, enum: [threat, manual, reenrolled] }
+        reason: { type: string, enum: [threat, manual, reenrolled, more], description: "more: detections beyond the 50 listed, as one entry; note says how many, and Clear acknowledges them too" }
         threat: { $ref: "#/components/schemas/PostureThreat" }
         note: { type: string }
+        more: { type: array, maxItems: 350, items: { type: string }, description: "with reason more: the keys of those detections" }
     DevicePosture:
       type: object
       properties:
@@ -1562,11 +1584,115 @@ components:
         cleared_by: { type: string, description: "user ID of the admin who last cleared it" }
         latest: { allOf: [ { $ref: "#/components/schemas/PostureReport" } ], nullable: true }
         history: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/PostureReport" } }
+    ScanCounts: { type: object, description: "findings per severity (always all five)", properties: { critical: { type: integer }, high: { type: integer }, medium: { type: integer }, low: { type: integer }, info: { type: integer } } }
+    ScanFinding:
+      type: object
+      description: "one finding of a security.scan (CLIENT_PROTOCOL §12.15); title, why, fix and severity are the server's"
+      properties:
+        id: { type: string, description: "check ID", example: signin.new_source }
+        area: { $ref: "#/components/schemas/ScanArea" }
+        severity: { type: string, enum: [critical, high, medium, low, info] }
+        title: { type: string }
+        why: { type: string }
+        fix: { type: string }
+        subject: { type: string, maxLength: 200, description: "what it is about, as the device sent it (printable ASCII): a user, an address, a path. Untrusted text." }
+        count: { type: integer, description: "left out when the device sent none" }
+        last_at: { type: string, format: date-time }
+        status: { type: string, enum: [new, existing, not_rechecked, resolved], description: "new: not among the findings known before the latest report (so all are, in the first one). existing: known before and found again. not_rechecked: an earlier scan found it and the latest did not check it fully; only in DeviceScan.findings. resolved: only in the resolved list" }
+        seen_at: { type: string, format: date-time, description: "when the server received the last report that had it; with not_rechecked, the date it was not checked again since" }
+    ScanArea: { type: string, enum: [malware, signin, account, persist, config, yara, vuln, events, harden], description: "yara and harden: macOS and Linux; vuln: Linux; events: Windows" }
+    ScanCoverage:
+      type: object
+      properties:
+        area: { $ref: "#/components/schemas/ScanArea" }
+        title: { type: string }
+        status: { type: string, enum: [ok, partial, unavailable, skipped] }
+        reason: { type: string, description: "^[a-z0-9_]{1,40}$; left out for ok. not_reported: the device sent no line for this area", example: not_allowed }
+        note: { type: boolean, description: "a limit that is normal on a healthy device (partial, with persist: user_signed_out; malware and yara: cloud_files, large_files, mounts_skipped; events: log_short; vuln and harden: top_only, only the most serious items are listed; and vuln with status skipped and reason unsupported_os: known vulnerabilities were not checked at all, because the tool does not support this system, so never show that as a clean result; the same reason in another area is a gap): show the reason, but it is no gap and does not make the scan incomplete" }
+    ScanReport:
+      type: object
+      properties:
+        run_id: { type: string }
+        collected_at: { type: string, format: date-time, description: "when the server received it" }
+        started_at: { type: string, format: date-time }
+        level: { type: integer, enum: [1, 2, 3] }
+        window_days: { type: integer }
+        baseline: { type: string, enum: [new, known], description: "new: the device recorded what it has now and judged nothing as new" }
+        run_status: { type: string, enum: [failed, timed_out, interrupted], description: "the run did not finish, so the report is never complete; left out for a finished run" }
+        findings: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/ScanFinding" }, description: "of this report alone, worst first; show DeviceScan.findings" }
+        coverage: { type: array, items: { $ref: "#/components/schemas/ScanCoverage" }, description: "every area of the level on this OS" }
+        tools: { type: array, items: { type: object, properties: { id: { type: string }, version: { type: string } } }, description: "approved tools this scan used" }
+        lynis_index: { type: integer, minimum: 0, maximum: 100 }
+        files: { type: integer, description: "files scanned" }
+        capped: { type: boolean, description: "findings were left out: by the device (more than 200, or too many of one check) or by the server (more than it stores). Such a report is never complete, even with every area ok. A list of packages or Lynis items cut to the most serious does not set it: that is the note top_only" }
+        ended: { type: boolean, description: "false: the report has no end line (cut short)" }
+        dropped: { type: array, items: { type: string }, description: "what the server refused, e.g. id:some.check for an unknown check" }
+    ScanRefusal:
+      type: object
+      properties:
+        run_id: { type: string }
+        at: { type: string, format: date-time }
+        level: { type: integer, enum: [1, 2, 3] }
+        run_status: { type: string, enum: [failed, timed_out, interrupted], description: "left out for a finished run" }
+        reason: { type: string, enum: [no_report, bad_head, two_heads, after_end, wrong_level], description: "no_report: no report line in the output. bad_head: it does not start with a valid head line. after_end: lines follow its end line" }
+    ScanSummary:
+      type: object
+      properties:
+        run_id: { type: string }
+        collected_at: { type: string, format: date-time }
+        level: { type: integer, enum: [1, 2, 3] }
+        state: { type: string, enum: [ok, findings, incomplete] }
+        complete: { type: boolean }
+        not_checked: { type: array, items: { type: string }, description: "areas this system can never have checked (skipped, with note true in ScanCoverage), e.g. vuln; left out when there are none. Say so beside ok: it is no clean result for them", example: [vuln] }
+        counts: { $ref: "#/components/schemas/ScanCounts" }
+    DeviceScan:
+      type: object
+      properties:
+        device_id: { type: string }
+        state: { type: string, enum: [none, ok, findings, incomplete], description: "none: no report yet (refused may still be set). findings: at least one current finding, of any severity (look at complete too). incomplete: no findings, but the latest report does not cover everything or a later one was refused, so it is not a clean result. ok: complete and no findings" }
+        complete: { type: boolean, description: "the latest run finished, every area is ok or has only a note (ScanCoverage.note), the end line arrived, nothing was refused or left out (ScanReport.capped) and no later report was refused; false with state none" }
+        checked_at: { type: string, format: date-time, description: "left out with state none" }
+        level: { type: integer, description: "of the latest report; 0 with state none" }
+        counts: { allOf: [ { $ref: "#/components/schemas/ScanCounts" } ], description: "of findings below" }
+        findings: { type: array, maxItems: 400, items: { $ref: "#/components/schemas/ScanFinding" }, description: "the current findings, worst first: those of the latest report, and those of earlier ones in an area no later scan checked fully (status not_rechecked), for at most 30 days, except malware.* findings, which stay until a scan settles them or an admin clears the device's posture. Never null" }
+        expired: { type: integer, description: "findings of earlier scans that no scan checked again for 30 days: they are in no list and no count, and are deleted after 90 days" }
+        compared_at: { type: string, format: date-time, description: "when the report before the latest was received; left out for the first" }
+        refused: { allOf: [ { $ref: "#/components/schemas/ScanRefusal" } ], description: "a report that came after the latest and was refused as a whole: what is shown is older than the last scan. Left out when there is none" }
+        latest: { allOf: [ { $ref: "#/components/schemas/ScanReport" } ], nullable: true }
+        resolved: { type: array, items: { $ref: "#/components/schemas/ScanFinding" }, description: "known before the latest report and gone now; only for checks it fully looked at" }
+        history: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/ScanSummary" }, description: "newest first, the latest included" }
+    ScanCatalog:
+      type: object
+      properties:
+        default_level: { type: integer, enum: [1, 2, 3], description: "Settings security_scan_level" }
+        levels:
+          type: array
+          items:
+            type: object
+            properties:
+              level: { type: integer, enum: [1, 2, 3] }
+              title: { type: string, example: Basic }
+              adds: { type: string, description: "what this level adds to the one below" }
+              installs: { type: string, description: "what it may install, for people; empty for level 1" }
+              tools: { type: array, items: { type: string }, description: "approved tool IDs this level adds" }
+              timeout_seconds: { type: integer, example: 900 }
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, enum: [clamav, lynis, yara, trivy, hayabusa] }
+              title: { type: string }
+              description: { type: string }
+              os: { type: array, items: { type: string, enum: [macos, linux, windows] }, description: "where it exists: clamav, lynis and yara on macOS and Linux, trivy on Linux, hayabusa on Windows. A device is never sent another system's tool" }
+              min_level: { type: integer, enum: [2, 3] }
+              license: { type: string }
+              allowed: { type: boolean, description: "Settings security_scan_tools allows it" }
     HealthBrief: { type: object, description: "device health in lists (ADR-0010)", properties: { status: { type: string, enum: [ok, info, warning, critical] }, issues: { type: integer, description: "issues at warning or worse" }, top: { type: string, description: "the worst issue's title" } } }
     HealthIssue:
       type: object
       properties:
-        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, macos_upgrade, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown, posture_incomplete] }
+        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, macos_upgrade, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown, posture_incomplete, scan_findings, scan_incomplete] }
         level: { type: string, enum: [info, warning, critical] }
         title: { type: string }
         reason: { type: string }
@@ -1668,6 +1794,8 @@ components:
         evaluated_at: { type: string, format: date-time }
     TaskTarget: { type: object, description: "exactly one of device_ids, set_id, group_id, tag; resolved at every occurrence (all: only the server's health schedule; refused here)", properties: { device_ids: { type: array, items: { type: string }, maxItems: 500 }, set_id: { type: string }, group_id: { type: string }, tag: { type: string, maxLength: 32 }, all: { type: boolean, readOnly: true, description: "every device; set only on the server's health collection schedule" } } }
     TaskWhen: { type: object, properties: { kind: { type: string, enum: [once, daily, weekly, every], description: "every: server schedules only (the posture schedule, ADR-0015); refused on create" }, every_hours: { type: integer, readOnly: true, description: "every: the interval" }, at: { type: string, format: date-time, description: "once: when (absent = now)" }, time_of_day: { type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "daily/weekly" }, weekday: { type: integer, minimum: 0, maximum: 6, description: "weekly; 0 = Sunday" }, timezone: { type: string, description: "IANA name, default UTC" }, window_minutes: { type: integer, minimum: 15, maximum: 10080, description: "how long offline devices may still get it (default: once 1440, recurring 120); later runs are missed" } } }
+    # security.scan params: level left out = Settings security_scan_level (filled in when created). tools left out =
+    # every tool Settings allows when the device fetches the run; present but empty = none; a list is cut to Settings.
     TaskScheduleInput: { type: object, required: [task, target], properties: { name: { type: string, maxLength: 80 }, task: { type: string, description: "a catalog name or 'script'" }, params: { type: object, additionalProperties: { type: string } }, secret: { type: string, writeOnly: true, description: "user.add password (8-128): sealed, delivered once, never returned" }, script_id: { type: string }, script_version: { type: integer, description: "default: latest" }, target: { $ref: "#/components/schemas/TaskTarget" }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer, minimum: 0, maximum: 1000, description: "devices at a time (0 = no limit)" }, stop_failure_pct: { type: integer, minimum: 0, maximum: 100, description: "pause the rollout when more than this % of finished runs failed (0 = never)" } } }
     TaskSchedule: { type: object, properties: { id: { type: string }, name: { type: string }, task: { type: string }, params: { type: object, additionalProperties: { type: string } }, has_secret: { type: boolean }, script_id: { type: string }, script_version: { type: integer }, script_sha256: { type: string }, target: { $ref: "#/components/schemas/TaskTarget" }, target_label: { type: string }, when: { $ref: "#/components/schemas/TaskWhen" }, concurrency: { type: integer }, stop_failure_pct: { type: integer }, state: { type: string, enum: [active, paused, finished] }, paused_reason: { type: string }, next_run_at: { type: string, nullable: true }, last_run_at: { type: string, nullable: true }, counts: { type: object, additionalProperties: { type: integer } }, created_by: { type: string }, created_at: { type: string }, updated_at: { type: string } } }
     TaskRun: { type: object, properties: { id: { type: string }, schedule_id: { type: string }, schedule_name: { type: string }, task: { type: string }, params: { type: object, additionalProperties: { type: string } }, device_id: { type: string }, device_name: { type: string }, status: { type: string, enum: [pending, sent, running, done, failed, timed_out, refused, interrupted, expired, skipped, missed, cancelled, not_eligible] }, reason: { type: string }, exit_code: { type: integer, nullable: true }, deadline: { type: string }, created_at: { type: string }, sent_at: { type: string, nullable: true }, fetched_at: { type: string, nullable: true }, finished_at: { type: string, nullable: true }, retry_of: { type: string }, has_output: { type: boolean }, output: { type: string, description: "GET /tasks/runs/{id} only; redacted. Replaced by a notice for custom scripts unless the caller may manage scripts, and for admin_output tasks (logs.errors) unless the caller may read logs" }, output_truncated: { type: boolean }, timeout_seconds: { type: integer, description: "How long the run may take once its device fetched it" }, device_online: { type: boolean, description: "Open runs only (pending, sent, running): whether the device has a live tunnel now" }, device_offline_since: { type: string, description: "Open runs on an offline device only: when its tunnel was last seen" }, over_time_limit: { type: boolean, description: "A running run past timeout_seconds since it was fetched, with no result yet (probably hung, or its result not yet delivered)" } } }

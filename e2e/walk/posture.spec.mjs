@@ -16,6 +16,7 @@ const AT_RISK = (id) => ({
     findings: [
       { key: 'clamav|Unix.Trojan.Mirai-1|active|1765000000', reason: 'threat', threat: { source: 'clamav', name: 'Unix.Trojan.Mirai-1', state: 'active', count: 1, last_at: now() } },
       { key: 'manual|1765000100', reason: 'manual', note: 'seen beaconing on the proxy' },
+      { key: 'more|1', reason: 'more', note: '+151 more detections. Clear acknowledges them too.', more: ['clamav|X|active|1765000000'] },
     ],
     latest: { collected_at: now(), run_id: 'run_e2epost01', av_product: 'ClamAV', clamd: 'on', av_sig_age_hours: 5, firewall: 'on', encryption: 'off',
       rkhunter_age_hours: 20, rkhunter_warnings: 2, threats_total: 1, window_days: 14, probe_errors: ['chkrootkit'],
@@ -56,7 +57,8 @@ test('@feature:posture Security posture card: at risk with findings, report, his
     const card = page.getByRole('region', { name: 'Security posture' })
     await expect(card).toContainText('At risk') // words, not only color
     const findings = card.getByRole('list', { name: 'Posture findings' })
-    await expect(findings.getByRole('listitem')).toHaveCount(2)
+    await expect(findings.getByRole('listitem')).toHaveCount(3)
+    await expect(findings).toContainText('+151 more detections')
     await expect(findings).toContainText('Unix.Trojan.Mirai-1 (ClamAV, active')
     await expect(findings).toContainText('Marked at risk by an admin: seen beaconing on the proxy')
     await expect(page.getByRole('region', { name: 'Open sessions' }).getByRole('button', { name: 'End' })).toBeVisible()

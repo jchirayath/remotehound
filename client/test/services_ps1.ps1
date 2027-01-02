@@ -364,7 +364,7 @@ Check 'lookups: tunnel.ps1 and remotehound-services.ps1 resolve A records with R
 
 # ---- the bootstrap: version, install, enrolment, uninstall ------------------------------------------
 $bsText = [IO.File]::ReadAllText($swBootstrap)
-Check "bootstrap: ClientVersion is 12" ($bsText -cmatch "\`$ClientVersion = '12'")
+Check "bootstrap: ClientVersion is 13" ($bsText -cmatch "\`$ClientVersion = '13'")
 $w = @($swAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-TextFile' -and $n.Extent.Text.Contains('$servicesPs1') }, $true))
 $inAdmin = $false
 if ($w.Count -eq 1) { $p = $w[0].Parent; while ($p) { if ($p -is [System.Management.Automation.Language.IfStatementAst] -and $p.Clauses[0].Item1.Extent.Text -ceq '$isAdmin') { $inAdmin = $true; break }; $p = $p.Parent } }

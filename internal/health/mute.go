@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jchirayath/remotehound/internal/core/apierr"
 	"github.com/jchirayath/remotehound/internal/core/audit"
@@ -24,6 +25,9 @@ func (s *Service) Mute(ctx context.Context, a *authz.Actor, id, rule string, day
 		}
 		if err := authz.Check(a, authz.DeviceRead, authz.DeviceUpdate, authz.Resource{GroupID: d.GroupID}, notFound); err != nil {
 			return err
+		}
+		if strings.HasPrefix(rule, "scan_") {
+			return apierr.Conflict(apierr.CodeHealthMuteRefused, "Security scan findings cannot be muted: a mute would hide new findings too. They go away when a later scan no longer finds the problem.")
 		}
 		if !Mutable(rule) {
 			return apierr.Conflict(apierr.CodeHealthMuteRefused, "Security posture findings cannot be muted: an admin clears or acknowledges them on the device's Security posture card, with a passkey.")

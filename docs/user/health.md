@@ -69,9 +69,11 @@ Every probe has its own time limit; a probe that fails or times out is left out 
 | Threats seen | info: threats removed before they ran, or on the ignore list; warning: rkhunter or chkrootkit warnings |
 | No malware scanner | info: a Linux machine with no ClamAV signatures, rkhunter or chkrootkit |
 | Security posture unknown | warning: a device that was sending posture reports has sent none for 2 days |
+| Security scan findings | critical: a [security scan](/docs/security-scan) found something critical that no later scan has seen gone; warning: the same for high findings. Findings other than malware stop counting when no scan checked them again for 30 days. It says how many, never what they are (admins see those) |
+| Security scan incomplete | info: the last security scan had a real gap (normal limits, such as cloud files, do not count), did not finish or gave no usable result, so it is not a clean result |
 
 The security posture checks need **Settings → Security posture** on (or **Check now** on the device). A
-disabled device is not checked.
+disabled device is not checked. The security scan checks show only after an admin has scanned the device.
 
 ### Fixing an issue
 
@@ -99,7 +101,9 @@ it is still accepted). It also shows again on its own if it gets worse (a warnin
 and **Unmute** shows it at once. Mutes are per device and audited
 (`device.health_mute`, `device.health_unmute`). The security posture checks (*At risk*, *Malware protection
 weak*, *OS protections off*, *Threats seen* and the others) cannot be muted: an admin clears or
-acknowledges them on the [security posture](/docs/posture) card, with a passkey.
+acknowledges them on the [security posture](/docs/posture) card, with a passkey. The [security scan](/docs/security-scan)
+checks (*Security scan found problems*, *Security scan incomplete*) cannot be muted either, because that would hide new
+findings too: they go away when a later scan no longer finds the problem.
 
 ## Notifications
 

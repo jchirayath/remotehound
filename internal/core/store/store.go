@@ -475,6 +475,9 @@ func ensureMaps(s *model.State) {
 	if s.DevicePosture == nil {
 		s.DevicePosture = map[string]*model.DevicePosture{}
 	}
+	if s.DeviceScans == nil {
+		s.DeviceScans = map[string]*model.DeviceScan{}
+	}
 	if s.ProvisioningCodes == nil {
 		s.ProvisioningCodes = map[string]*model.ProvisioningCode{}
 	}

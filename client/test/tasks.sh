@@ -198,6 +198,7 @@ tasks_suite() {
     printf '{"run_id":"%s","task":"%s","params":{%s},"deadline_unix":%s,"deadline":"2026-11-29T12:00:00Z","timeout_seconds":%s,"secret_b64":"%s","script_b64":"%s","script_sha256":"%s"}\n' \
       "$1" "$2" "$3" "${4:-2000}" "${5:-60}" "${6:-}" "${7:-}" "${8:-}" >"$TP/$1.json"
   }
+  [ "${RH_PART:-}" != scan ] || return 0      # the scan's tests need only what is above (run.sh)
   mkscript() {  # mkscript ID FILE [TIMEOUT] [SHA]
     sb=$(tb64 <"$2"); sh=${4:-$(tsha <"$2")}
     mkpay "$1" script '' 2000 "${3:-60}" '' "$sb" "$sh"
@@ -808,7 +809,7 @@ tasks_suite() {
     cmp -s '$R/tunnel.sh' '$WORK/tunnel.sh' && cmp -s '$R/uninstall.sh' '$WORK/uninstall.sh' && cmp -s '$R/remotehound-tasks' '$WORK/remotehound-tasks' &&
     cmp -s '$R/knock.sh' '$WORK/knock.sh' &&
     for f in id_ed25519 tasks.conf known_hosts; do cmp -s '$R/'\$f '$TR/before/'\$f || exit 1; done &&
-    grep -qx 'RH_CLIENT_VERSION=17' '$R/device.conf' &&
+    grep -qx 'RH_CLIENT_VERSION=18' '$R/device.conf' &&
     test \"\$(grep -v '^RH_CLIENT_VERSION=' '$R/device.conf')\" = \"\$(grep -v '^RH_CLIENT_VERSION=' '$TR/before/device.conf')\""
   head -c 70000 "$TR/update.sh" >"$TR/cut.sh"; printf 'tampered\n' >"$R/tunnel.sh"
   mkpay run_cliupd3 client.update '' 2000 120 '' "$(tb64 <"$TR/cut.sh")" "$(tsha <"$TR/cut.sh")"

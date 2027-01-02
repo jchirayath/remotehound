@@ -25,6 +25,7 @@ import (
 	"github.com/jchirayath/remotehound/internal/notify"
 	"github.com/jchirayath/remotehound/internal/posture"
 	"github.com/jchirayath/remotehound/internal/rollout"
+	"github.com/jchirayath/remotehound/internal/secscan"
 	"github.com/jchirayath/remotehound/internal/services"
 	"github.com/jchirayath/remotehound/internal/stepup"
 	"github.com/jchirayath/remotehound/internal/svcproxy"
@@ -67,6 +68,7 @@ type Server struct {
 	Rollouts          *rollout.Service       // automatic client updates (ADR-0023); nil answers 503
 	Health            *health.Service        // device health (ADR-0010); nil answers 503
 	Posture           *posture.Service       // device posture (ADR-0015); nil answers 503
+	Scans             *secscan.Service       // security scans (ADR-0025); nil answers 503
 	History           *connections.Recorder  // connection history (ADR-0016); nil answers 503
 	ClientFiles       *store.Blobs           // uploaded signed client versions (ADR-0013)
 	Geo               *geo.Service           // IP location; nil: Settings show it as unavailable
@@ -172,6 +174,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("POST /api/v1/devices/{id}/health/mutes", priv(s.muteHealth))
 	mux.Handle("DELETE /api/v1/devices/{id}/health/mutes/{rule}", priv(s.unmuteHealth))
 	mux.Handle("GET /api/v1/devices/{id}/posture", priv(s.devicePosture))
+	mux.Handle("GET /api/v1/devices/{id}/scan", priv(s.deviceScan))
+	mux.Handle("GET /api/v1/security-scan/catalog", priv(s.scanCatalog))
 	mux.Handle("POST /api/v1/devices/{id}/posture/clear", priv(s.clearPosture))
 	mux.Handle("POST /api/v1/devices/{id}/posture/quarantine", priv(s.quarantinePosture))
 	mux.Handle("PATCH /api/v1/devices/{id}/alerts", priv(s.patchDeviceAlerts))

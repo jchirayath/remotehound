@@ -43,19 +43,20 @@ jobs:
         with: { node-version: 22 }
       - run: node --test web/ui/tests/*.test.mjs   # Node 22 does not accept a directory here
   client:
-    # Every test with every shell, one job per shell: one after another they take about an hour.
+    # Every test with every shell, two jobs per shell: the security scan's tests take about as long as all others.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         shell: [sh, dash, bash, zsh-sh]
+        part: [scan, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with: { persist-credentials: false }
       - run: sudo apt-get update && sudo apt-get install -y dash zsh
       - run: sh client/test/run.sh
-        env: { RH_SHELLS: "${{ matrix.shell }}" }
+        env: { RH_SHELLS: "${{ matrix.shell }}", RH_PART: "${{ matrix.part }}" }
   setup:
     # The newcomer path: deploy/install.sh against a stub docker in three shells, then for real:
     # the installer runs `remotehound setup` from the freshly built image with scripted answers, and

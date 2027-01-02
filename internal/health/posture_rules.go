@@ -28,6 +28,9 @@ const (
 // this long shows "posture unknown" (ADR-0015 decision 4).
 const PostureUnknownAfter = 48 * time.Hour
 
+// maxAtRiskNames is how many reasons the at-risk issue names.
+const maxAtRiskNames = 20
+
 // postureRules lists the posture rules for Rules.
 var postureRules = []struct{ ID, Checks string }{
 	{RulePostureAtRisk, "quarantined: its protection reported a threat, or an admin marked it (critical)"},
@@ -48,8 +51,13 @@ func postureIssues(in Input, set *model.Settings, now time.Time, add func(Issue)
 	}
 	if p.State == model.PostureAtRisk {
 		var what []string
+		more := 0
 		for _, f := range p.Findings {
 			switch {
+			case f.Reason == posture.ReasonMore:
+				more += len(f.More)
+			case len(what) >= maxAtRiskNames:
+				more++
 			case f.Threat != nil:
 				what = append(what, f.Threat.Name+" ("+f.Threat.State+")")
 			case f.Reason == posture.ReasonManual:
@@ -57,6 +65,9 @@ func postureIssues(in Input, set *model.Settings, now time.Time, add func(Issue)
 			case f.Reason == posture.ReasonReenrolled:
 				what = append(what, "re-enrolled while at risk")
 			}
+		}
+		if more > 0 {
+			what = append(what, fmt.Sprintf("+%d more", more))
 		}
 		since := ""
 		if p.Since != nil {

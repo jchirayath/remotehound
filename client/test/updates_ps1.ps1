@@ -774,6 +774,31 @@ Check 'bootstrap: $RhUpdateFiles is removed after the install (nothing left in t
 Check 'bootstrap: the enrollment stops a running update first (_stop-update) and ends the hold after writing' ($twText.Contains('" _stop-update'' -f $oldRunner') -and $twText.Contains("`$holdPath = Join-Path `$dir '.installing'"))
 Check 'bootstrap: update-keys is written from the server''s keys at an Administrator install only' ($twText.Contains("Write-TextFile `$ukPath") -and $twText.Contains("`$UpdateKeys = '__RH_UPDATE_KEYS__'"))
 
+# The installed runner is checked again right before the enrollment runs it (Get-Item and Get-Acl stubbed).
+$tiFn = @($twAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-RhTrustedItem' }, $true))
+Check 'bootstrap: Test-RhTrustedItem is there once' ($tiFn.Count -eq 1)
+function Test-Ti([string]$Owner = 'S-1-5-32-544', [string[]]$Allow = @('S-1-5-18', 'S-1-5-32-544'), [string[]]$Deny = @(), [bool]$Dir = $false, [bool]$Protected = $true, [bool]$Link = $false, [switch]$Missing, [switch]$NoAcl) {
+    function Get-Item { if ($Missing) { throw 'not found' }; $a = [IO.FileAttributes]::Normal; if ($Link) { $a = [IO.FileAttributes]::ReparsePoint }; return [pscustomobject]@{ Attributes = $a; PSIsContainer = $Dir } }
+    function Get-Acl {
+        if ($NoAcl) { throw 'access denied' }
+        $rules = @(); foreach ($s in $Allow) { $rules += [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = [pscustomobject]@{ Value = $s } } }
+        foreach ($s in $Deny) { $rules += [pscustomobject]@{ AccessControlType = 'Deny'; IdentityReference = [pscustomobject]@{ Value = $s } } }
+        $o = [pscustomobject]@{ AreAccessRulesProtected = $Protected; O = $Owner; R = $rules }
+        $o | Add-Member ScriptMethod GetOwner { param($t) [pscustomobject]@{ Value = $this.O } }
+        $o | Add-Member ScriptMethod GetAccessRules { param($a, $b, $t) $this.R }
+        return $o
+    }
+    . ([scriptblock]::Create($tiFn[0].Extent.Text))
+    return (Test-RhTrustedItem 'X' @('S-1-5-18', 'S-1-5-32-544') @('S-1-5-18', 'S-1-5-32-544'))
+}
+Check 'trusted item: owned by Administrators or SYSTEM with only their entries' ((Test-Ti) -and (Test-Ti -Owner 'S-1-5-18') -and (Test-Ti -Dir $true) -and (Test-Ti -Deny @('S-1-5-32-545')))
+Check 'trusted item: a file owned by another account is refused' (-not (Test-Ti -Owner 'S-1-5-21-1-2-3-1001'))
+Check 'trusted item: an Allow entry for another account is refused' (-not (Test-Ti -Allow @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545')))
+Check 'trusted item: a folder that inherits entries is refused' (-not (Test-Ti -Dir $true -Protected $false))
+Check 'trusted item: a link, a missing item and an unreadable ACL are refused' (-not (Test-Ti -Link $true) -and -not (Test-Ti -Missing) -and -not (Test-Ti -NoAcl))
+$tiAt = $twText.IndexOf('if (-not (Test-RhTrustedItem $p $ownerSids $dirSids)) {'); $tiRun = $twText.IndexOf('" _stop-update'' -f $oldRunner')
+Check 'bootstrap: the folder and the old runner are checked right before it runs, and a failure stops the install' ($tiAt -gt 0 -and $tiRun -gt $tiAt -and $twText.Substring($tiAt, $tiRun - $tiAt) -match '(?s)^[^\n]*\n\s+Fail ' -and $twText.Contains('foreach ($p in @($dir, $oldRunner)) {'))
+
 # The real bootstrap.ps1, as version 11, end to end once more with the 4096-bit key and the CSP path skipped.
 Reset-Su; Set-Keys @($pC); $script:ConnectT = $true
 $r = Invoke-Su 'run_su0400' 11 @{ Signer = $kC; Trust = @($pC) }

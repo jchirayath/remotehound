@@ -18,11 +18,14 @@ const (
 	ReasonThreat     = "threat"
 	ReasonManual     = "manual"
 	ReasonReenrolled = "reenrolled"
+	ReasonMore       = "more" // the detections beyond maxFindings, as one entry
 )
 
 const (
 	maxFindings = 50
-	maxAcked    = 200
+	maxAcked    = 400 // more than one report can bring, so one Clear covers it
+	maxMore     = maxAcked - maxFindings
+	maxNames    = 20 // detections named in one audit record, log line or email
 )
 
 // Quarantines is the server's policy for one detection (ADR-0015 §4 and the
@@ -85,12 +88,20 @@ func Record(p *model.DevicePosture, rep model.PostureReport, set model.Settings,
 	}
 	latest := p.History[0]
 	p.Latest = &latest
-	for _, t := range rep.Threats {
+	return RecordScan(p, rep.Threats, set, now)
+}
+
+// RecordScan applies the policy to detections alone: those of a posture
+// report (Record) or the confirmed ones of a security scan (ADR-0025 §5). A
+// scan is not a posture report, so the latest report and the history stay as
+// they are. No detections change nothing.
+func RecordScan(p *model.DevicePosture, threats []model.PostureThreat, set model.Settings, now time.Time) (added []model.PostureFinding, entered bool) {
+	for _, t := range threats {
 		if !Quarantines(t, set, now) {
 			continue
 		}
 		k := Key(t)
-		same := func(f model.PostureFinding) bool { return f.Key == k }
+		same := func(f model.PostureFinding) bool { return f.Key == k || slices.Contains(f.More, k) }
 		note := ""
 		if t.LastAt == nil && slices.Contains(p.Acked, k) && ackExpired(p, k, now) {
 			// No time of its own: every report gives the same key, so the
@@ -119,23 +130,39 @@ func Mark(p *model.DevicePosture, reason, note string, now time.Time) bool {
 	return mark(p, []model.PostureFinding{{Key: reason + "|" + strconv.FormatInt(now.UnixNano(), 10), Reason: reason, Note: note}}, now)
 }
 
-// capFindings keeps at most maxFindings, dropping the oldest threat findings
-// first: a device reporting many fake threats must not push an admin's
-// manual or re-enrollment finding (and its note) out of the list.
+// capFindings keeps at most maxFindings entries. The oldest threat findings
+// beyond it become one entry, last, that holds their keys: nothing is
+// forgotten, so one Clear acknowledges them all, and a device reporting many
+// fake threats cannot push an admin's manual or re-enrollment finding (and
+// its note) out of the list.
 func capFindings(fs []model.PostureFinding) []model.PostureFinding {
-	drop := len(fs) - maxFindings
-	if drop <= 0 {
+	if len(fs) <= maxFindings {
 		return fs
 	}
-	out := make([]model.PostureFinding, 0, maxFindings)
+	more := model.PostureFinding{Key: ReasonMore, Reason: ReasonMore}
+	rest := make([]model.PostureFinding, 0, len(fs))
 	for _, f := range fs {
+		if f.Reason == ReasonMore {
+			more.More = append(more.More, f.More...)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	drop := len(rest) + 1 - maxFindings
+	out := make([]model.PostureFinding, 0, maxFindings)
+	for _, f := range rest {
 		if drop > 0 && f.Reason == ReasonThreat {
 			drop--
+			more.More = append(more.More, f.Key)
 			continue
 		}
 		out = append(out, f)
 	}
-	return out
+	if n := len(more.More) - maxMore; n > 0 {
+		more.More = slices.Clone(more.More[n:])
+	}
+	more.Note = "+" + strconv.Itoa(len(more.More)) + " more detections. Clear acknowledges them too."
+	return append(out, more)
 }
 
 func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool {
@@ -154,18 +181,22 @@ func mark(p *model.DevicePosture, fs []model.PostureFinding, now time.Time) bool
 // the findings it acknowledged.
 func Clear(p *model.DevicePosture, by string, now time.Time) []model.PostureFinding {
 	acked := p.Findings
+	var keys []string
 	for _, f := range acked {
-		if f.Threat == nil {
-			continue
+		if f.Threat != nil {
+			keys = append(keys, f.Key)
 		}
-		if !slices.Contains(p.Acked, f.Key) {
-			p.Acked = append(p.Acked, f.Key)
+		keys = append(keys, f.More...)
+	}
+	for _, k := range keys {
+		if !slices.Contains(p.Acked, k) {
+			p.Acked = append(p.Acked, k)
 		}
-		if f.Threat.LastAt == nil { // expires: see AckUntimedFor
+		if strings.HasSuffix(k, "|") { // a detection with no time (Key): expires, see AckUntimedFor
 			if p.AckedAt == nil {
 				p.AckedAt = map[string]time.Time{}
 			}
-			p.AckedAt[f.Key] = now.UTC()
+			p.AckedAt[k] = now.UTC()
 		}
 	}
 	if len(p.Acked) > maxAcked {

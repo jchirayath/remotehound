@@ -390,6 +390,19 @@ $child = Read-Text (Join-Path $d 'child.pid')
 $childAlive = $false; if ($child -match '^[0-9]+$') { $childAlive = [bool](Get-Process -Id ([int]$child) -ErrorAction SilentlyContinue) }
 Check 'timeout: timed_out, and the task and what it started are killed' ((Run-State 'run_hng001') -eq 'timed_out' -and $child -match '^[0-9]+$' -and -not $childAlive -and $secs -lt 20 -and (Read-Out 'run_hng001') -match 'timed out after 2s') "secs=$secs child=$child alive=$childAlive"
 
+# A stopped security scan sends the report it kept so far, and never two.
+function Draft([string]$Id, [string]$Sub) { return ((@('{"t":"head","v":1}', ('{"t":"f","sub":"' + $Sub + '"}'), '{"t":"end","f":1}') | ForEach-Object { "RH-SCAN-V1 $Id $_" }) -join "`n") + "`n" }
+function Marks([string]$Id) { return (@((Read-Out $Id) -split "`n" | Where-Object { $_.StartsWith("RH-SCAN-V1 $Id ") } | ForEach-Object { $_.Substring(22) }) -join '') }
+$d = New-RunDir 'run_drf001' 'received' 'security.scan' 3600 ''; [IO.File]::WriteAllText((Join-Path $d 'timeout'), "2`n"); [IO.File]::WriteAllText((Join-Path $d $ScDraftN), (Draft 'run_drf001' 'early') + "RH-SCAN-V1 run_other1 {}`nrubbish`n")
+Invoke-RunTask $d 'run_drf001' 'running'; $o = Read-Out 'run_drf001'
+Check 'scan stopped at its limit: the report kept so far is sent, only lines of this run' ((Run-State 'run_drf001') -eq 'timed_out' -and (Marks 'run_drf001') -ceq '{"t":"head","v":1}{"t":"f","sub":"early"}{"t":"end","f":1}' -and $o -notmatch 'run_other1|rubbish' -and $o -match 'timed out after 2s' -and -not (Test-Path -LiteralPath (Join-Path $d $ScDraftN))) $o
+$torn = "RH-SCAN-V1 {0} {{`"t`":`"head`",`"v`":1}}`nRH-SCAN-V1 {0} {{`"t`":`"f`",`"su"; $got = @()
+foreach ($c in @(@('run_drf002', 'done', (Draft 'run_drf002' 'real')), @('run_drf003', 'timed_out', ($torn -f 'run_drf003')), @('run_drf004', 'done', (($torn -f 'run_drf004') + "`n" + (Draft 'run_drf004' 'real'))), @('run_drf005', 'refused', "x`n"))) {
+    $d = New-RunDir $c[0] 'running' 'security.scan' 3600 ''; [IO.File]::WriteAllText((Join-Path $d 'output.log'), "text`n" + $c[2]); [IO.File]::WriteAllText((Join-Path $d $ScDraftN), (Draft $c[0] 'draft'))
+    Complete-Run $d $c[0] $c[1] '0' ''; $got += [regex]::Replace((Marks $c[0]), '[^a-z:,]|"', '')
+}
+Check 'scan: a printed report is sent as it is; a torn one is replaced by the kept one; of two runs only the last; none for a refused run' (($got -join '/') -ceq 't:head,v:t:f,sub:realt:end,f:/t:head,v:t:f,sub:draftt:end,f:/t:head,v:t:f,sub:realt:end,f:/') ($got -join '/')
+
 # ---- the lock: one run at a time, stale lock taken over ----------------------------------------
 Reset-Tasks
 $pwsh = (Get-Process -Id $PID).Path
@@ -838,7 +851,7 @@ Check 'bootstrap: a missing or wrong RH_PROVISION_CODE stops the script and is n
 $bsText = [IO.File]::ReadAllText($twBootstrap)
 Check 'bootstrap: a connected install sets exit status 0 (build scripts test $LASTEXITCODE)' ($bsText -cmatch '\$global:LASTEXITCODE = 0[^\n]*\n\s+return\r?\n')
 Check 'bootstrap: the code goes to Invoke-RestMethod as a stream (module logging writes text and byte parameters to a log)' ($bsText.Contains('-Body $bodyStream ') -and $bsText -cnotmatch '-Body (\(|\$json)')
-Check "bootstrap: ClientVersion is 12" ($bsText -cmatch "\`$ClientVersion = '12'")
+Check "bootstrap: ClientVersion is 13" ($bsText -cmatch "\`$ClientVersion = '13'")
 
 # ---- security.posture (protocol 12.13): Defender, Security Center, firewall, BitLocker, through a stub ----
 Check 'catalog: security.posture is in the Windows catalog, takes no parameters, is idempotent' ($TaskParams.ContainsKey('security.posture') -and @($TaskParams['security.posture']).Count -eq 0 -and (Test-Idempotent 'security.posture') -and (Params 'security.posture' @{}).Err -eq '')
@@ -854,7 +867,7 @@ $now = Get-Date
 $script:PsAns = @{}
 function Invoke-RhTimed([string]$Name, [int]$Seconds, [string]$Command) {
     $script:PsCalls += , $Command
-    $k = ($Command -split ' ')[0]
+    $k = 'Get-CimInstance'; if ($Command -cmatch 'Get-(Mp[A-Za-z]+|NetFirewallProfile|BitLockerVolume)') { $k = $Matches[0] }      # a reader: by its cmdlet
     if ($script:PsAns.ContainsKey($k)) { return $script:PsAns[$k] }
     return @{ Ok = $false; Out = @(); Err = 'notfound' }
 }
@@ -895,8 +908,23 @@ $w = $j.threats[0]; $fl = $j.threats[1]; $e = $j.threats[3]
 Check 'posture (Windows): states, executed, counts and times from the detections' ($w.state -eq 'active' -and $w.executed -eq $true -and $w.count -eq 1 -and $fl.state -eq 'failed' -and $e.state -eq 'remediated' -and $e.executed -eq $false -and $e.count -eq 2 -and [Math]::Abs($e.last_unix - [DateTimeOffset]::new($now.AddDays(-2)).ToUnixTimeSeconds()) -le 1 -and $j.window_days -eq 14) $r.Raw
 Check 'posture (Windows): firewall on for some profiles -> partial; BitLocker on' ($j.firewall -eq 'partial' -and $j.encryption -eq 'on' -and $null -eq $j.errors) $r.Raw
 Check 'posture (Windows): no file path, user name or Resources leave the computer' (-not $r.All.Contains([string][char]92) -and $r.All -notmatch 'ada|Users|Downloads|secret|eicar\.com|Resources') $r.All
-Check 'posture (Windows): only read-only queries ran' (@($script:PsCalls | Where-Object { $_ -notmatch '^(Get-MpComputerStatus|Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct|Get-MpThreat|Get-MpThreatDetection|Get-NetFirewallProfile -PolicyStore ActiveStore|Get-BitLockerVolume -MountPoint ''[A-Za-z]:'') -ErrorAction Stop$' }).Count -eq 0) ($script:PsCalls -join ' | ')
-Check 'posture (Windows): the firewall as it applies, Group Policy included (ActiveStore)' (@($script:PsCalls | Where-Object { $_ -ceq 'Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop' }).Count -eq 1) ($script:PsCalls -join ' | ')
+$okQ = @($RhRead.Values) + @($RhRead.encryption.Replace('DRIVE', 'C:'), 'Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop')
+Check 'posture (Windows): only read-only queries ran' (@($script:PsCalls | Where-Object { $okQ -cnotcontains $_ }).Count -eq 0 -and @($okQ | Where-Object { $_ -cmatch '\b(Set|Start|Stop|Remove|New|Add|Update|Clear|Enable|Disable)-(?!Object Microsoft\.Management)' }).Count -eq 0 -and ($RhRead.smb -creplace 'GetConfiguration', '') -cnotmatch 'MethodName \S') ($script:PsCalls -join ' | ')
+Check 'posture (Windows): the firewall as it applies, Group Policy included (ActiveStore), both ways to read it' ($script:PsCalls -ccontains $RhRead.firewall -and $RhRead.firewall.Contains("SetCustomOption('PolicyStore', 'ActiveStore', ") -and $RhRead.firewall.Contains('Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop'))
+# The readers' own text: the class first; the cmdlet, whose module logs megabytes, only when that fails.
+$rdOld = @{ status = 'Get-MpComputerStatus'; threats = 'Get-MpThreat'; detections = 'Get-MpThreatDetection'; preference = 'Get-MpPreference'; tasks = 'Get-ScheduledTask'; tcp = 'Get-NetTCPConnection'; udp = 'Get-NetUDPEndpoint'; smb = 'Get-SmbServerConfiguration'; firewall = 'Get-NetFirewallProfile'; encryption = 'Get-BitLockerVolume' }
+$rdBad = @(); $rdPre = 'function Get-CimInstance { [CmdletBinding()] param($Namespace, $ClassName, $Filter) CIMBODY }; function Invoke-CimMethod { [CmdletBinding()] param($Namespace, $ClassName, $MethodName) CIMBODY }; '
+foreach ($n in $RhRead.Keys) {
+    $olds = 'function ' + $rdOld[$n] + ' { [CmdletBinding()] param($PolicyStore, $State, $MountPoint) [pscustomobject]@{ From = "old"; Name = "Public"; Enabled = "True" } }; '
+    $new = '[pscustomobject]@{ From = "new"; Output = [pscustomobject]@{ From = "new"; EnableSMB1Protocol = $false } }'; $txt = $RhRead[$n]
+    $a = & $realTimed 'x' 20 ($rdPre.Replace('CIMBODY', $new) + $olds + $txt); $c = & $realTimed 'x' 20 ($rdPre.Replace('CIMBODY', 'Write-Error "Invalid class"') + $olds + $txt)
+    $e = & $realTimed 'x' 20 ($rdPre.Replace('CIMBODY', '') + $olds + $txt); $g = & $realTimed 'x' 20 ($rdPre.Replace('CIMBODY', 'throw "x"') + $txt)
+    # The firewall needs Windows' own class library, and the drive's reader the module's folder: here both fall back.
+    $w = 'new'; if ($n -in 'firewall', 'encryption') { $w = 'old' }; $w2 = 'old'; if ($n -in 'threats', 'detections') { $w2 = '' }
+    $fa = @($a.Out)[0].From; if ($n -eq 'firewall') { $fa = $(if (@($a.Out)[0].Enabled -ceq 'True') { 'old' }) }; $fc = @($c.Out)[0].From; $fe = [string]@($e.Out)[0].From; if ($n -eq 'firewall') { $fc = $fa; $fe = $fa }
+    if (-not $a.Ok -or $fa -cne $w -or -not $c.Ok -or $fc -cne 'old' -or -not $e.Ok -or $fe -cne $w2 -or $g.Ok -or $g.Err -cne 'notfound') { $rdBad += "${n}: $fa/$fc/$fe/$($g.Err) $($a.Err)" }
+}
+Check 'readers: the class is asked first, the cmdlet when that fails or gives nothing where something must be; neither there -> notfound' ($rdBad.Count -eq 0) ($rdBad -join '; ')
 $saveDet = $script:PsAns['Get-MpThreatDetection']; $saveThr = $script:PsAns['Get-MpThreat']
 $script:PsAns['Get-MpThreat'] = Ok @([pscustomobject]@{ ThreatID = 2147711111; ThreatName = 'Trojan:Win32/Undated.A'; IsActive = $false; DidThreatExecute = $true })
 $script:PsAns['Get-MpThreatDetection'] = Ok @([pscustomobject]@{ ThreatID = 2147711111; ThreatStatusID = 102; InitialDetectionTime = $null; LastThreatStatusChangeTime = $null })
@@ -920,6 +948,10 @@ $script:PsAns['Get-MpComputerStatus'] = @{ Ok = $false; Out = @(); Err = 'timeou
 $script:PsAns['Get-NetFirewallProfile'] = @{ Ok = $false; Out = @(); Err = 'Access denied' }
 $r = PsRun 'run_pswin04'; $j = $r.J
 Check 'posture (Windows): a timed-out Defender query and a failed firewall query -> errors defender_timeout,firewall; done 0' ($r.Rc -eq 0 -and $j.errors -ceq 'defender_timeout,firewall' -and $null -eq $j.av_state -and $null -eq $j.firewall -and $r.All -match 'Some facts could not be read') $r.Raw
+${function:Invoke-RhTimed} = $realTimed
+
+# ---- security.scan (protocol 12.15): scan_ps1.ps1, in this scope, with these stubs -------------------
+. (Join-Path $PSScriptRoot 'scan_ps1.ps1')
 ${function:Invoke-RhTimed} = $realTimed
 
 # ---- the runner as its own process (not dot-sourced): exit codes -----------------------------------

@@ -9,6 +9,7 @@
  * Parameters are built from the catalog schema the server sends; lib/tasks-data.js checks them the
  * same way the device's runner will (the runner is the authority). A secret (user.add password) is
  * sent as the top-level `secret`, never in params, and never shown again.
+ * security.scan (ADR-0025) has its own settings, built from GET /api/v1/security-scan/catalog (scan-options.js).
  */
 import { h, replace } from '../lib/dom.js'
 import { api } from '../lib/api.js'
@@ -18,6 +19,8 @@ import { osLabel, durationMs } from '../lib/format.js'
 import { localToISO } from '../lib/firewall-data.js'
 import { REFERENCE_SCRIPTS, referenceScript } from '../lib/reference-scripts.js'
 import { validateParams, buildScheduleBody, defaultParams, hasTarget, cleanTarget, WEEKDAY_OPTIONS, byteLength, runStatus, runDurationMs, runLive, setItems, bundlePackageLabels, listJoin, taskLevel } from '../lib/tasks-data.js'
+import { SCAN_TASK, targetOSes } from '../lib/scan-data.js'
+import { loadScanCatalog, scanOptions } from './scan-options.js'
 
 let catalogCache = null
 /** The catalog, cached for the page's life (it changes only with a server release). */
@@ -59,7 +62,8 @@ export function openRunDialog(o = {}) {
     api.get('/api/v1/tasks/sets').then(r => r.data || []).catch(orEmpty('Saved sets')),
     groups().catch(orEmpty('Groups')),
     can('tasks.manage_scripts') ? api.get('/api/v1/tasks/scripts').then(r => r.data || []).catch(orEmpty('Scripts')) : Promise.resolve([]),
-  ]).then(([catalog, devices, sets, grps, scripts]) => build(catalog, devices, sets, grps, scripts))
+    can('device.scan') ? loadScanCatalog().catch((err) => { failed.push(['Scan levels and tools', err]); return null }) : null,
+  ]).then(([catalog, devices, sets, grps, scripts, scanCatalog]) => build(catalog, devices, sets, grps, scripts, scanCatalog))
     .catch(err => { replace(form, formError(err)); submit.disabled = true })
 
   function loadWarning() {
@@ -69,7 +73,7 @@ export function openRunDialog(o = {}) {
     return el
   }
 
-  function build(catalog, devices, sets, grps, scripts) {
+  function build(catalog, devices, sets, grps, scripts, scanCatalog) {
     const choices = catalog.filter(t => t.name !== 'script' || can('tasks.manage_scripts'))
     if (!choices.length) { replace(form, banner('info', 'No tasks available', 'The server sent an empty catalog.')); submit.disabled = true; return }
     const first = choices.find(t => t.name === o.task) || choices[0]
@@ -82,6 +86,7 @@ export function openRunDialog(o = {}) {
     const taskAbout = h('p', { class: 'muted' })
     const paramsBox = h('div', { class: 'form task-params' })
     let paramFields = {}
+    let scan = null // scanOptions() while the task is security.scan
 
     // ── targets ──
     let targetKind = 'devices'
@@ -128,6 +133,7 @@ export function openRunDialog(o = {}) {
       })
     }
     function schedulePreview() {
+      scan?.setTargets(targetOSes(currentTarget(), devices, sets))
       clearTimeout(pvTimer)
       pvTimer = setTimeout(runPreview, 350)
     }
@@ -221,8 +227,15 @@ export function openRunDialog(o = {}) {
       // Prefilled values (e.g. a Health fix: power.set sleep 0 on AC) apply to the task they came with.
       const vals = { ...defaultParams(t), ...(t.name === o.task ? (o.params || {}) : {}) }
       paramFields = {}
+      scan = null
       const els = []
+      if (t.name === SCAN_TASK && scanCatalog) {
+        const given = t.name === o.task ? (o.params || {}) : {}
+        scan = scanOptions({ catalog: scanCatalog, level: given.level, tools: given.tools })
+        els.push(scan.el)
+      }
       for (const p of t.params || []) {
+        if (scan && scan[p.name]) { paramFields[p.name] = { f: scan[p.name], p }; continue }
         const pf = paramField(p, vals, t)
         paramFields[p.name] = { f: pf, p }
         els.push(pf.el)
@@ -261,6 +274,8 @@ export function openRunDialog(o = {}) {
         else raw[name] = pf.get() === null ? '' : String(pf.get())
       }
       const v = validateParams(t, raw, secret)
+      const noTools = scan?.problem()
+      if (noTools) v.errors.tools = noTools
       const fieldMap = { task: f.task, script_id: f.script_id, name: f.name, target: tf.device_ids, ...wf, ...rf, when: wf.time_of_day }
       for (const [name, { f: pf }] of Object.entries(paramFields)) { fieldMap[`params.${name}`] = pf; if (paramFields[name].p.type === 'secret') fieldMap.secret = pf }
       for (const [name, m] of Object.entries(v.errors)) paramFields[name]?.f.setError(m)
@@ -394,7 +409,7 @@ export function openRunOutput(runId, o = {}) {
       if (wasOpen && st.terminal) o.onChanged?.()
       wasOpen = !st.terminal
       d.setTitle(`${r.task} on ${r.device_name || r.device_id}`)
-      const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${v}`).join(' ')
+      const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${v === '' ? 'none' : v}`).join(' ') // '' e.g. a scan with no tool left
       const took = runDurationMs(r)
       replace(body,
         kv([
