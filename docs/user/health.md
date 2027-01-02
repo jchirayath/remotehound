@@ -57,6 +57,7 @@ Every probe has its own time limit; a probe that fails or times out is left out 
 | No security updates | critical: a macOS version Apple no longer patches |
 | Security updates pending | warning; critical when pending for over 14 days (Settings) |
 | Many updates pending | warning above 20 (Settings) |
+| New major macOS available | info: an upgrade such as Sequoia → Tahoe is offered. It is not counted as a security update, and no task installs it: upgrade at the Mac when you are ready (client 17 reports it) |
 | Low disk space | warning under 10 % free, critical under 5 % (Settings) |
 | Battery needs service | warning when the battery condition is not *Normal* |
 | Sleeps on AC power | warning: the device will drop its tunnel when idle |
@@ -80,11 +81,29 @@ Each check says what to do. Where a built-in task fixes it, **Run task…** open
 filled in, for this device:
 
 - *Sleeps on AC power* → **Power settings** (`power.set`) with *Applies on* = AC and *Computer sleep* = 0.
-- *Security updates pending* and *Many updates pending* → **Install OS updates** (`os.patch`).
+- *Security updates pending* and *Many updates pending* → **Install OS updates** (`os.patch`). On a Mac
+  this needs client 17 or later, which installs updates by name and never a new major macOS (and, on a
+  Mac patched with OpenCore Legacy Patcher, no macOS update at all). On an older Mac client the check
+  says to install the updates at the Mac instead.
 - *Client update available* → **Update the RemoteHound client** (`client.update`; needs task level custom, or a [signed version](/docs/settings) at level catalog; on Windows a signed version from client 10, else enroll it again).
 
 If the device cannot run the task now (for example its task level is off), the check says why instead.
 After the task runs, the health changes with the next inventory: use **Collect now** to see it at once.
+
+### Muting a finding
+
+Some findings are known and accepted, such as a worn battery on a machine that stays plugged in.
+**Mute** on the finding (anyone who can edit the device) takes it out of the device's health: it no
+longer counts toward the status, the *Needs attention* filter and the health emails, and it is listed
+under **Muted** on the Health tab, with who muted it, when, and until when. A mute lasts 90 days; after
+that the finding shows again, so a muted problem is looked at again at least that often (mute it again if
+it is still accepted). It also shows again on its own if it gets worse (a warning that turns critical),
+and **Unmute** shows it at once. Mutes are per device and audited
+(`device.health_mute`, `device.health_unmute`). The security posture checks (*At risk*, *Malware protection
+weak*, *OS protections off*, *Threats seen* and the others) cannot be muted: an admin clears or
+acknowledges them on the [security posture](/docs/posture) card, with a passkey. The [security scan](/docs/security-scan)
+checks (*Security scan found problems*, *Security scan incomplete*) cannot be muted either, because that would hide new
+findings too: they go away when a later scan no longer finds the problem.
 
 ## Notifications
 

@@ -31,8 +31,8 @@ if [ "${TI_MODE:-ok}" = garbage ]; then
   printf '"},{"evil":"\\\n* Label: "evil\nInst x"y\nCycle Count: 9;rm\nCondition: "x\n%s\n' "$(head -c 300 /dev/zero | tr '\000' '%')"; exit 0
 fi
 case "$c $*" in
-  "sw_vers ") printf 'ProductName:\tmacOS\nProductVersion:\t14.6.1\nBuildVersion:\t23G93\n' ;;
-  "softwareupdate -l") printf 'Software Update Tool\n\nFinding available software\nSoftware Update found the following new or updated software:\n* Label: macOS Sonoma 14.7-23H124\n\tTitle: macOS Sonoma 14.7, Version: 14.7, Size: 1234K, Recommended: YES, Action: restart,\n* Label: Safari18.0-18.0\n\tTitle: Safari, Version: 18.0, Size: 200K, Recommended: YES,\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: Command Line Tools, Version: 16.0, Size: 700K, Recommended: YES,\n' ;;
+  "sw_vers ") printf 'ProductName:\tmacOS\nProductVersion:\t%s\nBuildVersion:\t23G93\n' "${TI_SWVERS:-14.6.1}" ;;
+  "softwareupdate -l") if [ -n "${TI_SU:-}" ]; then cat "$TI_SU"; exit 0; fi; printf 'Software Update Tool\n\nFinding available software\nSoftware Update found the following new or updated software:\n* Label: macOS Sequoia 15.0-24A335\n\tTitle: macOS Sequoia 15.0, Version: 15.0, Size: 15000000K, Recommended: YES, Action: restart,\n* Label: macOS Sonoma 14.7-23H124\n\tTitle: macOS Sonoma 14.7, Version: 14.7, Size: 1234K, Recommended: YES, Action: restart,\n* Label: Safari18.0-18.0\n\tTitle: Safari, Version: 18.0, Size: 200K, Recommended: YES,\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: Command Line Tools, Version: 16.0, Size: 700K, Recommended: YES,\n* Label: Command Line Tools (macOS Ventura version 13) for Xcode-15.2\n\tTitle: Command Line Tools for Xcode, Version: 15.2, Size: 700K, Recommended: YES,\n' ;;
   "sysctl -n kern.boottime") printf '{ sec = 946684900, usec = 0 } Sat Jan  1 00:01:40 2000\n' ;;
   "pmset -g batt") printf "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t87%%; charged; 0:00 remaining present: true\n" ;;
   "pmset -g custom") printf 'Battery Power:\n lidwake              1\n sleep                10\n displaysleep         2\nAC Power:\n lidwake              1\n sleep                30\n displaysleep         10\n' ;;
@@ -94,7 +94,7 @@ inventory_suite() {
       RH_TEST_KILL_GRACE=1 RH_TEST_LOGIND_DIR="$TR/ilogind" RH_TEST_POWER_SUPPLY="$TR/ipower" RH_TEST_REBOOT_REQUIRED="$TR/reboot-required" \
       RH_TEST_OS_RELEASE="$TR/os-release" RH_TEST_PROC_UPTIME="$TR/uptime" RH_TEST_LOGIND_CONF="$TR/logind.conf" \
       RH_TEST_PROBE_TIMEOUT="${TI_TIMEOUT:-}" RH_TEST_DIR="$TR" TS_OUT="$TO" TS_PAY="$TP" TS_DF=12000000 \
-      TI_MODE="${TI_MODE:-ok}" TI_HANG="${TI_HANG:-}" TI_FAIL="${TI_FAIL:-}" \
+      TI_MODE="${TI_MODE:-ok}" TI_HANG="${TI_HANG:-}" TI_FAIL="${TI_FAIL:-}" TI_SWVERS="${TI_SWVERS:-}" TI_SU="${TI_SU:-}" \
       $(shcmd "$s") "$R/remotehound-tasks" run "$1" >"$TO/last.out" 2>&1
     RC=$?
   }
@@ -109,13 +109,30 @@ inventory_suite() {
   TI_OS=macos; ipay run_invmac1; irun run_invmac1
   icheck "[$s] inventory (macOS): done 0, exactly one RH-INVENTORY-V1 line of simple values" ione run_invmac1
   icheck "[$s] inventory (macOS): OS, updates (the macOS update counts as security), disk, boot, uptime" ihas run_invmac1 \
-    '"os_name":"macOS"' '"os_version":"14.6.1"' '"os_build":"23G93"' '"updates_pending":3' '"updates_security":1' \
+    '"os_name":"macOS"' '"os_version":"14.6.1"' '"os_build":"23G93"' '"updates_pending":5' '"updates_security":2' '"updates_major":1' \
     '"disk_total_kb":100000000' '"disk_free_kb":12000000' '"boot_unix":946684900' '"uptime_seconds":3600'
   icheck "[$s] inventory (macOS): battery, sleep on AC and on battery, FileVault, firewall, Remote Login, Screen Sharing" ihas run_invmac1 \
     '"battery_present":true' '"battery_percent":87' '"battery_cycles":1042' '"battery_condition":"Service Recommended"' \
     '"sleep_ac_minutes":30' '"sleep_battery_minutes":10' '"encryption":"on"' '"firewall":"on"' '"remote_login":"on"' '"screen_sharing":"off"'
   icheck "[$s] inventory (macOS): no probe errors" ilacks run_invmac1 '"errors"'
   icheck "[$s] inventory (macOS): only read-only commands ran (pmset -g, softwareupdate -l, fdesetup status, ...)" ireadonly
+  # Real output (2027-01-01) of a Mac on Tahoe 26.6.2: macOS 27 is a major, the Tahoe point release security.
+  printf '%s\n' 'Software Update found the following new or updated software:' \
+    '* Label: Safari27.3.1TahoeAuto-27.3.1' '	Title: Safari, Version: 27.3.1, Size: 254666KiB, Recommended: YES, ' \
+    '* Label: macOS Tahoe 26.7.5-25G450' '	Title: macOS Tahoe 26.7.5, Version: 26.7.5, Size: 3164810KiB, Recommended: YES, Action: restart, ' \
+    '* Label: macOS 27.3.1-26C91' '	Title: macOS 27.3.1, Version: 27.3.1, Size: 11493406KiB, Recommended: YES, Action: restart,' >"$TR/su-tahoe"
+  TI_SWVERS=26.6.2; TI_SU="$TR/su-tahoe"; ipay run_invmac2; irun run_invmac2
+  icheck "[$s] inventory (macOS, real Tahoe 26.6.2 list): macOS 27 counts as a major, Tahoe 26.7.5 as security" ihas run_invmac2 \
+    '"updates_pending":3' '"updates_security":1' '"updates_major":1'
+  # macOS 10.14 (the list before 10.15): Catalina 10.15 is a major on 10.x, the Security Update is security.
+  printf '%s\n' 'Software Update found the following new or updated software:' \
+    '   * Safari13.1.2MojaveAuto-13.1.2' '	Safari (13.1.2), 68183K [recommended]' \
+    '   * Security Update 2020-004-10.14.6' '	Security Update 2020-004 (10.14.6), 1628186K [recommended] [restart]' \
+    '   * macOS Catalina-10.15.6' '	macOS Catalina (10.15.6), 8248324K [recommended] [restart]' >"$TR/su-mojave"
+  TI_SWVERS=10.14.6; TI_SU="$TR/su-mojave"; ipay run_invmac3; irun run_invmac3
+  icheck "[$s] inventory (macOS 10.14): Catalina counts as a major upgrade, not a security update" ihas run_invmac3 \
+    '"updates_pending":3' '"updates_security":1' '"updates_major":1'
+  unset TI_SWVERS TI_SU
 
   # -- Linux --------------------------------------------------------------------------
   unset TI_OS

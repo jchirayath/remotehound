@@ -790,6 +790,32 @@ paths:
         "200": { description: health, content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceHealth" } } } } } }
         "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
         "503": { description: SERVICE_UNAVAILABLE }
+  # Mute one health finding on one device: device.update, group-scoped (404 for another group's device, before 403).
+  /api/v1/devices/{id}/health/mutes:
+    post:
+      tags: [devices, health]
+      summary: "Mute one finding the device has now, for `days` (default 90, at most 365): it moves from issues to muted, stops counting toward the status, the Needs attention lists and the health mails, and shows again on its own if it gets worse than when it was muted. The posture_* findings cannot be muted (the posture card's admin + passkey flow), nor can the scan_* ones (a mute would hide new scan findings too). Audited device.health_mute."
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rule], additionalProperties: false, properties: { rule: { type: string, description: "a HealthIssue rule" }, days: { type: integer, minimum: 1, maximum: 365, default: 90, description: "how long the mute lasts; the finding shows again after it" } } } } } }
+      responses:
+        "200": { description: "the device's health after the mute", content: { application/json: { schema: { type: object, properties: { data: { $ref: "#/components/schemas/DeviceHealth" } } } } } }
+        "400": { description: "VALIDATION_FAILED (no rule, an unknown rule, days outside 1-365, or another field)" }
+        "403": { description: AUTH_FORBIDDEN (viewers) }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "409": { description: "HEALTH_MUTE_REFUSED (the device does not have that finding now, or it is a posture_* or scan_* finding)" }
+        "503": { description: SERVICE_UNAVAILABLE }
+  /api/v1/devices/{id}/health/mutes/{rule}:
+    delete:
+      tags: [devices, health]
+      summary: "Unmute a finding (idempotent). Audited device.health_unmute when one was muted."
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: rule, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: unmuted (or was not muted) }
+        "403": { description: AUTH_FORBIDDEN (viewers) }
+        "404": { description: DEVICE_NOT_FOUND (also for another group's device) }
+        "503": { description: SERVICE_UNAVAILABLE }
   # Device posture (ADR-0015). Read: device.read, group-scoped (404 for another group's device).
   # Clear and Mark at risk: device.posture (admins), 404 before 403.
   /api/v1/devices/{id}/posture:
@@ -1666,7 +1692,7 @@ components:
     HealthIssue:
       type: object
       properties:
-        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown, posture_incomplete, scan_findings, scan_incomplete] }
+        rule: { type: string, enum: [offline, os_unsupported, security_updates, updates_pending, macos_upgrade, disk_low, battery_service, sleep_on_ac, client_old, inventory_stale, posture_at_risk, posture_protection, posture_hardening, posture_detections, posture_no_scanner, posture_unknown, posture_incomplete, scan_findings, scan_incomplete] }
         level: { type: string, enum: [info, warning, critical] }
         title: { type: string }
         reason: { type: string }
@@ -1683,6 +1709,7 @@ components:
         os_build: { type: string }
         updates_pending: { type: integer }
         updates_security: { type: integer }
+        updates_major: { type: integer, description: "macOS: upgrades to a newer major version on offer (client v17); not counted in updates_security" }
         disk_total_kb: { type: integer, format: int64 }
         disk_free_kb: { type: integer, format: int64 }
         uptime_seconds: { type: integer, format: int64 }
@@ -1741,7 +1768,14 @@ components:
       properties:
         device_id: { type: string }
         status: { type: string, enum: [ok, info, warning, critical] }
-        issues: { type: array, items: { $ref: "#/components/schemas/HealthIssue" }, description: "worst first" }
+        issues: { type: array, items: { $ref: "#/components/schemas/HealthIssue" }, description: "worst first; muted findings are not here" }
+        muted:
+          type: array
+          description: "findings muted on this device that it still has, at no worse a level than when muted, until muted_until"
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/HealthIssue" }
+              - { type: object, properties: { muted_by: { type: string }, muted_at: { type: string, format: date-time }, muted_until: { type: string, format: date-time, description: "the finding shows again after this" } } }
         inventory: { type: string, enum: [fresh, stale, none, tasks_off] }
         inventory_why: { type: string, description: "why the device cannot run system.inventory" }
         collected_at: { type: string, format: date-time }

@@ -24,14 +24,14 @@ func ptr[T any](v T) *T { return &v }
 
 func TestParseFullMacInventory(t *testing.T) {
 	out := "Some facts could not be read: sharing\n" + Marker + `{"v":1,"disk_total_kb":500000000,"disk_free_kb":20000000,"os_name":"macOS","os_version":"14.6.1","os_build":"23G93",` +
-		`"updates_pending":3,"updates_security":1,"boot_unix":1764316800,"uptime_seconds":86400,"battery_present":true,"battery_percent":87,` +
+		`"updates_pending":3,"updates_security":1,"updates_major":1,"boot_unix":1764316800,"uptime_seconds":86400,"battery_present":true,"battery_percent":87,` +
 		`"battery_cycles":1042,"battery_condition":"Service Recommended","sleep_ac_minutes":30,"sleep_battery_minutes":10,"encryption":"on",` +
 		`"firewall":"off","remote_login":"on","screen_sharing":"off","errors":"sharing_timeout"}` + "\n"
 	inv, err := Parse([]byte(out), "run_abcdef", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inv.OSName != "macOS" || inv.OSVersion != "14.6.1" || inv.OSBuild != "23G93" || *inv.UpdatesPending != 3 || *inv.UpdatesSecurity != 1 ||
+	if inv.OSName != "macOS" || inv.OSVersion != "14.6.1" || inv.OSBuild != "23G93" || *inv.UpdatesPending != 3 || *inv.UpdatesSecurity != 1 || inv.UpdatesMajor == nil || *inv.UpdatesMajor != 1 ||
 		*inv.DiskTotalKB != 500000000 || *inv.DiskFreeKB != 20000000 || *inv.UptimeSeconds != 86400 || !inv.BootAt.Equal(time.Unix(1764316800, 0)) ||
 		!*inv.BatteryPresent || *inv.BatteryPercent != 87 || *inv.BatteryCycles != 1042 || inv.BatteryCondition != "Service Recommended" ||
 		*inv.SleepACMinutes != 30 || *inv.SleepBatteryMinutes != 10 || inv.Encryption != "on" || inv.Firewall != "off" || inv.RemoteLogin != "on" ||
@@ -152,6 +152,7 @@ func TestRules(t *testing.T) {
 		rule    string // "" = no issue
 		level   string
 		fix     string // the fix task, if any
+		nofix   bool   // the issue must offer no fix task
 		status  string
 		invSt   string
 	}
@@ -181,6 +182,15 @@ func TestRules(t *testing.T) {
 			h.SecuritySince = ptr(t0.Add(-13 * 24 * time.Hour))
 			return h
 		}(), online: true, rule: RuleSecurity, level: Warning},
+		{name: "macOS upgrade on offer: info, never a fix task", dev: func(d *model.Device) { d.OS, d.OSVersion = "macos", "15.8.5" },
+			health: fresh(func(i *model.Inventory) { i.UpdatesPending, i.UpdatesSecurity, i.UpdatesMajor = ptr(1), ptr(0), ptr(1) }), online: true,
+			rule: RuleMacOSUpgrade, level: Info, nofix: true},
+		{name: "macOS client 16 with security updates: no os.patch fix (it would install an upgrade)", dev: func(d *model.Device) {
+			d.OS, d.OSVersion, d.ClientVersion = "macos", "15.8.3", "16"
+		}, health: fresh(func(i *model.Inventory) { i.UpdatesSecurity = ptr(2) }), online: true, rule: RuleSecurity, level: Warning, nofix: true},
+		{name: "macOS client 17 with security updates: os.patch fix", dev: func(d *model.Device) {
+			d.OS, d.OSVersion, d.ClientVersion = "macos", "15.8.3", "17"
+		}, health: fresh(func(i *model.Inventory) { i.UpdatesSecurity = ptr(2) }), online: true, rule: RuleSecurity, level: Warning, fix: "os.patch"},
 		{name: "20 updates: fine", health: fresh(func(i *model.Inventory) { i.UpdatesPending = ptr(20) }), online: true, status: OK},
 		{name: "21 updates: warning", health: fresh(func(i *model.Inventory) { i.UpdatesPending = ptr(21) }), online: true, rule: RuleUpdates, level: Warning, fix: "os.patch"},
 		{name: "disk 10% free: fine", health: fresh(func(i *model.Inventory) { i.DiskFreeKB = ptr[int64](100) }), online: true, status: OK},
@@ -255,6 +265,9 @@ func TestRules(t *testing.T) {
 			}
 			if got.Level != c.level || got.Reason == "" || got.Fix == "" || got.Title == "" {
 				t.Errorf("issue %+v, want level %s with reason and fix", got, c.level)
+			}
+			if c.nofix && got.FixTask != nil {
+				t.Errorf("fix task %+v, want none", got.FixTask)
 			}
 			if c.fix != "" && (got.FixTask == nil || got.FixTask.Task != c.fix) {
 				t.Errorf("fix task %+v, want %s", got.FixTask, c.fix)

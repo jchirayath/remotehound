@@ -1064,6 +1064,7 @@
     "settings.task_output_retention_days": "How long task runs and their output are kept (7 to 3650 days).",
     "device.health_status": "The worst result of this device's health checks: Healthy, Info, Needs attention (warning) or Critical. The server works it out from what it knows (presence, OS, client version) plus the latest inventory.",
     "device.health_inventory": "The latest read-only inventory (OS, updates, disk, battery, sleep, encryption, firewall, sharing). Up to date: within the stale days set in Settings. No inventory (tasks off): the device cannot run tasks, so only what the server knows is checked.",
+    "device.health_muted": "Findings someone muted on this device: they no longer count toward its health, the Needs attention lists or the health mails. One shows again on its own after 90 days, or if it gets worse (a warning that turns critical). Unmute shows it now. Security posture and security scan findings cannot be muted.",
     "device.health_collect": "Whether an admin turned on daily health collection in Settings. Off: the inventory arrives only when someone runs Collect health facts by hand.",
     "settings.geo_enabled": "Downloads DB-IP's free Lite databases (country and network operator) once a month and adds an approximate location to the addresses in knock and new-address emails. Lookups happen on this server; no address is sent to DB-IP. Turning it on accepts DB-IP's CC BY 4.0 license, so emails with a location credit DB-IP. Off by default.",
     "settings.geo_mode": "Off: no country is blocked. Monitor: nothing is blocked; addresses from the listed countries are counted and listed below, so you can see who would be. Enforce: new tunnel connections, knocks (unless knock bypass is on) and, with the console option, console and API requests from those countries are refused. Open tunnels and sessions are never cut. Unknown addresses are never blocked. Changing it asks for your passkey.",
@@ -1506,6 +1507,11 @@
     }
   },
   "errors": {
+    "HEALTH_MUTE_REFUSED": {
+      "title": "That finding cannot be muted",
+      "fix": "The device may not have it any more, or it is already muted: reload the device. Security posture findings cannot be muted; an admin clears or acknowledges them on the Security posture card. Security scan findings cannot be muted either; they go away when a later scan no longer finds the problem.",
+      "doc": "/docs/health"
+    },
     "DEVICE_NOT_FOUND": {
       "title": "Device not found",
       "fix": "It may have been deleted, or it is in a group you cannot see. Go back to Devices and search for it.",

@@ -171,6 +171,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /api/v1/devices/{id}/logs", priv(s.deviceLogs))
 	mux.Handle("PUT /api/v1/devices/{id}/tasks", priv(s.putDeviceTasks))
 	mux.Handle("GET /api/v1/devices/{id}/health", priv(s.deviceHealth))
+	mux.Handle("POST /api/v1/devices/{id}/health/mutes", priv(s.muteHealth))
+	mux.Handle("DELETE /api/v1/devices/{id}/health/mutes/{rule}", priv(s.unmuteHealth))
 	mux.Handle("GET /api/v1/devices/{id}/posture", priv(s.devicePosture))
 	mux.Handle("GET /api/v1/devices/{id}/scan", priv(s.deviceScan))
 	mux.Handle("GET /api/v1/security-scan/catalog", priv(s.scanCatalog))

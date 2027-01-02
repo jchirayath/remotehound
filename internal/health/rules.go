@@ -40,6 +40,7 @@ const (
 	RuleUnsupportedOS  = "os_unsupported"
 	RuleSecurity       = "security_updates"
 	RuleUpdates        = "updates_pending"
+	RuleMacOSUpgrade   = "macos_upgrade"
 	RuleDisk           = "disk_low"
 	RuleBattery        = "battery_service"
 	RuleSleepAC        = "sleep_on_ac"
@@ -53,6 +54,7 @@ var Rules = []struct{ ID, Checks string }{
 	{RuleUnsupportedOS, "macOS older than the oldest version Apple still patches (critical)"},
 	{RuleSecurity, "security updates pending (warning), for longer than the critical days (critical)"},
 	{RuleUpdates, "more pending updates than the threshold (warning)"},
+	{RuleMacOSUpgrade, "a newer major macOS is on offer (info; never a fix task: upgrades are done at the Mac)"},
 	{RuleDisk, "free space on / under the warning / critical percent"},
 	{RuleBattery, "battery condition is not Normal (warning)"},
 	{RuleSleepAC, "sleeps on AC power, which drops the tunnel (warning)"},
@@ -92,6 +94,39 @@ type Issue struct {
 	FixTask *FixTask `json:"fix_task,omitempty"`
 }
 
+// MutedIssue is a muted finding with who muted it and when.
+type MutedIssue struct {
+	Issue
+	MutedBy    string    `json:"muted_by"`
+	MutedAt    time.Time `json:"muted_at"`
+	MutedUntil time.Time `json:"muted_until"`
+}
+
+// Mute lengths, in days.
+const (
+	MuteDaysDefault = 90
+	MuteDaysMax     = 365
+)
+
+// Mutable says whether rule is a finding that can be muted on a device: every
+// rule except the security ones. posture_* are cleared or acknowledged in the
+// posture flow, by an admin with a passkey (ADR-0015, S10). scan_* each stand
+// for every finding of the security scans, so a mute would hide new ones too,
+// and who may edit a device may not even read them (ADR-0025).
+func Mutable(rule string) bool {
+	return Known(rule) && !strings.HasPrefix(rule, "posture_") && !strings.HasPrefix(rule, "scan_")
+}
+
+// Known reports whether rule is one of this server's health rules.
+func Known(rule string) bool {
+	for _, r := range Rules {
+		if r.ID == rule {
+			return true
+		}
+	}
+	return false
+}
+
 // Inventory states.
 const (
 	InvFresh    = "fresh"     // collected within the stale days
@@ -102,13 +137,17 @@ const (
 
 // Report is a device's health.
 type Report struct {
-	Status         string     `json:"status"`
-	Issues         []Issue    `json:"issues"`
-	Inventory      string     `json:"inventory"`
-	InventoryWhy   string     `json:"inventory_why,omitempty"`
-	CollectedAt    *time.Time `json:"collected_at,omitempty"`
-	CollectEnabled bool       `json:"collect_enabled"`
-	EvaluatedAt    time.Time  `json:"evaluated_at"`
+	Status string  `json:"status"`
+	Issues []Issue `json:"issues"`
+	// Muted: findings someone muted on this device, at or below the level they
+	// had then; they count for nothing (status, lists, digests). A finding
+	// that gets worse leaves this list and is an issue again.
+	Muted          []MutedIssue `json:"muted"`
+	Inventory      string       `json:"inventory"`
+	InventoryWhy   string       `json:"inventory_why,omitempty"`
+	CollectedAt    *time.Time   `json:"collected_at,omitempty"`
+	CollectEnabled bool         `json:"collect_enabled"`
+	EvaluatedAt    time.Time    `json:"evaluated_at"`
 }
 
 // Brief is the health in the device list: the worst level, how many issues
@@ -205,6 +244,22 @@ func fix(d *model.Device, task string, params map[string]string, set *model.Sett
 	return f
 }
 
+// MacPatchSkipsUpgrades is the first macOS/Linux client whose os.patch never
+// installs a newer major macOS (CLIENT_PROTOCOL 12.6). An older Mac gets no
+// os.patch fix task: on it the task would install the upgrade too.
+const MacPatchSkipsUpgrades = 17
+
+// patchFix is the os.patch fix task for d, or nil (with the words to use
+// instead) where running it could upgrade a Mac to a new major macOS.
+func patchFix(d *model.Device, set *model.Settings) (string, *FixTask) {
+	if d.OS == "macos" {
+		if v, err := strconv.Atoi(d.ClientVersion); err != nil || v < MacPatchSkipsUpgrades {
+			return fmt.Sprintf("Install them at the Mac (System Settings, Software Update), one by one. The Install OS updates task on this client would also install a new major macOS: update the client to v%d or later first.", MacPatchSkipsUpgrades), nil
+		}
+	}
+	return "Install OS updates (the Install OS updates task, or on the machine).", fix(d, "os.patch", map[string]string{"restart": "never"}, set)
+}
+
 func macMajor(v string) int {
 	n, err := strconv.Atoi(strings.SplitN(strings.TrimSpace(v), ".", 2)[0])
 	if err != nil {
@@ -217,7 +272,7 @@ func macMajor(v string) int {
 func Evaluate(in Input) Report {
 	d, now, set := in.Device, in.Now.UTC(), in.Settings
 	set.HealthDefaults()
-	rep := Report{Status: OK, Issues: []Issue{}, EvaluatedAt: now, CollectEnabled: in.CollectSince != nil}
+	rep := Report{Status: OK, Issues: []Issue{}, Muted: []MutedIssue{}, EvaluatedAt: now, CollectEnabled: in.CollectSince != nil}
 	var inv *model.Inventory
 	if in.Health != nil && in.Health.Latest != nil {
 		inv = in.Health.Latest
@@ -289,14 +344,20 @@ func Evaluate(in Input) Report {
 					reason += fmt.Sprintf(" Pending for over %d days.", set.HealthSecurityCritDays)
 				}
 			}
-			add(Issue{Rule: RuleSecurity, Level: lvl, Title: "Security updates pending", Reason: reason,
-				Fix: "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"}, &set)})
+			words, ft := patchFix(d, &set)
+			add(Issue{Rule: RuleSecurity, Level: lvl, Title: "Security updates pending", Reason: reason, Fix: words, FixTask: ft})
 		}
 		// Many updates pending.
 		if inv.UpdatesPending != nil && *inv.UpdatesPending > set.HealthUpdatesWarn {
+			words, ft := patchFix(d, &set)
 			add(Issue{Rule: RuleUpdates, Level: Warning, Title: plural(*inv.UpdatesPending, "update", "updates") + " pending",
-				Reason: fmt.Sprintf("More than %d updates are waiting.", set.HealthUpdatesWarn),
-				Fix:    "Install OS updates (the Install OS updates task, or on the machine).", FixTask: fix(d, "os.patch", map[string]string{"restart": "never"}, &set)})
+				Reason: fmt.Sprintf("More than %d updates are waiting.", set.HealthUpdatesWarn), Fix: words, FixTask: ft})
+		}
+		// A newer major macOS on offer: worth knowing, never installed by a task.
+		if d.OS == "macos" && inv.UpdatesMajor != nil && *inv.UpdatesMajor > 0 {
+			add(Issue{Rule: RuleMacOSUpgrade, Level: Info, Title: "New major macOS available",
+				Reason: "Apple offers an upgrade to a newer major version of macOS. The Install OS updates task never installs it (client 17 and later).",
+				Fix:    "Upgrade at the Mac when you are ready, after checking that the Mac and its apps support the new version. On a Mac that runs OpenCore Legacy Patcher, upgrade only through the patcher, never Apple's own upgrade button."})
 		}
 		// Low disk.
 		if inv.DiskTotalKB != nil && inv.DiskFreeKB != nil && *inv.DiskTotalKB > 0 {
@@ -375,6 +436,17 @@ func Evaluate(in Input) Report {
 	scanIssues(in.Scan, now, add)
 
 	slices.SortStableFunc(rep.Issues, func(a, b Issue) int { return Rank(b.Level) - Rank(a.Level) })
+	if h := in.Health; h != nil && len(h.Muted) > 0 {
+		shown := make([]Issue, 0, len(rep.Issues))
+		for _, i := range rep.Issues {
+			if m, ok := h.Muted[i.Rule]; ok && Mutable(i.Rule) && Rank(i.Level) <= Rank(m.Level) && in.Now.Before(m.Until) {
+				rep.Muted = append(rep.Muted, MutedIssue{Issue: i, MutedBy: m.By, MutedAt: m.At, MutedUntil: m.Until})
+				continue
+			}
+			shown = append(shown, i)
+		}
+		rep.Issues = shown
+	}
 	if len(rep.Issues) > 0 {
 		rep.Status = rep.Issues[0].Level
 	}
