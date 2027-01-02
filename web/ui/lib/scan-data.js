@@ -169,7 +169,7 @@ export const REASONS = Object.freeze({
   several: 'More than one limit applied here, so this part does not count as fully checked.',
   linked: 'A file or folder is a link to another place. Links are not followed, so what it points to was not checked.',
   // normal on a healthy computer: these must not read as a fault
-  cloud_files: 'Files of a cloud service, such as iCloud Drive or OneDrive, were left out. This is normal.',
+  cloud_files: 'Files that are only in the cloud, such as in iCloud Drive or OneDrive, were left out: checking them would download them. This is normal.',
   large_files: 'Very large files were left out, to keep the scan short. This is normal.',
   mounts_skipped: 'Network drives and other attached file systems were left out. This is normal: scan the computer that holds the files.',
   user_signed_out: 'Someone who uses this computer was signed out, so their startup programs were not checked.',

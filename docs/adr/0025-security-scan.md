@@ -118,6 +118,36 @@ Some devices never report an area as `ok`. So two rules keep old findings from s
   always be. They still settle nothing they could hide. Clear on the Posture card lets go of malware findings seen before it.
   A cleared log is a sign-in finding of its own, and a short log stays a real gap there, so the note does not hide a
   clearing. Accepted: a log that was flooded or made smaller is not reported as cleared, and only the note shows that it is short.
+- macOS folders with files that are only in the cloud are not left out as a whole: their owner could keep a local malicious file there
+  and the scan would still be complete. Files that are on the disk are scanned. Those the system itself marks as `dataless` are never read
+  or listed, at any level and in any folder (iCloud also keeps Desktop and Documents), since that would download them, which can be
+  hundreds of thousands. The note `cloud_files` is only for these. For a startup item it is a real gap instead: a person can send a file
+  of their own to the cloud, and must not hide one that way. Accepted: a malicious file that is only in the cloud is not seen until it is
+  downloaded, and a macOS too old to know the mark always has a gap for its cloud folders.
+  Also accepted: a file that goes to the cloud between the look and the scan is downloaded again.
+  And: an app so large that the look through it takes over 20 s is not checked by `codesign` (a gap); a bundle without `Contents` is not looked
+  through before `codesign` reads it; a file on the list that is swapped for a link or a pipe before its turn; a file that is only in the
+  cloud at the look and is downloaded before the scan is not scanned; and a folder that its owner moves from where `find` has not been to
+  where it has been is missed, without a word from `find`. Each of these needs somebody who acts at that moment, and only the last three hide something.
+  The moved folder is no mere accident: a person can do it on purpose, with a program that moves a folder to and fro in a loop, and so keep
+  it out of a scan that still says `ok`.
+  And: a computer with millions of files may not finish level 3. The time limits stay, a scan that was cut says `timeout`, and ClamAV takes
+  the likely places (downloads, temporary and startup folders) first. The look for such files takes minutes, but longer than its 900 s when
+  the disk is very busy.
+  Not used: the process policy that makes such reads fail (`setiopolicy_np`). No shell command sets it, and from `perl` it takes a raw
+  system call, which Apple does not support.
+- The tools run as root, so none may start, load or obey something at a place that others can make (`/tmp`; `/usr/local` and `/opt`, which
+  are a person's on many Macs). To be checked again for each new version: the programs with `strings`, Lynis by reading all its sources.
+  - ClamAV for macOS had OpenSSL's folders in `/tmp`: `clamscan` and `freshclam` loaded an ordinary user's library (tried with one that only
+    wrote a file). The client changes these paths, and does not use a package that still holds one afterwards. Its library for RAR archives is
+    looked for in its own folder only; when it is not there, nothing else is tried.
+  - Lynis looked for its own scripts in `/usr/local` first (tried too); now it takes them from its own folder only. Besides, eight of its tests are
+    left out. Five start a program by a fixed path: PKGS-7332 and PKGS-7334 (`/opt/local/bin/port`), PKGS-7348, PKGS-7378 and PKGS-7382
+    (`portsclean`, `portmaster` and `portaudit` in `/usr/local/sbin`). DBS-1828 puts the names of files in `/usr/local/pgsql/data` into a shell
+    command, so a name can be a command. FINT-4315 and NAME-4206 give `aide` and `named-checkconf` a configuration from `/usr/local/etc`, which can
+    name programs or libraries. In a container, root ran the planted `portmaster`, `portaudit` and file name and used both configurations; with the
+    tests left out, none. Accepted: Lynis says nothing about these points.
+  - YARA-X and Trivy are static or use only the system's libraries and name no such folder.
 - `vuln.package` and `harden.lynis` list only their 40 most serious items. That is not "capped", which is for the limits of the
   report itself: many healthy Linux computers have more than 40 vulnerable packages, so level 3 would always be incomplete there and
   settle nothing. Only the findings of that one check stay open. Accepted: a package that was updated can then be shown as

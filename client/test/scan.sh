@@ -22,6 +22,8 @@ scan_setup() {
   # $SCF is a folder of files that change an answer.
   cat >"$SCSTUB/_stub" <<'EOF'
 #!/bin/sh
+# OpenSSL in a ClamAV from the publisher must not look where anybody can put something
+sslsafe() { [ "$OPENSSL_CONF $OPENSSL_MODULES $OPENSSL_ENGINES $SSL_CERT_DIR $CTLOG_FILE" = "/dev/null /var/empty /var/empty /var/empty /dev/null" ] && [ -n "$SSL_CERT_FILE" ]; }
 c=$(basename "$0")
 printf '%s %s\n' "$c" "$*" >>"$TS_OUT/sc.log"
 case " ${SC_HANG:-} " in *" $c "*) case $* in *"${SC_HANGON:-}"*) echo $$ >>"$TS_OUT/sc-hang.pid"; exec sleep 60 ;; esac ;; esac
@@ -97,6 +99,19 @@ _www /Library/WebServer
       case "$*" in *" -l "*) grep -Fxq -- "local ${l#"$SCROOT"}" "$SCF/df" 2>/dev/null || { grep -Fxq -- "${l#"$SCROOT"}" "$SCF/df" 2>/dev/null && exit 1; } ;; esac
       grep -Eq "^(local )?$(printf '%s' "${l#"$SCROOT"}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" "$SCF/df" 2>/dev/null || l=/
       echo "src 10 1 9 10%    $l" ;;
+  # find as a Mac has it: "dataless" is what is named *.dataless, and not local what is in *.remote; with $SCF/nodataless it does not know that mark
+  # ($SCF/findcut: how many looks stop early, with the message in $SCF/findsay and the status in $SCF/findrc; only those with the text in $SCF/findon)
+  find) case $* in *-maxdepth*|*-perm*|". "*) ;; *) n=$(cat "$SCF/findcut" 2>/dev/null); case $* in *"$(cat "$SCF/findon" 2>/dev/null)"*) ;; *) n=0 ;; esac; if [ "${n:-0}" -gt 0 ]; then echo $((n - 1)) >"$SCF/findcut"; cat "$SCF/findsay" >&2; exit "$(cat "$SCF/findrc" 2>/dev/null || echo 1)"; fi ;; esac
+      n=$#
+      while [ "$n" -gt 0 ]; do a=$1; shift; n=$((n - 1))
+        case $a in
+          +dataless) [ ! -f "$SCF/nodataless" ] || { echo 'find: dataless: Invalid argument' >&2; exit 1; }; set -- "$@" '*.dataless' ;;
+          -flags) set -- "$@" -name ;;
+          -fstype) set -- "$@" ! -path ;;
+          local) set -- "$@" '*.remote*' ;;
+          *) set -- "$@" "$a" ;;
+        esac; done
+      PATH=/usr/bin:/bin; export PATH; exec find "$@" ;;
   sw_vers) say swvers '15.5
 ' ;;
   pkgutil) mkdir -p "$3/clamav-programs.pkg" "$3/clamav-libraries.pkg"; cp "$SCDL/programs" "$3/clamav-programs.pkg/Payload"; cp "$SCDL/libraries" "$3/clamav-libraries.pkg/Payload" ;;
@@ -104,8 +119,11 @@ _www /Library/WebServer
   # tools
   curl) o=""; u=""; while [ "$#" -gt 0 ]; do [ "$1" = -o ] && { o=$2; shift; }; u=$1; shift; done   # the address is last
       [ -f "$SCDL/${u##*/}" ] || exit 22; cp "$SCDL/${u##*/}" "$o" ;;
-  freshclam) for a in "$@"; do case $a in --datadir=*) d=${a#*=} ;; esac; done; echo x >"$d/main.cvd"; echo x >"$d/daily.cvd"; echo 'RAWOUTPUT freshclam' ;;
-  clamscan) case $* in --version) echo 'ClamAV 1.4.3/27480/Mon Dec  7 10:00:00 2026' ;; *) say clam 'Scanned files: 12
+  freshclam) case $* in *--cvdcertsdir=*) sslsafe && ls "${CVD_CERTS_DIR:?}"/*.crt >/dev/null || exit 1 ;; esac      # (it tests a new database in a process that knows only this)
+      for a in "$@"; do case $a in --datadir=*) d=${a#*=} ;; esac; done; echo x >"$d/main.cvd"; echo x >"$d/daily.cvd"; echo 'RAWOUTPUT freshclam' ;;
+  clamscan) case $0 in */tools/*) sslsafe || exit 2 ;; esac
+      for a in "$@"; do printf 'clamarg %s\n' "$a" >>"$TS_OUT/sc.log"; case $a in --file-list=*) sed 's/^/clamlist /' "${a#*=}" >>"$TS_OUT/sc.log" ;; esac; done
+      case $* in --version) echo 'ClamAV 1.4.3/27480/Mon Dec  7 10:00:00 2026' ;; *) say clam 'Scanned files: 12
 '; exit "$(say clamrc 0)" ;; esac ;;
   *) exit 0 ;;
 esac
@@ -113,7 +131,7 @@ exit 0
 EOF
   chmod 755 "$SCSTUB/_stub"
   for c in journalctl last log sshd systemctl ufw nft iptables findmnt lsblk ss lsof dpkg-query apt-config apt-cache apt-get needs-restarting docker \
-      dscl defaults spctl csrutil fdesetup socketfilterfw launchctl PlistBuddy codesign sfltool profiles security mount df sw_vers pkgutil cpio curl; do ln -sf _stub "$SCSTUB/$c"; done
+      dscl defaults spctl csrutil fdesetup socketfilterfw launchctl PlistBuddy codesign sfltool profiles security mount df sw_vers pkgutil cpio curl find; do ln -sf _stub "$SCSTUB/$c"; done
 
   # The stub tools, packed like the real ones.
   t="$WORK/sctools"; mkdir -p "$t/lynis"
@@ -121,7 +139,7 @@ EOF
 #!/bin/sh
 echo "lynis $*" >>"$TS_OUT/sc.log"; echo 'RAWOUTPUT lynis'
 case " ${SC_HANG:-} " in *" lynis "*) exec sleep 60 ;; esac
-while [ "$#" -gt 0 ]; do [ "$1" = --report-file ] && r=$2; shift; done
+while [ "$#" -gt 0 ]; do [ "$1" = --report-file ] && r=$2; [ "$1" = --profile ] && sed 's/^/lynprf /' "$2" >>"$TS_OUT/sc.log"; shift; done
 if [ -f "$SCF/lynis" ]; then cat "$SCF/lynis" >>"$r"; else echo 'hardening_index=067' >>"$r"; fi
 EOF
   cat >"$t/yr" <<'EOF'
@@ -131,6 +149,8 @@ if [ "$1" = compile ]; then echo compiled >"$4"; exit 0; fi
 for a in "$@"; do l=$a; done
 if [ -f "$SCF/yara" ]; then case $l in */tmp) cat "$SCF/yara" ;; esac; fi
 if [ -f "$SCF/yarahome" ]; then case $l in */home/ada) cat "$SCF/yarahome" ;; esac; fi
+[ ! -f "$SCF/yrfail" ] || exit 1
+case " $* " in *' --scan-list '*) sed 's/^/yrlist /' "$l" >>"$TS_OUT/sc.log" ;; esac
 EOF
   cat >"$t/trivy" <<'EOF'
 #!/bin/sh
@@ -147,7 +167,7 @@ EOF
   # The package's payloads are tar here (cpio is not everywhere), and the stub cpio unpacks them.
   u="$WORK/scpkg/usr/local/clamav"; mkdir -p "$u/bin" "$u/lib" "$u/etc/certs"
   cp "$SCSTUB/_stub" "$u/bin/clamscan"; cp "$SCSTUB/_stub" "$u/bin/freshclam"
-  printf 'x/usr/local/clamav/lib\0y' >"$u/lib/libclamav.1.dylib"; echo cert >"$u/etc/certs/clamav.crt"
+  printf 'x/usr/local/clamav/lib\0y/tmp/tmp_mussels_output/m/ssl\0/usr/local/clamav/etc\0/Users/b/.mussels/cache/work/a.c' >"$u/lib/libclamav.1.dylib"; echo cert >"$u/etc/certs/clamav.crt"
   ( cd "$WORK/scpkg" && tar -czf "$SCDL/programs" usr/local/clamav/bin usr/local/clamav/etc && tar -czf "$SCDL/libraries" usr/local/clamav/lib )
   for k in clamav:clamav-1.5.5.macos.universal.pkg lynis:lynis-3.1.7.tar.gz yara:yr.tgz yararules:yara-forge-rules-core.zip trivy:trivy.tgz; do
     printf '%s %s %s\n' "${k%%:*}" "$(wc -c <"$SCDL/${k#*:}" | tr -d ' ')" "$(tsha <"$SCDL/${k#*:}")"
@@ -407,18 +427,27 @@ EOF
   tcheck "[$s] security.scan level 2: ClamAV from the packages, detections by signature name only, the number of files" shas run_sclev201 '"tools":"clamav=1.4.3,lynis=3.1.7"' \
     '"id":"malware.detected","sub":"clamav|Win.Test.EICAR_HDB-1|unknown","n":1' '"sub":"clamav|Eicar-Signature|unknown"' '"sub":"clamav|unrecognised-name|unknown"' '"files":99'
   tcheck "[$s] security.scan level 2: Lynis: index, a warning as medium, a suggestion as info" shas run_sclev201 '"lynis_index":67' '"sub":"SSH-7408 Root login? \"x\"","sev":"medium"' '"sub":"AUTH-9262 Install a PAM module","sev":"info"'
+  tcheck "[$s] security.scan level 2: Lynis takes its scripts from its own folder only" ran '^lynis audit system .*--no-plugins --usecwd --plugindir ./plugins '
   tcheck "[$s] security.scan level 2: no path, no raw tool output" noleak run_sclev201 SECRETNAME RAWOUTPUT passwd
   tcheck "[$s] security.scan level 2: ClamAV never removes, moves or looks for PUA; only the usual places; signatures in a private folder" sh -c "
     l=\$(grep '^clamscan -r' '$TO/sc.log') && ! echo \"\$l\" | grep -Eiq -- '--(remove|move|copy|detect-pua)' && echo \"\$l\" | grep -q 'scroot/home/ada/Downloads' &&
     ! echo \"\$l\" | grep -Eq 'scroot/?( |\$)' && grep -q '^freshclam --config-file=.* --datadir=$R/scan/clamav' '$TO/sc.log' && ! grep -Eq '^(yr|trivy) ' '$TO/sc.log'"
   tcheck "[$s] security.scan level 2: no work files left" sclean run_sclev201
+  tcheck "[$s] security.scan level 2: ... and leaves out the tests that start a program in /usr/local or /opt, or take a name or a configuration from there" eval '
+    test "$(grep "^lynprf skip-test=" "$TO/sc.log" | sort | tr -d "\n")" = "$(printf "lynprf skip-test=%s\n" DBS-1828 FINT-4315 NAME-4206 PKGS-7332 PKGS-7334 PKGS-7348 PKGS-7378 PKGS-7382 | tr -d "\n")"'
   rm -f "$SCF/clam" "$SCF/clamrc" "$SCF/lynis"; scan run_sclev202 2 "$ALL"
+  # order EARLY LATE: clamscan was given EARLY (a place, from its start) before LATE
+  order() { sed -n 's/^clamlist //p; s/^clamarg //p' "$TO/sc.log" | awk -v a="$1" -v b="$2" '$0 == a && !x { x = NR } $0 == b && !y { y = NR } END { exit !(x && y && x < y) }'; }
   tcheck "[$s] security.scan: what the ClamAV packages brought is not new next time" shasnt run_sclev202 clamav-freshclam logrotate
   tcheck "[$s] security.scan: ... nothing downloaded or installed twice" notran '^(curl|apt-get) '
   tcheck "[$s] security.scan: clean tools: malware and harden ok, no detections" shas run_sclev202 '"a":"malware","s":"ok"' '"a":"harden","s":"ok"' '{"t":"end","f":0,"capped":false,"lynis_index":67,"files":12}'
   echo 'echo tampered' >>"$R/tools/lynis-3.1.7/lynis/lynis"; scan run_sclev203 2 lynis
   tcheck "[$s] security.scan: a changed tool is not run, but downloaded again" sh -c "
     grep -q 'not as it was installed' '$TO/result-run_sclev203.out' && grep -q '^curl .*lynis-3.1.7' '$TO/sc.log' && ! grep -q tampered '$R/tools/lynis-3.1.7/lynis/lynis'"
+  f="$R/tools/lynis-3.1.7/.rh-sums"; sed 's/^[0-9]*://' "$f" >"$TO/sums"; cat "$TO/sums" >"$f"; scan run_sclev207 2 lynis
+  tcheck "[$s] security.scan: a tool that an earlier client unpacked in another way is installed again" eval 'ran "^curl .*lynis-3.1.7" && cov run_sclev207 harden ok && grep -q "^[0-9][0-9]*:" "$f"'
+  scan run_sclev208 2 lynis
+  tcheck "[$s] security.scan: ... once" eval 'notran "^curl " && cov run_sclev208 harden ok'
   tcheck "[$s] security.scan: a tool the run does not allow: unavailable not_allowed" cov run_sclev203 malware unavailable not_allowed
   tcheck "[$s] security.scan: ... neither run nor installed" notran '^(clamscan|freshclam|apt-get) '
   scan run_sclev204 2
@@ -438,6 +467,10 @@ EOF
   tcheck "[$s] security.scan: ... and no download" notran '^curl '
 
   # -- YARA-X and Trivy (level 3) -------------------------------------------------------------------
+  sc_root; printf '/tmp/e: Eicar-Signature FOUND\n/tmp/e: Eicar-Signature FOUND\n/tmp/f: Eicar-Signature FOUND\nScanned files: 3\n' >"$SCF/clam"; echo 1 >"$SCF/clamrc"
+  mkdir -p "$SCR/home/ada/Downloads"; scan run_sclev310 3 clamav; rm -f "$SCF/clam" "$SCF/clamrc"
+  tcheck "[$s] security.scan level 3: the likely places are scanned before the whole disk" eval 'order "$SCR/home/ada/Downloads" "$SCR/" || order "$SCR/home/ada/Downloads" "$SCR"'
+  tcheck "[$s] security.scan level 3: ... and a file found in both counts once" shas run_sclev310 '"sub":"clamav|Eicar-Signature|unknown","n":2'
   sc_root
   printf '{"path":"%s/tmp/a\\nb \\"q\\".js","rules":[{"identifier":"SIG_Web_Shell"},{"identifier":"Other_Rule"}]}\nRAWOUTPUT {"path":"x"}\n{"path":"/x","rules":[{"identifier":"bad name"}]}\n' "$SCR" >"$SCF/yara"
   printf 'os-pkgs\nV CRITICAL CVE-2026-0001 openssl 3.0.1\nV LOW CVE-2026-0002 zlib 1.2\nV HIGH $(touch) a b\nV HIGH CVE-2026-3 too many words here\nRAWOUTPUT\n' >"$SCF/trivy"
@@ -461,12 +494,12 @@ assert len(ex) >= 2, l
 sys.exit(0 if any(re.search(e, sys.argv[2]) for e in ex) else 1)
 EOF
   }
-  for x in "$R/tools" "$R/scan" "$R/tools/yara-1.25.0"; do tcheck "[$s] security.scan: ClamAV leaves out ${x#"$TR"}" sown "$x"; done
-  for x in "$R/tasks" "$R" "$R/tools-x" "$R/toolsx/y" "$R/scan2" "$R/tasks/tools" "/home$R/tools" "$SCR/opt/tools"; do
+  for x in "$R/tools" "$R/scan" "$R/tools/yara-1.25.0" "$R/tasks/runs/run_sclev301/work/scan"; do tcheck "[$s] security.scan: ClamAV leaves out ${x#"$TR"}" sown "$x"; done
+  for x in "$R/tasks" "$R/tasks/runs/run_sclev301/work" "$R" "$R/tools-x" "$R/toolsx/y" "$R/scan2" "$R/tasks/tools" "/home$R/tools" "$SCR/opt/tools"; do
     if sown "$x"; then tfail "[$s] security.scan: ClamAV leaves out ${x#"$TR"}"; else tpass "[$s] security.scan: ClamAV does read ${x#"$TR"}"; fi
   done
-  tcheck "[$s] security.scan: YARA leaves out the same two folders, not the whole of <dir>" sh -c "
-    grep '^yr scan' '$TO/sc.log' | grep -Fq -- '--exclude $R/tools --exclude $R/scan ' && ! grep '^yr scan' '$TO/sc.log' | grep -Fq -- '--exclude $R '"
+  tcheck "[$s] security.scan: YARA leaves out the same folders, not the whole of <dir>" sh -c "
+    grep '^yr scan' '$TO/sc.log' | grep -Fq -- '--exclude $R/tools --exclude $R/scan --exclude $R/tasks/runs/run_sclev301/work/scan ' && ! grep '^yr scan' '$TO/sc.log' | grep -Fq -- '--exclude $R '"
   tcheck "[$s] security.scan: only compiled YARA rules are kept (ClamAV takes their source for malware)" sh -c "
     test -s '$R/tools/yara-1.25.0/rules' && ! find '$R' -name '*.yar' | grep -q ."
   chmod 777 "$R"; scan run_scown001 3 "$ALL"; chmod 700 "$R"
@@ -645,7 +678,7 @@ EOF
   tcheck "[$s] security.scan: a setuid program named like a pattern is not taken for a package's" shas run_scsuid04 '"config.setuid_unusual","sub":"/opt/pass*"'
   # Single functions of the runner, without a run
   mkdir -p "$TR/fn"; sed '/^main "\$@"$/d' "$R/remotehound-tasks" >"$TR/fn/lib.sh"
-  fn() { env PATH="$SCSTUB:$PATH" RH_TEST_MODE=1 RH_DIR="$TR/fn" $(shcmd "$s") -c '. "$1"; SW="$DIR"; D="$DIR"; mkdir -p "$D/work"; PR=""; SC_ENV=""; SC_NICE=""; SC_WHO=""; SC_D=""; SC_ROOT=0; INV_ERR=""; PCUT=""; SC_PEND=$(($(date +%s) + 100)); '"$1" fn "$TR/fn/lib.sh" 2>/dev/null; }
+  fn() { env PATH="$SCSTUB:$PATH" RH_TEST_MODE=1 RH_DIR="$TR/fn" $(shcmd "$s") -c '. "$1"; SW="$DIR"; D="$DIR"; mkdir -p "$D/work"; PR=""; SC_ENV=""; SC_NICE=""; SC_WHO=""; SC_D=""; SC_ROOT=0; INV_ERR=""; PCUT=""; OS=linux; SC_DL=""; SC_OK=""; SC_CUR=""; SC_PEND=$(($(date +%s) + 100)); '"$1" fn "$TR/fn/lib.sh" 2>/dev/null; }
   tcheck "[$s] security.scan: root's setuid program is found behind 600 of somebody else's, and the cut is said" sh -c "test \"\$1\" = '501 Ryes X'" rh \
     "$(fn '{ i=0; while [ $i -lt 600 ]; do printf "/home/ada/s%s\000" $i; i=$((i + 1)); done; printf "R/opt/x\000"; } | sc_suidf >"$DIR/o"; echo "$(wc -l <"$DIR/o" | tr -d " ") $(sed -n "s/^R.*/Ryes/p" "$DIR/o") $(grep -x X "$DIR/o")"' | sed 's/^502 /501 /')"
   tcheck "[$s] security.scan: a filter that has to be stopped is a failure" test "$(fn 'slow() { cat >/dev/null; sleep 30; }; sc_run 60 "$DIR/o" slow echo x; echo "$SC_RC"')" = 125
@@ -676,6 +709,10 @@ runuser -u bob -- nohup /tmp/x|/tmp/x
 sh </tmp/x|/tmp/x
 /bin/sh < /tmp/x|/bin/sh /tmp/x
 /usr/bin/job /tmp/data|/usr/bin/job
+>/tmp/log sh /tmp/x|/tmp/x
+2> /tmp/log /tmp/x|/tmp/x
+>/dev/null 2>&1 nohup /tmp/x|/tmp/x
+/usr/bin/job >/tmp/log|/usr/bin/job
 su bob -c "/usr/bin/job /tmp/data"|/usr/bin/job
 EOF
   mkdir -p "$TR/fn/Shared"; x=$(fn 'SC_PRP=""; OS=macos; sc_norm "$DIR/$(printf "\305\277")HARED/x"; echo "$q"')
@@ -700,6 +737,27 @@ EOF
     case $x in 8000) y=' partial too_many  small' ;; *) y='persist.temp_path   small' ;; esac
     tcheck "[$s] security.scan: a program's path of $x bytes ($fr)" test "$fr" = "$y"
   done
+  fr=$(fn ': >"$DIR/out"; : >"$DIR/cloud"; printf "%s\000" /c/1 "/c/2
+3" /c/4 | sc_cloudf; cat "$DIR/cloud"; echo =; : >"$DIR/cloud"; printf "/c/1\000/c/2" | sc_cloudf; cat "$DIR/cloud"' | tr '\n' +)
+  tcheck "[$s] security.scan: a look that was stopped inside a path: half a path is not on the list ($fr)" test "$fr" = "U+/c/1+/c/4+=+U+/c/1+"
+  fr=$(fn 'PATH=/usr/bin:/bin; mkdir -p "$DIR/w/no"; sc_look 60 "$DIR/o" cat "$DIR/w" "$DIR/gone" -type f; echo "$SC_RC $(cat "$DIR/nf")"; chmod 0 "$DIR/w/no"; sc_look 60 "$DIR/o" cat "$DIR/w" -type f; echo "$SC_RC $(cat "$DIR/nf")"; chmod 755 "$DIR/w/no"; rm -rf "$DIR/w"' | tr '\n' +)
+  tcheck "[$s] security.scan: a folder that was removed during a look is no gap, one that cannot be read is ($fr)" test "$fr" = "0 0+1 1+"
+  # The real find, and a folder that is moved in and out all the time: either every file of the others is listed, or it is a gap
+  fr=$(fn 'PATH=/usr/bin:/bin; OS=macos; cd "$DIR" || exit 1; for a in 0 1 2 3 4 5; do i=0; while [ $i -lt 40 ]; do mkdir -p "mv/a$a/in/deep/b$i"; i=$((i + 1)); done; done
+    awk "BEGIN { for (a = 0; a < 6; a++) for (b = 0; b < 40; b++) for (c = 0; c < 30; c++) { f = \"mv/a\" a \"/in/deep/b\" b \"/f\" c; printf \"\" >f; close(f) } }"
+    try=0; while [ $try -lt 6 ]; do try=$((try + 1))
+      (i=0; while [ -d mv ] && [ $i -lt 5000 ]; do i=$((i + 1)); mv mv/a2/in/deep mv/out; mv mv/out mv/a2/in/deep; done) >/dev/null 2>&1 & m=$!
+      sc_look 60 "$DIR/o" cat "$DIR/mv" -type f -print; k=$SC_RC; kill $m; wait $m; [ ! -d mv/out ] || mv mv/out mv/a2/in/deep
+      n=$(grep -c "/a[01345]/" "$DIR/o"); if [ "$k" = 0 ] && [ "$n" != 6000 ]; then echo "LOST $n"; fi; done; echo tried; rm -rf mv' | tr '\n' +)
+  tcheck "[$s] security.scan: a folder is moved during a look: no other file is missed without a gap ($fr)" test "$fr" = "tried+"
+  fr=$(fn ': >"$DIR/out"; dd if=/dev/null of="$DIR/cloud" bs=1 seek=1073741814 2>/dev/null; printf "%s\000" /c/1 /c/2 /c/3 | sc_cloudf; tail -c 10 "$DIR/cloud"; rm -f "$DIR/cloud"' | tr '\n' +)
+  tcheck "[$s] security.scan: the lists have 1 GiB together, and the cut is said ($fr)" test "$fr" = "X+/c/1+/c/2+"
+  fr=$(fn 'wp=/Users; printf "%s\000" /Users/ada/Desktop/a /Users/ada/Desktop/b/c /Users/ada/Documents /Users/ada/Library/CloudStorage/B/x /Users/bob/f "/Users/bob/q
+r/s" | sc_cloudg | tr "\n" "+"; wp=/private; printf "%s\000" /private/var/root/Documents/a/b | sc_cloudg | tr "\n" "+"; wp=/Users/ada/Library/LaunchAgents; printf "%s\000" /Users/ada/Library/LaunchAgents/x/y | sc_cloudg')
+  tcheck "[$s] security.scan (macOS): the folders with dataless items: one directly in a home or its Library, never above the place ($fr)" test "$fr" = \
+    "/Users/ada/Desktop+/Users/ada/Documents+/Users/ada/Library/CloudStorage+/Users/bob/f+/Users/bob+/private/var/root/Documents+/Users/ada/Library/LaunchAgents"
+  fr=$(fn 'wp=/Users; i=0; while [ $i -lt 201 ]; do printf "/Users/ada/f%s\000" $i; i=$((i + 1)); done | sc_cloudg')
+  tcheck "[$s] security.scan (macOS): ... over 200 of them: the place as a whole" test "$fr" = /Users
   tcheck "[$s] security.scan: folders that cannot be looked at are a gap" test "$(fn 'OS=linux; SC_PRP=""; : >"$DIR/cov"; : >"$DIR/found"; xargs() { return 1; }; sc_prog it /opt/x 0; cat "$DIR/cov"')" = "partial unreadable"
   rm -rf "$TR/fn"
 
@@ -746,6 +804,19 @@ EOF
   # 90 matches in /tmp do not take the places of the one in a home
   sc_root; many 90 '{"path":"/tmp/f%s","rules":[{"identifier":"R%s"}]}\n' >"$SCF/yara"; printf '{"path":"/home/ada/h","rules":[{"identifier":"InHome"}]}\n' >"$SCF/yarahome"; scan run_scmany02 3 yara
   tcheck "[$s] security.scan: 90 YARA matches in /tmp: the one in a home is reported, and the cut is said" shas run_scmany02 '"sub":"InHome in /home/ada/h"' '"a":"yara","s":"partial","r":"too_many"' '"capped":true'
+  # One file that matches many rules takes three places at most, after one of every other file
+  sc_root; awk -v f="$SCR/tmp" 'BEGIN { printf "{\"path\":\"%s/one\",\"rules\":[", f; for (i = 1; i <= 300; i++) printf "%s{\"identifier\":\"A%d\"}", (i > 1 ? "," : ""), i; print "]}"
+    for (i = 1; i <= 5; i++) printf "{\"path\":\"%s/o%d\",\"rules\":[{\"identifier\":\"Z\"}]}\n", f, i }' >"$SCF/yara"; scan run_scmany04 3 yara
+  tcheck "[$s] security.scan: a file with 300 rules next to five with one: all are listed, three rules of the first" eval '
+    test "$(srep run_scmany04 | grep -c "malware.yara.* in /tmp/one\"")" = 3 && test "$(srep run_scmany04 | grep -c "\"sub\":\"Z in /tmp/o[1-5]\"")" = 5 && cov run_scmany04 yara ok && shas run_scmany04 "\"capped\":false"'
+  tcheck "[$s] security.scan: ... and the text counts them" eval 'sout run_scmany04 | grep -Fxq "YARA: 6 file(s) matched, 305 rule(s) in all; at most 3 are listed for one file."'
+  awk -v f="$SCR/tmp" 'BEGIN { for (i = 1; i <= 50; i++) printf "{\"path\":\"%s/g%d\",\"rules\":[{\"identifier\":\"A\"},{\"identifier\":\"B\"}]}\n", f, i }' >"$SCF/yara"; scan run_scmany05 3 yara
+  tcheck "[$s] security.scan: 50 files with two rules each: every file is there, and the rules left out are no cut" eval '
+    test "$(srep run_scmany05 | grep -c "\"sub\":\"A in")" = 50 && test "$(srep run_scmany05 | grep -c malware.yara)" = 60 && cov run_scmany05 yara ok'
+  awk -v f="$SCR/tmp" 'BEGIN { for (i = 1; i <= 70; i++) printf "{\"path\":\"%s/g%d\",\"rules\":[{\"identifier\":\"A\"},{\"identifier\":\"B\"}]}\n", f, i }' >"$SCF/yara"; scan run_scmany06 3 yara
+  tcheck "[$s] security.scan: 70 files: 60 of them, and the cut is said" eval 'test "$(srep run_scmany06 | grep -c "\"sub\":\"A in")" = 60 && cov run_scmany06 yara partial too_many'
+  rm -f "$SCF/yara"; : >"$SCF/yrfail"; scan run_scmany07 3 yara; rm -f "$SCF/yrfail"
+  tcheck "[$s] security.scan: yr fails: a gap, and the text says it was yr" eval 'cov run_scmany07 yara partial unreadable && sout run_scmany07 | grep -q "^Not complete: yr ended with an error\." && ! sout run_scmany07 | grep -q "find could not"'
   # A package manager is not started when it could be stopped halfway
   rm -f "$SCBIN/clamscan" "$SCBIN/freshclam"; SC_LIMIT=300; scan run_scmin001 2 clamav; unset SC_LIMIT
   tcheck "[$s] security.scan: too little time to install ClamAV: unavailable timeout" cov run_scmin001 malware unavailable timeout
@@ -845,7 +916,8 @@ EOF
   tcheck "[$s] security.scan level 3 (macOS): a valid report, no Trivy area" svalid run_scmac003 3
   tcheck "[$s] security.scan level 3 (macOS): ClamAV from the pinned package, its library path made relative" sh -c "
     grep -q '\"a\":\"malware\",\"s\":\"ok\"' '$TO/result-run_scmac003.out' && ! grep -q '^trivy' '$TO/sc.log' && grep -q '^pkgutil --expand ' '$TO/sc.log' &&
-    test \"\$(tr '\\000' 0 <'$R/tools/clamav-1.5.5/lib/libclamav.1.dylib')\" = 'x@loader_path/../lib000y'"
+    test \"\$(tr '\\000' 0 <'$R/tools/clamav-1.5.5/lib/libclamav.1.dylib')\" = 'x@loader_path/../lib000y/System/no-such-folder-/m/ssl0/System/no-clamav/etc0/Users/b/.mussels/cache/work/a.c'"
+  tcheck "[$s] security.scan (macOS): ... and no folder that others can make is left in it" sh -c "! grep -aq '/tmp/\\|/usr/local' '$R/tools/clamav-1.5.5/lib/libclamav.1.dylib'"
   tcheck "[$s] security.scan (macOS): ... each file signed again, its certificates passed on" sh -c "
     test \$(grep -c '^codesign --force --sign - ' '$TO/sc.log') = 3 && grep -q -- '--cvdcertsdir=$R/tools/clamav-1.5.5/certs' '$TO/sc.log'"
   # Cloud folders by their exact place. Mounts: the type is after the last " (", and a path stays out only when df agrees:
@@ -857,18 +929,165 @@ EOF
     printf '//a@nas/s on /Users/ada/my nas (smbfs, mounted by ada)\n//a@nas/t on /Users/ada/n.s+(1)%%d (nfs)\n'; } >"$SCF/mount"
   printf '/Users/ada/my nas\n/Users/ada/n.s+(1)%%d\nlocal /Users/ada/loc\n' >"$SCF/df"
   out() { case $2 in clam) grep '^clamscan -r' "$TO/sc.log" | tr '\\' '\n' | tr -d '\n' ;; *) grep '^yr scan' "$TO/sc.log" ;; esac | grep -Fq -- "$1"; }      # TEXT clam|yara
+  # What clamscan and yr would read: their places without what is excluded, and their lists
+  clamr() { sed -n 's/^clamarg --exclude[a-z-]*=//p' "$TO/sc.log" >"$TO/pats"; echo '^$' >>"$TO/pats"
+    { sed -n 's/^clamlist //p' "$TO/sc.log"; grep -q '^clamlist ' "$TO/sc.log" || sed -n 's|^clamarg /|/|p' "$TO/sc.log"; } >"$TO/args"
+    while IFS= read -r x; do if [ -d "$x" ]; then find "$x" -type f 2>/dev/null | grep -Evf "$TO/pats"; else printf '%s\n' "$x"; fi; done <"$TO/args"; }
+  yrr() { sed -n 's/^yrlist //p' "$TO/sc.log"; }
+  reads() { clamr | grep -Fxq -- "$1" && yrr | grep -Fxq -- "$1"; }      # FILE: both read it
+  noreads() { ! { clamr; yrr; } | grep -Fq -- "$1"; }      # TEXT: in no path that either of them reads
+  for x in Library/CloudStorage/Box "my nas" "n.s+(1)%d" "y (smbfs, x)" loc x/Library/CloudStorage; do echo x >"$SCR/Users/ada/$x/inside"; done
   scan run_scmac005 3 "$ALL"
-  tcheck "[$s] security.scan (macOS): the cloud folder of a real home and real network mounts stay out, also with a blank or % in the name" eval '
-    out "ada/Library/CloudStorage(/|" clam && out "ada/Library/CloudStorage " yara && out "ada/my nas(/|" clam && out "ada/my nas " yara && out "ada/n.s+(1)%d(/|" clam && out "ada/n.s+(1)%d " yara'
-  tcheck "[$s] security.scan (macOS): ... no other CloudStorage folder, empty cloud folder or local mount named like a network one" eval '
-    ! out ada/x/ clam && ! out ada/x/ yara && ! out "Mobile Doc" clam && ! out "Mobile Doc" yara && ! out ada/y clam && ! out ada/y yara'
+  tcheck "[$s] security.scan (macOS): real network mounts stay out, also with a blank or % in the name" eval 'noreads "ada/my nas/" && noreads "ada/n.s+"'
+  tcheck "[$s] security.scan (macOS): ... no folder or local mount named like one" eval '
+    reads "$SCR/Users/ada/loc/inside" && reads "$SCR/Users/ada/y (smbfs, x)/inside" && reads "$SCR/Users/ada/x/Library/CloudStorage/inside" && reads "$SCR/Users/ada/Library/CloudStorage/Box/inside"'
   tcheck "[$s] security.scan (macOS): ... and both areas say so" shas run_scmac005 '"a":"yara","s":"partial","r":"mounts_skipped"' '"a":"malware","s":"partial","r":"mounts_skipped"'
-  rm -f "$SCF/mount" "$SCF/df"; scan run_scmac011 3 "$ALL"
-  tcheck "[$s] security.scan (macOS): ... a cloud folder alone: cloud_files" shas run_scmac011 '"a":"yara","s":"partial","r":"cloud_files"' '"a":"malware","s":"partial","r":"cloud_files"'
+  rm -f "$SCF/mount" "$SCF/df"
+  mkdir -p "$SCR/Users/ada/Downloads"; scan run_scmac031 3 clamav
+  tcheck "[$s] security.scan level 3 (macOS): downloads and temporary folders first, then programs, homes last" eval '
+    order "$SCR/Users/ada/Downloads" "$SCR/opt" && order "$SCR/private/tmp" "$SCR/opt" && order "$SCR/opt" "$SCR/Users"'
+  # What is on this disk is scanned, what only the cloud has ("*.dataless" here) is never read or listed, wherever it is in a home
+  ha="$SCR/Users/ada"; cl="$ha/Library/CloudStorage/Box"
+  cboth() { shas "$1" "\"a\":\"yara\",\"s\":\"$2\"" "\"a\":\"malware\",\"s\":\"$2\"" && { [ -z "$3" ] || shas "$1" "\"a\":\"yara\",\"s\":\"$2\",\"r\":\"$3\"" "\"a\":\"malware\",\"s\":\"$2\",\"r\":\"$3\""; }; }
+  mkdir -p "$cl/sub [a]*" "$ha/Library/Mobile Documents" "$ha/Desktop" "$ha/Documents/a [b]/c" "$ha/Movies/m" "$ha/Library/Caches/q" "$ha/plain/p"
+  for x in "$cl/evil" "$cl/sub [a]*/more evil" "$ha/Library/Mobile Documents/evil" "$ha/Desktop/evil" "$ha/Documents/a [b]/c/evil" "$ha/Movies/m/evil" "$ha/Library/Caches/q/evil" "$ha/plain/p/evil" "$ha/evil"; do echo x >"$x"; printf '%s\n' "$x"; done >"$TO/evils"
+  evils() { clamr >"$TO/rc"; yrr >"$TO/ry"; while IFS= read -r x; do grep -Fxq -- "$x" "$TO/rc" && grep -Fxq -- "$x" "$TO/ry" || { echo "not read: $x"; return 1; }; done <"$TO/evils"; }
+  : >"$ha/Desktop/$(printf 'Icon\r')"
+  scan run_scmac011 3 "$ALL"
+  tcheck "[$s] security.scan (macOS): nothing is dataless: all of a home is scanned by both, with its cloud folders" evils
+  tcheck "[$s] security.scan (macOS): ... and nothing was left out: both ok" cboth run_scmac011 ok ""
+  tcheck "[$s] security.scan (macOS): ... and ClamAV got whole folders" eval 'grep -Fxq "clamlist $SCR/Users" "$TO/sc.log"'
+  for x in "$cl" "$ha/Library/Mobile Documents" "$ha/Desktop" "$ha/Documents/a [b]/c" "$ha/Movies/m" "$ha/Library/Caches/q"; do mkdir "$x/in.dataless"; echo x >"$x/in.dataless/f"; echo x >"$x/one.dataless"; done
+  echo x >"$ha/top.dataless"; mkdir "$ha/dir.dataless"; echo x >"$ha/dir.dataless/f"; ln -s "$ha/Documents/a [b]/c/one.dataless" "$ha/plain/p/link"; ln -s "$ha/Documents/a [b]/c/in.dataless" "$ha/plain/p/dlink"
+  scan run_scmac014 3 "$ALL"
+  tcheck "[$s] security.scan (macOS): dataless items in Desktop, deep in Documents, elsewhere and in the home itself: none is read" noreads dataless
+  tcheck "[$s] security.scan (macOS): ... not through a link either" noreads plain/p/link
+  tcheck "[$s] security.scan (macOS): ... a file beside each is" evils
+  tcheck "[$s] security.scan (macOS): ... every search leaves them out before it goes in" eval '
+    ! grep "^find " "$TO/sc.log" | grep "$SCR/\(Users\|Library\|Applications\|private\)" | grep -v "^find [^ ].* -maxdepth 0 " | grep -v "flags +dataless \(-prune\|-print -quit\|-print0 -prune\)" | grep -v "^find $SCR/Library/LaunchDaemons " | grep -q .'
+  tcheck "[$s] security.scan (macOS): ... the note cloud_files, and the other folders as a whole" eval 'cboth run_scmac014 partial cloud_files && grep -Fxq "clamlist $SCR/Users" "$TO/sc.log" && ! grep -Fq "clamlist $ha/plain" "$TO/sc.log"'
+  scan run_scmac021 2 "$ALL"
+  tcheck "[$s] security.scan (macOS): ... at Level 2 too" eval 'noreads dataless >/dev/null; clamr >"$TO/rc"; ! grep -q dataless "$TO/rc" && grep -Fxq "$ha/Desktop/evil" "$TO/rc" && shas run_scmac021 "\"a\":\"malware\",\"s\":\"partial\",\"r\":\"cloud_files\""'
+  mkdir "$cl/no"; chmod 000 "$cl/no"; scan run_scmac015 3 "$ALL"; chmod 755 "$cl/no"
+  tcheck "[$s] security.scan (macOS): a folder beside them that cannot be read: unreadable, not the note" cboth run_scmac015 partial unreadable
+  tcheck "[$s] security.scan (macOS): ... the text says it was find, and how many" eval 'test "$(sout run_scmac015 | grep -Fxc "Not complete: find could not read 1 folder(s).")" = 2'
+  rm -rf "$cl/no"
+  for x in newline return; do
+    case $x in newline) f=$(printf 'a\nb') ;; *) f=$(printf 'a\rb') ;; esac; echo x >"$cl/$f"; scan run_scmac017 3 "$ALL"; rm -f "$cl/$f"
+    tcheck "[$s] security.scan (macOS): a file there with a $x in its name fits in no list: a gap" cboth run_scmac017 partial unreadable
+  done
+  RH_TEST_PROBE_TIMEOUT=8; export RH_TEST_PROBE_TIMEOUT
+  SC_HANG=find; SC_HANGON="Users ! -fstype local -prune -o -flags +dataless -print0"; scan run_scmac018 3 clamav
+  tcheck "[$s] security.scan (macOS): looking for them takes too long: that place is not scanned, only the likely ones in it, and timeout is said, not the note" eval '
+    noreads Users/ada/plain && clamr | grep -Fxq -- "$ha/Desktop/evil" && shas run_scmac018 "\"a\":\"malware\",\"s\":\"partial\",\"r\":\"timeout\""'
+  SC_HANGON="Users/ada ! -fstype local -prune -o -flags +dataless -prune"; scan run_scmac022 3 yara; unset SC_HANG SC_HANGON RH_TEST_PROBE_TIMEOUT
+  tcheck "[$s] security.scan (macOS): ... the same for YARA" eval 'noreads Users/ada && shas run_scmac022 "\"a\":\"yara\",\"s\":\"partial\",\"r\":\"timeout\""'
+  # An older macOS: no such mark, and small ".icloud" files instead
+  echo x >"$ha/Desktop/.far.icloud"; : >"$SCF/nodataless"; scan run_scmac019 3 "$ALL"
+  tcheck "[$s] security.scan (macOS): a system without the mark: the two cloud folders stay out, which is a gap" eval 'cboth run_scmac019 partial unreadable && noreads CloudStorage && noreads "Mobile Documents"'
+  tcheck "[$s] security.scan (macOS): ... Desktop, Documents and the others are scanned" eval 'reads "$ha/Desktop/evil" && reads "$ha/Documents/a [b]/c/evil" && reads "$ha/Desktop/.far.icloud" && reads "$ha/Library/Caches/q/evil"'
+  rm -rf "$ha/x" "$ha/Library/CloudStorage" "$ha/Library/Mobile Documents"; mkdir "$ha/Library/CloudStorage"; scan run_scmac020 3 "$ALL"; rm -f "$SCF/nodataless"
+  tcheck "[$s] security.scan (macOS): ... with an empty cloud folder or none: ok" cboth run_scmac020 ok ""
+  # Level 1: startup items, programs, keys and browsers. What a dataless one holds must not show, the local one beside it must.
+  b="$ha/Library/Application Support"; g=aaaabbbbccccddddeeeeffffgggghhh; mkdir -p "$ha/Library/LaunchAgents" "$ha/far.dataless/ext/extensions" "$ha/Documents/App.app/Contents/MacOS" "$ha/Documents/Ok.app/Contents/MacOS" \
+    "$b/Firefox/Profiles/p1/extensions" "$b/Firefox/Profiles/p2.dataless/extensions" "$b/Google/Chrome/Default/Extensions/${g}h" "$b/Google/Chrome/P.dataless/Extensions/${g}i" "$b/Chromium/Default" "$ha/far.dataless/x/${g}j"
+  ln -s ../../../../far.dataless/x "$b/Chromium/Default/Extensions"; ln -s ../../../../far.dataless/ext "$b/Firefox/Profiles/p3"
+  : >"$b/Firefox/Profiles/p1/extensions/near@x.xpi"; : >"$b/Firefox/Profiles/p2.dataless/extensions/far2@x.xpi"; : >"$ha/far.dataless/ext/extensions/far3@x.xpi"
+  printf 'Program=/private/tmp/FAR\n' >"$ha/far.dataless/x.plist"; ln -s ../../far.dataless/x.plist "$ha/Library/LaunchAgents/linked.plist"
+  printf 'Program=/private/tmp/near\n' >"$ha/Library/LaunchAgents/near.plist"
+  printf 'Program=/Users/ada/Documents/unsigned.dataless\n' >"$ha/Library/LaunchAgents/prog.plist"; : >"$ha/Documents/unsigned.dataless"
+  printf 'Program=/Users/ada/Documents/App.app/Contents/MacOS/unsigned\n' >"$ha/Library/LaunchAgents/app.plist"; : >"$ha/Documents/App.app/Contents/MacOS/unsigned"; : >"$ha/Documents/App.app/Contents/r.dataless"
+  printf 'Program=/Users/ada/Documents/Ok.app/Contents/MacOS/unsigned\n' >"$ha/Library/LaunchAgents/ok.plist"; : >"$ha/Documents/Ok.app/Contents/MacOS/unsigned"
+  rm -rf "$ha/.ssh" "$R/scan/seen"; scan run_scmac023 1; mkdir "$ha/far.dataless/ssh"; echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3Q far" >"$ha/far.dataless/ssh/authorized_keys"
+  sed -i.bak '/ base\./!d' "$R/scan/seen" 2>/dev/null; rm -f "$R/scan/seen.bak"; ln -s far.dataless/ssh "$ha/.ssh"; scan run_scmac024 1
+  tcheck "[$s] security.scan (macOS): a dataless startup item, program, app, profile or key is not read" eval '
+    shasnt run_scmac024 linked.plist far2 far3 new_ssh_key "${g}i" "${g}j" && shasnt run_scmac024 "\"persist.unsigned_startup\",\"sub\":\"/Users/ada/Documents/App" "\"persist.unsigned_startup\",\"sub\":\"/Users/ada/Documents/uns" &&
+    ! grep "^codesign\|^PlistBuddy" "$TO/sc.log" | grep "linked.plist\|dataless\|App.app"'
+  tcheck "[$s] security.scan (macOS): ... which is a gap, not a note" shas run_scmac024 '"a":"persist","s":"partial","r":"unreadable"'
+  tcheck "[$s] security.scan (macOS): ... the local ones are" shas run_scmac024 '"persist.temp_path","sub":"/Users/ada/Library/LaunchAgents/near.plist"' '"persist.unsigned_startup","sub":"/Users/ada/Documents/Ok.app/Contents/MacOS/unsigned"'
+  # A Mac has over 100 accounts of its own, some 50 with a home, all before the first person: none may run out of time for that.
+  # And root has two homes in one answer.
+  mkdir -p "$SCR/var/root/Library/LaunchAgents"; printf 'Program=/private/tmp/r\n' >"$SCR/var/root/Library/LaunchAgents/r.plist"
+  cp "$SCF/uids" "$TO/uids"; cp "$SCF/uhomes" "$TO/uhomes"
+  { echo 'root 0'; echo 'ada 501'; i=1; while [ "$i" -lt 60 ]; do echo "_s$i $i"; i=$((i + 1)); done; } >"$SCF/uids"
+  { echo 'root /var/root /private/var/root'; echo 'ada /Users/ada'; i=1; while [ "$i" -lt 60 ]; do if [ "$i" -lt 9 ]; then mkdir -p "$SCR/var/db/s$i"; echo "_s$i /var/db/s$i"; else echo "_s$i /var/empty"; fi; i=$((i + 1)); done; } >"$SCF/uhomes"
+  rm -f "$ha/Library/LaunchAgents/linked.plist" "$ha/Library/LaunchAgents/prog.plist" "$ha/Library/LaunchAgents/app.plist" "$ha/.ssh"; rm -rf "$b"
+  mkdir -p "$R/tasks/runs/run_killed1/work/scan/tmp"
+  SC_PART=90; scan run_scmac025 1; unset SC_PART
+  tcheck "[$s] security.scan (macOS): many accounts of the system: nobody runs out of time" eval 'cov run_scmac025 persist ok && ! sout run_scmac025 | grep "^Not complete"'
+  tcheck "[$s] security.scan (macOS): root's own startup items are read, though its home is named twice" shas run_scmac025 '"persist.temp_path","sub":"/var/root/Library/LaunchAgents/r.plist"'
+  tcheck "[$s] security.scan: what a killed run left is removed by the next" eval '! [ -e "$R/tasks/runs/run_killed1/work/scan" ]'; rm -rf "$R/tasks/runs/run_killed1"
+  # Which step was not complete is said by a fixed name
+  SC_HANG=sfltool; RH_TEST_PROBE_TIMEOUT=4; export RH_TEST_PROBE_TIMEOUT; scan run_scmac026 1; unset SC_HANG RH_TEST_PROBE_TIMEOUT
+  tcheck "[$s] security.scan (macOS): the login items hang: the text names them" eval 'sout run_scmac026 | grep -Fxq "Not complete: login items (unreadable)." && test "$(sout run_scmac026 | grep -c "^Not complete")" = 1'
+  SC_HANG=PlistBuddy; SC_HANGON=near; SC_ITEM=4; scan run_scmac027 1; unset SC_HANG SC_HANGON SC_ITEM
+  tcheck "[$s] security.scan (macOS): a person's startup item hangs: the text says so, without its name" eval 'sout run_scmac027 | grep -Fxq "Not complete: startup items of a person (timeout)." && ! sout run_scmac027 | grep "^Not complete" | grep -q near'
+  # A home inside a network mount: nothing of it is local, which is a gap, not a note
+  printf 'root 0\nada 501\nbob 502\n' >"$SCF/uids"; printf 'root /var/root\nada /Users/ada\nbob /Users/net.remote/bob\n' >"$SCF/uhomes"; mkdir -p "$SCR/Users/net.remote/bob"; echo x >"$SCR/Users/net.remote/bob/evil"
+  rm -rf "$ha"/*.dataless "$ha/Documents" "$ha/Desktop" "$ha/Movies" "$ha/Library/Caches"; find "$ha" -name '*.dataless' -exec rm -rf {} + 2>/dev/null
+  scan run_scmac028 3 yara
+  tcheck "[$s] security.scan (macOS): a home inside a network mount: YARA says unreadable" eval 'noreads net.remote && cov run_scmac028 yara partial unreadable'
+  rm -rf "$SCR/Users/net.remote"; printf 'root 0\nada 501\n' >"$SCF/uids"; printf 'root /var/root\nada /Users/ada\n' >"$SCF/uhomes"; scan run_scmac029 3 yara
+  tcheck "[$s] security.scan (macOS): ... without it: ok" cov run_scmac029 yara ok
+  # find gives up: said of a folder that is there, or of its own walk. Once: it looks again; always: a gap
+  printf 'find: %s/Users/ada: No such file or directory\n' "$SCR" >"$SCF/findsay"
+  echo 2 >"$SCF/findcut"; scan run_scmac032 3 clamav,yara
+  tcheck "[$s] security.scan (macOS): find gives up once: it looks again, and all is scanned" eval 'cboth run_scmac032 ok "" && reads "$SCR/Users/ada/loc/inside" && test "$(cat "$SCF/findcut")" = 0'
+  echo 999 >"$SCF/findcut"; scan run_scmac033 3 yara
+  tcheck "[$s] security.scan (macOS): ... always: YARA has a gap, and the text says why" eval 'cov run_scmac033 yara partial unreadable && sout run_scmac033 | grep -q "^Not complete: find stopped early, or folders were moved meanwhile\."'
+  echo 999 >"$SCF/findcut"; scan run_scmac034 3 clamav
+  tcheck "[$s] security.scan (macOS): ... ClamAV does not get such a place as a whole folder, and has a gap" eval '
+    shas run_scmac034 "\"a\":\"malware\",\"s\":\"partial\"" && shasnt run_scmac034 cloud_files && noreads Users/ada/loc'
+  echo 'find: fts_read: No such file or directory' >"$SCF/findsay"; echo 999 >"$SCF/findcut"; scan run_scmac035 3 yara
+  tcheck "[$s] security.scan (macOS): ... the same when it speaks of its own walk" cov run_scmac035 yara partial unreadable
+  printf 'find: %s/Users/ada/gone: No such file or directory\n' "$SCR" >"$SCF/findsay"; echo 999 >"$SCF/findcut"; scan run_scmac036 3 clamav
+  tcheck "[$s] security.scan (macOS): ... what it names is really gone: no second look, no gap" eval 'cov run_scmac036 malware ok && ! sout run_scmac036 | grep "^Not complete"'
+  # An app that cannot be looked through is not given to codesign
+  mkdir -p "$SCR/opt/Cut.app/Contents/MacOS"; : >"$SCR/opt/Cut.app/Contents/MacOS/unsigned"; printf 'Program=/opt/Cut.app/Contents/MacOS/unsigned\n' >"$SCR/Library/LaunchDaemons/com.cut.plist"
+  printf 'find: %s/Users/ada: No such file or directory\n' "$SCR" >"$SCF/findsay"; echo 999 >"$SCF/findcut"; scan run_scmac037 1; rm -f "$SCF/findcut"
+  tcheck "[$s] security.scan (macOS): an app that find gives up on: codesign does not read it, a gap" eval 'cov run_scmac037 persist partial unreadable && notran "^codesign .*Cut.app"'
+  scan run_scmac038 1; rm -rf "$SCR/opt/Cut.app" "$SCR/Library/LaunchDaemons/com.cut.plist"
+  tcheck "[$s] security.scan (macOS): ... and without that it does" eval 'cov run_scmac038 persist ok && ran "^codesign .*Cut.app"'
+  # A person with two homes: both are looked at
+  mkdir -p "$SCR/Users/ada two/Library/LaunchAgents"; printf 'Program=/private/tmp/two\n' >"$SCR/Users/ada two/Library/LaunchAgents/two.plist"; printf 'root /var/root\nada /Users/ada /Users/ada two\n' >"$SCF/uhomes"
+  scan run_scmac039 1; rm -rf "$SCR/Users/ada two"; printf 'root /var/root\nada /Users/ada\n' >"$SCF/uhomes"
+  tcheck "[$s] security.scan (macOS): a person with two homes: the second is looked at too" shas run_scmac039 '"persist.temp_path","sub":"/Users/ada two/Library/LaunchAgents/two.plist"' '"a":"persist","s":"ok"'
+  # ... and nothing of either is news at the first scan; what comes later is
+  two() { mkdir -p "$1/Library/LaunchAgents" "$1/Library/Application Support/Firefox/Profiles/p/extensions" "$1/.ssh"; printf 'Program=/usr/bin/true\n' >"$1/Library/LaunchAgents/$2.plist"
+    : >"$1/Library/Application Support/Firefox/Profiles/p/extensions/$2@x.xpi"; echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI$2 $2" >"$1/.ssh/authorized_keys"; }
+  rm -f "$R/scan/seen"; two "$ha" oneone; two "$SCR/Users/ada two" twotwo; printf 'root /var/root\nada /Users/ada /Users/ada two\n' >"$SCF/uhomes"
+  scan run_scmac040 1
+  tcheck "[$s] security.scan (macOS): a person with two homes: nothing of them is new at the first scan" eval 'cov run_scmac040 persist ok && shasnt run_scmac040 oneone twotwo persist.new_'
+  printf 'Program=/usr/bin/true\n' >"$SCR/Users/ada two/Library/LaunchAgents/later.plist"; scan run_scmac041 1
+  tcheck "[$s] security.scan (macOS): ... what comes later in the second one is" eval 'shas run_scmac041 "\"persist.new_startup\",\"sub\":\"/Users/ada two/Library/LaunchAgents/later.plist\"" && shasnt run_scmac041 oneone twotwo'
+  # Two accounts with one ID are the same to the list
+  rm -f "$R/scan/seen"; printf 'root 0\nada 501\nbob 501\n' >"$SCF/uids"; printf 'root /var/root\nada /Users/ada\nbob /Users/ada two\n' >"$SCF/uhomes"; scan run_scmac042 1
+  tcheck "[$s] security.scan (macOS): two accounts with one ID: the same" eval 'cov run_scmac042 persist ok && shasnt run_scmac042 oneone twotwo persist.new_'
+  rm -rf "$SCR/Users/ada two" "$ha/.ssh" "$ha/Library/LaunchAgents/oneone.plist" "$ha/Library/Application Support/Firefox"; printf 'root 0\nada 501\n' >"$SCF/uids"; printf 'root /var/root\nada /Users/ada\n' >"$SCF/uhomes"
+  # The first look for YARA is cut once: what it would have seen is still told
+  : >"$ha/loc/far.dataless"; printf 'find: %s/Users/ada: No such file or directory\n' "$SCR" >"$SCF/findsay"; echo 1 >"$SCF/findcut"; echo "Users/ada ! -fstype local -prune -o -flags +dataless -print -quit" >"$SCF/findon"
+  scan run_scmac043 3 yara; rm -f "$SCF/findon"
+  tcheck "[$s] security.scan (macOS): the first look for YARA is cut: it looks again, and tells of the cloud file" eval 'cov run_scmac043 yara partial cloud_files && test "$(cat "$SCF/findcut")" = 0'
+  rm -f "$ha/loc/far.dataless"
+  # find is killed after it could not read a folder: that is a cut, not only a folder
+  printf 'find: %s/Users/x: Permission denied\n' "$SCR" >"$SCF/findsay"; echo 137 >"$SCF/findrc"; echo 999 >"$SCF/findcut"; scan run_scmac044 3 clamav; rm -f "$SCF/findcut" "$SCF/findrc"
+  tcheck "[$s] security.scan (macOS): find is killed, and had a folder it could not read: ClamAV does not get that place, a gap" eval 'cov run_scmac044 malware partial failed && noreads Users/ada/loc'
+  # A ClamAV package with such a path in a form the client does not know is not used
+  cp "$SCDL/libraries" "$TO/libraries"; i=45
+  for x in /tmp/tmp_other/ssl /usr/local/clamav2/lib /opt/mussels/ssl '/private/tmp/mussels-macos/ssl' 'OPENSSLDIR: "/opt/b/ssl"' 'MODULESDIR: "/var/tmp/b"'; do
+    rm -rf "$R/tools/clamav-1.5.5" "$TO/pk"; mkdir -p "$TO/pk/usr/local/clamav/lib"; printf 'x/usr/local/clamav/lib\0y/tmp/tmp_mussels_output/m/ssl\0%s\0' "$x" >"$TO/pk/usr/local/clamav/lib/libclamav.1.dylib"
+    ( cd "$TO/pk" && tar -czf "$SCDL/libraries" usr ); scan "run_scmac0$i" 2 clamav
+    tcheck "[$s] security.scan (macOS): a ClamAV package that still holds $x is not used" eval 'cov "run_scmac0$i" malware unavailable failed && notran "^(clamscan|freshclam) " && ! [ -e "$R/tools/clamav-1.5.5" ] && ! [ -e "$R/tools/new" ]'
+    i=$((i + 1)); done
+  cp "$TO/libraries" "$SCDL/libraries"; rm -rf "$TO/pk"
+  SC_DF=700000; scan run_scmac030 3 yara; unset SC_DF
+  tcheck "[$s] security.scan (macOS): no room for the list: a gap" cov run_scmac030 yara partial no_space
+  rm -rf "$SCR/var/root" "$SCR/var/db"; cp "$TO/uids" "$TO/uhomes" "$SCF/"
+  rm -rf "$ha/Library/LaunchAgents/"*.plist "$b" "$ha"/*.dataless "$ha/.ssh" "$ha/Documents" "$ha/Desktop" "$ha/Movies" "$ha/Library/Caches" "$ha/plain" "$ha/Library/CloudStorage" "$ha/evil"
   printf '/dev/disk9 on /Users/ada/z\nx on /Users/ada (smbfs, a) (apfs, local, mounted by ada)\n/dev/disk8 on /Users/ada/w (devfs,\nx (apfs, local)\n' >>"$SCF/mount"; scan run_scmac007 3 "$ALL"
   tcheck "[$s] security.scan (macOS): a mount name with a newline forges a line: a gap, never ok" shas run_scmac007 '"a":"yara","s":"partial","r":"odd_mount"' '"a":"malware","s":"partial","r":"odd_mount"'
   printf '/dev/disk3s1 on / (apfs, local)\nx on /Users/ada (smbfs, a)\n' >"$SCF/mount"; scan run_scmac008 3 "$ALL"
-  tcheck "[$s] security.scan (macOS): ... a forged line for a home: the home is scanned" eval '! out " $SCR/Users/ada(" clam && ! out "^$SCR/Users/ada(" clam && ! out "--exclude $SCR/Users/ada " yara && out "$SCR/Users/ada" yara'
+  tcheck "[$s] security.scan (macOS): ... a forged line for a home: the home is scanned" reads "$SCR/Users/ada/loc/inside"
   tcheck "[$s] security.scan (macOS): ... and both areas have a real gap" shas run_scmac008 '"a":"yara","s":"partial","r":"odd_mount"' '"a":"malware","s":"partial","r":"odd_mount"'
   printf '/dev/disk3s1 on / (apfs, local)\nx on /Users/ada/loc (smbfs, a)\n' >"$SCF/mount"; scan run_scmac009 3 "$ALL"
   tcheck "[$s] security.scan (macOS): ... a local mount called a network one is scanned" eval '! out ada/loc yara && ! out ada/loc clam'
@@ -909,7 +1128,7 @@ EOF
   i=0
   for c in '"level":"4"' '"level":"1","tools":"clamav,evil"' '"level":"1","tools":"clamav;id"' '"level":"1","url":"x"'; do
     i=$((i + 1)); mkpay "run_scprm00$i" security.scan "$c" 1900000000 600; srun "run_scprm00$i"
-    tcheck "[$s] security.scan: refused before anything runs: $c" sh -c "grep -qx 'result run_scprm00$i refused -1' '$TO/calls' && ! grep -q . '$TO/sc.log'"
+    tcheck "[$s] security.scan: refused before anything runs: $c" sh -c "grep -qx 'result run_scprm00$i refused -1' '$TO/calls' && ! grep -v '^find ' '$TO/sc.log'"      # (the runner itself uses find)
   done
   lvl off; scan run_scoff001 1
   tcheck "[$s] security.scan at level off: refused without fetching" sh -c "grep -qx 'result run_scoff001 refused -1' '$TO/calls' && ! grep -q 'fetch run_scoff001' '$TO/calls'"

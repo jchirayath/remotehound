@@ -4318,6 +4318,26 @@ sc_run() {
   rm -f "$SW/fifo" "$SW/to"
   return 0
 }
+# sc_look SECONDS OUT FILTER ARG...: sc_run for find ARG. SC_RC: 0: all was seen; 1: $SW/nf folders could not be
+# read; 3: it was cut. A folder that is moved while a Mac's find is in it makes find give up on the folders beside
+# it, and say that THEY do not exist. So when a path it names is there, or it speaks of its own walk, it looks
+# again, at most twice. One that is really gone is no gap, or a busy computer would always have one.
+SC_FIND='o=$1; shift; : >"$o.p"; { { find "$@" 2>&1 >&3; echo "= $?"; } | awk -v o="$o" "
+  /^= [0-9]+\$/ { r = \$2; next }
+  /^find: .*: No such file or directory\$/ && !/^find: fts_/ { sub(/^find: \047?/, \"\"); sub(/\047?: No such file or directory\$/, \"\"); if (++m <= 200) print >(o \".p\"); next }
+  /^find: .*: (Permission denied|Operation not permitted)\$/ { n++; next } { x = 1 }
+  END { print n + 0 >o; exit r > 1 ? r : (x || m > 200) ? 3 : n ? 1 : (m && r == 1) ? 0 : r }"; } 3>&1'
+sc_look() {
+  li=$1; lo=$2; lf=$3; shift 3; lt=0; lz=$(wc -c 2>/dev/null <"$SW/cloud")
+  while :; do
+    sc_run "$li" "$lo" "$lf" sh -c "$SC_FIND" sh "$SW/nf" "$@"
+    [ "$SC_TO" = 0 ] || return 0
+    if [ "$SC_RC" -le 1 ]; then while IFS= read -r lp; do if ! sc_here "$lp" || [ -e "$lp" ] || [ -L "$lp" ]; then SC_RC=3; break; fi; done <"$SW/nf.p"; fi
+    [ "$SC_RC" = 3 ] || return 0
+    lt=$((lt + 1)); if [ "$lt" = 3 ]; then echo "Not complete: find stopped early, or folders were moved meanwhile." >>"$SW/why"; return 0; fi
+    [ -z "$lz" ] || dd if=/dev/null of="$SW/cloud" bs=1 seek="$((lz))" 2>/dev/null      # without what the cut look listed
+  done
+}
 sc_cap() { head -c 4194304; }   # a filter: at most 4 MiB
 sc_sh() { "$@" </dev/null 2>/dev/null; }   # a quick system command, quiet
 
@@ -4326,7 +4346,7 @@ sc_part() {
   pa=$1; pl=$2; pf=$3; SC_CUR=$1
   if [ "$TEST" = 1 ] && [ -n "${RH_TEST_SCAN_PART:-}" ]; then pl=$RH_TEST_SCAN_PART; fi
   pr=$((SC_END - $(date +%s))); [ "$pl" -gt "$pr" ] && pl=$pr
-  rm -f "$SW/cov"; sc_unmark "$SW/pto"; : >"$SW/items"
+  rm -f "$SW/cov" "$SW/at" "$SW/why"; sc_unmark "$SW/pto"; : >"$SW/items"
   if [ "$pl" -lt 1 ]; then echo "$pa unavailable timeout" >>"$SW/cover"; return 0; fi
   (
     trap - EXIT TERM INT HUP
@@ -4336,7 +4356,7 @@ sc_part() {
   sc_watch "$pl" "$SC_PP" "$SW/pto" </dev/null >/dev/null 2>&1 & SC_PW=$!
   wait "$SC_PP"; prc=$?
   sc_unwatch "$SC_PW" "$SW/pto"; SC_PP=""; SC_PW=""
-  [ -f "$SW/pto" ] || [ "$prc" = 0 ] || sc_cov partial failed
+  if [ -f "$SW/pto" ]; then sc_cov partial timeout; elif [ "$prc" != 0 ]; then sc_cov partial failed; fi
   sc_seen      # what an area that was stopped had collected
   if [ -f "$SW/pto" ]; then echo "$pa partial timeout"
   elif [ -s "$SW/cov" ]; then
@@ -4344,7 +4364,9 @@ sc_part() {
     awk -v a="$pa" '{ n = ($1 == "unavailable") ? 4 : ($2 ~ /^(cloud_files|large_files|mounts_skipped)$/) ? 1 : (a == "config" && $2 == "odd_mount") ? 2 : 3
       if (n > b) { b = n; s = $1; r = $2 } } END { print a, s, r }' "$SW/cov"
   else echo "$pa ok"; fi >>"$SW/cover"
-  rm -f "$SW/cov" "$SW/pto"
+  awk '{ n += $1 } END { if (n) printf "Not complete: find could not read %d folder(s).\n", n }' "$SW/nfs" 2>/dev/null
+  if [ -f "$SW/why" ]; then sort "$SW/why" | uniq -c | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); print $0 (n > 1 ? " " n " times." : "") }'; fi
+  rm -f "$SW/cov" "$SW/pto" "$SW/at" "$SW/nfs"
 }
 # sc_lim SECONDS FUNCTION ARG...: a piece of an area as its own process, stopped after SECONDS
 sc_lim() {
@@ -4358,7 +4380,10 @@ sc_lim() {
   if [ -f "$lf" ]; then sc_cov partial timeout; elif [ "$lr" != 0 ]; then sc_cov partial failed; fi
   rm -f "$lf"
 }
-sc_cov() { echo "$1 $2" >>"$SW/cov"; }   # partial|unavailable|skipped REASON: every cut, skip and limit is one
+# sc_cov partial|unavailable|skipped REASON: every cut, skip and limit is one. Where an area names
+# its steps (sc_at NAME, a fixed text), the report says which one it was, also when that was stopped.
+sc_cov() { echo "$1 $2" >>"$SW/cov"; [ ! -s "$SW/at" ] || echo "Not complete: $(cat "$SW/at") ($2)." >>"$SW/why"; }
+sc_at() { echo "$1" >"$SW/at"; }
 # sc_cnt [LIMIT]: one more (sn=0 before the first); 1 and a gap past LIMIT
 sc_cnt() { sn=$((sn + 1)); [ "$sn" -le "${1:-200}" ] || { sc_cov partial too_many; return 1; }; }
 sc_probes() {   # probes that failed, or whose output was cut
@@ -4397,6 +4422,7 @@ sc_hash() {   # of a regular file: size and SHA-256 (of 16 MiB)
 # what does not fit is reported in every scan. People's kinds share 2000.
 sc_seen() {
   [ -s "$SW/items" ] || return 0
+  [ ! -s "$SW/at" ] || sc_at "the list of known items"
   rm -rf "$SW/ids" "$SW/gaps"; mkdir "$SW/ids" || { sc_cov partial failed; return 0; }
   awk -F '\t' -v d="$SW/ids/" '$1 != "base" { f = d NR; printf "%s\n%s", $1, $6 > f; close(f) }' "$SW/items"
   # shellcheck disable=SC2086 # a command with its options; the names are numbers
@@ -4623,10 +4649,10 @@ EOF
 # ---- accounts ----
 sc_users() {   # "user<TAB>uid<TAB>home<TAB>shell" of every local account, in $SW/users
   if [ "$OS" = macos ]; then
-    INV_ERR=""
+    INV_ERR=""      # (root has two homes there, "/var/root /private/var/root", which are one; of another person all count)
     if probe 30 users dscl . -list /Users UniqueID && [ "$PRC" = 0 ]; then cp "$PO" "$SW/uids"; else return 1; fi
     if probe 30 users dscl . -list /Users NFSHomeDirectory && [ "$PRC" = 0 ]; then cp "$PO" "$SW/uhomes"; else return 1; fi
-    awk 'NR == FNR { u[$1] = $2; next } ($1 in u) { n = $1; sub(/^[^ ]+ +/, ""); print n "\t" u[n] "\t" $0 "\t/bin/sh" }' "$SW/uids" "$SW/uhomes"
+    awk 'NR == FNR { u[$1] = $2; next } ($1 in u) { n = $1; sub(/^[^ ]+ +/, ""); k = split($0, h, / \//); for (i = 1; i <= (n == "root" ? 1 : k); i++) print n "\t" u[n] "\t" (i > 1 ? "/" : "") h[i] "\t/bin/sh" }' "$SW/uids" "$SW/uhomes"
   else
     [ -r "$PR/etc/passwd" ] || return 1
     awk -F: 'NF >= 7 { gsub(/\t/, "?"); print $1 "\t" $3 "\t" $6 "\t" $7 }' "$PR/etc/passwd"
@@ -4699,6 +4725,7 @@ sc_prog() {
   q=$2; hop=0
   while :; do
     if [ "${#q}" -ge 4096 ]; then sc_cov partial too_many; return 0; fi      # more than the kernel takes
+    sc_here "$PR$q" || return 0
     sc_norm "$q"
     case $ql in /tmp/*|/var/tmp/*|/dev/shm/*|/run/user/*|/private/tmp/*|/private/var/tmp/*|/private/var/folders/*|/users/shared/*) hop=99 ;; esac
     if [ "$hop" = 99 ] || sc_open "$3"; then sc_f persist.temp_path "$1"; return 0; fi
@@ -4709,7 +4736,7 @@ sc_prog() {
 # The program of each command on stdin, and what it starts: a shell's or interpreter's script, the
 # command after env, sudo and their like (u: after su, whose first plain word is a user), what it reads.
 SC_PROGS='{ gsub(/["\047`(){}<]/, " "); n = split($0, seg, /[;&|]+/); for (i = 1; i <= n; i++) { k = split(seg[i], w, /[ \t]+/); v = u = 0
-    for (j = 1; j <= k; j++) { p = w[j]
+    for (j = 1; j <= k; j++) { p = w[j]; if (p ~ /^[0-9]*>/) { if (p ~ />$/) j++; continue }
       if (v && p ~ /^-[ugnpCks]$/ && w[j + 1] !~ /^\//) { j++; continue }
       if (p == "" || p == "-" || p ~ /^-[^\/]/ || p ~ /^[0-9.]+[smhd]?$/ || p ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
       sub(/^[@:+!-]+/, "", p); if (p ~ /^\//) print p; else if (u) { u = 0; continue }
@@ -4723,7 +4750,8 @@ sc_progs() {   # SUBJECT ROOT: notes the programs (500) of the commands on stdin
 # root's, then each person's, with an equal part of the time.
 sc_checks() {
   cut -f 1 "$SW/prog" | sort -u >"$SW/who"; cl=$(wc -l <"$SW/who" | tr -d ' ')
-  while IFS= read -r x; do ht=$(($(sc_left) / cl)); cl=$((cl - 1)); sc_lim "$ht" sc_check "$x"; done <"$SW/who"
+  while IFS= read -r x; do ht=$(($(sc_left) / cl)); cl=$((cl - 1))
+    case $x in 0*) uk="the system" ;; 1*) uk=root ;; *) uk="a person" ;; esac; sc_at "programs started for $uk"; sc_lim "$ht" sc_check "$x"; done <"$SW/who"
   : >"$SW/prog"
 }
 sc_check() {
@@ -4738,14 +4766,39 @@ sc_execs() {   # FILE: the commands of a unit or a desktop entry (systemd skips 
 }
 
 # ---- folders and files of anybody ----
+# A Mac marks what only the cloud has as "dataless" (the system alone can): reading such a file,
+# or listing such a folder, would download it, and no part of the scan may. What is read or listed
+# by name goes through sc_here; the places the tools scan go through sc_cloud.
+# sc_here PATH: is it on this disk, with each folder and link on the way? If not, a gap. One step
+# at a time from the top: to ask for something in a dataless folder is to list that folder.
+# hp: where PATH really is. SC_DL: how find tells such an item. SC_OK: the folders seen so far, "/FOLDER/" each.
+sc_dl() { case $SC_DL:$SC_CUR in -*:malware|-*:yara) sc_cov partial cloud_files ;; *) sc_cov partial unreadable ;; esac; }   # one was seen
+sc_here() {
+  [ "$OS" = macos ] || return 0
+  hr=$1; hp=""; hn=0
+  while [ -n "$hr" ]; do
+    hc=${hr%%/*}; case $hr in */*) hr=${hr#*/} ;; *) hr="" ;; esac
+    case $hc in ''|.) continue ;; ..) hp=${hp%/*}; continue ;; esac
+    hq=$hp/$hc
+    case $SC_OK in *"/$hq/"*) hp=$hq; continue ;; esac
+    # shellcheck disable=SC2086 # SC_DL: words for find
+    if [ -n "$(sc_sh find "$hq" -maxdepth 0 $SC_DL)" ]; then sc_dl; return 1; fi
+    if [ -L "$hq" ] && [ "$hn" -lt 40 ]; then
+      hn=$((hn + 1)); hx=$(readlink "$hq"; echo x); hx=${hx%"${SC_NL}x"}; case $hx in /*) hp=""; hx=$PR$hx ;; esac; hr=$hx/$hr
+    else hp=$hq; [ -z "$hr" ] || SC_OK="$SC_OK/$hq/"; fi
+  done
+  return 0
+}
 # sc_ls FOLDER: $SW/ls when it can be read; a gap when it cannot, but not when there is none
 # (root cannot read every folder: a network home, a mount of a user's)
 sc_ls() {
+  sc_here "$1" || return 0
   le=$(LC_ALL=C ls -a "$1/" 2>&1 >/dev/null; if [ -x "$1/" ]; then echo OK; fi)
   case $le in OK) : >"$SW/ls" ;; *": No such file or directory"|*": Not a directory") ;; *) sc_cov partial unreadable ;; esac
 }
 sc_lst() { rm -f "$SW/ls"; if [ "$dm" = 0 ]; then sc_ls "$1"; else sc_lim 10 sc_ls "$1"; fi; [ -f "$SW/ls" ]; }
 sc_one() {   # FUNCTION FILE: when it is a file; one that is there and cannot be looked at is a gap
+  sc_here "$2" || return 0
   if [ -f "$2" ]; then "$1" "$2"; elif ! [ -e "$2" ] && ! [ -L "$2" ]; then
     case $(LC_ALL=C ls -d "$2" 2>&1) in *": No such file or directory"|*": Not a directory") ;; *) sc_cov partial unreadable ;; esac; fi
   return 0
@@ -4755,12 +4808,13 @@ sc_one() {   # FUNCTION FILE: when it is a file; one that is there and cannot be
 sc_dir() {
   dm=$1; dc=$2; dd=$PR$3; shift 3
   sc_lst "$dd" || return 0
-  for g in "$@"; do
-    case $g in */*) for f in "$dd"/${g%/*}; do if [ -d "$f" ]; then sc_lst "$f"; fi; done ;; esac
-    for f in "$dd"/$g; do
-      [ "$f" != "$dd/$g" ] || [ -e "$f" ] || [ -L "$f" ] || continue      # nothing matched
-      if [ "$dm" = 0 ]; then sc_one "$dc" "$f"; else sc_cnt "$dm" || return 1; sc_lim "$SC_IT" sc_one "$dc" "$f"; fi
-    done
+  for g in "$@"; do sc_glob "$dd" "$g" || return 1; done
+}
+sc_glob() {   # FOLDER PATTERN: one folder after the other, so that the shell itself lists none that is not here
+  case $2 in */*) for f in "$1"/${2%%/*}; do [ "$dm" = 0 ] || sc_cnt "$dm" || return 1; if sc_lst "$f"; then sc_glob "$f" "${2#*/}" || return 1; fi; done; return 0 ;; esac
+  for f in "$1"/$2; do
+    [ "$f" != "$1/$2" ] || [ -L "$f" ] || [ -e "$f" ] || continue      # nothing matched
+    if [ "$dm" = 0 ]; then sc_one "$dc" "$f"; else sc_cnt "$dm" || return 1; sc_lim "$SC_IT" sc_one "$dc" "$f"; fi
   done
 }
 sc_fp() {   # BASE64 key: its SHA256 fingerprint, as ssh shows it
@@ -4797,7 +4851,7 @@ sc_sshd() {   # the effective sshd settings in $SW/sshd; those of its files in $
   [ -f "$SW/sshd" ] && { [ -s "$SW/sshd" ]; return; }
   : >"$SW/sshd"; : >"$SW/sshc"
   for f in "$PR/etc/ssh/sshd_config" "$PR"/etc/ssh/sshd_config.d/*.conf; do
-    [ -f "$f" ] || continue
+    sc_here "$f" && [ -f "$f" ] || continue
     if ! [ -r "$f" ]; then sc_cov partial unreadable; continue; fi
     sc_read "$f" | awk '{ sub(/^[ \t]+/, ""); sub(/[ \t]*=[ \t]*|[ \t]+/, " "); gsub(/"/, ""); k = tolower($1); sub(/^[^ ]*/, k); if (k == "match") m = "m "; print m $0 }' >>"$SW/sshc"
   done
@@ -4809,24 +4863,28 @@ sc_sshd() {   # the effective sshd settings in $SW/sshd; those of its files in $
 sc_sshk() { cat "$SW/sshd" "$SW/sshc" | sed 's/^m //' | awk -v k="$1" '$1 == k && $2 != "none" { sub(/^[^ ]* /, ""); if (!s[$0]++) print }'; }   # KEYWORD: its values
 sc_browser() {   # NAME FOLDER: the extensions of a Chromium browser of user $u
   dm=1; sc_lst "$PR$2" || return 0
-  for f in "$PR$2"/*/Extensions; do if [ -d "$f" ]; then sc_lst "$f"; fi; done
-  for f in "$PR$2"/*/Extensions/*; do
-    [ -d "$f" ] || continue
-    x=${f##*/}; case $x in *[!a-p]*) continue ;; esac; [ "${#x}" = 32 ] || continue
-    sc_cnt 150 || return 1
-    sc_item "$K" persist.new_extension "$1: $x" "$u $1 $x"
+  for e in "$PR$2"/*; do
+    sc_here "$e" || continue; e=$e/Extensions
+    [ -L "$e" ] || [ -d "$e" ] || continue; sc_lst "$e" || continue
+    for f in "$e"/*; do
+      x=${f##*/}; case $x in *[!a-p]*) continue ;; esac; [ "${#x}" = 32 ] || continue
+      sc_here "$f" && [ -d "$f" ] || continue
+      sc_cnt 150 || return 1
+      sc_item "$K" persist.new_extension "$1: $x" "$u $1 $x"
+    done
   done
+  return 0
 }
 sc_persist() {
   INV_ERR=""; : >"$SW/signed"; : >"$SW/prog"; [ -s "$SW/users" ] || sc_cov partial unreadable
-  sc_start; K=cron
+  sc_at "system crontabs"; sc_start; K=cron
   for f in crontab anacrontab; do sc_one sc_cron "$PR/etc/$f"; done
   for d in cron.d cron.hourly cron.daily cron.weekly cron.monthly; do sc_dir 0 sc_cron "/etc/$d" '*'; done
   sc_dir 0 sc_cron /etc/periodic '*/*'
   sc_kind cron
   if [ "$OS" = macos ]; then sc_persist_mac; else sc_persist_linux; fi
   # sshd -T needs host keys, and does not show what a Match block changes: the files are read too.
-  sc_sshd
+  sc_at "sshd settings"; sc_sshd
   KF="$(sc_sshk authorizedkeysfile | tr -cd 'A-Za-z0-9 ._/%\n-' | tr '\n' ' ').ssh/authorized_keys .ssh/authorized_keys2"
   sc_sshk authorizedkeyscommand >"$SW/li"
   while IFS= read -r x; do sc_item startup persist.new_startup "AuthorizedKeysCommand ${x%% *}" "$x"; printf '%s\n' "$x" | sc_progs "AuthorizedKeysCommand ${x%% *}" 1; done <"$SW/li"
@@ -4837,13 +4895,16 @@ sc_persist() {
   sc_checks
   if [ -s "$SW/users" ]; then printf 'base\tpeople\n' >>"$SW/items"; fi
   sc_lim 60 sc_spool; sc_seen
-  # Half of the time to note what people have, the rest to check the programs
-  hl=$(wc -l <"$SW/homes" | tr -d ' '); hr=$(($(sc_left) / 2))
+  # Half of the time to note what people have, the rest to check the programs. Each may take an equal
+  # part or an eighth of what is left: a Mac has some 50 accounts with a home, and a part is a second or two.
+  case " $KF" in *" /"*) cat "$SW/homes" ;; *) grep -v "$SC_TAB/dev/null$SC_TAB" "$SW/homes" ;; esac >"$SW/hs"
+  hm=$(wc -l <"$SW/hs" | tr -d ' '); hr=$(($(sc_left) / 2))
   while IFS=$SC_TAB read -r u h i; do
-    ht=$((($(sc_left) - hr) / hl)); hl=$((hl - 1))
-    case $h:$KF in /dev/null:/*|/dev/null:*" /"*) ;; /dev/null:*) continue ;; esac
-    sc_lim "$ht" sc_home; sc_seen
-  done <"$SW/homes"
+    hl=$hm; [ "$hl" -le 8 ] || hl=8; hm=$((hm - 1)); ht=$((($(sc_left) - hr) / hl))
+    case $i in 0) uk=root ;; -*|[0-9]|[0-9][0-9]|[0-4][0-9][0-9]) uk="a system account" ;; *) uk="a person" ;; esac
+    sc_lim "$ht" sc_home
+  done <"$SW/hs"
+  sc_seen      # after all: of somebody with two homes, the second is not news because the first was read
   sc_checks
 }
 sc_cron() {   # FILE: scheduled jobs of kind $K (a changed file is new)
@@ -4857,11 +4918,12 @@ sc_cron() {   # FILE: scheduled jobs of kind $K (a changed file is new)
     /^[ \t]*(#|$)/ || /^[ \t]*[A-Za-z_]+[ \t]*=/ { next } { n = ($1 ~ /^@/ ? 1 : 5) + s; for (i = 1; i <= n; i++) sub(/^[ \t]*[^ \t]+/, ""); print }' | sc_progs "$p" "$r"
 }
 sc_spool() {   # everybody's crontabs, then at jobs (and on a Mac the login items)
-  sc_start; sn=0; K=spool
+  sc_at "crontabs of people"; sc_start; sn=0; K=spool
   for d in cron/crontabs cron/tabs cron at cron/atjobs; do sc_dir 200 sc_cron "/var/spool/$d" '*' || break; done
   sc_dir 200 sc_cron /var/at/tabs '*'; sc_dir 200 sc_cron /var/at/jobs '*'
   sc_kind spool
   if [ "$OS" = macos ] && have sfltool; then
+    sc_at "login items"
     if probe 20 loginitems sfltool dumpbtm && [ "$PRC" = 0 ]; then      # also what an app registers from inside itself
       awk '/^ *#[0-9]+:/ { t = "" } /^ *Type: / { t = ($0 ~ /legacy/ || !match($0, /login item|agent|daemon/)) ? "" : substr($0, RSTART, RLENGTH) } /^ *Identifier: / { if (t != "") { sub(/^ *Identifier: */, ""); print t " " $0 } }' "$PO" | sort -u >"$SW/li"
       sc_list loginitem persist.new_startup "" 100
@@ -4875,7 +4937,7 @@ sc_list() {   # KIND CHECK PREFIX LIMIT: an item for each line of $SW/li
   sc_kind "$1"
 }
 sc_home() {   # the keys, startup items and browser extensions of user $u with the home $h and the ID $i
-  KK=key.$i; K=home.$i; SC_WHO=$(sc_line "$u"); done_k=" "; rm -f "$SW/kbad"; dm=1; sc_start
+  KK=key.$i; K=home.$i; SC_WHO=$(sc_line "$u"); done_k=" "; rm -f "$SW/kbad"; dm=1; sc_at "keys of $uk"; sc_start
   for k in $KF; do
     valid "$SC_NAME_RE" "$u" || case $k in *%u*) continue ;; esac
     k=$(printf '%s\n' "$k" | U="$u" H="$h" awk '{ o = ""; while ((i = index($0, "%")) > 0) { c = substr($0, i + 1, 1); o = o substr($0, 1, i - 1) (c == "u" ? ENVIRON["U"] : c == "h" ? ENVIRON["H"] : c == "%" ? "%" : ""); $0 = substr($0, i + 2) } print o $0 }')
@@ -4884,14 +4946,14 @@ sc_home() {   # the keys, startup items and browser extensions of user $u with t
     if sc_lst "$PR${k%/*}"; then sc_lim 60 sc_one sc_keys "$PR$k"; fi
   done
   sc_kind "$KK"
-  sn=0; if sc_lst "$PR$h"; then sc_hitems; fi; sc_kind "$K"
+  sc_at "startup items of $uk"; sn=0; if sc_lst "$PR$h"; then sc_hitems; fi; sc_kind "$K"
   if [ -f "$SW/kbad" ]; then sc_cov partial unreadable; fi
   sc_probes
 }
 sc_hitems() {
   if [ "$OS" = macos ]; then
     R=0; sc_dir 150 sc_plist "$h/Library/LaunchAgents" '*.plist' '.*.plist' || return 0
-    b="$h/Library/Application Support"
+    sc_at "browser extensions of $uk"; b="$h/Library/Application Support"
     sc_browser Chrome "$b/Google/Chrome" && sc_browser Chromium "$b/Chromium" && sc_browser Edge "$b/Microsoft Edge" && sc_browser Brave "$b/BraveSoftware/Brave-Browser" &&
       sc_dir 150 sc_xpi "$b/Firefox/Profiles" '*/extensions/*.xpi'
   else
@@ -4933,7 +4995,7 @@ sc_vunits() {
   done
 }
 sc_persist_linux() {
-  sc_start; K=""
+  sc_at "services"; sc_start; K=""
   for d in /etc/systemd /run/systemd /usr/local/lib/systemd; do
     sc_dir 0 sc_unit $d/system '*.service' '*.timer' '*.socket' '*.d/*.conf'
     for x in system user; do sc_dir 0 sc_svc $d/$x-generators '*'; done
@@ -4942,7 +5004,7 @@ sc_persist_linux() {
   sc_vunits
   sc_dir 0 sc_svc /etc/init.d '*'
   sc_kind service; sc_kind timer
-  sc_start; K=startup; sc_dir 0 sc_startup /etc/xdg/autostart '*.desktop'; sc_one sc_startup "$PR/etc/rc.local"; sc_dir 0 sc_startup /etc/profile.d '*'
+  sc_at "startup files and certificates"; sc_start; K=startup; sc_dir 0 sc_startup /etc/xdg/autostart '*.desktop'; sc_one sc_startup "$PR/etc/rc.local"; sc_dir 0 sc_startup /etc/profile.d '*'
   sc_kind startup
   sc_start; sc_dir 0 sc_cert /usr/local/share/ca-certificates '*' '*/*'
   for d in /etc/pki/ca-trust/source/anchors /etc/ca-certificates/trust-source/anchors /etc/pki/trust/anchors; do sc_dir 0 sc_cert $d '*'; done
@@ -4964,33 +5026,39 @@ sc_plist() {   # FILE: a launchd item of kind $K; $R: 1 when root runs it
   # (x: a name may end with a newline)
   a=$(sc_pb Program "$1"; echo x); if [ "$a" = x ]; then a=$(sc_pb ProgramArguments:0 "$1"; echo x); fi; a=${a%"${SC_NL}x"}
   { printf '%s ' "$a" | tr '\n' '?'; sc_pb ProgramArguments "$1" | sed '1,2d;$d' | tr '\n' ' '; echo; } | sc_progs "$p" "$R"
-  case $a in /*) sc_norm "$a" ;; *) return 0 ;; esac
+  case $a in /*) sc_here "$PR$a" || return 0; sc_norm "$a" ;; *) return 0 ;; esac
+  case $hp in */Contents/*) b=${hp%/Contents/*} ;; *.framework/*) b=${hp%.framework/*}.framework ;; *) b="" ;; esac
   case $ql in /system/volumes/*) ;; /system/*|/usr/bin/*|/usr/sbin/*|/usr/libexec/*|/bin/*|/sbin/*) return 0 ;; esac   # Apple's, on the sealed volume
   case $q in *[!\ -~]*) ;; *) if grep -Fxq -- "$q" "$SW/signed"; then return 0; fi; printf '%s\n' "$q" >>"$SW/signed" ;; esac
   sc_prog "$p" "$a" "$R"
   [ -f "$PR$a" ] || return 0
+  if [ -n "$b" ]; then      # codesign reads the whole app
+    # shellcheck disable=SC2086
+    sc_look 20 "$SW/cl" sc_cap "$b" $SC_DL -print -quit
+    if [ "$SC_TO$SC_RC" != 00 ] || [ -s "$SW/cl" ]; then sc_cov partial unreadable; return 0; fi
+  fi
   if probe 20 codesign codesign --verify "-R=$SC_SIGN" "$PR$a" && [ "$PRC" != 0 ]; then sc_f persist.unsigned_startup "$a"; fi
   sc_probes
 }
 sc_persist_mac() {
-  sc_start; K=startup
+  sc_at "launchd items"; sc_start; K=startup
   R=1; sc_dir 0 sc_plist /Library/LaunchDaemons '*.plist' '.*.plist'
   R=0; sc_dir 0 sc_plist /Library/LaunchAgents '*.plist' '.*.plist'; sc_dir 0 sc_plist /Library/StartupItems '*/*'
-  for d in "" /var/root; do for x in LoginHook LogoutHook; do
+  sc_at "login hooks"; for d in "" /var/root; do for x in LoginHook LogoutHook; do
     lh=$(sc_sh defaults read "$PR$d/Library/Preferences/com.apple.loginwindow" "$x"); [ -n "$lh" ] || continue
     # Its arguments may hold a secret: only the program is named.
-    p=$lh; [ -f "$PR$lh" ] || p=${lh%%[[:space:]]*}; case $p in /*) sc_prog "$x $p" "$p" 1 ;; *) p="" ;; esac
+    p=$lh; { sc_here "$PR$lh" && [ -f "$PR$lh" ]; } || p=${lh%%[[:space:]]*}; case $p in /*) sc_prog "$x $p" "$p" 1 ;; *) p="" ;; esac
     sc_item startup persist.new_startup "$x $p" "$x $lh"
   done; done
   sc_kind startup
   if have profiles; then
-    sc_start
+    sc_at "profiles"; sc_start
     if { probe 20 profiles profiles list -all && [ "$PRC" = 0 ]; } || { probe 20 profiles profiles -P && [ "$PRC" = 0 ]; }; then
       sed -n 's/^.*profileIdentifier: *//p' "$PO" | sort -u >"$SW/li"; sc_list profile persist.new_profile "" 50
     else pfail profiles; fi
   fi
   # Certificates an administrator told this Mac to trust (exit 1: there are none)
-  sc_start; if probe 20 certs security dump-trust-settings -d; then sed -n 's/^Cert [0-9]*: *//p' "$PO" | sort -u >"$SW/li"; sc_list cert persist.new_root_cert "" 200; fi
+  sc_at "trusted certificates"; sc_start; if probe 20 certs security dump-trust-settings -d; then sed -n 's/^Cert [0-9]*: *//p' "$PO" | sort -u >"$SW/li"; sc_list cert persist.new_root_cert "" 200; fi
 }
 
 # ---- settings ----
@@ -5047,7 +5115,7 @@ sc_config() {
     else pfail sshd; fi
   fi
   for f in "$PR/etc/sudoers" "$PR"/etc/sudoers.d/*; do
-    [ -f "$f" ] || continue
+    sc_here "$f" && [ -f "$f" ] || continue
     case ${f##*/} in *.*|*~) continue ;; esac
     if ! [ -r "$f" ]; then sc_cov partial unreadable; continue; fi
     head -c 1048576 "$f" | tr -d '\000' | awk '
@@ -5063,7 +5131,7 @@ sc_config() {
   # Files root obeys that others can change. Each folder by itself: a missing one is no error.
   : >"$SW/wr"
   for d in /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /etc/systemd/system /usr/lib/systemd/system /usr/local/lib/systemd/system /etc/init.d /etc/rc.local /etc/sudoers /etc/sudoers.d /Library/LaunchDaemons; do
-    [ -e "$PR$d" ] || continue
+    sc_here "$PR$d" && [ -e "$PR$d" ] || continue
     sc_sh find "$PR$d" \( -type f -o -type d \) \( -perm -0002 -o ! -user "$SC_ROOT" -o \( -perm -0020 ! -group 0 ! -group "$SC_RGRP" \) \) -print0 | sc_paths | head -n 99 >>"$SW/wr"
   done
   while IFS= read -r x; do sc_f config.writable_root_file "${x#"$PR"}"; done <"$SW/wr"
@@ -5213,8 +5281,9 @@ sc_get() {   # KEY FILE: the pinned download, checked; else SC_WHY
 }
 # sc_install ID UNPACK MIB: the tool's folder in TDIR, checked against the hash taken
 # when it was unpacked; else downloaded again. UNPACK FOLDER fills it.
-sc_pin() { spn=""; if [ "$1" = yara ]; then sc_tool yararules && spn=+$TH; fi; sc_tool "$1" && spn=$TH$spn; }
-# (sc_pin ID: the hash or hashes it was pinned to, kept with the tool: another pin means another download)
+SC_RECIPE=2      # one more when a sc_un_... below changes what it makes
+sc_pin() { spn=""; if [ "$1" = yara ]; then sc_tool yararules && spn=+$TH; fi; sc_tool "$1" && spn=$SC_RECIPE:$TH$spn; }
+# (sc_pin ID: how it was unpacked and the hash or hashes it was pinned to, kept with the tool: another one means another download)
 sc_install() {
   sc_tool "$1" && sc_pin "$1" || { SC_WHY=unsupported_arch; return 1; }
   TDIR="$SC_TDIR/$1-$TV"
@@ -5253,7 +5322,7 @@ sc_un_yara() {
 }
 # RemoteHound's own tools and rules, which stay out; only while root alone can change them
 sc_own() {
-  for f in "$DIR" "$SC_TDIR" "$SC_DIR"; do
+  for f in "$DIR" "$SC_TDIR" "$SC_DIR" "$SW"; do
     ow=0
     if [ -d "$f" ] && ! [ -L "$f" ]; then
       # shellcheck disable=SC2046 # "uid gid mode"
@@ -5265,7 +5334,8 @@ sc_own() {
 }
 # The package's programs look for their libraries in /usr/local/clamav/lib, which others
 # may be able to create: that path becomes a relative one of the same length, and the
-# files are signed again (ad hoc), since a changed file does not start.
+# files are signed again (ad hoc), since a changed file does not start. A package that still
+# has such a path after that is not used (".mussels/" is in names of source files only).
 sc_un_clamav() {
   SC_WHY=failed; sc_get clamav "$SW/dl" || return 1
   SC_WHY=failed; rm -rf "$SW/pkg"
@@ -5279,7 +5349,9 @@ sc_un_clamav() {
   rm -rf "$SW/pkg"; [ "$ur" = 0 ] || return 1
   for f in "$1"/bin/* "$1"/lib/*; do
     [ -f "$f" ] && ! [ -L "$f" ] || continue
-    sc_sh perl -0777 -pi -e 's{/usr/local/clamav/lib\0}{\@loader_path/../lib\0\0\0}g' "$f" && sc_sh codesign --force --sign - "$f" || return 1
+    # OpenSSL's own folders are compiled in as /tmp/..., where anybody can put a library for root to load. Nobody can write in /System.
+    sc_sh perl -0777 -pi -e 's{/usr/local/clamav/lib\0}{\@loader_path/../lib\0\0\0}g; s{/tmp/tmp_mussels_output}{/System/no-such-folder-}g; s{/usr/local/clamav/}{/System/no-clamav/}g;
+      die if m{/tmp/tmp_|/usr/local/clamav|(?<!/System/no-such-folder-/)(?<!/\.)mussels|(?:OPENSSL|MODULES|ENGINES)DIR: "(?!/System/)}' "$f" && sc_sh codesign --force --sign - "$f" || return 1
   done
   chown -R "$SC_ROOT" "$1" 2>/dev/null; chmod -R go-rwx "$1"
 }
@@ -5289,10 +5361,12 @@ sc_harden() {
   sc_allowed lynis || return 0
   sc_install lynis sc_un_lynis 20 || { sc_cov unavailable "$SC_WHY"; return 0; }
   echo "Running Lynis."
-  # (with PATH set, as sc_run does, Lynis looks for programs only there)
-  printf 'skip-upgrade-test=yes\nshow-report-solution=no\n' >"$SW/lynis.prf"; : >"$SW/lynis.dat"
+  # (with PATH set, as sc_run does, Lynis looks for programs only there; without --usecwd and --plugindir
+  # it would run its own scripts from /usr/local, which is a person's on some Macs. The tests left out start
+  # a program there, or give a shell, aide or named-checkconf a name or a file from there)
+  { printf 'skip-upgrade-test=yes\nshow-report-solution=no\n'; printf 'skip-test=%s\n' PKGS-7332 PKGS-7334 PKGS-7348 PKGS-7378 PKGS-7382 DBS-1828 FINT-4315 NAME-4206; } >"$SW/lynis.prf"; : >"$SW/lynis.dat"
   chmod 600 "$SW/lynis.prf" "$SW/lynis.dat"
-  sc_run 900 "$SW/null" sc_cap /bin/sh -c 'cd "$1" && exec /bin/sh ./lynis audit system --quick --quiet --no-colors --no-plugins --profile "$2" --logfile /dev/null --report-file "$3"' l "$TDIR/lynis" "$SW/lynis.prf" "$SW/lynis.dat"
+  sc_run 900 "$SW/null" sc_cap /bin/sh -c 'cd "$1" && exec /bin/sh ./lynis audit system --quick --quiet --no-colors --no-plugins --usecwd --plugindir ./plugins --profile "$2" --logfile /dev/null --report-file "$3"' l "$TDIR/lynis" "$SW/lynis.prf" "$SW/lynis.dat"
   rm -f "$SW/lynis.prf"; if [ "$SC_TO" = 1 ]; then rm -f /var/run/lynis.pid; fi      # or the next run stops to ask
   x=$(sed -n 's/^hardening_index=\([0-9]*\).*/\1/p' "$SW/lynis.dat" | tail -n 1)
   if [ "$SC_TO" = 1 ]; then sc_cov partial timeout
@@ -5343,7 +5417,9 @@ sc_vuln() {
 }
 
 # ---- YARA-X with the YARA Forge core rules ----
-sc_yaraf() {   # at most 1000 matches; "X": there were more, or a line that cannot be read
+# At most 3 rules of a file (the fifth field: which one) and 1000 in all. "X": there were more, or a
+# line that cannot be read. "Y files rules": how many matched.
+sc_yaraf() {
   awk '/^\{"path":"/ {
       s = substr($0, 10); p = ""
       while (1) {
@@ -5353,13 +5429,13 @@ sc_yaraf() {   # at most 1000 matches; "X": there were more, or a line that cann
         c = substr(s, 1, 1); s = substr(s, 2)
         if (c == "u") { p = p "?"; s = substr(s, 5) } else p = p ((c == "\"" || c == "\\" || c == "/") ? c : "?")
       }
-      gsub(/[^ -~]/, "?", p)
+      gsub(/[^ -~]/, "?", p); k = 0; f++
       while (match(s, /"identifier":"[A-Za-z0-9_]+"/)) {
-        if (n++ < 1000) { printf "malware.yara\t%s\t\t\t\n", substr(substr(s, RSTART + 14, RLENGTH - 15) " in " p, 1, 200); fflush() }
+        m++; if (++k <= 3 && n++ < 1000) { printf "malware.yara\t%s\t\t\t%d\n", substr(substr(s, RSTART + 14, RLENGTH - 15) " in " p, 1, 200), k; fflush() }
         s = substr(s, RSTART + RLENGTH)
       }
     }
-    END { if (x || n > 1000) print "X" }'
+    END { if (x || n > 1000) print "X"; printf "Y\t%d\t%d\n", f, m }'
 }
 sc_yara() {
   sc_allowed yara || return 0
@@ -5368,44 +5444,91 @@ sc_yara() {
   echo "Looking for files that match YARA rules."
   yv=$TV; sc_old yara; sc_tool yararules; sc_used yara "$yv+$TV"
   sc_places 3 >"$SW/places"; sc_out yara
-  set --; while IFS= read -r f; do if [ -d "$f" ]; then set -- "$@" --exclude "$f"; fi; done <"$SW/out"
+  # (--exclude takes the path as it is: to yr 1.25.0 a * or [ in it is no pattern)
+  set -- -r; while IFS= read -r f; do if [ -d "$f" ]; then set -- "$@" --exclude "$f"; fi; done <"$SW/out"
   yt=0
   while IFS= read -r p; do
-    if ! sc_can "$p"; then continue; fi
-    sc_run 3000 "$SW/yout" sc_yaraf "$TDIR/yr" scan -C -r -o ndjson --disable-console-logs --threads 2 --skip-larger 52428800 "$@" "$TDIR/rules" "$p"
-    awk -F '\t' -v r="$PR/" 'BEGIN { OFS = "\t" } $1 == "X" { next } { i = index($2, " in " r); if (i) $2 = substr($2, 1, i + 3) substr($2, i + 3 + length(r)); $5 = NR; print }' "$SW/yout" >>"$SW/found"      # NR: each place has its turn in the report
+    sc_can "$p" || continue
+    if [ "$OS" = macos ]; then      # yr follows a link to a file, which may be dataless: so it gets a list
+      # shellcheck disable=SC2086
+      sc_look 900 "$SW/cl" sc_cap "$p" ! -fstype local -prune -o $SC_DL -print -quit
+      if [ -s "$SW/cl" ]; then sc_dl; elif [ "$SC_TO" = 1 ]; then sc_cov partial timeout; elif [ "$SC_RC" != 0 ]; then sc_cov partial unreadable; fi
+      : >"$SW/cloud"; sc_cloudl "$p"; [ -s "$SW/cloud" ] || continue
+      p=$SW/cloud; set -- --scan-list
+    fi
+    sc_run 3000 "$SW/yout" sc_yaraf "$TDIR/yr" scan -C -o ndjson --disable-console-logs --threads 2 --skip-larger 52428800 "$@" "$TDIR/rules" "$p"
+    awk -F '\t' -v r="$PR/" 'BEGIN { OFS = "\t" } NF < 5 { next } { i = index($2, " in " r); if (i) $2 = substr($2, 1, i + 3) substr($2, i + 3 + length(r)); $5 = ($5 - 1) * 1000000 + NR; print }' "$SW/yout" >>"$SW/found"      # first one rule of each file, by turns of the places
+    grep '^Y' "$SW/yout" >>"$SW/ysum"
     if grep -qx X "$SW/yout"; then sc_cov partial too_many; fi
-    if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; break; elif [ "$SC_RC" != 0 ]; then sc_cov partial unreadable; fi
+    if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; break; elif [ "$SC_RC" != 0 ]; then sc_cov partial unreadable; echo "Not complete: yr ended with an error." >>"$SW/why"; fi
     yt=$((yt + $(wc -l <"$SW/yout"))); [ "$yt" -lt 5000 ] || { sc_cov partial too_many; break; }
   done <"$SW/places"
-  rm -f "$SW/yout"
+  awk '{ f += $2; m += $3 } END { if (f) printf "YARA: %d file(s) matched, %d rule(s) in all; at most 3 are listed for one file.\n", f, m }' "$SW/ysum" 2>/dev/null
+  rm -f "$SW/yout" "$SW/ysum"
   set --; while IFS= read -r p; do set -- "$@" "$p"; done <"$SW/places"
   [ "$#" -gt 0 ] || { sc_cov partial unreadable; return 0; }
-  sc_run 300 "$SW/big" sc_cap find "$@" -xdev -type f -size +52428800c -print -quit
+  # shellcheck disable=SC2086
+  set -- "$@" -xdev ${SC_DL:+$SC_DL -prune -o}
+  sc_look 300 "$SW/big" sc_cap "$@" -type f -size +52428800c -print -quit
   if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; elif [ -s "$SW/big" ]; then sc_cov partial large_files; elif [ "$SC_RC" != 0 ]; then sc_cov partial unreadable; fi
+  [ -f "$SW/nfs" ] || cp "$SW/nf" "$SW/nfs" 2>/dev/null
+}
+# sc_cloud PLACE: when something in it is dataless, the folders that hold such items stay out of the
+# scan of whole folders ($SW/outc), and their files that are on this disk go on a list ($SW/cloud).
+# Such a folder is one directly in a home (or in its Library), so that the rest is scanned as usual.
+sc_cloudg() {   # find -print0 of the dataless items in $wp -> those folders; the place itself when there are over 200
+  tr '\n\000' '\001\n' | SJ=$wp SP=$PR awk '
+    BEGIN { w = ENVIRON["SJ"]; r = ENVIRON["SP"] }
+    { k = split(substr($0, length(r) + 1), c, "/"); e = (c[2] == "private") ? 5 : 4; if (c[e] == "Library") e++
+      g = r; for (i = 2; i <= k && i <= e; i++) g = g "/" c[i]
+      while (g ~ /[\001-\037\177]/) sub(/\/[^\/]*$/, "", g)
+      if (length(g) < length(w)) g = w
+      if (!(g in s)) { s[g] = 1; o[++n] = g } }
+    END { if (n > 200) { n = 1; o[1] = w } for (i = 1; i <= n; i++) print o[i] }'
+}
+sc_cloudf() {   # find -print0 -> one path per line on $SW/cloud, without $SW/out; "X": that is over 1 GiB, "U": a name that fits in no list
+  # (a find that is stopped can end inside a path, and half a path may name a folder: the \001 makes that one a "U")
+  { tr '\n\000' '\001\n'; printf '\001\n'; } | awk -v l="$SW/cloud" -v b="$(wc -c <"$SW/cloud")" '$0 == "\001" { next } FILENAME == ARGV[1] { o[++n] = $0 "/"; next }
+    { for (i = 1; i <= n; i++) if (index($0, o[i]) == 1) next }
+    /[\001-\037\177]/ || length($0) > 1000 { u = 1; next }
+    (b += length($0) + 1) > 1073741824 { print "X"; exit } { print >>l } END { if (u) print "U" }' "$SW/out" -
+}
+sc_cloudl() {   # FOLDER: its files that are on this disk, to $SW/cloud
+  # Inside a network mount nothing would be listed: a real gap, not the note for a mount further down
+  if [ -n "$(sc_sh find "$1" -maxdepth 0 ! -fstype local)" ]; then sc_cov partial unreadable; return 0; fi
+  sc_space 2048 || { sc_cov partial no_space; return 0; }
+  # (an empty file has nothing to scan, and a Mac names a folder's icon "Icon" and a return)
+  # shellcheck disable=SC2086
+  sc_look 900 "$SW/cl" sc_cloudf "$1" ! -fstype local -prune -o $SC_DL -prune -o -type f -size +0c -print0
+  cat "$SW/nf" >>"$SW/nfs" 2>/dev/null
+  if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; elif [ "$SC_RC" != 0 ] || grep -qx U "$SW/cl"; then sc_cov partial unreadable; fi
+  if grep -qx X "$SW/cl"; then sc_cov partial too_many; fi
+}
+sc_cloud() {
+  # shellcheck disable=SC2086
+  wp=$1; sc_look 900 "$SW/cl" sc_cloudg "$1" ! -fstype local -prune -o $SC_DL -print0 -prune
+  if [ "$SC_TO" = 1 ] || [ "$SC_RC" -gt 1 ]; then      # it may hold some: not scanned
+    if [ "$SC_TO" = 1 ]; then sc_cov partial timeout; else sc_cov partial failed; fi
+    printf '%s\n' "$1" >>"$SW/outc"; return 0
+  fi
+  [ -s "$SW/cl" ] || return 0
+  sc_dl; mv "$SW/cl" "$SW/cg"
+  while IFS= read -r m; do
+    if ! grep -Fxq -- "$m" "$SW/outc"; then printf '%s\n' "$m" >>"$SW/outc"; sc_cloudl "$m"; fi
+  done <"$SW/cg"
 }
 # sc_out yara|clamav: the folders inside $SW/places that stay out, in $SW/out: our own, far
-# mounts, cloud folders (reading would download them); and the gaps these leave.
+# mounts, folders with dataless items; and the gaps these leave.
 sc_out() {
-  sc_own >"$SW/out"; rm -f "$SW/no" "$SW/outc"
-  { sc_mnts
-    if [ "$OS" = macos ]; then
-      while IFS=$SC_TAB read -r u h i; do
-        for f in "$h/Library/CloudStorage" "$h/Library/Mobile Documents"; do
-          if [ -d "$PR$f" ] && ! [ -L "$PR$f" ] && { ! ls "$PR$f" >/dev/null 2>&1 || [ -n "$(ls -A "$PR$f")" ]; }; then printf 'C\t%s\n' "$f"; fi
-        done
-      done <"$SW/homes"
-    fi; } >"$SW/mnts"
-  awk -F '\t' -v t="$1" -v r="$PR" -v lv="$LV" -v no="$SW/no" -v out="$SW/outc" '
+  sc_own >"$SW/out"; rm -f "$SW/no"; : >"$SW/outc"; : >"$SW/cloud"
+  sc_mnts >"$SW/mnts"
+  awk -F '\t' -v t="$1" -v r="$PR" -v lv="$LV" -v no="$SW/no" '
     NR == FNR { sub(/\/$/, ""); p[++n] = $0; next }
     { m = r $2; x = (lv == 3 && t == "clamav" && $2 ~ /^\/Volumes\//)
       if ($1 == "O") { print "odd_mount" > no; next }
       for (i = 1; i <= n; i++) { if (m == p[i] && $1 == "L") next; if (index(m "/", p[i] "/") == 1) x = 1 }
       if (!x || ($1 == "L" && t == "yara")) next
-      if ($1 == "F") { print m; next }
-      print ($1 == "C" ? "cloud_files" : "mounts_skipped") > no
-      if ($1 == "C") print m > out }' "$SW/places" "$SW/mnts" >"$SW/far"
-  cat "$SW/outc" >>"$SW/out" 2>/dev/null
+      if ($1 == "F") print m; else print "mounts_skipped" > no }' "$SW/places" "$SW/mnts" >"$SW/far"
   # On a Mac a mount with a newline in its name can forge a line of "mount", so df must say
   # that this very path is a mount point and no local one; else it is scanned, and a gap.
   sn=0
@@ -5418,6 +5541,10 @@ sc_out() {
     fi
     sc_cov partial mounts_skipped; printf '%s\n' "$m" >>"$SW/out"
   done <"$SW/far"
+  if [ "$OS:$1" = macos:clamav ]; then      # each place after its files: clamscan keeps the order of the list
+    while IFS= read -r p; do sc_cloud "$p"; if ! grep -Fxq -- "$p" "$SW/outc" && sc_can "$p"; then printf '%s\n' "$p" >>"$SW/cloud"; fi; done <"$SW/places"
+    cat "$SW/outc" >>"$SW/out"
+  fi
   if [ -f "$SW/no" ]; then for x in $(sort -u "$SW/no"); do sc_cov partial "$x"; done; fi
 }
 sc_can() {   # can FOLDER be read? (a Mac keeps even root out of some)
@@ -5428,6 +5555,7 @@ sc_can() {   # can FOLDER be read? (a Mac keeps even root out of some)
 }
 # sc_places LEVEL: the folders to scan, the system's first. 3 (YARA): also homes and programs.
 sc_pl() {   # PATH: root made it, so a link is followed
+  sc_here "$PR$1" || return 0
   if ! [ -d "$PR$1" ]; then sc_ls "$PR$1"; return 0; fi
   if [ -L "$PR$1" ]; then ( cd -P "$PR$1" && pwd -P ); else printf '%s\n' "$PR$1"; fi
 }
@@ -5445,7 +5573,7 @@ sc_places() {
     else
       if [ "$OS" = macos ]; then set -- Library/LaunchAgents; else set -- .config/autostart .config/systemd/user .local/share/applications .local/share/systemd/user; fi
       sc_ls "$PR$h"
-      for x in Downloads Desktop .local/bin "$@"; do [ -d "$PR$h/$x" ] && printf '%s\n' "$PR$h/$x"; done
+      for x in Downloads Desktop .local/bin "$@"; do sc_here "$PR$h/$x" && [ -d "$PR$h/$x" ] && printf '%s\n' "$PR$h/$x"; done
     fi
   done <"$SW/homes"
   return 0
@@ -5456,13 +5584,21 @@ sc_places() {
 # path. "B": something went over a limit.
 sc_clamf() {
   tr -d '\000' | awk '
-    / FOUND$/ { sub(/ FOUND$/, ""); if (index($0, ": ") == 0) next; while ((j = index($0, ": ")) > 0) $0 = substr($0, j + 2)
+    / FOUND$/ { if (d[$0]++) next; if (++nd > 10000) { split("", d); nd = 0 }      # a file in two places counts once
+      sub(/ FOUND$/, ""); if (index($0, ": ") == 0) next; while ((j = index($0, ": ")) > 0) $0 = substr($0, j + 2)
       sub(/\([^()]*\)$/, ""); n = $0
       if (n ~ /^Heuristics\.Limits\.Exceeded/) { big = 1; next }
       if (n !~ /^[A-Za-z0-9 ._:\/!()+-]+$/ || length(n) > 96 || n ~ /^\// || n ~ /\/.*\//) n = "unrecognised-name"
       if (!(n in c)) { if (k >= 1000) n = "unrecognised-name"; else k++ } c[n]++; next }
     /^Scanned files: [0-9]+$/ { f = $3 }
     END { for (n in c) printf "D\t%s\t%d\n", n, c[n]; if (big) print "B"; if (f != "") printf "N\t%s\n", f }'
+}
+# sc_crun: sc_run for a program of ClamAV. The package from the publisher gets its certificates (freshclam
+# tests a new database in a process that only knows the variable), and no OpenSSL settings or libraries.
+sc_crun() {
+  ca=$1; cb=$2; cc=$3; shift 3
+  [ -z "$CCERT" ] || set -- env "CVD_CERTS_DIR=$CCERT" OPENSSL_CONF=/dev/null OPENSSL_MODULES=/var/empty OPENSSL_ENGINES=/var/empty SSL_CERT_FILE=/etc/ssl/cert.pem SSL_CERT_DIR=/var/empty CTLOG_FILE=/dev/null "$@"
+  sc_run "$ca" "$cb" "$cc" "$@"
 }
 sc_fresh() {   # FOLDER: signatures of the last 3 days?
   for f in "$1/main.cvd" "$1/main.cld"; do [ -s "$f" ] && break; done; [ -s "$f" ] || return 1
@@ -5485,8 +5621,7 @@ sc_sigs() {   # the signatures to use, in CDB
   if [ -n "$CFRESH" ] && sc_space 1024; then
     echo "Updating the virus signatures."
     printf 'DatabaseDirectory %s\nDatabaseOwner root\nDatabaseMirror database.clamav.net\n' "$CDB" >"$SW/fresh.conf"; chmod 600 "$SW/fresh.conf"
-    # shellcheck disable=SC2086 # CCERT: empty or one option without blanks
-    sc_run 900 "$SW/null" sc_cap "$CFRESH" --config-file="$SW/fresh.conf" --datadir="$CDB" --user=root ${CCERT:+"$CCERT"}
+    sc_crun 900 "$SW/null" sc_cap "$CFRESH" --config-file="$SW/fresh.conf" --datadir="$CDB" --user=root ${CCERT:+"--cvdcertsdir=$CCERT"}
     if [ "$SC_RC" = 0 ] && [ "$SC_TO" = 0 ]; then return 0; fi
   fi
   # No new ones: older ones are better than none, and the report says so.
@@ -5532,14 +5667,14 @@ sc_malware() {
     mv=$(sc_sh sw_vers -productVersion); mv=${mv%%.*}
     if valid '^[0-9]{1,3}$' "${mv:-x}" && [ "$mv" -lt 14 ]; then sc_cov unavailable unsupported_os; return 0; fi
     sc_install clamav sc_un_clamav 1536 || { sc_cov unavailable "$SC_WHY"; return 0; }
-    CLAM="$TDIR/bin/clamscan"; CFRESH="$TDIR/bin/freshclam"; CCERT="--cvdcertsdir=$TDIR/certs"
+    CLAM="$TDIR/bin/clamscan"; CFRESH="$TDIR/bin/freshclam"; CCERT="$TDIR/certs"
   else
     sc_clam_linux || { sc_cov unavailable "$SC_WHY"; return 0; }
     # The signatures take over 1 GiB of memory.
     mf=$(awk '$1 == "MemAvailable:" || $1 == "SwapFree:" { s += $2 } END { printf "%d", s }' "$PR/proc/meminfo" 2>/dev/null)
     if valid '^[0-9]+$' "${mf:-x}" && [ "$mf" -gt 0 ] && [ "$mf" -lt 1572864 ]; then sc_cov unavailable no_memory; return 0; fi
   fi
-  sc_run 60 "$SW/cver" sc_cap "$CLAM" --version
+  sc_crun 60 "$SW/cver" sc_cap "$CLAM" --version
   cv=$(sed -n 's/^ClamAV \([0-9][0-9A-Za-z.+~-]*\).*/\1/p' "$SW/cver" | head -n 1)
   if [ -z "$cv" ]; then sc_cov unavailable failed; return 0; fi
   sc_sigs || return 0
@@ -5548,14 +5683,14 @@ sc_malware() {
   if [ "$LV" = 3 ]; then
     echo "Scanning this computer's disks with ClamAV."
     if [ "$OS" = macos ]; then
-      for x in /Users /Applications /Library /usr/local /opt /private; do sc_pl "$x"; done >"$SW/places"
-      # Folders macOS keeps from us are inside these: look, so the report can say so.
-      sc_places 2 >"$SW/p2"; while IFS= read -r p; do sc_can "$p" || :; done <"$SW/p2"
+      for x in /Applications /Library /usr/local /opt /private /Users; do sc_pl "$x"; done >"$SW/p3"
     else
       sc_mnts >"$SW/mnts"; grep -q '^L' "$SW/mnts" || sc_cov partial unreadable
       { sed -n 's/^L.//p' "$SW/mnts" | while IFS= read -r x; do printf '%s\n' "$PR$x"; done
-        for x in "$PR/dev/shm" "$PR/run/lock" "$PR"/run/user/*; do if [ -d "$x" ]; then printf '%s\n' "$x"; fi; done; } | sort -u >"$SW/places"
+        for x in "$PR/dev/shm" "$PR/run/lock" "$PR"/run/user/*; do if [ -d "$x" ]; then printf '%s\n' "$x"; fi; done; } | sort -u >"$SW/p3"
     fi
+    # The likely places first, and again inside the others: a scan that is cut short has seen them.
+    { sc_places 2; cat "$SW/p3"; } >"$SW/p2"; awk '!s[$0]++' "$SW/p2" >"$SW/places"
   else
     echo "Scanning downloads, temporary folders and startup items with ClamAV."
     sc_places 2 >"$SW/places"
@@ -5564,12 +5699,13 @@ sc_malware() {
   # Never --remove, --move or PUA; no heuristics but for limits.
   set -- -r -i --stdout "--database=$CDB" "--tempdir=$SC_DIR/tmp" --follow-dir-symlinks=0 --follow-file-symlinks=0 --cross-fs=no --heuristic-alerts=no --alert-exceeds-max=yes \
     --max-filesize=100M --max-scansize=400M '--exclude-dir=^/(proc|sys)(/|$)'
-  [ -z "$CCERT" ] || set -- "$@" "$CCERT"
-  sed 's/[][\.*^$+?(){}|]/\\&/g' "$SW/out" >"$SW/own"; while IFS= read -r f; do set -- "$@" "--exclude-dir=^$f(/|\$)"; done <"$SW/own"
-  nb=$#
-  while IFS= read -r p; do if sc_can "$p"; then set -- "$@" "$p"; fi; done <"$SW/places"
-  if [ "$#" = "$nb" ]; then sc_cov partial unreadable; return 0; fi
-  sc_run 10000 "$SW/cout" sc_clamf "$CLAM" "$@"
+  [ -z "$CCERT" ] || set -- "$@" "--cvdcertsdir=$CCERT"
+  sed 's/[][\.*^$+?(){}|]/\\&/g' "$SW/out" >"$SW/own"; while IFS= read -r f; do set -- "$@" "--exclude-dir=^$f(/|\$)" "--exclude=^$f\$"; done <"$SW/own"
+  # With a list, clamscan reads only what is in the list
+  sl=$#; if [ "$OS" = macos ]; then [ ! -s "$SW/cloud" ] || set -- "$@" "--file-list=$SW/cloud"
+  else while IFS= read -r p; do if sc_can "$p"; then set -- "$@" "$p"; fi; done <"$SW/places"; fi
+  if [ "$#" = "$sl" ]; then sc_cov partial unreadable; return 0; fi
+  sc_crun 10000 "$SW/cout" sc_clamf "$CLAM" "$@"
   cn=$(now)
   while IFS=$SC_TAB read -r a b c; do
     case $a in B) sc_cov partial large_files ;; D) sc_f malware.detected "clamav|$b|unknown" "$c" "$cn" ;; N) valid '^[0-9]{1,12}$' "$b" && echo "files $b" >>"$SW/end" ;; esac
@@ -5600,7 +5736,7 @@ sc_report() {
   # the worst of all, at most 40 of one person while others still have some.
   awk -F '\t' -v id="$RID" -v cut="$SW/cut" -v top="$SW/top" -v x="$(tr '\n' ' ' <"$SW/end" 2>/dev/null)" '
     function q(s,   i, c, o) { gsub(/[^ -~]/, "?", s); o = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); o = o ((c == "\\" || c == "\"") ? "\\" : "") c } return o }
-    { f[NR] = $6; u[NR] = $10; a = $6; if (a == "malware.yara") a = "yara"; sub(/\..*/, "", a); ar[NR] = a; tot[$6]++; tl[$6] = ($6 == "vuln.package" || $6 == "harden.lynis")
+    { f[NR] = $6; u[NR] = $10; v[NR] = $4; a = $6; if (a == "malware.yara") a = "yara"; sub(/\..*/, "", a); ar[NR] = a; tot[$6]++; tl[$6] = ($6 == "vuln.package" || $6 == "harden.lynis")
       o = "{\"t\":\"f\",\"id\":\"" $6 "\",\"sub\":\"" q(substr($7, 1, 200)) "\""
       if ($5 + 0 > 0) o = o ",\"n\":" ($5 + 0 > 1000000 ? 1000000 : $5 + 0)
       if ($8 + 0 > 946684800) o = o ",\"last_unix\":" $8
@@ -5615,7 +5751,7 @@ sc_report() {
       for (i = 1; i <= NR; i++) { t = f[i]
         if (i in ok) print "RH-SCAN-V1 " id " " r[i]
         else if (tl[t] && p[t] == 40) print ar[i], "top_only" > cut
-        else { capped = 1; print ar[i], "too_many" > cut } }
+        else if (t != "malware.yara" || v[i] < 1000000) { capped = 1; print ar[i], "too_many" > cut } }      # not for one more rule of a file
       for (t in tot) if (tl[t] && tot[t] > 40) print t ": " tot[t] " noted, at most the 40 most serious are listed." > top
       e = ""; k = split(x, w2, " "); for (i = 1; i < k; i += 2) e = e ",\"" w2[i] "\":" w2[i + 1]
       printf "RH-SCAN-V1 %s {\"t\":\"end\",\"f\":%d,\"capped\":%s%s}\n", id, n, capped ? "true" : "false", e }' >"$SW/rep"
@@ -5656,11 +5792,17 @@ t_scan() {
     hh=$(printf '%s' "$tz" | cut -c 2-3); mm=$(printf '%s' "$tz" | cut -c 4-5); PS_TZOFF=$(((1$hh - 100) * 3600 + (1$mm - 100) * 60))
     case $tz in -*) PS_TZOFF=$((-PS_TZOFF)) ;; esac
   fi
+  # A find that does not know the mark: before macOS 14 iCloud had small ".icloud" files for what is
+  # not here, which may be read. Only these two folders may hold dataless ones of other services.
+  SC_OK=""; SC_DL=""
+  if [ "$OS" = macos ]; then
+    SC_DL="-flags +dataless"; if ! sc_sh find / -maxdepth 0 $SC_DL >/dev/null; then SC_DL="( -path */Library/CloudStorage/* -o -path */Library/Mobile?Documents/* )"; fi
+  fi
   SC_WHO=""; SC_D=""; SC_IT=30; [ "$TEST" = 1 ] && SC_IT=${RH_TEST_SCAN_ITEM:-30}
   SC_PRP=""; [ -z "$PR" ] || SC_PRP=$(cd -P "$PR" 2>/dev/null && /bin/pwd -P); PMAX=1048576; PCUT=""
   SW="$D/work/scan"; SC_DIR="$DIR/scan"; SC_TDIR="$DIR/tools"; SC_SEEN="$SC_DIR/seen"
   for f in "$SC_DIR" "$SC_TDIR"; do if [ -L "$f" ]; then rm -f "$f"; fi; mkdir -p "$f" && chmod 700 "$f"; done
-  rm -rf "$SW"
+  rm -rf "$RUNS"/*/work/scan      # also what a run that was killed left
   if ! mkdir -p "$SW/tmp"; then echo "failed: no room for the scan's work folder"; return 1; fi
   : >"$SW/found"; : >"$SW/cover"; : >"$SW/end"; : >"$SW/tools"
   # Stopped (the run's time limit): say what is known, then go.

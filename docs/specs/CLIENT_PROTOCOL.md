@@ -1838,7 +1838,8 @@ gaps are the same. Only `Start-MpScan` (levels 2 and 3) is always the cmdlet.
 comes from the server. HTTPS only, redirects to HTTPS only; size and hash checked before unpacking; unpacked into
 `<dir>/tools/<id>-<version>/` (root-only). The unpacked files are checked before every start: on Windows against constants in
 the client too (size and SHA-256 of each file); on macOS and Linux against one hash over the whole folder, recorded when the
-checked download was unpacked and bound to that download's constant.
+checked download was unpacked and bound to that download's constant and to a number for the way it is unpacked, so that a client that
+unpacks it in another way installs it again.
 An older version's folder is deleted once the new one works. Tools run at low CPU and disk priority, with a private
 temporary folder, without the environment of any user. RemoteHound removes no file a tool flags.
 
@@ -1867,8 +1868,15 @@ area is `ok`:** every cut, skip and limit is a gap.
   certificates; then crontabs, at jobs, login items and the agents an app registers from inside itself; then each person's:
   `authorized_keys`, units (also in `/run/user/<uid>`), autostart, `environment.d` and LaunchAgents, extensions of Chromium
   browsers and Firefox. Units are `.service`, `.timer`, `.socket` and drop-ins, and the generators. Everything is noted first, with half of the time for
-  people in equal shares; then the programs are checked, the system's first, then root's, then each person's (at most 500) in an equal share. One
+  people: each account with a home may take an equal part or an eighth of what is left, whichever is more (a Mac has some 50 such accounts of its
+  own, so an equal part is a second or two); then the programs are checked, the system's first, then root's, then each person's (at most 500) in an equal share. One
   file of a person has 30 s, one folder 10 s. A folder that is there and cannot be listed (a network home, a mount of a user's) is `unreadable`.
+  When this area is not complete, the text before the report names each step and the reason, in fixed words: `Not complete: login items (unreadable).`
+  A person is only "a person" there. In the same way `yara` and `malware` say how many folders `find` could not read, and `yara` whether `yr`
+  ended with an error, without names. A folder removed while `find` looks is no gap.
+  A Mac's `find` can give up on folders beside one that is moved while it is in it, and says that they do not exist. So each path it names
+  is looked up again: when one is there, or `find` speaks of its own walk (`fts_read`), the look is repeated, at most twice. Then it is a gap
+  (`unreadable`; ClamAV: `failed`), the text says that folders were moved, and ClamAV is not given that place. An app is not given to `codesign` then.
   Keys are read where `sshd -T` and `sshd_config` say, its `Match` blocks too, also for accounts without a home. The keys of
   `TrustedUserCAKeys` are `persist.new_ssh_key` with the user `any user (certificate authority)`; `AuthorizedKeysCommand` is a
   `persist.new_startup`. At most 200 crontabs and at jobs, 300 keys a file and 150 other items a person. `authorized_keys` is read as
@@ -1889,28 +1897,56 @@ area is `ok`:** every cut, skip and limit is a gap.
   not a block device is `partial` / `unreadable`.
 - **ClamAV.** Linux: the distribution's packages; macOS 14 and newer: the official package, unpacked into `tools/` and not installed. Its
   programs look for their libraries in `/usr/local/clamav/lib`, which others may be able to create, so that path is changed to
-  a relative one and the files are signed again (ad hoc). Options: no `--remove` or `--move`, no PUA, no heuristics; 100 MiB a file.
-  Level 2: downloads, desktops, temporary and startup folders; level 3: on Linux every local file system, on macOS `/Users`,
-  `/Applications`, `/Library`, `/usr/local`, `/opt` and `/private`. What went over a limit (100 MiB a file, 400 MiB of an archive,
+  a relative one and the files are signed again (ad hoc).
+  OpenSSL's folders are compiled in as `/tmp/tmp_mussels_output/...`, where anybody could put settings that make root load a library. These
+  paths, and the other ones in `/usr/local/clamav`, are changed to names in `/System` that do not exist and that nobody can make. A package that still holds such a path after that, or
+  OpenSSL folders outside `/System`, is not used (`failed`). Besides,
+  each ClamAV program is started with `OPENSSL_CONF` and `CTLOG_FILE` as `/dev/null`, `OPENSSL_MODULES`, `OPENSSL_ENGINES` and `SSL_CERT_DIR`
+  as `/var/empty`, and `SSL_CERT_FILE` as `/etc/ssl/cert.pem`. Its certificates, which signatures are checked with, are given as
+  `--cvdcertsdir` and as `CVD_CERTS_DIR`: `freshclam` tests a new database in a process that knows only the variable, and would
+  else take them from `/usr/local/clamav`. Options: no `--remove` or `--move`, no PUA, no heuristics; 100 MiB a file.
+  Level 2: downloads, desktops, temporary and startup folders; level 3: on Linux every local file system, on macOS
+  `/Applications`, `/Library`, `/usr/local`, `/opt`, `/private` and, last, `/Users`. Level 3 begins with the places of level 2, so that a scan
+  that is cut short has seen the likely ones. They are scanned again inside the others; such a detection counts once, in `files` both count. What went over a limit (100 MiB a file, 400 MiB of an archive,
   ClamAV's own limits for archives) is `large_files`.
   The system's own signatures when they are at most 3 days old, else `freshclam` into `<dir>/scan/clamav`. `last_unix` is the time of the scan.
-- **Lynis**: no plugins, its text cut to the subject's length. **Trivy**: packages of the system with a fix (`--pkg-types os`); its
+- **Lynis**: with `--usecwd --plugindir ./plugins`, or it would run its own scripts from `/usr/local` first, which is a person's on some
+  Macs; without the tests that start a program in `/usr/local` or `/opt`, or take a name or a configuration from there (PKGS-7332, PKGS-7334, PKGS-7348,
+  PKGS-7378, PKGS-7382, DBS-1828, FINT-4315, NAME-4206); no plugins, its text cut to the subject's length. **Trivy**: packages of the system with a fix (`--pkg-types os`); its
   database (3 GiB free needed) is deleted after each run; a system it does not support (by the `ID` in os-release; CentOS Stream and
   derivatives with an ID of their own count as not supported) is `skipped` / `unsupported_os`, without a download. A release of a
   supported system that Trivy has no current data for (unknown to it, or past its end date) is `partial` / `unsupported_os`, a gap;
   what it did find is kept.
 - **YARA-X**: temporary and startup folders, programs and `/etc`, then homes, files up to 50 MiB (`large_files`), at most 1000 matches a
-  folder and 5000 a run. The rules are compiled when they are installed and **only the compiled form is kept**: ClamAV takes the
+  folder and 5000 a run. At most 3 rules of one file are listed, and every file has its first rule before any has its second, so that one
+  file cannot fill the list. A rule left out of a file that is listed is no cut; a file left out is (`too_many`). The text says how many files and rules matched. The rules are compiled when they are installed and **only the compiled form is kept**: ClamAV takes the
   source for a web shell.
 - **Folders left out** of both: network and FUSE mounts (`mounts_skipped`, also for other disks that ClamAV does not enter; only lxcfs at
-  `/var/lib/lxcfs` is left out without a word, since anybody can name a FUSE mount), and on macOS
-  `Library/CloudStorage` and `Library/Mobile Documents` of each home, when they hold anything (`cloud_files`): reading would download
-  them. macOS: `mount` prints names as they are, so a mount whose name holds a newline can forge a line. A path is therefore left out
+  `/var/lib/lxcfs` is left out without a word, since anybody can name a FUSE mount). macOS: `mount` prints names as they are, so a mount whose name holds a newline can forge a line. A path is therefore left out
   only when `df` says that this very path is a mount point and not a local one (10 s limit). Otherwise it is scanned as usual and the
   area is `partial` / `odd_mount`, a real gap; so are names with control characters. Linux: `/proc/mounts` is the kernel's and writes such
   characters as `\012`; only `\040` is decoded, after the line was split, and any other is `odd_mount`. A linked folder in a home is `linked`.
-- **Own tools.** ClamAV and YARA-X leave out exactly `<dir>/tools` and `<dir>/scan`, each only while it is a folder, no link, and only root
-  can change it and `<dir>`. Everything else of `<dir>` is scanned.
+- **Files that are only in the cloud** (macOS, every level). The system marks them as `dataless`. Reading such a file, or listing such a
+  folder, downloads it, so no part of the scan does either, wherever they are: iCloud also keeps Desktop and Documents there.
+  `find` checks the mark before it enters a folder. Files beside them that are on this disk are scanned.
+  - ClamAV: one look through each place. The folders with dataless items (one directly in a home or in its `Library`; the whole place when
+    there are over 200) stay out, and their files that are on this disk are on the list (`--file-list`). All others are on it as whole folders.
+  - YARA-X: always a list (`--scan-list`) on a Mac, since `yr` follows a link to a file and that may be a dataless one. Links are not
+    followed. Its look for files over 50 MiB goes by the mark too.
+  - Startup items, their programs (with the app around one, which `codesign` reads), keys, browser extensions and settings: each
+    folder and link on the way is checked first, from the top. Lynis lists `/Users` itself only, and no home.
+  - `cloud_files` is sent only when a dataless item was really seen, for `malware` and `yara`. In `persist` and `config` it is `unreadable`, a real gap.
+  - Limits, all real gaps: 900 s for each look (`timeout`; a place ClamAV's look did not finish is not scanned), 1 GiB for the lists of ClamAV
+    together and for each list of YARA-X (`too_many`; about 7 million files; dataless items do not count), less than 2 GiB free (`no_space`), a place for
+    YARA-X that is itself inside a network mount (`unreadable`: nothing in it is local; a mount further down is the note `mounts_skipped`), a path with a control character or over 1000 bytes (`unreadable`; empty files are not
+    listed), a folder that cannot be read, also because of macOS privacy protection (`unreadable`).
+  - A macOS whose `find` does not know the mark: what is in `Library/CloudStorage` and `Library/Mobile Documents` stays out as
+    `unreadable`, never as the note, and everything else is scanned. Before macOS 14 iCloud had small `.icloud` files in place of what is not here.
+  - A file that goes to the cloud between the look and the scan is downloaded again.
+- **Own tools.** ClamAV and YARA-X leave out exactly `<dir>/tools`, `<dir>/scan` and the work folder of this scan (its lists hold names anybody can
+  choose), each only while it is a folder, no link, and only root
+  can change it and `<dir>`. Everything else of `<dir>` is scanned. A scan first removes the work
+  folder that a killed run left.
   `security.posture` has **no** such exception here, unlike on Windows: clamd writes a newline in a file name into its
   log as it is, so a folder anyone can make in `/tmp` gives a line that names a file in `<dir>/tools`, and the exception would hide that
   detection. No file that stays in `<dir>` was taken for malware when this was written. If one is later, by a scan the owner

@@ -185,9 +185,11 @@ attention, or was incomplete. It shows only how many, never what they are.
 - The scan reads only the logs the machine still has, and looks back 7 days at most.
 - On Windows, startup programs of people who are signed out cannot be checked. This is
   normal too; to include them, scan while they are signed in.
-- Some things are left out on healthy machines too: files of a cloud service (such as iCloud Drive or OneDrive),
-  very large files, and network drives and other attached file systems. This is normal, and the scan still counts as
+- Some things are left out on healthy machines too: files that are only in the cloud (such as in iCloud Drive
+  or OneDrive, because checking them would download them), very large files, and network drives and other attached file systems. This is normal, and the scan still counts as
   complete. To check files on a network drive, scan the machine that holds them.
+- **Computers with millions of files may not finish level 3.** This is common on developers' machines. The scan stops at
+  its time limit, reports what it found so far, and marks that part as incomplete.
 - Windows may no longer have the full 7 days of its event logs. This is normal on a busy or new computer, and the scan
   still counts as complete. What the event rules found earlier stays listed until a scan can read the full 7 days, or
   for 30 days. If this appears on a computer where you do not expect it, find out why. If the
